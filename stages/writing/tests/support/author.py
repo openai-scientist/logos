@@ -302,16 +302,24 @@ def _fit_skeleton(
             # Every other sentence says the slot's statement, else what the source states; a
             # comparison opens on the claim of this study it bears on.
             own = (slot.get("recalls_finding") or slot.get("statements", []))[:1]
-            plan = [
-                {
-                    "role": r,
-                    # A comparison rests on both sides: the source cited, this study's claim.
-                    "statements": own if r not in citing or r == "comparison" else [],
-                    "keys": [],
-                    "cites": slot["cites"][:1] if r in citing or not own else [],
-                }
-                for r in slot["sentences"]
-            ]
+            # Each sentence that cites reports a source of the slot no sentence before it
+            # reported; a sentence that would cite with no source left and says nothing of its
+            # own goes.
+            left = list(dict.fromkeys(slot["cites"]))
+            plan = []
+            for r in slot["sentences"]:
+                cites = r in citing or not own
+                plan.append(
+                    {
+                        "role": r,
+                        # A comparison rests on both sides: the source cited, this study's claim.
+                        "statements": own if r not in citing or r == "comparison" else [],
+                        "keys": [],
+                        "cites": [left.pop(0)] if cites and left else [],
+                    }
+                )
+                if cites and not plan[-1]["cites"] and not plan[-1]["statements"]:
+                    plan.pop()
             # Where the slot opens on a statement of its own (the study's setting), the topic
             # sentence says it, citing nothing; the evidence sentences cite the prior studies.
             if "comparison" not in slot["moves"] and own and plan and plan[0]["role"] == "topic":
@@ -607,6 +615,16 @@ class Script:
     #: Each other way of telling the story names its key terms in the reverse order, so it is
     #: an option of its own.
     story_options: bool = False
+    #: The modifiers the bank reader says apply ("yes"); every other one it says does not.
+    bank_yes: tuple[str, ...] = ()
+    #: The bank reader names no field of the record for its answers, on every try.
+    bank_no_field: bool = False
+    #: The fields a "yes" of the bank reader rests on, by modifier (else "results.comparisons").
+    bank_where: dict[str, str] = field(default_factory=dict)
+    #: The modifiers whose "yes" the second reader does not find borne out.
+    bank_refused: tuple[str, ...] = ()
+    #: The bank reader keeps its "yes" when the second reader's findings come back.
+    bank_insists: bool = False
     calls: list[str] = field(default_factory=list)
     tasks: list[dict] = field(default_factory=list)
     reviews: int = 0
@@ -948,6 +966,58 @@ class Author:
                 }
             )
         return {"cards": cards}
+
+    def _bank_claims(self, task: dict) -> dict:
+        """A reader of the bank's matrix: it takes the first fitting option (a recommendation for
+        an implication), and says the record shows no modifier applies, citing the field. A
+        script that names no field does so on every try."""
+        claims = []
+        told = " ".join(task.get("reader_findings") or [])
+        for c in task["claims"]:
+            options = c["options"]
+            pick = None
+            if options:
+                wanted = "ct.recommendation" if c["type"] == "implication" else "ct.comparative"
+                pick = wanted if wanted in options else options[0]
+            claims.append(
+                {
+                    "statement_id": c["statement_id"],
+                    "claim_type": pick,
+                    "claim_type_reason": "Its words say what the claim asserts." if pick else "",
+                    "modifiers": [
+                        {
+                            "modifier": m["id"],
+                            "answer": "yes"
+                            if m["id"] in self.script.bank_yes
+                            and (
+                                self.script.bank_insists
+                                or f"{c['statement_id']}: {m['id']}" not in told
+                            )
+                            else "no",
+                            "reason": "The record shows it.",
+                            "where": ""
+                            if self.script.bank_no_field
+                            else self.script.bank_where.get(m["id"], "results.comparisons"),
+                        }
+                        for m in c["modifiers"]
+                    ],
+                }
+            )
+        return {"claims": claims}
+
+    def _bank_claims_check(self, task: dict) -> dict:
+        """A second reader that finds borne out every "yes" but the ones its script refuses."""
+        return {
+            "checks": [
+                {
+                    "statement_id": i["statement_id"],
+                    "modifier": i["modifier"],
+                    "holds": i["modifier"] not in self.script.bank_refused,
+                    "reason": "the claim's words and the record field given",
+                }
+                for i in task["items"]
+            ]
+        }
 
     def _approve(self, task: dict) -> dict:
         claims = []
@@ -1442,9 +1512,17 @@ class Author:
             }
             for p in paragraphs[:-1]:
                 threat = next((x for x in p["sentences"][0]["statements"] if x not in claims), None)
+                kept = []
                 for x in p["sentences"]:
                     if set(x["statements"]) & claims:
-                        x["statements"] = [threat] if threat else []
+                        # It carries the threat when no sentence before it did; once the
+                        # paragraph has said its threat, it ends on the threat's sentences.
+                        said = {y for z in kept for y in z["statements"]}
+                        if not threat or threat in said:
+                            continue
+                        x["statements"] = [threat]
+                    kept.append(x)
+                p["sentences"] = kept
             last = paragraphs[-1]["sentences"]
             if not set(last[-1]["statements"]) & claims:
                 claim = next(
@@ -1492,8 +1570,9 @@ class Author:
         }
 
         def next_span(key: str) -> str | None:
-            pool = spans_of.get(key, [])
-            span = next((y for y in pool if y not in taken), pool[0] if pool else None)
+            # A source whose sentences are all reported already gives none again: the sentence
+            # that cites it once more refers back to what was reported.
+            span = next((y for y in spans_of.get(key, []) if y not in taken), None)
             if span:
                 taken.add(span)
             return span
@@ -1782,6 +1861,15 @@ class Author:
         # An abbreviation is defined where the reader first meets it.
         for sentence in (s for p in paragraphs for s in p["sentences"]):
             sentence["text"] = _defined(sentence["text"], names, defined)
+        # A writer given the bank's steps names, for each sentence, the first step of its
+        # paragraph's moves, as the trace asks.
+        if task.get("bank"):
+            steps = {m["move"]: [x["step"] for x in m["steps"]] for m in task["bank"]["moves"]}
+            moves = {c["paragraph_id"]: c["moves"] for c in contracts}
+            for p in paragraphs:
+                own = [x for m in moves.get(p["paragraph_id"], []) for x in steps.get(m, [])]
+                for x in p["sentences"]:
+                    x["step"] = own[0] if own else ""
         return {"paragraphs": paragraphs}
 
     def _synthesis(self, task: dict) -> dict:

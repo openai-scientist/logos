@@ -23,6 +23,25 @@ def test_a_word_that_claims_more_than_the_evidence_is_refused(sentence, word):
     assert told and word.lower() in told[0].lower()
 
 
+def test_robust_and_state_of_the_art_are_the_records_words_only_where_it_uses_them():
+    # Writing Craft 6.8: "robust" only of a robustness analysis of the record, "state-of-the-art"
+    # only inside the name of a baseline the record compares.
+    robust = "The A1 comparison was robust to clustering by course {{A1-course.ci}}."
+    assert "robust" in craft.hard_problems(robust)[0]
+    assert craft.hard_problems(robust, robustness=True) == []
+    # The exception is for "robust" alone: other hype in the sentence is still told.
+    assert (
+        "remarkably"
+        in craft.hard_problems(
+            "The A1 gain was remarkably robust {{A1-course.ci}}.", robustness=True
+        )[0].lower()
+    )
+    named = "The gain over the state-of-the-art ensemble was {{A1}} {{A1.ci}}."
+    assert "state-of-the-art" in craft.hard_problems(named, claim=True)[0]
+    assert craft.hard_problems(named, claim=True, names=["state-of-the-art ensemble"]) == []
+    assert craft.hard_problems(named, claim=True, names=["gradient boosting"])
+
+
 def test_a_sentence_that_keeps_to_the_evidence_passes():
     assert craft.hard_problems("GB-ES1 exceeded GB-E by {{A1}} {{A1.ci}}.", claim=True) == []
     assert craft.hard_problems("There was no clear difference {{A3.ci}}.", claim=True) == []

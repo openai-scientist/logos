@@ -973,6 +973,7 @@ def settle_lengths(out: Skeleton, frame: Frame) -> None:
     record gives, so its paragraph is planned with that and the shortfall is recorded."""
     least = 3
     section = out.section_id
+    joined: list[Slot] = []  # the Limitations paragraphs that hold two threats
     changed = True
     while changed:
         changed = False
@@ -980,9 +981,17 @@ def settle_lengths(out: Skeleton, frame: Frame) -> None:
             if material(slot, frame, section) >= least:
                 continue
             if section == "limitations":
+                # Two threats that bound one claim share a paragraph whose topic sentence
+                # states both; a paragraph that holds two already takes no third: each threat
+                # keeps a paragraph of its own, and a short one says so.
+                if any(slot is j for j in joined):
+                    continue
                 near = [o for o in (out.slots[i - 1] if i else None,) if o is not None]
                 near += out.slots[i + 1 : i + 2]
-                host = next((o for o in near if o.joins == slot.joins), None)
+                host = next(
+                    (o for o in near if o.joins == slot.joins and not any(o is j for j in joined)),
+                    None,
+                )
             else:
                 names = JOINS_WITH.get(slot.name, ())
                 host = next(
@@ -1003,6 +1012,8 @@ def settle_lengths(out: Skeleton, frame: Frame) -> None:
             first.together = True
             first.first = first.first or second.first
             out.slots.remove(second)
+            if section == "limitations":
+                joined.append(first)
             changed = True
             break
     for slot in out.slots:

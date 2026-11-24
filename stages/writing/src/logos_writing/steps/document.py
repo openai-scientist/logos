@@ -47,6 +47,7 @@ def _sentence(raw: dict[str, Any]) -> Sentence:
         role=role,
         origin=origin,
         statements=[str(x) for x in raw.get("statements") or []],
+        step=str(raw.get("step") or ""),
     )
 
 

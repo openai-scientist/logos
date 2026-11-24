@@ -91,14 +91,16 @@ async def _published(h, run_id: str) -> dict:
     return _artifacts(h)
 
 
-def _shared_run(tmp_path_factory, name: str, **settings) -> tuple[dict, EngineHarness]:
+def _shared_run(
+    tmp_path_factory, name: str, erp: bytes | None = None, **settings
+) -> tuple[dict, EngineHarness]:
     """One published auto run with the default script, for tests that only read its outputs:
     its artifacts, and the stopped harness whose platform holds its events and uploads."""
 
     async def run() -> tuple[dict, EngineHarness]:
         h = await _start(tmp_path_factory.mktemp(name), **settings)
         try:
-            return await _published(h, await _create(h, "auto")), h
+            return await _published(h, await _create(h, "auto", erp)), h
         finally:
             await h.stop()
 
@@ -107,7 +109,9 @@ def _shared_run(tmp_path_factory, name: str, **settings) -> tuple[dict, EngineHa
 
 @pytest.fixture(scope="module")
 def auto_run(tmp_path_factory) -> tuple[dict, EngineHarness]:
-    return _shared_run(tmp_path_factory, "auto")
+    # The package as first built, with the ceiling run t18 passes: the run reads it as a source
+    # conflict, which the tests on this run check.
+    return _shared_run(tmp_path_factory, "auto", erp_above_ceiling_bytes())
 
 
 @pytest.fixture(scope="module")
@@ -867,9 +871,13 @@ async def test_the_limitations_take_one_paragraph_per_threat_ordered_by_the_main
     # them again in a paragraph of their own).
     assert slots[0] == "limit scope" and "limit deferred" not in slots, slots
     assert not any(x.startswith("LIM-H") for _, said in told for x in said)
-    assert slots.index("limit independence") < slots.index("limit deviation")
+    # A deviation rerun as planned with every verdict unchanged bounds no claim: the Methods say
+    # it, the Limitations do not.
+    assert not any(x == "LIM-D1" for _, said in told for x in said)
+    # Each threat is a paragraph of its own; two that bound one claim may share one, never three.
     together = {slot: said for slot, said in told}
     assert {"LIM-independence", "LIM-independence-A3"} <= together["limit independence"]
+    assert not {"LIM-independence", "LIM-time-split"} <= together["limit scope"]
     assert len(slots) == len(set(slots))
 
 

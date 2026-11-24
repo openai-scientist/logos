@@ -27,11 +27,13 @@ from logos_contract.artifacts.hypothesis import (
     EvidenceGap,
     HypothesesArtifact,
 )
+from logos_contract.artifacts.writing_bank import PLATFORM_WRITING_BANK_FRAME, WritingBankFrame
 from logos_engine import Finish, RunContext, StepError, Trace, run_call, run_call_blocking
 from pydantic import BaseModel, ValidationError
 
 from logos_writing import craft
 from logos_writing.argument import Statement, ToulminCard
+from logos_writing.bank.profile import profile_from_frame
 from logos_writing.cards import card_atoms
 from logos_writing.conventions import Choices, apply, resolved
 from logos_writing.desk import preprocessing_of, tuning_of
@@ -294,14 +296,14 @@ def chosen(ctx: RunContext) -> Choices:
 def choice_values(ctx: RunContext) -> dict[str, str]:
     """Each choice of the frame as the paper takes it: the journal's rule, else the researcher's
     choice, else the profile's default or the setting."""
-    return resolved(PROFILES[ctx.settings.journal_profile], chosen(ctx), ctx.settings)
+    return resolved(base_profile(ctx), chosen(ctx), ctx.settings)
 
 
 def profile_of(ctx: RunContext) -> JournalProfile:
     """The journal profile, told in the structure chosen for it, its headings in the case the
     journal or the researcher asks for."""
     values = choice_values(ctx)
-    profile = apply(PROFILES[ctx.settings.journal_profile], values)
+    profile = apply(base_profile(ctx), values)
     case = values["heading_case"]
     if case != "title":
         return profile
@@ -340,6 +342,42 @@ def hypotheses_of(ctx: RunContext) -> HypothesesArtifact | None:
         return HypothesesArtifact.model_validate_json(Path(found.path).read_bytes())
     except ValidationError:
         return None
+
+
+_FRAMES: dict[tuple[str, int, int], WritingBankFrame] = {}
+
+
+def bank_frame_of(ctx: RunContext) -> WritingBankFrame | None:
+    """The Writing Bank snapshot the run was given (logos spec 11, WB-202), or None for a run
+    without one, which follows the generic profile. A snapshot that is there but broken ends the
+    run: writing it against the generic profile would not be the frame the researcher chose."""
+    found = ctx.input(PLATFORM_WRITING_BANK_FRAME)
+    if found is None:
+        return None
+    path = Path(found.path)
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _FRAMES:
+        try:
+            _FRAMES.clear()
+            _FRAMES[key] = WritingBankFrame.model_validate_json(path.read_bytes())
+        except ValidationError as exc:
+            first = "; ".join(
+                f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:3]
+            )
+            raise StepError(
+                "VALIDATION_ERROR", f"the Writing Bank snapshot is not usable: {first}"
+            ) from None
+    return _FRAMES[key]
+
+
+def base_profile(ctx: RunContext) -> JournalProfile:
+    """The profile the paper follows before the researcher's choices: the one built from the
+    run's bank snapshot, else the profile the settings name."""
+    frame = bank_frame_of(ctx)
+    return (
+        profile_from_frame(frame) if frame is not None else PROFILES[ctx.settings.journal_profile]
+    )
 
 
 def _evidence(ctx: RunContext) -> EvidenceArtifact | None:

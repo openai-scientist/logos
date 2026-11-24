@@ -65,6 +65,25 @@ HYPE = re.compile(
     r"extremely)\b|\bthe first (study|paper|work|attempt|analysis|to)\b",
     re.I,
 )
+#: The one hype word a record's baseline may be named by (Writing Craft 6.8).
+STATE_OF_THE_ART = re.compile(r"\bstate-of-the-art\b", re.I)
+
+
+def hype_in(text: str, robustness: bool = False, names: Iterable[str] = ()) -> re.Match | None:
+    """The first word of ``text`` that dresses a result up. Two are the record's own words
+    (Writing Craft 6.8): "robust" of a sentence that reports a robustness analysis of the record
+    (``robustness``), and "state-of-the-art" inside the name of a treatment the record compares
+    (``names``)."""
+    for name in names:
+        if STATE_OF_THE_ART.search(name):
+            text = re.sub(re.escape(name), " ", text, flags=re.I)
+    for found in HYPE.finditer(text):
+        if robustness and found[0].lower() == "robust":
+            continue
+        return found
+    return None
+
+
 #: Words that dress a result that missed its decision rule as one that almost met it.
 NEAR_MISS = re.compile(
     r"\b(trend(s|ed)?|tendency|marginal(ly)?|approached|nearly|almost reached|"
@@ -170,17 +189,25 @@ def hard_problems(
     claim: bool = False,
     question: bool = False,
     conclusion: bool = False,
+    robustness: bool = False,
+    names: Iterable[str] = (),
 ) -> list[str]:
     """What makes a sentence wrong, whatever its section. ``supported``: every hypothesis the
     sentence carries was supported; ``exploratory``: it carries an exploratory analysis;
+    ``robustness``: it carries or prints a robustness analysis of the record; ``names``: the
+    names of the treatments the record compares;
     ``claim``: it carries a statement or a result; ``question``: the sentence may ask the
     research question (the Introduction); ``conclusion``: it is in the Conclusion, which ends on
     what was learned, never on a call for more work."""
     text = _bare(sentence)
     out = []
+    booster = BOOSTER.search(text)
+    if booster:
+        out.append(f"“{booster[0]}”: a booster claims more certainty than any study gives; drop it")
+    hype = hype_in(text, robustness, names)
+    if hype:
+        out.append(f"“{hype[0]}”: say what was found, not how impressive it is; drop it")
     for pattern, why in (
-        (BOOSTER, "a booster claims more certainty than any study gives; drop it"),
-        (HYPE, "say what was found, not how impressive it is; drop it"),
         (
             NEAR_MISS,
             "a result that missed its decision rule is not “almost” met; say what the interval "

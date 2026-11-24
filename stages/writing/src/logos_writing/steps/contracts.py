@@ -33,6 +33,7 @@ from logos_writing.paper import (
     uncrowded,
 )
 from logos_writing.prompts import CONTRACTS, OUTLINE_READ, SYNTHESIS
+from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
     BLUEPRINT,
@@ -72,6 +73,7 @@ from logos_writing.tree import (
     GROUP_SLOTS,
     ManuscriptTree,
     build_tree,
+    contracts_in,
     idle_problems,
     pattern_of,
     says_term,
@@ -359,6 +361,11 @@ class Planner:
             "cites_per_sentence": frame.profile.cites_per_bracket,
             "source_sentences": source_spans(frame.sources),
             "sentence_rules": self.contract["sentence_rules"],
+            **(
+                {"bank_plan": bank_plan}
+                if (bank_plan := bank_writing.plan_brief(ctx, plan.section_id, plan.moves))
+                else {}
+            ),
             "skeleton": skeleton_of.as_json(),
             "patterns": {
                 x.name: {
@@ -399,7 +406,7 @@ class Planner:
             ctx,
             call,
             role="stage",
-            system=CONTRACTS,
+            system=CONTRACTS + (bank_writing.BANK_PLAN if "bank_plan" in task else ""),
             task=task,
             schema=SectionContracts,
             check=check,
@@ -414,7 +421,7 @@ class Planner:
                 ctx,
                 f"{call}-fix-{n}",
                 role="stage",
-                system=CONTRACTS,
+                system=CONTRACTS + (bank_writing.BANK_PLAN if "bank_plan" in task else ""),
                 task={**task, "revise": result.model_dump(mode="json"), "problems": hard},
                 schema=SectionContracts,
                 check=check,
@@ -1230,6 +1237,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     planner = Planner(ctx, frame, feedback)
     define = list(glossary(frame.evidence.pkg)["define"])
 
+    def with_bank(card: Scorecard, tree: ManuscriptTree) -> Scorecard:
+        """With a Writing Bank snapshot, the bank's convergence checks on these paragraphs (logos
+        spec 11, WB-606 to WB-608)."""
+        planned = [ParagraphContract.model_validate(p) for p in contracts_in(tree)]
+        card.rows += bank_writing.plan_rows(ctx, planned)
+        return card
+
     def paragraph_options(note: str | None):
         out, gaps = planner.all(note)
         tree = planner.tree(out)
@@ -1239,8 +1253,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     option_id="built",
                     label="The paragraphs as planned",
                     strategy="as planned" if note is None else "with your note",
-                    scorecard=paragraphs_card(
-                        tree, gaps, *planner.card_inputs(), short=planner.short()
+                    scorecard=with_bank(
+                        paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short()),
+                        tree,
                     ),
                 ),
                 (out, gaps, tree),
@@ -1270,8 +1285,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                         option_id=chr(ord("A") + n),
                         label=f"A Discussion with {name}",
                         strategy=name,
-                        scorecard=paragraphs_card(
-                            alt_tree, alt_gaps, *planner.card_inputs(), short=planner.short()
+                        scorecard=with_bank(
+                            paragraphs_card(
+                                alt_tree, alt_gaps, *planner.card_inputs(), short=planner.short()
+                            ),
+                            alt_tree,
                         ),
                         changed=[p["paragraph_id"] for p in planned],
                         kept=len(before) / max(len(before), len(planned)) if planned else 0.0,
@@ -1295,7 +1313,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         edited.sort(key=lambda p: order.index(p["section_id"]))
         tree = planner.tree(edited)
         tree.version = base_tree.version + 1
-        card = paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short())
+        card = with_bank(
+            paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short()), tree
+        )
         card.rows += rows_from(refused, "edit-refused", "M")
         option = Option(
             option_id="edited",

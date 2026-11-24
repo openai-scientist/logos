@@ -25,7 +25,6 @@ from logos_writing.conventions import (
 )
 from logos_writing.feedback import Feedback
 from logos_writing.journal import (
-    PROFILES,
     homes_of,
     settled_deviations,
     use_bounds,
@@ -37,6 +36,7 @@ from logos_writing.steps.common import (
     JOURNAL_CONTRACT,
     PLACEMENT_MAP,
     WRITING_FRAME,
+    base_profile,
     cards_of,
     chosen,
     frame_of,
@@ -70,7 +70,7 @@ def join_checkpoint(
     """Show the join's check and take the researcher's decision: the frame as it stands, or with
     the choices they change here. The check is the same whichever is taken: the choices change
     how the paper is told, never where a statement goes."""
-    base = PROFILES[ctx.settings.journal_profile]
+    base = base_profile(ctx)
 
     def held_as(choices: Choices, option_id: str, label: str, refused: list[str]):
         option, body = framed(base, choices, ctx.settings, option_id, label)

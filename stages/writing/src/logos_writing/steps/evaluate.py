@@ -25,6 +25,7 @@ from logos_writing.argument_plan import (
     ArgumentPlan,
     Decision,
     PlanItem,
+    RuleResult,
     apply_decisions,
     build_plan,
     plan_report,
@@ -48,6 +49,7 @@ from logos_writing.paper import (
     untested_use_problems,
 )
 from logos_writing.prompts import APPROVE
+from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE, bank_view, person_choices, read_claims
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
     CLAIMS_VIEW,
@@ -456,6 +458,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
 
     gone: list[str] = []
     for item_id, d in decisions.items():
+        if d.bank_only():
+            continue
         gone += apply_decisions(plan, {item_id: d}, check, by[item_id])
     if plan.central in gone:
         rest = {k: v for k, v in written.items() if f"claim:{k}" not in gone}
@@ -463,6 +467,33 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     plan.report = plan_report(
         plan, graph, frame.cards, known, readable_sources(frame), held_gaps(frame)
     )
+    # With a bank snapshot, each claim to lock is read against the bank's matrix: advice beside
+    # the ceiling, which still decides (logos spec 11, WB-505).
+    dropped_ids = {i.split(":", 1)[1] for i in gone}
+    supports: dict[str, list[str]] = {}
+    for r in plan.relations:
+        if r.kind == "supports" and r.status != "dropped":
+            supports.setdefault(r.target.split(":", 1)[1], []).append(r.source.split(":", 1)[1])
+    read = read_claims(
+        ctx,
+        frame.evidence,
+        written,
+        plan.central.split(":", 1)[1] if plan.central else None,
+        supports,
+        strength,
+        person_choices(decisions, by),
+        "agent" if ctx.mode == InteractionMode.auto else "researcher at the lock",
+        {sid for sid in claims if sid not in dropped_ids},
+    )
+    if read is not None:
+        plan.report.append(
+            RuleResult(
+                rule="bank-claims-complete",
+                kind="M",
+                passed=not read.open,
+                detail="; ".join(read.open),
+            )
+        )
     card = checkpoints.plan_scorecard(plan.report)
     checkpoints.evaluated(
         ctx, feedback, "P1", card, checkpoints.digest(plan.model_dump(mode="json"))
@@ -550,6 +581,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         view += ["", "## Not written", ""]
         view += [f"- **{d['statement_id']}** ({d['type']}): {d['why']}" for d in dropped]
     view += plan_view(plan, shown)
+    if read is not None:
+        view += bank_view(read)
     stage_event(
         ctx,
         "claims_evaluated",
@@ -575,5 +608,6 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             checkpoints.GATE_STATE: checkpoints.load_state(ctx, feedback),
             "Scorecard_P1.json": card.as_json(),
             CLAIMS_VIEW: "\n".join(view) + "\n",
+            **({BANK_CLAIMS_FILE: read.model_dump(mode="json")} if read is not None else {}),
         },
     )

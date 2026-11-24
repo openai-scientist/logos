@@ -255,16 +255,25 @@ def test_a_repository_given_as_venue_is_flagged_for_the_authors():
     assert any(f.startswith("venue_unverified") for f in found.flags)
 
 
-def test_a_citation_with_no_title_is_not_searched():
+def test_a_citation_with_no_title_is_never_taken_for_a_work_it_does_not_name():
+    from logos_writing.sources import CROSSREF_SEARCH
+
     asked: list[str] = []
 
     def fetch(url: str, params: dict[str, str]) -> httpx.Response:
         asked.append(url)
-        raise AssertionError("nothing to search for")
+        # Crossref offers a work whose title the citation does not hold.
+        return httpx.Response(
+            200,
+            json={"message": {"items": [{"title": ["Predicting dropout"], "DOI": "10.1/x"}]}},
+            request=httpx.Request("GET", url),
+        )
 
     found = resolve(Reference(citation="https://openalex.org/W7198931132", note=""), fetch)
-    assert found.status == "unresolved" and "no title" in found.reason
-    assert asked == []
+    # No title to put to OpenAlex: only the Crossref search by the citation is asked, and the
+    # work it offers is not taken.
+    assert asked == [CROSSREF_SEARCH]
+    assert found.status != "verified" and not found.doi
 
 
 def test_a_crossref_deposit_that_copies_one_whole_name_into_every_family_is_read_by_given():

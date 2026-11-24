@@ -1,0 +1,4874 @@
+{
+ "source": "ASW_Deliverables/upgrade-plans/11a_WRITING_BANK_CHECK_MAP.md v0.7",
+ "style": [
+  {
+   "check": "s-claim-strength-over",
+   "where": "style.py:hard_problems (214) using strength_of (63)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "D2",
+    "GT-05",
+    "04 §6.1"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-strength-show-words",
+   "where": "style.py:_SHOW (24)",
+   "level": "word",
+   "status": "danh sách từ của kiểm tra mức khẳng định",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [
+    "lex.result-verbs-s3",
+    "lex.reporting-factive",
+    "lex.categorical-s4"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-strength-indicate-words",
+   "where": "style.py:_INDICATE (31)",
+   "level": "word",
+   "status": "danh sách từ của kiểm tra mức khẳng định",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [
+    "lex.hedge-verbs-s2",
+    "lex.hedge-verbs-s2-that",
+    "lex.support-verbs-s2"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-strength-suggest-words",
+   "where": "style.py:_SUGGEST (51)",
+   "level": "word",
+   "status": "danh sách từ của kiểm tra mức khẳng định",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [
+    "lex.hedge-verbs-s1",
+    "lex.appearance-verbs-s1",
+    "lex.hedge-modals-s0",
+    "lex.hedge-modals-s1"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-exhibit-pointer-exempt",
+   "where": "style.py:_EXHIBIT_VERB (57)",
+   "level": "word",
+   "status": "ngoại lệ trong kiểm tra mức khẳng định",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [
+    "rule.pp.results-point-to-visuals"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-negated-claim-exempt",
+   "where": "style.py:_NEGATED_CLAIM (44), negated_claim (86)",
+   "level": "word",
+   "status": "ngoại lệ trong kiểm tra mức khẳng định",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-strong-claim-verb",
+   "where": "style.py:strong_claim_verb (78)",
+   "level": "word",
+   "status": "hàm phụ",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-causal",
+   "where": "style.py:hard_problems (219), CAUSAL (95)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-605",
+    "D4"
+   ],
+   "bank": [
+    "oc.causal-from-association",
+    "lex.causal-verbs",
+    "lex.causal-change-verbs"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-significant",
+   "where": "style.py:hard_problems (223), SIGNIFICANT (100)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1109",
+    "GT-05"
+   ],
+   "bank": [
+    "oc.significant-ambiguous",
+    "oc.significance-test-unnamed",
+    "rule.ws.report-p-value-not-verdict"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-null-overstated",
+   "where": "style.py:hard_problems (228), NULL_OVERSTATED (102)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3",
+    "09 §14.1"
+   ],
+   "bank": [
+    "oc.null-as-absence"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-results-claim-unclaimed",
+   "where": "style.py:unclaimed_problems (188), RESULTS_CLAIM (180)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "10 §12"
+   ],
+   "bank": [
+    "rule.ws.credible-chain"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-quote-no-cite",
+   "where": "paper.py:uncited_quotation_problems (qua citing_problems, frame.text_problems)",
+   "level": "sentence",
+   "status": "chặn (từ bản 0.7; F-1 đã sửa)",
+   "codes": [
+    "CR-1305"
+   ],
+   "bank": [
+    "rule.cr.quote-paraphrase-summarize",
+    "rule.cr.integrate-quotations"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-quote-too-long",
+   "where": "style.py:quotation_problems (150)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1305"
+   ],
+   "bank": [
+    "rule.cr.quote-paraphrase-summarize"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-quote-not-verbatim",
+   "where": "style.py:quotation_problems (155)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1305",
+    "WR-105"
+   ],
+   "bank": [
+    "rule.cr.integrate-quotations"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-finding-from-unread",
+   "where": "style.py:FINDING_VERB (128) via paper.py:citing_problems (1002)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "WR-106"
+   ],
+   "bank": [
+    "rule.gd.reference-read"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-opens-numeral",
+   "where": "style.py:sentence_style_problems (475)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-716"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-opens-value",
+   "where": "style.py:sentence_style_problems (477)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-716"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-exhibit-filler",
+   "where": "style.py:sentence_style_problems (479), EXHIBIT_FILLER (172)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1201"
+   ],
+   "bank": [
+    "rule.pp.results-point-to-visuals",
+    "rule.ws.unbury-stress"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-typed-label",
+   "where": "style.py:sentence_style_problems (481), TYPED_LABEL (165)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-614"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-author-note",
+   "where": "style.py:sentence_style_problems (486), AUTHOR_NOTE (167)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1505"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-pejorative",
+   "where": "style.py:sentence_style_problems (491), PEJORATIVE (113)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1306"
+   ],
+   "bank": [
+    "rule.cr.acknowledgment-vocabulary",
+    "lex.reporting-critical"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-wordy-auto",
+   "where": "style.py:unwordy (264), WORDY (237)",
+   "level": "word",
+   "status": "viết lại tự động",
+   "codes": [
+    "04 §6.6"
+   ],
+   "bank": [
+    "rule.ws.short-common-words",
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-readability-long",
+   "where": "style.py:readability (365), LONG_SENTENCE=35",
+   "level": "sentence",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "CR-701"
+   ],
+   "bank": [
+    "rule.ws.subject-length",
+    "rule.ws.right-branching-long-sentence"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-readability-it-there",
+   "where": "style.py:readability (366), IT_THERE (280)",
+   "level": "sentence",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "CR-707"
+   ],
+   "bank": [
+    "rule.ws.cut-the-obvious",
+    "rule.cr.characters-as-subjects"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-readability-double-neg",
+   "where": "style.py:readability (367), DOUBLE_NEG (281)",
+   "level": "word",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "CR-708"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-readability-passive",
+   "where": "style.py:readability (368), PASSIVE (287)",
+   "level": "paper",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "CR-718",
+    "CR-724"
+   ],
+   "bank": [
+    "rule.ws.active-voice-default",
+    "rule.cr.procedures-passive"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-readability-hedge-rate",
+   "where": "style.py:readability (369), HEDGES (288)",
+   "level": "paper",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "CR-632"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-term-variants-concept",
+   "where": "style.py:readability (350-360), DEFAULT_TERMS (283)",
+   "level": "paper",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "WR-707",
+    "CR-905"
+   ],
+   "bank": [
+    "rule.cr.define-key-terms"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-undefined-abbrev",
+   "where": "style.py:undefined_abbreviations (403), ABBREV (376)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1003"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-title-claim",
+   "where": "style.py:title_problems (437), TITLE_CLAIM (428)",
+   "level": "sentence (title)",
+   "status": "chặn qua vòng sửa; run tự động không dừng",
+   "codes": [
+    "WR-1301",
+    "WR-706"
+   ],
+   "bank": [
+    "rule.gd.title-form",
+    "rule.gd.title-informative"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-title-length",
+   "where": "style.py:title_problems (443)",
+   "level": "sentence (title)",
+   "status": "chặn",
+   "codes": [
+    "04 §4.1"
+   ],
+   "bank": [
+    "rule.gd.title-concise",
+    "rule.gd.title-specific"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-title-filler",
+   "where": "style.py:title_problems (446), TITLE_FILLER (420)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §4.1"
+   ],
+   "bank": [
+    "rule.gd.title-concise"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-title-abbrev",
+   "where": "style.py:title_problems (448)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1001"
+   ],
+   "bank": [
+    "rule.gd.title-plain-terms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-title-value",
+   "where": "style.py:title_problems (451)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1506",
+    "WR-706"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-abstract-cite",
+   "where": "style.py:abstract_problems (458)",
+   "level": "paragraph (abstract)",
+   "status": "chặn",
+   "codes": [
+    "04 §4.2"
+   ],
+   "bank": [
+    "rule.pp.abs-no-citations-unless-needed"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-abstract-exhibit",
+   "where": "style.py:abstract_problems (460)",
+   "level": "paragraph (abstract)",
+   "status": "chặn",
+   "codes": [
+    "04 §4.2"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "s-abstract-no-numbers",
+   "where": "style.py:abstract_problems (462)",
+   "level": "paragraph (abstract)",
+   "status": "chặn",
+   "codes": [
+    "WR-503"
+   ],
+   "bank": [
+    "rule.pp.abs-state-results"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-repeats",
+   "where": "style.py:repeats (544)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "WR-902"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy",
+    "rule.gs.sections-own-content"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-booster",
+   "where": "craft.py:hard_problems (182), BOOSTER (56)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.1"
+   ],
+   "bank": [
+    "rule.cr.hedging",
+    "lex.boosters-s3",
+    "lex.categorical-s4",
+    "oc.proves-empirical"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-hype",
+   "where": "craft.py:hard_problems (183), HYPE (62)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.8"
+   ],
+   "bank": [
+    "rule.ws.cut-empty-amplifiers",
+    "lex.intensifiers",
+    "lex.novelty-markers",
+    "oc.robust-one-perturbation"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-near-miss",
+   "where": "craft.py:hard_problems (185), NEAR_MISS (69)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3"
+   ],
+   "bank": [
+    "oc.trend-language"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-contraction",
+   "where": "craft.py:hard_problems (189), CONTRACTION (102)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-714"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-address-reader",
+   "where": "craft.py:hard_problems (190), ADDRESS (105)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1403"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-hand-wave-cite",
+   "where": "craft.py:hard_problems (195), HAND_WAVE (113)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1304"
+   ],
+   "bank": [
+    "voc.e-g-abbr"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-exclamation",
+   "where": "craft.py:hard_problems (197)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-715"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-rhetorical-question",
+   "where": "craft.py:hard_problems (199)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1402",
+    "CR-715"
+   ],
+   "bank": [
+    "rule.ws.curiosity-question-over-answer",
+    "rule.pp.intro-questions-direct-or-indirect"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-sameness",
+   "where": "craft.py:hard_problems (201), sameness_claimed (92), SAMENESS (76)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3",
+    "WR-1907"
+   ],
+   "bank": [
+    "lex.comparison-parity",
+    "oc.null-as-absence"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-statistical-untested",
+   "where": "craft.py:hard_problems (206), STATISTICAL (100)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3",
+    "CR-1109"
+   ],
+   "bank": [
+    "oc.significance-test-unnamed",
+    "rule.lab.name-tests-and-correction"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-correlation",
+   "where": "craft.py:hard_problems (211), CORRELATION (101)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3"
+   ],
+   "bank": [
+    "lex.association-verbs"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-consensus",
+   "where": "craft.py:hard_problems (216), CONSENSUS (107)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-624",
+    "04 §6.3"
+   ],
+   "bank": [
+    "rule.ws.cut-the-obvious",
+    "lex.knowledge-limits"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-outperform-unsupported",
+   "where": "craft.py:hard_problems (221), OUTPERFORM (114), _open (144)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3",
+    "WR-1304"
+   ],
+   "bank": [
+    "oc.sota-single-run",
+    "lex.comparison-superiority"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-promising",
+   "where": "craft.py:hard_problems (226), positive_wording_allowed (152), PROMISING (115)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "WR-1304",
+    "CR-623"
+   ],
+   "bank": [
+    "rule.ws.cut-empty-amplifiers"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-comparison-no-value",
+   "where": "craft.py:hard_problems (228), HIGHER_LOWER (119)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3"
+   ],
+   "bank": [
+    "rule.cr.evidence-precise"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-double-negative",
+   "where": "craft.py:hard_problems (232), DOUBLE_NEG (122)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-708"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-test-without-size",
+   "where": "craft.py:hard_problems (236)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-419"
+   ],
+   "bank": [
+    "rule.ws.effect-size-with-statistics",
+    "rule.ws.report-p-value-not-verdict"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-weak-end",
+   "where": "craft.py:hard_problems (241), WEAK_END (136)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1411"
+   ],
+   "bank": [
+    "rule.ws.avoid-undermining-resolution",
+    "rule.ws.conclude-with-concrete-question"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-unfilled-slot",
+   "where": "craft.py:hard_problems (246), UNFILLED (133)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-402"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-max-60-words",
+   "where": "craft.py:hard_problems (251), MAX_WORDS=60",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-702"
+   ],
+   "bank": [
+    "rule.ws.right-branching-long-sentence",
+    "rule.ws.subject-length"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-safe-substitute",
+   "where": "craft.py:substitute (324), SAFE (257)",
+   "level": "word",
+   "status": "viết lại tự động",
+   "codes": [
+    "CR-607",
+    "CR-608",
+    "CR-610"
+   ],
+   "bank": [
+    "rule.ws.short-common-words",
+    "voc.e-g-abbr",
+    "voc.i-e-abbr"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-respell",
+   "where": "craft.py:respell (311), SPELLINGS (268)",
+   "level": "word",
+   "status": "viết lại tự động",
+   "codes": [
+    "CR-611"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-running-case",
+   "where": "craft.py:polish (364-375)",
+   "level": "word",
+   "status": "viết lại tự động",
+   "codes": [
+    "CR-612"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-numerals",
+   "where": "craft.py:numerals (350), COUNT_WORD (347)",
+   "level": "word",
+   "status": "viết lại tự động",
+   "codes": [
+    "CR-1101"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-term-variants",
+   "where": "craft.py:term_variants (726)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "WR-707",
+    "CR-905"
+   ],
+   "bank": [
+    "rule.cr.define-key-terms",
+    "rule.pp.intro-define-terms-as-used"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-diagnose",
+   "where": "craft.py:diagnose (779)",
+   "level": "sentence",
+   "status": "hỗ trợ vòng sửa",
+   "codes": [
+    "04 §7 (CR-719–CR-725)"
+   ],
+   "bank": [
+    "rule.cr.first-seven-words-test"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-stress-link-guard",
+   "where": "craft.py:stress_links (820)",
+   "level": "paragraph",
+   "status": "chặn",
+   "codes": [
+    "CR-727"
+   ],
+   "bank": [
+    "rule.ws.stress-to-topic-linking",
+    "rule.ws.link-paragraphs"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-people-deficit",
+   "where": "craft.py:sentence_issues (917), PEOPLE_LABEL (874)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-622"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-wrong-article",
+   "where": "craft.py:sentence_issues (918), WRONG_ARTICLE (879), wrong_article (886)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1008"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-sentence-too-long",
+   "where": "craft.py:sentence_issues (924-932), LONG=35, TOO_LONG=45, lead_develop (1089)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-702",
+    "CR-729"
+   ],
+   "bank": [
+    "rule.ws.right-branching-long-sentence",
+    "rule.ws.subject-verb-proximity"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-it-there-opener",
+   "where": "craft.py:sentence_issues (933), IT_THERE (393)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-707"
+   ],
+   "bank": [
+    "rule.ws.pick-right-topic",
+    "rule.cr.characters-as-subjects"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-scope-first",
+   "where": "craft.py:sentence_issues (935), SCOPE_FIRST (396)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1504"
+   ],
+   "bank": [
+    "rule.ws.pick-right-topic"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-impersonal",
+   "where": "craft.py:sentence_issues (941), IMPERSONAL (404)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-724"
+   ],
+   "bank": [
+    "rule.cr.first-person-researcher-actions",
+    "rule.ws.show-dont-tell"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-nominalisation",
+   "where": "craft.py:sentence_issues (946), NOUN_OF (390), EMPTY_VERB (385), NOMINAL (383)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-705",
+    "CR-720"
+   ],
+   "bank": [
+    "rule.cr.actions-as-verbs",
+    "rule.ws.purposeful-nominalization"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-abstract-subject",
+   "where": "craft.py:sentence_issues (949-958), _subject (858)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-719"
+   ],
+   "bank": [
+    "rule.cr.abstract-characters",
+    "rule.cr.characters-as-subjects"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-stacked-abstractions",
+   "where": "craft.py:sentence_issues (959-962)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-721"
+   ],
+   "bank": [
+    "rule.cr.abstract-characters",
+    "rule.cr.actions-as-verbs"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-long-subject",
+   "where": "craft.py:sentence_issues (963-967)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-725"
+   ],
+   "bank": [
+    "rule.ws.subject-length"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-dangling-participle",
+   "where": "craft.py:sentence_issues (969), DANGLING (391), PASSIVE_MAIN (392)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-706"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-bare-this",
+   "where": "craft.py:sentence_issues (971), BARE_THIS (412)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-709"
+   ],
+   "bank": [
+    "rule.cr.old-before-new"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-report-no-that",
+   "where": "craft.py:sentence_issues (973), REPORT_NO_THAT (482)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-711"
+   ],
+   "bank": [
+    "rule.pp.abs-results-that-clause",
+    "lex.hedge-verbs-s1-that",
+    "lex.hedge-verbs-s2-that"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-bracket-asides",
+   "where": "craft.py:sentence_issues (975-983), PARENS (486)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-712"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-conditional-wordy",
+   "where": "craft.py:sentence_issues (984-986), CONDITIONAL_WORDY (487)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.6",
+    "04 §6.7"
+   ],
+   "bank": [
+    "rule.ws.short-common-words",
+    "rule.ws.action-verbs-not-fuzzy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-idiom",
+   "where": "craft.py:sentence_issues (987), IDIOMS (499)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.9"
+   ],
+   "bank": [
+    "rule.ws.action-verbs-not-fuzzy"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-which-that",
+   "where": "craft.py:sentence_issues (990), WHICH_RESTRICTIVE (505), WHICH_ASKS (508)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-609"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-while-since",
+   "where": "craft.py:sentence_issues (992), WHILE_SINCE (553)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-609"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-hedged-measure",
+   "where": "craft.py:sentence_issues (995), MEASURE_HEDGE (557)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-625"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-double-hedge",
+   "where": "craft.py:sentence_issues (997-1000), HEDGE (559), CLAUSE_BREAK (572)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "WR-2109"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-claim-verb-plus-modal",
+   "where": "craft.py:sentence_issues (1002-1009), UNDER_CLAIM (566)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "WR-2109"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-cites-per-bracket",
+   "where": "craft.py:sentence_issues (1010-1016)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1303"
+   ],
+   "bank": [
+    "rule.cr.avoid-patchwork",
+    "rule.gd.reference-system"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-one-cite-two-claims",
+   "where": "craft.py:sentence_issues (1017-1022), CLAUSES (574)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1302"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-vague-quantity",
+   "where": "craft.py:sentence_issues (1023), VAGUE (554)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.17"
+   ],
+   "bank": [
+    "rule.cr.evidence-precise"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-future-self",
+   "where": "craft.py:sentence_issues (1025), FUTURE_SELF (579)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1404"
+   ],
+   "bank": [
+    "rule.ws.cut-metadiscourse"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-range-dash",
+   "where": "craft.py:sentence_issues (1027), RANGE_DASH (580)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1107"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-fuzzy-verb",
+   "where": "craft.py:sentence_issues (1029-1034), FUZZY_VERB (582)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-720",
+    "CR-909"
+   ],
+   "bank": [
+    "rule.ws.action-verbs-not-fuzzy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-adjective-noun",
+   "where": "craft.py:sentence_issues (1035-1037), ADJECTIVE_NOUN (589)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-910"
+   ],
+   "bank": [
+    "rule.ws.unnominalize-adjectives"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-of-chain",
+   "where": "craft.py:sentence_issues (1038-1042), OF_CHAIN (596)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "04c CR-911"
+   ],
+   "bank": [
+    "rule.ws.compound-noun-over-preposition",
+    "rule.ws.break-noun-trains"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-noun-train",
+   "where": "craft.py:sentence_issues (1043-1048), noun_train (1096)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-911"
+   ],
+   "bank": [
+    "rule.ws.break-noun-trains"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-latinate",
+   "where": "craft.py:sentence_issues (1049-1052), LATINATE (599)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-912"
+   ],
+   "bank": [
+    "rule.ws.short-common-words"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-amplifier",
+   "where": "craft.py:sentence_issues (1053-1055), AMPLIFIER (613)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1406"
+   ],
+   "bank": [
+    "rule.ws.cut-empty-amplifiers"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-metadiscourse",
+   "where": "craft.py:sentence_issues (1056-1061), METADISCOURSE (618)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1407"
+   ],
+   "bank": [
+    "rule.ws.cut-metadiscourse"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-para-old-new",
+   "where": "craft.py:paragraph_issues (1145-1167)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-722"
+   ],
+   "bank": [
+    "rule.cr.old-before-new",
+    "rule.ws.stress-to-topic-linking"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-para-unnamed-this",
+   "where": "craft.py:paragraph_issues (1169-1189), THIS_NOUN (416)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1502",
+    "CR-709",
+    "CR-722"
+   ],
+   "bank": [
+    "rule.cr.old-before-new"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-para-connective-run",
+   "where": "craft.py:paragraph_issues (1191-1195), CONNECTIVES (645)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.5"
+   ],
+   "bank": [
+    "rule.ws.keep-flow-words",
+    "lex.transition-addition"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-para-however",
+   "where": "craft.py:paragraph_issues (1196-1197)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.5"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-para-stress-links",
+   "where": "craft.py:paragraph_issues (1198-1211), stress_links (820)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-727"
+   ],
+   "bank": [
+    "rule.ws.stress-to-topic-linking"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-para-same-subject",
+   "where": "craft.py:paragraph_issues (1212-1226)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04c CR-727"
+   ],
+   "bank": [
+    "rule.cr.choose-main-character"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-para-choppy",
+   "where": "craft.py:paragraph_issues (1227-1233)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-726"
+   ],
+   "bank": [
+    "rule.ws.keep-flow-words"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-para-terms-announced",
+   "where": "craft.py:paragraph_issues (1234-1250)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-807"
+   ],
+   "bank": [
+    "rule.cr.paragraph-opener-key-terms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-sec-connective-overuse",
+   "where": "craft.py:section_issues (1264-1271)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.5"
+   ],
+   "bank": [
+    "lex.transition-addition"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-sec-overused-word",
+   "where": "craft.py:section_issues (1272-1275), OVERUSED (498)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.6"
+   ],
+   "bank": [
+    "voc.highlight-v",
+    "voc.issue-n"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-sec-process-narration",
+   "where": "craft.py:section_issues (1276-1281), PROCESS (575)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1405"
+   ],
+   "bank": [
+    "rule.cr.avoid-research-narrative"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-sec-key-term-share",
+   "where": "craft.py:section_issues (1282-1301), has_term (751)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-811"
+   ],
+   "bank": [
+    "rule.cr.key-concepts-thread"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-shape-too-long",
+   "where": "craft.py:paragraph_shape_issues (1344-1347)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-801"
+   ],
+   "bank": [
+    "rule.gs.single-function-unit",
+    "rule.ws.paragraph-as-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-shape-too-short",
+   "where": "craft.py:paragraph_shape_issues (1348-1357)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-801",
+    "WR-602"
+   ],
+   "bank": [
+    "rule.ws.paragraph-as-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-shape-short-run",
+   "where": "craft.py:paragraph_shape_issues (1358-1362)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-809"
+   ],
+   "bank": [
+    "rule.ws.fix-stream-of-consciousness"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-shape-alike-openings",
+   "where": "craft.py:paragraph_shape_issues (1363-1369)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-805"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-shape-road-map",
+   "where": "craft.py:paragraph_shape_issues (1371-1382), ROAD_MAP (1306)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-408"
+   ],
+   "bank": [
+    "rule.pp.intro-outline-overview-first"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-shape-no-orienting",
+   "where": "craft.py:paragraph_shape_issues (1383-1392), ORIENTING (1312)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-804"
+   ],
+   "bank": [
+    "rule.cr.section-signals-points",
+    "rule.cr.section-plan"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-class-label-people",
+   "where": "craft.py:class_label_issues (1395)",
+   "level": "word",
+   "status": "gợi ý",
+   "codes": [
+    "CR-620"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-cliche-opening",
+   "where": "craft.py:opening_issues (1430), CLICHE_OPENING (1415)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-631",
+    "04 §6.18"
+   ],
+   "bank": [
+    "rule.ws.cut-throat-clearing-opening"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-brief-echo",
+   "where": "craft.py:opening_issues (1432-1440), BRIEF_ECHO=0.6",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1503"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-back-reference-first",
+   "where": "craft.py:back_reference (1496-1515)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1501",
+    "WR-1910",
+    "WR-2508",
+    "F6"
+   ],
+   "bank": [
+    "rule.cr.old-before-new",
+    "rule.cr.section-plan"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-back-reference-later",
+   "where": "craft.py:back_reference (1516-1531), _demonstrated (1465)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1501"
+   ],
+   "bank": [
+    "rule.cr.old-before-new"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-discussion-openers",
+   "where": "craft.py:discussion_openers (1534), ARGUMENT_ORDER (671)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04 §6.19"
+   ],
+   "bank": [
+    "rule.cr.response-vocabulary",
+    "rule.ws.paragraph-as-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-repeat-short-subset",
+   "where": "craft.py:near_repeats (1587-1598)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "WR-902",
+    "WR-1810"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-repeat-short-next",
+   "where": "craft.py:near_repeats (1599-1611)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "WR-902",
+    "WR-1810"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-repeat-same-of-ids",
+   "where": "craft.py:near_repeats (1612-1631), SAME_OF_IDS=0.75",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "WR-1810"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy",
+    "rule.cr.words-or-graphic"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "c-repeat-near",
+   "where": "craft.py:near_repeats (1632-1650), NEAR_REPEAT=0.6",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "WR-902"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-repeat-code-says-it",
+   "where": "craft.py:near_repeats (1651-1669), CODE_SAYS_IT (1567)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "WR-2004"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "c-hedge-rate",
+   "where": "craft.py:hedge_rate (1674)",
+   "level": "paper",
+   "status": "không ai gọi (F-3)",
+   "codes": [
+    "CR-632"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "c-policies",
+   "where": "craft.py:POLICIES (1076-1086)",
+   "level": "—",
+   "status": "không phải kiểm tra",
+   "codes": [
+    "WR-1716"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "v-wide-claim",
+   "where": "verify.py:code_problems (656-660), WIDE (77), DENIED (84)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6"
+   ],
+   "bank": [
+    "lex.universal-adverbs-s4",
+    "oc.scope-drop",
+    "oc.generalise-benchmark"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "v-word-for-word-twin",
+   "where": "verify.py:code_problems (661), _items (1003-1011)",
+   "level": "paper",
+   "status": "chặn",
+   "codes": [
+    "WR-2502"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "j-rule-1-communicate",
+   "where": "journal.py:SENTENCE_RULES[0] (532)",
+   "level": "sentence",
+   "status": "chỉ prompt",
+   "codes": [
+    "04 §5"
+   ],
+   "bank": [
+    "rule.ws.short-common-words",
+    "rule.ws.conversational-word-test",
+    "rule.ws.plain-over-overtechnical",
+    "rule.ws.subject-length"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "j-rule-2-one-name",
+   "where": "journal.py:SENTENCE_RULES[1] (533)",
+   "level": "word",
+   "status": "chỉ prompt",
+   "codes": [
+    "WR-707"
+   ],
+   "bank": [
+    "rule.cr.define-key-terms"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "j-rule-3-abbrev",
+   "where": "journal.py:SENTENCE_RULES[2] (534)",
+   "level": "word",
+   "status": "chỉ prompt",
+   "codes": [
+    "CR-1001",
+    "CR-1003"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms",
+    "rule.gd.title-plain-terms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "j-rule-4-topic-sentence",
+   "where": "journal.py:SENTENCE_RULES[3] (536)",
+   "level": "paragraph",
+   "status": "chỉ prompt",
+   "codes": [
+    "CR-802"
+   ],
+   "bank": [
+    "rule.cr.paragraph-point-placement",
+    "rule.ws.paragraph-as-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "j-rule-5-active-we",
+   "where": "journal.py:SENTENCE_RULES[4] (537)",
+   "level": "sentence",
+   "status": "chỉ prompt",
+   "codes": [
+    "CR-718",
+    "CR-724"
+   ],
+   "bank": [
+    "rule.ws.active-voice-default",
+    "rule.cr.procedures-passive",
+    "rule.cr.first-person-researcher-actions"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "j-rule-6-no-numeral-open",
+   "where": "journal.py:SENTENCE_RULES[5] (538)",
+   "level": "sentence",
+   "status": "chỉ prompt",
+   "codes": [
+    "CR-716"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "j-rule-7-exhibit-bracket",
+   "where": "journal.py:SENTENCE_RULES[6] (539)",
+   "level": "sentence",
+   "status": "chỉ prompt",
+   "codes": [
+    "CR-1201"
+   ],
+   "bank": [
+    "rule.pp.results-point-to-visuals",
+    "rule.ws.results-pattern-first"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "j-rule-8-interval-significant",
+   "where": "journal.py:SENTENCE_RULES[7] (540)",
+   "level": "sentence",
+   "status": "chỉ prompt",
+   "codes": [
+    "CR-1109",
+    "04 §11"
+   ],
+   "bank": [
+    "rule.cr.evidence-precise",
+    "oc.significance-test-unnamed",
+    "rule.ws.report-p-value-not-verdict"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "j-rule-9-hedges-match",
+   "where": "journal.py:SENTENCE_RULES[8] (541)",
+   "level": "sentence",
+   "status": "chỉ prompt",
+   "codes": [
+    "04 §6.20",
+    "D2"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "j-rule-10-wordy",
+   "where": "journal.py:SENTENCE_RULES[9] (542)",
+   "level": "word",
+   "status": "chỉ prompt",
+   "codes": [
+    "04 §6.6"
+   ],
+   "bank": [
+    "rule.ws.short-common-words",
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-exhibit-as-value",
+   "where": "tokens.py:exhibit_place_problems (195)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "WR-201"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-percentage-points",
+   "where": "tokens.py:token_problems (126), POINTS (tokens.py:60)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "WR-204"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-pointer-only",
+   "where": "paper.py:pointer_only_problems (1053)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1206"
+   ],
+   "bank": [
+    "rule.cr.interpret-evidence-first"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-bracketed-object",
+   "where": "paper.py:bracketed_object_problems (1077)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "WR-2012"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-stacked-hedge",
+   "where": "paper.py:stacked_hedge_problems (1659) (reader only)",
+   "level": "sentence (clause)",
+   "status": "chặn",
+   "codes": [
+    "WR-2109"
+   ],
+   "bank": [
+    "rule.cr.hedging"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-typed-exhibit",
+   "where": "paper.py:Frame.text_problems (553), TYPED_EXHIBIT (1477) (reader only)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-614"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-ci-label",
+   "where": "paper.py:Frame.text_problems (560), CI_LABEL (2412)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1104"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-vague-gap",
+   "where": "paper.py:Frame.text_problems (566), VAGUE_GAP (2425)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-416"
+   ],
+   "bank": [
+    "lex.gap-markers",
+    "lex.gap-adjectives"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-system-input",
+   "where": "paper.py:Frame.text_problems (578), SYSTEM_INPUT (2428) (reader only)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1508"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-attribution-year",
+   "where": "paper.py:attribution_problems (2066)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1301"
+   ],
+   "bank": [
+    "rule.gd.reference-system"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-attribution-tense",
+   "where": "paper.py:attribution_problems (2066)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-603"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-only-where",
+   "where": "paper.py:Frame.text_problems (584), ONLY_WHERE (2017)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1206"
+   ],
+   "bank": [
+    "rule.cr.interpret-evidence-first",
+    "rule.pp.results-point-to-visuals"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-table-subject",
+   "where": "paper.py:table_subject_problems (3556), TABLE_SUBJECT (3553)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1202"
+   ],
+   "bank": [
+    "rule.ws.results-pattern-first",
+    "rule.cr.interpret-evidence-first"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-value-list",
+   "where": "tokens.py:value_list_problems (407), via paragraph_problems (3684)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1209"
+   ],
+   "bank": [
+    "rule.cr.words-or-graphic"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-inference-unargued",
+   "where": "paper.py:inference_problems (1358)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-604"
+   ],
+   "bank": [
+    "lex.transition-cause-effect",
+    "voc.therefore-adv"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-key-term-variant",
+   "where": "paper.py:key_term_variant_problems (3915) (detection: craft.term_variants)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-905"
+   ],
+   "bank": [
+    "rule.cr.define-key-terms"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-conclusion-call-to-act",
+   "where": "paper.py:story_sentence_problems (4642), CALL_TO_ACT (4935)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "WR-2112"
+   ],
+   "bank": [
+    "oc.recommend-beyond"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-point-announced",
+   "where": "paper.py:story_sentence_problems (4642), ANNOUNCED (4967)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1507"
+   ],
+   "bank": [
+    "rule.ws.show-dont-tell",
+    "rule.ws.cut-metadiscourse"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-alike-paragraph-openings",
+   "where": "paper.py:alike_opening_problems (3318)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "CR-805"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-same-opening-3",
+   "where": "paper.py:same_opening_problems (3223)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "WR-1811"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-back-reference",
+   "where": "paper.py:back_reference_problems (3249) (detection: craft.back_reference)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1501",
+    "WR-2508"
+   ],
+   "bank": [
+    "rule.cr.old-before-new"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-abbrev-undefined",
+   "where": "paper.py:abbreviation_problems (3870)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1003",
+    "CR-1005"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-word-for-word",
+   "where": "paper.py:twice_word_for_word_problems (4468)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "WR-2502"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-section-too-long",
+   "where": "paper.py:section_too_long (3750)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "GT-06"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-section-too-short",
+   "where": "paper.py:section_short_notes (3759)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "GT-06"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-title-model",
+   "where": "paper.py:model_title_problems (3786)",
+   "level": "paper (title)",
+   "status": "chặn qua vòng sửa; run tự động không dừng",
+   "codes": [
+    "WR-706"
+   ],
+   "bank": [
+    "rule.cr.titles",
+    "rule.gd.title-informative"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-abstract-opens-measure",
+   "where": "paper.py:abstract_opening_problems (2552)",
+   "level": "sentence (abstract s1)",
+   "status": "chặn",
+   "codes": [
+    "WR-2108"
+   ],
+   "bank": [
+    "rule.pp.abs-introduce-topic"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-abstract-id-rare",
+   "where": "paper.py:abstract_id_problems (2502)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1002"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms",
+    "rule.pp.abs-self-contained"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-abstract-id-undefined",
+   "where": "paper.py:abstract_id_problems (2502)",
+   "level": "word",
+   "status": "chặn",
+   "codes": [
+    "CR-1002"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-title-key-term",
+   "where": "paper.py:key_term_front_problems (3923)",
+   "level": "paper (title)",
+   "status": "chặn",
+   "codes": [
+    "CR-415",
+    "CR-906"
+   ],
+   "bank": [
+    "rule.cr.titles",
+    "rule.gd.title-key-terms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-abstract-s1-key-term",
+   "where": "paper.py:key_term_front_problems (3923)",
+   "level": "sentence (abstract s1)",
+   "status": "chặn",
+   "codes": [
+    "CR-414"
+   ],
+   "bank": [
+    "rule.cr.key-concepts-thread"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-abstract-length",
+   "where": "paper.py:front_problems (3850-3854)",
+   "level": "paper (abstract)",
+   "status": "chặn",
+   "codes": [
+    "GT-06"
+   ],
+   "bank": [
+    "rule.pp.abs-within-length-limit"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "p-abstract-gap-early",
+   "where": "paper.py:abstract_gap_problems (3943)",
+   "level": "paper (abstract)",
+   "status": "gợi ý",
+   "codes": [
+    "CR-414"
+   ],
+   "bank": [
+    "rule.pp.abs-introduce-topic"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "p-keyword-not-used",
+   "where": "paper.py:keyword_problems (3796)",
+   "level": "paper (keywords)",
+   "status": "chặn",
+   "codes": [
+    "WR-708"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-keyword-is-title",
+   "where": "paper.py:keyword_problems (3796)",
+   "level": "paper (keywords)",
+   "status": "chặn",
+   "codes": [
+    "WR-708"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "p-keyword-held",
+   "where": "paper.py:keyword_problems (3796)",
+   "level": "paper (keywords)",
+   "status": "chặn",
+   "codes": [
+    "WR-708"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-discussion-end",
+   "where": "structure.py:discussion_end_problems (100), via _open_end (86)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "CR-1410"
+   ],
+   "bank": [
+    "rule.ws.avoid-undermining-resolution",
+    "rule.ws.conclude-with-concrete-question"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-open-end-words",
+   "where": "structure.py:OPEN_END / left_open (63-75)",
+   "level": "sentence / statement",
+   "status": "chặn",
+   "codes": [
+    "CR-1410",
+    "CR-1411"
+   ],
+   "bank": [
+    "rule.ws.avoid-undermining-resolution",
+    "rule.ws.conclude-with-concrete-question"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-close-on-opening",
+   "where": "structure.py:structure_problems (122-131)",
+   "level": "paper",
+   "status": "chặn",
+   "codes": [
+    "CR-906"
+   ],
+   "bank": [
+    "rule.cr.revise-frame",
+    "rule.ws.resolution-spiral"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-objective-before-question",
+   "where": "structure.py:structure_problems (133-146)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "04c WR-1703"
+   ],
+   "bank": [
+    "rule.pp.intro-justify-after-gap",
+    "rule.ws.question-not-objectives"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-word-for-word-twice",
+   "where": "structure.py:paper_wide_problems (176-184)",
+   "level": "paper",
+   "status": "chặn",
+   "codes": [
+    "WR-2502"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-main-point-homes",
+   "where": "structure.py:paper_wide_problems (185-201)",
+   "level": "paper",
+   "status": "chặn",
+   "codes": [
+    "WR-1502",
+    "WR-2502"
+   ],
+   "bank": [
+    "rule.cr.revise-frame",
+    "rule.cr.section-point-stated"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-limit-one-paragraph",
+   "where": "structure.py:paper_wide_problems (202-214)",
+   "level": "paper",
+   "status": "chặn",
+   "codes": [
+    "CR-1412"
+   ],
+   "bank": [
+    "rule.gs.single-function-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-shared-8-run",
+   "where": "structure.py:paper_wide_problems (215-258)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "WR-2502"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-undeveloped",
+   "where": "structure.py:undeveloped_problems (261)",
+   "level": "paragraph",
+   "status": "chặn",
+   "codes": [
+    "WR-602"
+   ],
+   "bank": [
+    "rule.ws.paragraph-as-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-point-nowhere",
+   "where": "structure.py:point_problems (280-307)",
+   "level": "paragraph",
+   "status": "chặn",
+   "codes": [
+    "CR-802",
+    "CR-808"
+   ],
+   "bank": [
+    "rule.ws.paragraph-as-unit",
+    "rule.cr.paragraph-point-placement"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-point-position",
+   "where": "structure.py:point_problems (308-319)",
+   "level": "paragraph",
+   "status": "chặn",
+   "codes": [
+    "CR-808",
+    "CR-812"
+   ],
+   "bank": [
+    "rule.cr.paragraph-point-placement"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-end-promises",
+   "where": "structure.py:structure_issues (334-345)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "CR-906"
+   ],
+   "bank": [
+    "rule.cr.key-concepts-thread",
+    "rule.ws.match-opening-width"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-opening-sells-short",
+   "where": "structure.py:structure_issues (346-352)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "CR-906"
+   ],
+   "bank": [
+    "rule.cr.key-concepts-thread",
+    "rule.ws.match-opening-width"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-first-sentence-stress",
+   "where": "structure.py:structure_issues (354-363)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "04c CR-418"
+   ],
+   "bank": [
+    "rule.cr.paragraph-opener-key-terms",
+    "rule.gs.stress-position"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-resolution-new-idea",
+   "where": "structure.py:resolution_issues (374-415)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04c WR-1706"
+   ],
+   "bank": [
+    "rule.ws.avoid-distracting-resolution"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-resolution-jobs",
+   "where": "structure.py:resolution_issues (416-442)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04c WR-1707",
+    "CR-409"
+   ],
+   "bank": [
+    "rule.ws.resolution-take-home",
+    "rule.ws.resolution-spiral"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-intro-method-first",
+   "where": "structure.py:introduction_order_issues (445)",
+   "level": "section",
+   "status": "gợi ý",
+   "codes": [
+    "CR-404"
+   ],
+   "bank": [
+    "rule.pp.intro-justify-after-gap",
+    "rule.pp.intro-identify-niche"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-arc-stray",
+   "where": "structure.py:arc_issues (473-500)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "04c WR-1709"
+   ],
+   "bank": [
+    "rule.gs.single-function-unit"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-arc-resumed",
+   "where": "structure.py:arc_issues (501-512)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "04c WR-1709"
+   ],
+   "bank": [
+    "rule.ws.fix-stream-of-consciousness"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-link-in",
+   "where": "structure.py:link_issues (517)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "CR-805"
+   ],
+   "bank": [
+    "rule.ws.link-paragraphs"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-intro-author-subject",
+   "where": "structure.py:attribution_issues (644)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-417"
+   ],
+   "bank": [
+    "rule.ws.findings-first-citations"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-define-not-in-opening",
+   "where": "structure.py:definition_problems (551)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-902",
+    "CR-725"
+   ],
+   "bank": [
+    "rule.ws.place-term-by-familiarity",
+    "rule.cr.new-terms-last"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-planned-define-missing",
+   "where": "structure.py:planned_definition_problems (565-597)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-902"
+   ],
+   "bank": [
+    "rule.pp.intro-define-terms-as-used"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-planned-define-opening",
+   "where": "structure.py:planned_definition_problems (598-602)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-725"
+   ],
+   "bank": [
+    "rule.cr.new-terms-last"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-opens-on-undefined",
+   "where": "structure.py:planned_definition_problems (603-609)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-902"
+   ],
+   "bank": [
+    "rule.ws.jargon-vs-technical-term",
+    "rule.cr.old-before-new"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-define-at-stress",
+   "where": "structure.py:definition_issues (613)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-725"
+   ],
+   "bank": [
+    "rule.cr.new-terms-last",
+    "rule.ws.place-term-by-familiarity"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-gate-length",
+   "where": "gates.py:length_problems (120)",
+   "level": "paper",
+   "status": "chặn",
+   "codes": [
+    "GT-06"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-gate-source-copy",
+   "where": "package/overlap.py:copied/overlaps (75, 107)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "GT-19"
+   ],
+   "bank": [
+    "rule.cr.quote-paraphrase-summarize"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-close-paraphrase",
+   "where": "package/overlap.py:close (112)",
+   "level": "sentence",
+   "status": "phải quyết trước khi ký",
+   "codes": [
+    "GT-19",
+    "PK-901"
+   ],
+   "bank": [
+    "rule.cr.quote-paraphrase-summarize"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-value-list",
+   "where": "tokens.py:value_list_problems (407)",
+   "level": "sentence",
+   "status": "chặn",
+   "codes": [
+    "CR-1209"
+   ],
+   "bank": [
+    "rule.cr.words-or-graphic"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-jf-same-meaning",
+   "where": "steps/journal_fit.py:same_meaning (76)",
+   "level": "sentence (edit)",
+   "status": "chặn",
+   "codes": [
+    "WR-817"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-jf-story-split",
+   "where": "steps/journal_fit.py:revise_pass (385-386)",
+   "level": "sentence (edit)",
+   "status": "chặn",
+   "codes": [
+    "WR-2810",
+    "WR-2401"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-jf-loosened",
+   "where": "steps/journal_fit.py:loosened (448)",
+   "level": "paragraph (edit)",
+   "status": "chặn",
+   "codes": [
+    "CR-1409"
+   ],
+   "bank": [
+    "rule.ws.stress-to-topic-linking"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-jf-droppable",
+   "where": "steps/journal_fit.py:droppable (422)",
+   "level": "sentence (edit)",
+   "status": "chặn",
+   "codes": [
+    "WR-816"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-jf-interval-label",
+   "where": "steps/journal_fit.py:interval_label_issues (242)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1104"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-jf-abbrev-redefined",
+   "where": "steps/journal_fit.py:abbreviation_issues (620-634)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1003"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-jf-abbrev-first-use",
+   "where": "steps/journal_fit.py:abbreviation_issues (635-648)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "CR-1003"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-jf-cold-read",
+   "where": "steps/journal_fit.py:cold_read_problems (278)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "WR-814"
+   ],
+   "bank": [
+    "rule.ws.ocr-skim-test",
+    "rule.cr.key-concepts-thread"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-jf-outline-frame",
+   "where": "steps/journal_fit.py:outline_findings (254)",
+   "level": "section",
+   "status": "chỉ báo cáo",
+   "codes": [
+    "WR-1502"
+   ],
+   "bank": [
+    "rule.cr.revise-frame",
+    "rule.cr.promise-not-topic"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-jf-exceptions",
+   "where": "steps/journal_fit.py:run (549-575)",
+   "level": "paper",
+   "status": "chỉ báo cáo",
+   "codes": [],
+   "bank": [
+    "rule.ws.spell-out-acronyms",
+    "rule.cr.define-key-terms"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-jf-safe-rewrite",
+   "where": "steps/journal_fit.py:run (470-490)",
+   "level": "sentence",
+   "status": "viết lại tự động",
+   "codes": [
+    "CR-607"
+   ],
+   "bank": [
+    "rule.ws.short-common-words"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-whole-said-twice",
+   "where": "steps/whole.py:repeats (527) / said_twice (578)",
+   "level": "paper",
+   "status": "tự sửa (cắt hoặc viết lại)",
+   "codes": [
+    "WR-1903"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-rev-section-check",
+   "where": "steps/revision.py:check (229-241)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "WR-2401",
+    "WR-817"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-rev-new-repeat",
+   "where": "steps/revision.py:repeats_of (421)",
+   "level": "section",
+   "status": "chặn",
+   "codes": [
+    "WR-902"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-rev-patch-no-new-hard",
+   "where": "steps/revision.py (285-299)",
+   "level": "paragraph",
+   "status": "chặn",
+   "codes": [
+    "WR-817"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-rev-strength-diff",
+   "where": "steps/revision.py:semantic_diff (101)",
+   "level": "sentence",
+   "status": "không phải kiểm tra",
+   "codes": [],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-review-repeats",
+   "where": "steps/review.py:repeat_problems (191)",
+   "level": "paper",
+   "status": "phải quyết trước khi ký",
+   "codes": [
+    "WR-902"
+   ],
+   "bank": [
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "o-doc-section-order",
+   "where": "steps/document.py:order_problems (163-180)",
+   "level": "paper",
+   "status": "gợi ý",
+   "codes": [
+    "09 §8.3"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-doc-roadmap-number",
+   "where": "steps/document.py:order_problems (182-203)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "09 §8.3"
+   ],
+   "bank": [],
+   "match": "không có"
+  },
+  {
+   "check": "o-doc-defined-first",
+   "where": "steps/document.py:order_problems (205-219)",
+   "level": "sentence",
+   "status": "gợi ý",
+   "codes": [
+    "09 §8.3",
+    "CR-1003",
+    "04c WR-1714"
+   ],
+   "bank": [
+    "rule.ws.spell-out-acronyms",
+    "rule.pp.intro-define-terms-as-used"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "o-doc-backward-opener",
+   "where": "steps/document.py:order_problems (275-297)",
+   "level": "paragraph",
+   "status": "gợi ý",
+   "codes": [
+    "09 §8.3"
+   ],
+   "bank": [
+    "rule.ws.link-paragraphs"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-bank-avoid-phrase",
+   "where": "bank/checks.py:phrase_findings; steps/bank_writing.py:block_problems (draft), paper_checks",
+   "level": "sentence",
+   "status": "chặn khi rule `mechanical` đã duyệt; dấu hiệu cho reviewer khi `heuristic`/`model` đã duyệt; cảnh báo khi nháp",
+   "codes": [
+    "11 WB-624",
+    "11 WB-612"
+   ],
+   "bank": [
+    "rule.ws.avoid-undermining-resolution",
+    "rule.ws.report-p-value-not-verdict",
+    "rule.ws.effect-size-with-statistics",
+    "rule.ws.conclude-with-concrete-question",
+    "rule.ws.cut-redundancy"
+   ],
+   "match": "khớp"
+  },
+  {
+   "check": "s-bank-lexical-strength",
+   "where": "bank/checks.py:lexical_findings",
+   "level": "word",
+   "status": "chỉ báo cáo (BankChecks.json)",
+   "codes": [
+    "11 WB-622"
+   ],
+   "bank": [
+    "lex.result-verbs-s3",
+    "lex.hedge-verbs-s2",
+    "lex.hedge-verbs-s1",
+    "lex.categorical-s4"
+   ],
+   "match": "một phần"
+  },
+  {
+   "check": "s-bank-step-named",
+   "where": "steps/bank_writing.py:step_problems",
+   "level": "sentence",
+   "status": "hỏi lại khi chưa phải lần cuối; không chặn",
+   "codes": [
+    "11 WB-702"
+   ],
+   "bank": [],
+   "match": "không có"
+  }
+ ],
+ "correctness": [
+  {
+   "check": "v-fix-dropped-mark",
+   "where": "verify.py:fix_problems (1582-1587)",
+   "status": "chặn",
+   "codes": [
+    "WR-803",
+    "WR-2402"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "v-fix-new-value",
+   "where": "verify.py:fix_problems (1592-1597)",
+   "status": "chặn",
+   "codes": [
+    "WR-803",
+    "D1"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-mark-unknown-key",
+   "where": "tokens.py:token_problems (126), via paper.py:Frame.text_problems (523)",
+   "status": "chặn",
+   "codes": [
+    "WR-201",
+    "GT-04"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-mark-format",
+   "where": "tokens.py:token_problems (126)",
+   "status": "chặn",
+   "codes": [
+    "WR-204",
+    "GT-04"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-broken-mark",
+   "where": "tokens.py:token_problems (126)",
+   "status": "chặn",
+   "codes": [
+    "GT-04"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-count-as-id",
+   "where": "tokens.py:count_problems (221)",
+   "status": "chặn",
+   "codes": [
+    "WR-202"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-count-noun-after",
+   "where": "tokens.py:count_problems (221)",
+   "status": "chặn",
+   "codes": [
+    "WR-201"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-unresolved-mark",
+   "where": "paper.py:Frame.text_problems (531)",
+   "status": "chặn",
+   "codes": [
+    "GT-04"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-typed-number",
+   "where": "tokens.py:typed_number_problems (509), via text_problems (533)",
+   "status": "chặn",
+   "codes": [
+    "WR-207"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-direction-open-interval",
+   "where": "paper.py:direction_problems (1425)",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3",
+    "09 §14.1"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-signed-by",
+   "where": "paper.py:signed_by_problems (1725)",
+   "status": "chặn",
+   "codes": [
+    "10 §15",
+    "F1"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-sign-agreement",
+   "where": "paper.py:sign_agreement_problems (1676)",
+   "status": "chặn",
+   "codes": [
+    "WR-2819",
+    "D1",
+    "F1"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-resample-unit",
+   "where": "paper.py:resample_unit_problems (5103)",
+   "status": "chặn",
+   "codes": [
+    "04c §9"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-pointer-mismatch",
+   "where": "tokens.py:pointer_problems (286)",
+   "status": "chặn",
+   "codes": [
+    "WR-205"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-table-count",
+   "where": "tokens.py:table_count_problems (305)",
+   "status": "chặn",
+   "codes": [
+    "CR-1203"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-denominator",
+   "where": "tokens.py:denominator_problems (359)",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6",
+    "WR-2206"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-share-form",
+   "where": "tokens.py:share_form_problems (383)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-count-noun-repeat",
+   "where": "tokens.py:noun_repeat_problems (425)",
+   "status": "chặn",
+   "codes": [
+    "WR-2814",
+    "WR-201"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-pct-vs-table",
+   "where": "paper.py:Frame.text_problems (598)",
+   "status": "chặn",
+   "codes": [
+    "WR-204"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-scale-twice",
+   "where": "tokens.py:scale_problems (267)",
+   "status": "chặn",
+   "codes": [
+    "WR-203"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-analysis-id",
+   "where": "paper.py:analysis_id_problems (1492)",
+   "status": "chặn",
+   "codes": [
+    "WR-2812"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-sex-gender",
+   "where": "paper.py:argued_problems (1010)",
+   "status": "chặn",
+   "codes": [
+    "CR-621"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-carried-direction",
+   "where": "paper.py:carried_direction_problems (1747)",
+   "status": "chặn",
+   "codes": [
+    "04 §6.3",
+    "09 §14.1"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-carried-pointer",
+   "where": "tokens.py:carried_pointer_problems (326)",
+   "status": "chặn",
+   "codes": [
+    "WR-205"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-result-in-intro",
+   "where": "paper.py:said_once_problems (4214)",
+   "status": "chặn",
+   "codes": [
+    "WR-504",
+    "WR-505"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-result-printed-twice",
+   "where": "paper.py:said_once_problems (4214)",
+   "status": "chặn",
+   "codes": [
+    "WR-505"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-recap-value",
+   "where": "paper.py:recap_problems (4186)",
+   "status": "chặn",
+   "codes": [
+    "WR-505"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "o-gate-exhibit-named",
+   "where": "gates.py:exhibit_problems (133)",
+   "status": "chặn",
+   "codes": [
+    "GT-08"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "o-gate-one-scale",
+   "where": "tokens.py:scale_problems (267)",
+   "status": "chặn",
+   "codes": [
+    "WR-203"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "o-appr-marks",
+   "where": "steps/evaluate.py:approval_problems (136-139)",
+   "status": "chặn",
+   "codes": [
+    "WR-303"
+   ],
+   "cluster": "B1"
+  },
+  {
+   "check": "p-verdict-word-retyped",
+   "where": "tokens.py:token_problems (126)",
+   "status": "chặn",
+   "codes": [
+    "WR-2820",
+    "01 §7.6"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-same-verdict-marks",
+   "where": "tokens.py:verdict_problems (251)",
+   "status": "chặn",
+   "codes": [
+    "WR-206"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-verdict-as-label",
+   "where": "paper.py:Frame.text_problems (540) + VERDICT_LABEL (4951) + bare_verdict (4958)",
+   "status": "chặn",
+   "codes": [
+    "WR-2820",
+    "WR-2407"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-hypothesis-label-unknown",
+   "where": "paper.py:hypothesis_label_problems (1516)",
+   "status": "chặn",
+   "codes": [
+    "WR-2709",
+    "WR-1813"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-typed-verdict",
+   "where": "paper.py:typed_verdict_problems (1860)",
+   "status": "chặn",
+   "codes": [
+    "WR-2407"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-shared-verdict",
+   "where": "paper.py:shared_verdict_problems (1819)",
+   "status": "chặn",
+   "codes": [
+    "CR-623"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-foreign-verdict",
+   "where": "paper.py:foreign_verdict_problems (1783)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-exploratory-label",
+   "where": "paper.py:exploratory_label_problems (4033)",
+   "status": "chặn",
+   "codes": [
+    "WR-1303"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-further-research-label",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "WR-2010"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-verdict-list",
+   "where": "paper.py:verdict_list_problems (3182)",
+   "status": "chặn",
+   "codes": [
+    "WR-206",
+    "WR-1812"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-hypothesis-unlabelled",
+   "where": "paper.py:hypothesis_order_problems (3277)",
+   "status": "chặn",
+   "codes": [
+    "WR-2105",
+    "F5"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-hypothesis-label-early",
+   "where": "paper.py:hypothesis_order_problems (3277)",
+   "status": "chặn",
+   "codes": [
+    "WR-2709"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-verdict-of-code",
+   "where": "paper.py:said_once_problems (4214)",
+   "status": "chặn",
+   "codes": [
+    "WR-2302"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-verdict-twice",
+   "where": "paper.py:said_once_problems (4214)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-abstract-verdicts",
+   "where": "paper.py:abstract_verdict_problems (2598)",
+   "status": "chặn",
+   "codes": [
+    "WR-1302",
+    "GT-07"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-abstract-deferred",
+   "where": "paper.py:abstract_deferred_problems (2573)",
+   "status": "chặn",
+   "codes": [
+    "WR-2108"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-abstract-exploratory-order",
+   "where": "paper.py:abstract_balance_problems (4050)",
+   "status": "chặn",
+   "codes": [
+    "WR-1303"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-abstract-exploratory-label",
+   "where": "paper.py:abstract_balance_problems (4050)",
+   "status": "chặn",
+   "codes": [
+    "WR-1303"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-abstract-respectively",
+   "where": "paper.py:same_verdict_problems (2536)",
+   "status": "chặn",
+   "codes": [
+    "R3-18"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-balance-exploratory-opens",
+   "where": "paper.py:balance_problems (4071)",
+   "status": "chặn ở review (lỗi nghiêm trọng)",
+   "codes": [
+    "WR-1303",
+    "WR-1306"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-balance-unsupported-undiscussed",
+   "where": "paper.py:balance_problems (4071)",
+   "status": "chặn ở review (lỗi nghiêm trọng)",
+   "codes": [
+    "WR-1306"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "p-balance-against-missing",
+   "where": "paper.py:balance_problems (4071)",
+   "status": "chặn ở review (lỗi nghiêm trọng)",
+   "codes": [
+    "WR-1306"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "o-unsettled-which-way",
+   "where": "blueprint.py:unread_problems (1415)",
+   "status": "chặn",
+   "codes": [
+    "WR-1807"
+   ],
+   "cluster": "B2"
+  },
+  {
+   "check": "v-speculation-marked",
+   "where": "verify.py:judge (807-811), style.SPECULATION (630)",
+   "status": "chặn",
+   "codes": [
+    "WR-813"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "v-speculation-strength",
+   "where": "verify.py:judge (812-813)",
+   "status": "chặn",
+   "codes": [
+    "WR-813"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "p-bound-claim",
+   "where": "paper.py:bound_claim_problems (1529) (reader text only)",
+   "status": "chặn",
+   "codes": [
+    "WR-2813"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "p-reading-as-found",
+   "where": "paper.py:reading_problems (1562) (reader only)",
+   "status": "chặn",
+   "codes": [
+    "WR-2001"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "p-untested-use",
+   "where": "paper.py:untested_use_problems (1610)",
+   "status": "chặn",
+   "codes": [
+    "WR-2002"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "p-scope-wider",
+   "where": "paper.py:scope_problems (1911)",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "p-span-strength",
+   "where": "paper.py:span_problems (836)",
+   "status": "chặn",
+   "codes": [
+    "CR-602"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-appr-too-strong",
+   "where": "steps/evaluate.py:approval_problems (140-142)",
+   "status": "chặn",
+   "codes": [
+    "WR-303",
+    "D2"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-appr-exact-strength",
+   "where": "steps/evaluate.py:approval_problems (143-144)",
+   "status": "chặn",
+   "codes": [
+    "WR-303"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-appr-negated-under-verb",
+   "where": "steps/evaluate.py:approval_problems (154-160)",
+   "status": "chặn",
+   "codes": [
+    "WR-2803"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-appr-negation",
+   "where": "steps/evaluate.py:approval_problems (205-219)",
+   "status": "chặn",
+   "codes": [
+    "WR-1516"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-conclusion-not-open",
+   "where": "steps/axis.py:open_in_conclusion_problems (653)",
+   "status": "chặn",
+   "codes": [
+    "WR-2101"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-stmt-causal-blocked",
+   "where": "steps/axis.py (1101-1111)",
+   "status": "chặn",
+   "codes": [
+    "D2",
+    "CR-605"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-rb-record-claim",
+   "where": "steps/readback.py (258-268)",
+   "status": "chặn",
+   "codes": [
+    "D2"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-bank-claims-complete",
+   "where": "steps/evaluate.py (P1, `bank-claims-complete`); bank/claims.py:bank_claims",
+   "status": "chỉ báo (\"to look at\" ở P1); chỉ khi run có bản chụp bank",
+   "codes": [
+    "11 WB-401"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "o-rb-widened",
+   "where": "steps/readback.py (269-276, 296-330)",
+   "status": "chặn (mặc định; người duyệt có thể giữ)",
+   "codes": [
+    "D2"
+   ],
+   "cluster": "B3"
+  },
+  {
+   "check": "v-swapped-labels",
+   "where": "verify.py:swapped_labels (545)",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6",
+    "D1"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-unnamed-rerun",
+   "where": "verify.py:unnamed_reruns (585), RERUN (580)",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-rerun-said-of-first-run",
+   "where": "verify.py:rerun_said_of_first_run (606)",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-rerun-said-of-no-rerun",
+   "where": "verify.py:rerun_said_of_no_rerun (631), RAN_AGAIN (628)",
+   "status": "chặn",
+   "codes": [
+    "01 §7.6"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-code-reuses-paper-rules",
+   "where": "verify.py:code_problems (667-681)",
+   "status": "chặn",
+   "codes": [
+    "GT-04"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-no-answer",
+   "where": "verify.py:judge (707-709)",
+   "status": "chặn",
+   "codes": [
+    "WR-807"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-does-not-follow",
+   "where": "verify.py:judge (710-711)",
+   "status": "chặn",
+   "codes": [
+    "WR-801",
+    "WR-802"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-claim-label",
+   "where": "verify.py:judge (764-765)",
+   "status": "chặn",
+   "codes": [
+    "WR-802"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-span-not-verbatim",
+   "where": "verify.py:judge (766-767), _verbatim (418), _spanned (427)",
+   "status": "chặn",
+   "codes": [
+    "WR-808"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-multi-premise",
+   "where": "verify.py:judge (736-748)",
+   "status": "chặn",
+   "codes": [
+    "WR-811"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-generalize-explain",
+   "where": "verify.py:judge (768-776), _of_record (685)",
+   "status": "chặn",
+   "codes": [
+    "WR-811"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-doubt-not-objection",
+   "where": "verify.py:judge (749-759)",
+   "status": "chặn",
+   "codes": [
+    "WR-1809"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-values-no-claim",
+   "where": "verify.py:judge (779-780)",
+   "status": "chặn",
+   "codes": [
+    "WR-2822",
+    "01 §7.6"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-paragraph-claim-twice",
+   "where": "verify.py:judge (787-806)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-fix-meta",
+   "where": "verify.py:fix_problems (1580-1581), META (88)",
+   "status": "chặn",
+   "codes": [
+    "WR-803"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-fix-front-longer",
+   "where": "verify.py:fix_problems (1588-1591)",
+   "status": "chặn",
+   "codes": [
+    "WR-2821",
+    "WR-818"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-fix-repeats",
+   "where": "verify.py:repeated (1542)",
+   "status": "chặn",
+   "codes": [
+    "WR-902",
+    "WR-2402"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-fix-breaks-abstract",
+   "where": "verify.py:abstract_breaks (1523)",
+   "status": "chặn",
+   "codes": [
+    "WR-2402"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-fix-fault-guard",
+   "where": "verify.py:verify_paper (1334-1340), edits.broken_form",
+   "status": "chặn",
+   "codes": [
+    "WR-2401",
+    "WR-2402"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-held-drop",
+   "where": "verify.py:held_drops (1468)",
+   "status": "chặn (bài giữ ở trạng thái nháp)",
+   "codes": [
+    "WR-2707",
+    "GT-10"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-topic-said-again",
+   "where": "verify.py:verify_paper (1370-1393)",
+   "status": "chặn",
+   "codes": [
+    "WR-818",
+    "WR-1810"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-canaries-ablation",
+   "where": "verify.py:canaries (813), verify_paper (1264, 1356-1369)",
+   "status": "chặn",
+   "codes": [
+    "WR-809",
+    "WR-810"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "v-near-duplicate",
+   "where": "verify.py:near_duplicate (1706)",
+   "status": "bảo vệ câu code viết",
+   "codes": [
+    "WR-902"
+   ],
+   "cluster": "B4"
+  },
+  {
+   "check": "p-cite-unverified",
+   "where": "tokens.py:token_problems (126)",
+   "status": "chặn",
+   "codes": [
+    "GT-12",
+    "WR-105"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-literature-no-cards",
+   "where": "paper.py:Frame.text_problems (572), LITERATURE (2416) (reader only; only when no literature cards)",
+   "status": "chặn",
+   "codes": [
+    "WR-1202"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-misnamed-author",
+   "where": "paper.py:misnamed_problems (2039)",
+   "status": "chặn",
+   "codes": [
+    "WR-2815",
+    "CR-1301"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-cite-own-value",
+   "where": "paper.py:citing_problems (982)",
+   "status": "chặn",
+   "codes": [
+    "WR-607"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-unread-source-finding",
+   "where": "paper.py:citing_problems (982)",
+   "status": "chặn",
+   "codes": [
+    "WR-106"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-intro-second-gap",
+   "where": "paper.py:story_sentence_problems (4642), GAP_WORDS (4633)",
+   "status": "chặn",
+   "codes": [
+    "WR-2111"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-gap-cite",
+   "where": "paper.py:gap_cite_problems (2110)",
+   "status": "chặn",
+   "codes": [
+    "WR-302"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-gap-scope-missing",
+   "where": "paper.py:gap_scope_problems (2182)",
+   "status": "chặn",
+   "codes": [
+    "WR-302"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-gap-scope-again",
+   "where": "paper.py:gap_scope_problems (2182)",
+   "status": "chặn",
+   "codes": [
+    "WR-302"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-unknown-without-gap",
+   "where": "paper.py:unknown_once_problems (2234)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1",
+    "WR-302"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-unknown-again",
+   "where": "paper.py:unknown_once_problems (2234)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1",
+    "WR-302"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-attribute-missing",
+   "where": "synthesis.py:comparison_problems (651)",
+   "status": "chặn",
+   "codes": [
+    "CR-1308"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-context-set-beside",
+   "where": "synthesis.py:comparison_problems (651)",
+   "status": "chặn",
+   "codes": [
+    "WR-2104",
+    "WR-2103"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-context-unread",
+   "where": "synthesis.py:comparison_problems (651)",
+   "status": "chặn",
+   "codes": [
+    "WR-2104"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-same-attribute-apart",
+   "where": "synthesis.py:same_attribute_problems (546)",
+   "status": "chặn",
+   "codes": [
+    "CR-1308"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-disagree-no-contrast",
+   "where": "synthesis.py:comparison_problems (651)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-agree-no-agree",
+   "where": "synthesis.py:comparison_problems (651)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-syn-opposite-uncited",
+   "where": "synthesis.py:comparison_problems (651)",
+   "status": "chặn",
+   "codes": [
+    "CR-1310"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-stance-agree-missing",
+   "where": "synthesis.py:stance_problems (606)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314",
+    "WR-2512"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-stance-false-agreement",
+   "where": "synthesis.py:stance_problems (606)",
+   "status": "chặn",
+   "codes": [
+    "WR-2512"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-stance-no-contrast",
+   "where": "synthesis.py:stance_problems (606)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-src-unknown-span",
+   "where": "paper.py:source_statement_problems (878)",
+   "status": "chặn",
+   "codes": [
+    "WR-301"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-src-stray-span",
+   "where": "paper.py:source_statement_problems (878)",
+   "status": "chặn",
+   "codes": [
+    "WR-301"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-src-cite-no-span",
+   "where": "paper.py:source_statement_problems (878)",
+   "status": "chặn",
+   "codes": [
+    "WR-301"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-src-background-uncited",
+   "where": "paper.py:source_statement_problems (878)",
+   "status": "chặn",
+   "codes": [
+    "08 §A1",
+    "08 §10"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-src-gap-no-known",
+   "where": "paper.py:source_statement_problems (878)",
+   "status": "chặn",
+   "codes": [
+    "08 §A4"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-span-number",
+   "where": "paper.py:span_problems (836)",
+   "status": "chặn",
+   "codes": [
+    "08 §A2",
+    "D1"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-span-name",
+   "where": "paper.py:span_problems (836)",
+   "status": "chặn",
+   "codes": [
+    "08 §A2"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-attribute",
+   "where": "synthesis.py:comparison_problems (673-686)",
+   "status": "chặn",
+   "codes": [
+    "CR-1308"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-context-sets-beside",
+   "where": "synthesis.py:comparison_problems (697-705)",
+   "status": "chặn",
+   "codes": [
+    "WR-2104",
+    "WR-2103"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-context-unread",
+   "where": "synthesis.py:comparison_problems (706-716)",
+   "status": "chặn",
+   "codes": [
+    "WR-2104"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-same-attribute",
+   "where": "synthesis.py:same_attribute_problems (546)",
+   "status": "chặn",
+   "codes": [
+    "CR-1308"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-disagree-no-contrast",
+   "where": "synthesis.py:comparison_problems (724-730)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-agree-no-agrees",
+   "where": "synthesis.py:comparison_problems (731-737)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-cmp-opposite-uncited",
+   "where": "synthesis.py:comparison_problems (738-744)",
+   "status": "chặn",
+   "codes": [
+    "CR-1310"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stance-agree-missing",
+   "where": "synthesis.py:stance_problems (626-634)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314",
+    "WR-2512"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stance-false-agree",
+   "where": "synthesis.py:stance_problems (635-641)",
+   "status": "chặn",
+   "codes": [
+    "WR-2512"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stance-no-part",
+   "where": "synthesis.py:stance_problems (642-647)",
+   "status": "chặn",
+   "codes": [
+    "CR-1314"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-appr-gap-known",
+   "where": "steps/evaluate.py:approval_problems (196-204)",
+   "status": "chặn",
+   "codes": [
+    "08 §A4"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stmt-deferred-gap",
+   "where": "story.py:deferred_gap (498) via axis.py:918-925",
+   "status": "chặn",
+   "codes": [
+    "WR-1804"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stmt-gap-untested-measure",
+   "where": "synthesis.py:untested_measures (102) via axis.py:from_gap_problems (596)",
+   "status": "chặn",
+   "codes": [
+    "WR-1804"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stmt-comparison-anonymous",
+   "where": "steps/axis.py:comparison_statement_problems (705-709)",
+   "status": "chặn",
+   "codes": [
+    "WR-2806"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stmt-comparison-stance",
+   "where": "steps/axis.py:comparison_statement_problems (710-717)",
+   "status": "chặn",
+   "codes": [
+    "WR-2102"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stmt-reviewed-listed",
+   "where": "steps/axis.py:reviewed_together_problems (114)",
+   "status": "chặn",
+   "codes": [
+    "WR-2410",
+    "WR-2505"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "o-stmt-case-background",
+   "where": "steps/axis.py:case_background_problems (158)",
+   "status": "chặn",
+   "codes": [
+    "WR-2805"
+   ],
+   "cluster": "B5"
+  },
+  {
+   "check": "p-term-as-metric",
+   "where": "paper.py:term_as_metric_problems (1637) (reader only)",
+   "status": "chặn",
+   "codes": [
+    "WR-2114"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-conceded-dismissed",
+   "where": "paper.py:argued_problems (1010)",
+   "status": "chặn",
+   "codes": [
+    "CR-627"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-assumed-warrant",
+   "where": "paper.py:argued_problems (1010)",
+   "status": "chặn",
+   "codes": [
+    "CR-629"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-response-objection-reason",
+   "where": "paper.py:response_problems (1326)",
+   "status": "chặn",
+   "codes": [
+    "09 §14.1",
+    "WR-1908"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-placeholder-count",
+   "where": "paper.py:paragraph_problems (3657-3666)",
+   "status": "chặn",
+   "codes": [
+    "WR-1203"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-one-sentence-paragraph",
+   "where": "paper.py:paragraph_problems (3667)",
+   "status": "chặn",
+   "codes": [
+    "WR-602"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-unplanned-bare",
+   "where": "paper.py:unplanned_bare_problems (3608)",
+   "status": "chặn",
+   "codes": [
+    "WR-611",
+    "10 §3.3"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-answered-twice",
+   "where": "paper.py:answered_once_problems (1293)",
+   "status": "chặn",
+   "codes": [
+    "WR-1908"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-standing-claim",
+   "where": "paper.py:standing_claim_problems (1116)",
+   "status": "chặn",
+   "codes": [
+    "WR-2710"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-finding-first",
+   "where": "paper.py:finding_first_problems (3573)",
+   "status": "chặn",
+   "codes": [
+    "CR-410"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-one-sentence-item",
+   "where": "paper.py:one_sentence_problems (4920)",
+   "status": "chặn",
+   "codes": [
+    "WR-2801"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-consequence-span",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "WR-1501"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-consequence-no-cost",
+   "where": "paper.py:story_sentence_problems (4642), COST (4933)",
+   "status": "chặn",
+   "codes": [
+    "WR-1501"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-consequence-self",
+   "where": "paper.py:story_sentence_problems (4642), SELF (4944)",
+   "status": "chặn",
+   "codes": [
+    "CR-626"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-consequence-restated-condition",
+   "where": "paper.py:story_sentence_problems (4642), MISSING (4937)",
+   "status": "chặn",
+   "codes": [
+    "WR-2110"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-consequence-remote",
+   "where": "paper.py:story_sentence_problems (4642), REMOTE (4975)",
+   "status": "chặn",
+   "codes": [
+    "CR-626"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-intro-point-terms",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "CR-405",
+    "CR-906"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-launch-terms",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "WR-1502"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-launch-plan",
+   "where": "paper.py:story_sentence_problems (4642), PLAN_OF_ARGUMENT (4947)",
+   "status": "chặn",
+   "codes": [
+    "WR-1502"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-conclusion-point-no-value",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "CR-409",
+    "10 §14"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-story-role-statement",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "WR-2301"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-story-statement-words",
+   "where": "paper.py:story_sentence_problems (4642)",
+   "status": "chặn",
+   "codes": [
+    "WR-2809",
+    "L23"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-closing-other-limit",
+   "where": "paper.py:closing_limit_problems (1171)",
+   "status": "chặn",
+   "codes": [
+    "WR-1905"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-role-count",
+   "where": "paper.py:role_count_problems (3082)",
+   "status": "chặn",
+   "codes": [
+    "WR-2818"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-closing-repeats-opening",
+   "where": "paper.py:closing_again_problems (4443)",
+   "status": "chặn",
+   "codes": [
+    "WR-2409"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-claim-repeat-later",
+   "where": "steps/draft.py:claim_repeat_problems (398) (detection: craft.near_repeats)",
+   "status": "chặn",
+   "codes": [
+    "WR-2502",
+    "WR-1903"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-exhibit-first-unclaimed",
+   "where": "paper.py:exhibit_claim_problems (4993)",
+   "status": "chặn",
+   "codes": [
+    "CR-1206"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-said-elsewhere",
+   "where": "paper.py:said_elsewhere (1240)",
+   "status": "tự sửa (cắt hoặc viết lại)",
+   "codes": [
+    "WR-1904"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-subreason-order",
+   "where": "paper.py:subreason_issues (1925)",
+   "status": "gợi ý",
+   "codes": [
+    "WR-1518"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-instruction",
+   "where": "paper.py:qualifier_problems (4833)",
+   "status": "chặn",
+   "codes": [
+    "WR-2816"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-about-itself",
+   "where": "paper.py:qualifier_problems (4833)",
+   "status": "chặn",
+   "codes": [
+    "WR-2816"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-semicolon",
+   "where": "paper.py:qualifier_problems (4833)",
+   "status": "chặn",
+   "codes": [
+    "WR-2816"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-claim-verb",
+   "where": "paper.py:qualifier_problems (4833)",
+   "status": "chặn",
+   "codes": [
+    "WR-2816"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-disclaimer",
+   "where": "paper.py:qualifier_problems (4833) (carried=True only)",
+   "status": "chặn",
+   "codes": [
+    "WR-2816"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-measure-only",
+   "where": "paper.py:measure_only_problems (4877)",
+   "status": "chặn",
+   "codes": [
+    "WR-1802"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "p-qual-rerun-scope",
+   "where": "paper.py:rerun_scope_problems (4897)",
+   "status": "chặn",
+   "codes": [
+    "WR-2817",
+    "01 §7.6"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-claim-kind",
+   "where": "story.py:claim_kind (726)",
+   "status": "không phải kiểm tra",
+   "codes": [
+    "WR-1505"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-story-three-step",
+   "where": "story.py:three_step_problems (616)",
+   "status": "chặn",
+   "codes": [
+    "WR-1513"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-story-consequence-span",
+   "where": "story.py:consequence_problems (234)",
+   "status": "chặn",
+   "codes": [
+    "WR-1501"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-story-key-terms",
+   "where": "story.py:key_term_problems (584)",
+   "status": "chặn",
+   "codes": [
+    "WR-1503"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-story-intent-action",
+   "where": "story.py:choice_problems (638-650)",
+   "status": "chặn",
+   "codes": [
+    "WR-2808",
+    "WR-1501"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-gate-obligation",
+   "where": "gates.py:obligation_problems (143)",
+   "status": "chặn",
+   "codes": [
+    "GT-07"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-gate-results-interpret",
+   "where": "gates.py:placement_problems (240)",
+   "status": "chặn",
+   "codes": [
+    "04 §4.8"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-gate-core-unchanged",
+   "where": "verbalize.py:core_problems (913)",
+   "status": "chặn",
+   "codes": [
+    "GT-11",
+    "WR-702"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-appr-flat-clause",
+   "where": "steps/evaluate.py:approval_problems (145-153)",
+   "status": "chặn",
+   "codes": [
+    "WR-2802"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-appr-qualifier-kept",
+   "where": "steps/evaluate.py:approval_problems (174-176)",
+   "status": "chặn",
+   "codes": [
+    "WR-303"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-appr-qualifier-first",
+   "where": "steps/evaluate.py:qualifier_first (112) / approval_problems (177-183)",
+   "status": "chặn",
+   "codes": [
+    "WR-1910",
+    "WR-1802"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-appr-said-twice",
+   "where": "steps/evaluate.py:said_twice (100) / approval_problems (184-195)",
+   "status": "chặn",
+   "codes": [
+    "WR-2804"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-stmt-one-sentence",
+   "where": "steps/axis.py:check (896-902)",
+   "status": "chặn",
+   "codes": [
+    "WR-2801",
+    "WR-303"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-stmt-restated-limit",
+   "where": "steps/axis.py:restated_limit_problems (579)",
+   "status": "chặn",
+   "codes": [
+    "WR-2807"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-rb-slips",
+   "where": "steps/readback.py (282-290)",
+   "status": "chặn",
+   "codes": [
+    "WR-2811",
+    "01 §7.6"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-warrant-names-study",
+   "where": "steps/toulmin.py:warrant_problems (428)",
+   "status": "chặn",
+   "codes": [
+    "WR-2116"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-debate-qualifier-adds-nothing",
+   "where": "steps/debate.py:restated_problems (364)",
+   "status": "chặn",
+   "codes": [
+    "WR-1802"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-debate-qualifier-presence",
+   "where": "steps/debate.py:check_rulings (398-404)",
+   "status": "chặn",
+   "codes": [
+    "WR-1801"
+   ],
+   "cluster": "B6"
+  },
+  {
+   "check": "o-bank-convergence",
+   "where": "steps/bank_writing.py:convergence_of, plan_rows (P4)",
+   "status": "chặn khi nhóm có mức error và mọi mục bank nó dựa vào đã duyệt (WB-608); còn lại \"to look at\"",
+   "codes": [
+    "11 WB-606",
+    "11 WB-607",
+    "11 WB-608"
+   ],
+   "cluster": "B6"
+  }
+ ],
+ "clusters": {
+  "B1": [
+   "rule.cr.evidence-accurate",
+   "rule.cr.words-or-graphic",
+   "rule.pp.results-point-to-visuals",
+   "rule.cr.evidence-precise"
+  ],
+  "B2": [
+   "rule.pp.results-no-evaluation-in-reporting",
+   "rule.ws.data-inference-interpretation"
+  ],
+  "B3": [
+   "rule.cr.hedging",
+   "rule.cr.limiting-conditions",
+   "oc.scope-drop",
+   "oc.generalise-benchmark",
+   "oc.causal-from-association",
+   "oc.explanation-as-fact"
+  ],
+  "B4": [
+   "rule.ws.credible-chain",
+   "rule.ws.data-inference-interpretation"
+  ],
+  "B5": [
+   "rule.gd.reference-read",
+   "rule.gd.reference-verify",
+   "rule.cr.note-context-role-scope",
+   "rule.cr.avoid-patchwork",
+   "rule.ws.findings-first-citations",
+   "rule.pp.disc-reshape-territory",
+   "rule.pp.intro-identify-niche"
+  ],
+  "B6": [
+   "rule.cr.claim-because-reason",
+   "rule.cr.warrant-links-reason-claim",
+   "rule.cr.select-acknowledgments",
+   "rule.cr.response-as-subargument",
+   "rule.cr.key-concepts-thread",
+   "rule.cr.paragraph-point-placement",
+   "rule.ws.cut-redundancy"
+  ]
+ }
+}

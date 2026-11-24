@@ -49,10 +49,40 @@ def test_the_reader_needs_beside_the_result_are_obligations_of_the_results():
     assert all(ids[k].section == "results" for k in ("practical-A1", "base-rate"))
 
 
-def test_a_predictive_study_answers_reforms_and_tripod_ai():
-    assert reporting.standards_for("predictive") == ("REFORMS", "TRIPOD+AI")
-    assert reporting.standards_for("descriptive") == ("REFORMS",)
+def _spec(**fields):
+    return ExperimentResultPackage.model_validate_json(erp_with(**fields)).protocol.specification
+
+
+def _methods(*methods):
+    doc = json.loads(erp_bytes())
+    doc["protocol"]["specification"]["classification"]["methods"] = list(methods)
+    return doc["protocol"]["specification"]["classification"]
+
+
+def test_the_checklists_follow_the_design_and_the_claim_the_record_states():
+    # A predictive claim made by evaluating machine-learning models: REFORMS and TRIPOD+AI.
+    assert reporting.standards_for(_spec()) == ("REFORMS", "TRIPOD+AI")
+    # The same models read for a description: REFORMS alone, never TRIPOD+AI.
+    assert reporting.standards_for(_spec(claim_kind="descriptive")) == ("REFORMS",)
+    # An observational study of an association, with no model evaluated: STROBE, never REFORMS.
+    observed = _spec(claim_kind="explanatory", classification=_methods("observational_evaluation"))
+    assert reporting.standards_for(observed) == ("STROBE",)
+    # An observational study that predicts: TRIPOD+AI, not STROBE.
+    predicted = _spec(classification=_methods("observational_evaluation"))
+    assert reporting.standards_for(predicted) == ("TRIPOD+AI",)
     assert len(reporting.REFORMS) == 32 and len({i.item_id for i in reporting.TRIPOD_AI}) == 52
+
+
+def test_a_checklist_this_stage_does_not_itemise_is_the_authors_and_never_met():
+    observed = erp_with(
+        claim_kind="explanatory", classification=_methods("observational_evaluation")
+    )
+    rows = reporting.checklist(_paper(), _frame(observed), [])
+    (whole,) = rows
+    assert (whole.item.standard, whole.state, whole.record) == ("STROBE", "placeholder", False)
+    assert reporting.faults(rows) == []
+    assert reporting.authors_items(rows) == ["STROBE all: Every item of STROBE"]
+    assert "not stated here" in reporting.markdown(rows)
 
 
 def test_every_item_ends_in_one_of_four_states_with_where_it_stands():

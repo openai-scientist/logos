@@ -88,7 +88,10 @@ def _fixed(profile: JournalProfile, key: str) -> str | None:
     """A choice the journal fixes: its rule wins over the researcher's choice. The generic
     profile fixes no structure: its structure is a default."""
     if key == "structure":
-        return None if profile.profile_id == "generic" else profile.structure
+        fixed = profile.structure_fixed
+        if fixed is None:
+            fixed = profile.profile_id != "generic"
+        return profile.structure if fixed else None
     return getattr(profile, key)
 
 
@@ -179,13 +182,13 @@ def _rules(profile: JournalProfile) -> list[dict[str, str]]:
             "item": "Abstract",
             "value": f"{low}–{high} words, {profile.abstract_form}",
             "why": "Most readers read only the abstract; journals cap its length and fix its form.",
-            "source": f"{whose}; {GASTEL}, on the abstract",
+            "source": profile.sources.get("abstract_words", f"{whose}; {GASTEL}, on the abstract"),
         },
         {
             "item": "Citations",
             "value": "author–year" if profile.citation_style == "author_year" else "numbered",
             "why": "One citation style throughout, the one the journal asks for.",
-            "source": whose,
+            "source": profile.sources.get("citation_style", whose),
         },
         {
             "item": "Length",
@@ -227,7 +230,7 @@ def writing_frame(profile: JournalProfile, values: Mapping[str, str]) -> dict[st
             "note": "The generic profile: no journal's instructions yet. Check the journal's own "
             "instructions to authors before submitting."
             if generic
-            else f"Following {profile.name}'s instructions to authors.",
+            else profile.note or f"Following {profile.name}'s instructions to authors.",
         },
         "rules": _rules(profile),
         "sections": [

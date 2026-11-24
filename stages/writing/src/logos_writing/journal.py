@@ -120,6 +120,17 @@ class JournalProfile(BaseModel):
     submission_requirements: list[SubmissionRequirement] = Field(default_factory=list)
     editorial_criteria: list[str] = Field(default_factory=list)
     source_url: str | None = None
+    #: Whether the profile fixes the structure (its rule then wins over the researcher's
+    #: choice). None: a journal's measured profile fixes it and the generic one does not; a
+    #: profile built from the Writing Bank sets False, since the bank states no structure.
+    structure_fixed: bool | None = None
+    #: What the frame tells the researcher about where the profile comes from, when it is not
+    #: the generic one (the bank release and how much of it is still a draft: logos spec 11,
+    #: WB-104).
+    note: str | None = None
+    #: Where each format field comes from, by field: the bank with its source, or the settings
+    #: when the journal does not say (WB-306). Empty for the generic profile.
+    sources: dict[str, str] = Field(default_factory=dict)
 
     def section(self, section_id: str) -> SectionSpec | None:
         return next((s for s in self.sections if s.section_id == section_id), None)

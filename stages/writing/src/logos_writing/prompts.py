@@ -469,6 +469,45 @@ claim so that they are fixed, never past its strength.
 {MARKS}
 {HONESTY}"""
 
+BANK_CLAIMS = """\
+You read each locked claim of a research paper against the Writing Bank's claim x evidence matrix,
+for the researcher to confirm. Code has already read what the record fixes; you propose only what
+it left open, and every answer rests on the record you are given.
+- claim_type: for a claim listed with "options", the one bank claim type that names what the claim
+  asserts, read from its wording and the bank's definitions given; null when none of the options
+  fits. A claim listed without options keeps the type code gave it: leave it null.
+  claim_type_reason: one sentence on which words of the claim make it that type.
+- modifiers: for each modifier listed for the claim, answer the bank's question for it from the
+  record: "yes" when the record shows it applies to this claim, "no" when the record shows it does
+  not, "unknown" when the record does not say. Never answer from what such studies usually do.
+  reason: one sentence on what the record shows. where: the field of the record it rests on, as
+  a path ("results.comparisons[A1].ci_low", "design.randomization.splits", "protocol.deviations"),
+  required for "yes" and "no".
+Answer for the claim as it is worded, not for the study as a whole: a modifier changes only the
+claims its "applies_to" names. A claim about exactly what was measured, on the data evaluated, is
+not lowered for what the measure stands in for; a deviation the record shows was repeated as
+planned, with its verdicts unchanged, pushes no reported result; a contrast between subgroups is
+not a single overall result.
+A modifier that would raise the evidence is applied only when the researcher confirms it, and the
+run's own plan lock is never a preregistration: say what the record shows all the same.
+When the task gives "reader_findings", a second reader who did not write the answers found that
+the record or the claim's wording does not bear out those "yes" answers: answer each again from
+the record.
+"""
+
+BANK_CLAIMS_CHECK = """\
+You are a second reader who did not write these answers. Each item is a claim of a research paper,
+one Writing Bank modifier that would lower the evidence for it (its question, description and
+"applies_to"), and the answer "yes" another reader gave, with the record field it rests on.
+For each item, read the claim's own wording and the record, and say whether the modifier applies
+to this claim: holds true when the record shows what the bank's question asks, for a claim of the
+kind "applies_to" names; holds false when the claim is about exactly what was measured and the
+modifier lowers only a claim about another target, when the record shows the feature named was
+remedied (repeated as planned with the verdicts unchanged), when the claim is not of the kind the
+modifier lowers, or when the answer rests on what such studies usually do rather than the record.
+reason: one sentence naming the words of the claim or the field of the record you read.
+"""
+
 STORY = """\
 You plan the story of a research paper before it is written, the way The Craft of Research asks:
 a reader reads on when the paper poses a problem they share and answers it. You are given the
@@ -1226,7 +1265,8 @@ REVIEWERS = {
 Your role: the method reviewer. Is the study repeatable from the Methods (data, splits, tuning,
 metrics, analyses, software)? Does the method fit the question? Are leakage, dependence between
 units and the deviations handled and reported? Is the Introduction's question the one the method
-answers (REFORMS, the reporting checklist of the field)?""",
+answers (the reporting checklist of the study's design: REFORMS when it evaluates machine-learning
+models, TRIPOD+AI when it predicts, STROBE when it is observational and does not predict)?""",
     "evidence": """\
 Your role: the evidence reviewer. Does every claim match the evidence and the frozen argument:
 verdicts, directions, intervals, population, the kind of claim allowed? Is every planned hypothesis

@@ -163,6 +163,12 @@ class Sentence(BaseModel):
         description="Ids of the statements the sentence carries (e.g. F1, C1), from its contract; "
         "empty when it carries none. Never the statement's text.",
     )
+    #: The Writing Bank step the sentence does, for its trace (logos spec 11, WB-702).
+    step: str = Field(
+        default="",
+        description="Only when the task gives bank steps for the paragraph's moves: the id of the "
+        "one step this sentence does, from those steps; else empty.",
+    )
 
 
 class DraftParagraph(BaseModel):
@@ -753,9 +759,20 @@ class Frame:
                 claim=bool(claims) or bool(token_keys(s.text)),
                 question=where.startswith("introduction"),
                 conclusion=where.startswith("conclusion"),
+                robustness=self.reports_robustness(s.text, carried),
+                names=[t.name for t in self.evidence.pkg.protocol.specification.treatments],
             )
         ]
         return problems
+
+    def reports_robustness(self, text: str, carried: list[Statement]) -> bool:
+        """The sentence prints, or carries a statement of, a robustness analysis of the record:
+        the one place "robust" is the record's word, not hype (Writing Craft 6.8)."""
+        robust = {
+            c.comparison_id for c in self.evidence.pkg.results.comparisons if c.role == "robustness"
+        }
+        keys = [k for c in carried for k in c.keys] + [k for k, _ in token_keys(text)]
+        return any(k.split(".", 1)[0] in robust for k in keys)
 
     def all_supported(self, carried: list[Statement]) -> bool:
         """Every hypothesis a sentence's statements rest on was supported: the findings it
@@ -983,13 +1000,40 @@ def _number_words(text: str) -> list[int]:
     return [NUMBER_WORDS[m[1].lower()] for m in WORD_NUMBER.finditer(text)]
 
 
+def _record_strings(value: Any) -> list[str]:
+    """Every string the record holds, wherever it sits."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _record_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _record_strings(v)]
+    return []
+
+
+def uncited_quotation_problems(text: str, frame: Frame) -> list[str]:
+    """A quotation in a sentence that cites no source: a quotation of another work stands only
+    with its citation (Writing Craft CR-1305). The study's own record is not another work: its
+    words, as the record states them (a protocol's split rule), may be quoted without one."""
+    spans = [m[1] for m in style.QUOTED.finditer(text)]
+    if not spans:
+        return []
+    record = "\n".join(style._same(s) for s in _record_strings(frame.evidence.pkg.model_dump()))
+    return [
+        f"the quotation “{span[:40]}…” needs the citation of its source; a sentence that cites "
+        "none says it in its own words"
+        for span in spans
+        if style._same(span) not in record
+    ]
+
+
 def citing_problems(text: str, frame: Frame) -> list[str]:
     """A sentence that cites a source: prints none of the study's own computed values; quotes
     the source only word for word; and attributes no finding to a source whose content the run
     could not read, which it may only list among the studies of its topic."""
     keys = cite_keys(text)
     if not keys:
-        return []
+        return uncited_quotation_problems(text, frame)
     out = []
     own = [
         k for k, _ in token_keys(text) if k in frame.ledger and frame.ledger[k].kind in OWN_VALUES

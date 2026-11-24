@@ -60,9 +60,15 @@ _EXHIBIT_VERB = re.compile(
 )
 
 
+def claimed_text(sentence: str) -> str:
+    """The sentence without what claims nothing: a negated claim verb ("did not show") and a
+    pointer to an exhibit ("Table 2 shows")."""
+    return _NEGATED_CLAIM.sub(" ", _EXHIBIT_VERB.sub(" ", sentence))
+
+
 def strength_of(sentence: str) -> str:
     """The strongest claim verb of a sentence: show, indicate, suggest or none."""
-    text = _NEGATED_CLAIM.sub(" ", _EXHIBIT_VERB.sub(" ", sentence))
+    text = claimed_text(sentence)
     if _SHOW.search(text):
         return "show"
     if _INDICATE.search(text):
@@ -73,6 +79,21 @@ def strength_of(sentence: str) -> str:
 
 
 VERB_OF = {"show": "show", "indicate": "indicate", "suggest": "suggest", "none": "observe"}
+
+
+def claim_spans(sentence: str) -> list[tuple[int, int]]:
+    """Where this check reads a claim word in a sentence, as spans of ``claimed_text(sentence)``:
+    "support" only with a result as its subject ("the results support the …"), not as a use
+    ("decision support")."""
+    text = claimed_text(sentence)
+    return [m.span() for rx in (_SHOW, _INDICATE, _SUGGEST) for m in rx.finditer(text)]
+
+
+def reads_as_claim(word: str) -> bool:
+    """Whether this check's word lists hold ``word`` as a claim word: it is read in the plainest
+    claim, "The results <word> that the gain holds"."""
+    at = len("The results ")
+    return any(s <= at < e for s, e in claim_spans(f"The results {word} that the gain holds."))
 
 
 def strong_claim_verb(sentence: str) -> str | None:

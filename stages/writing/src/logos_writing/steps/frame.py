@@ -20,8 +20,8 @@ from logos_writing.conventions import (
     writing_frame,
 )
 from logos_writing.feedback import Feedback
-from logos_writing.journal import PROFILES, JournalProfile
-from logos_writing.steps.common import WRITING_FRAME, stage_event
+from logos_writing.journal import JournalProfile
+from logos_writing.steps.common import WRITING_FRAME, base_profile, stage_event
 
 FRAME_SCHEMA = "writing.frame/v1"
 QUESTION = (
@@ -55,7 +55,7 @@ def frame_checkpoint(
     """Show the frame at a checkpoint and take the researcher's choices: the frame as it stands,
     then, with their edits, the frame again under the edited choices, scored by the same rules.
     ``extra``: other artifacts to read beside it."""
-    profile = PROFILES[ctx.settings.journal_profile]
+    profile = base_profile(ctx)
 
     def build(note: str | None):
         option, body = framed(profile, choices, ctx.settings, "built", "The frame as it stands")

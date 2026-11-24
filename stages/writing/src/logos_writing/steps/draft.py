@@ -46,6 +46,7 @@ from logos_writing.paper import (
 )
 from logos_writing.prompts import FRONT, SECTION
 from logos_writing.render import markdown
+from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     BLUEPRINT,
     DECISIONS,
@@ -186,6 +187,7 @@ def write_section(
     strategy: str = "",
     note: str | None = None,
     start: WrittenSection | None = None,
+    bank: dict | None = None,
 ) -> tuple[WrittenSection, list[str]]:
     """One section from its contracts. ``strategy``: how this writing differs from the first;
     ``note``: the researcher's note on the writing they saw; ``start``: a writing to fix rather
@@ -193,13 +195,20 @@ def write_section(
     spec = frame.profile.section(section_id)
     assert spec is not None
     system = SECTION.replace("{guidance}", spec.guidance).replace("{tense}", spec.tense)
+    if bank:
+        system += bank_writing.BANK_GUIDE
     carried = {x for c in contracts for x in c.statements}
     cited = {k for c in contracts for k in c.cites}
 
     def check(d: SectionDraft, final: bool) -> list[str]:
-        return draft_problems(d, contracts, frame) + [
-            f"length: {p}" for p in section_too_long(section_id, d.paragraphs, frame)
-        ]
+        # A sentence that names no bank step is asked again for its trace, never held against
+        # the section on the last try.
+        return (
+            draft_problems(d, contracts, frame)
+            + [f"length: {p}" for p in section_too_long(section_id, d.paragraphs, frame)]
+            + ([] if final else bank_writing.step_problems(bank, d, contracts))
+            + bank_writing.block_problems(ctx, section_id, d, contracts, bank)
+        )
 
     notes = [*common.get("researcher_comments", []), *([note] if note else [])]
     draft, left = ask(
@@ -217,6 +226,7 @@ def write_section(
             },
             "contracts": [with_core_text(c, frame) for c in contracts],
             "recipes": recipes_for(section_id, [m for c in contracts for m in c.moves]),
+            **({"bank": bank} if bank else {}),
             "statements": statements_brief(
                 {k: v for k, v in frame.statements.items() if k in carried}
             ),
@@ -330,6 +340,7 @@ def common_context(ctx: RunContext, frame: Frame) -> dict:
         "story": story_brief(
             StoryPlan.model_validate(ctx.read_json("outline", STORY_PLAN)), frame.statements
         ),
+        **({"bank_paper": paper} if (paper := bank_writing.paper_brief(ctx)) else {}),
     }
 
 
@@ -623,6 +634,9 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
     common["researcher_comments"] = feedback.load(ctx, "sentence_notes") or []
     if comments := editor_comments(feedback, ctx, section_id):
         common["editor_comments"] = comments
+    # With a bank snapshot: the bank's guidance for this section, at the strength it is written
+    # at now (logos spec 11, WB-611a).
+    bank = bank_writing.section_brief(ctx, section_id, contracts, frame.strength)
     tree = tree_of(ctx)
     key = f"S:{section_id}"
     spec = frame.profile.section(section_id)
@@ -740,6 +754,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             common,
             f"section-{section_id}" if note is None else f"section-{section_id}-note",
             note=note,
+            bank=bank,
         )
         written(
             "built",
@@ -757,6 +772,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                 common,
                 f"section-{section_id}-option-{n}",
                 strategy=steer,
+                bank=bank,
             )
             written(
                 chr(ord("A") + n - 1), f"The {heading} written with {name}", name, alt, alt_left
@@ -807,6 +823,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                 f"section-{section_id}-fix-{n}",
                 note=f"{FIX_NOTE}{fix}",
                 start=base,
+                bank=bank,
             )
             written(f"F{n}", f"The {heading} with its hard rules fixed", "fixed", fixed, fixed_left)
             out.append(scored(*versions[-1]))
@@ -961,13 +978,14 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     ]
 
     limits = main_limits(frame)
+    front_bank = bank_writing.front_brief(ctx)
 
     def write_front(name: str, strategy: str = "", note: str | None = None):
         return ask(
             ctx,
             name,
             role="stage",
-            system=FRONT,
+            system=FRONT + (bank_writing.FRONT_GUIDE if front_bank else ""),
             task={
                 "kind": "front",
                 "working_title": outline["working_title"],
@@ -981,6 +999,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 "ledger": common["ledger"],
                 "wording": common["wording"],
                 "glossary": common["glossary"],
+                **(
+                    {"bank_front": front_bank, "bank_paper": common["bank_paper"]}
+                    if front_bank
+                    else {}
+                ),
                 **({"strategy": strategy} if strategy else {}),
                 **({"researcher_comments": [note]} if note else {}),
                 **({"editor_comments": front_notes} if front_notes else {}),
@@ -1149,6 +1172,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             PACKAGE_ZIP: package,
             PROVENANCE: {"sentences": provenance(paper)},
             PAPER_JSON: paper.model_dump(mode="json"),
+            **bank_outputs(ctx, paper, frame.strength),
             DECISIONS: {
                 "decisions": [
                     {
@@ -1163,6 +1187,19 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         },
         gaps=gaps,
     )
+
+
+def bank_outputs(ctx: RunContext, paper: Paper, strength: dict[str, str]) -> dict:
+    """For a run with a Writing Bank snapshot: each sentence's trace (logos spec 11, WB-702) and
+    what the bank's rules found in the paper, for the run's checklist."""
+    contracts = [ParagraphContract.model_validate(p) for p in planned_paragraphs(ctx)]
+    trace = bank_writing.trace(ctx, paper, contracts, strength)
+    if trace is None:
+        return {}
+    checks = bank_writing.paper_checks(ctx, paper, contracts) or {}
+    checks["untraced"] = trace["untraced"]
+    checks["convergence"] = bank_writing.convergence(ctx, contracts)
+    return {bank_writing.TRACE_FILE: trace, bank_writing.CHECKS_FILE: checks}
 
 
 def figure_titles(frame: Frame) -> dict[str, str]:

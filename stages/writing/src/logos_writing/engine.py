@@ -46,6 +46,7 @@ from logos_contract import (
     Phase,
 )
 from logos_contract.artifacts.hypothesis import HYPOTHESIS_EVIDENCE, HYPOTHESIS_HYPOTHESES
+from logos_contract.artifacts.writing_bank import PLATFORM_WRITING_BANK_FRAME
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -62,6 +63,7 @@ from logos_writing.feedback import Feedback
 from logos_writing.settings import WritingSettings
 from logos_writing.steps import (
     axis,
+    bank_writing,
     contracts,
     data_report,
     debate,
@@ -84,6 +86,7 @@ from logos_writing.steps import (
     toulmin,
 )
 from logos_writing.steps import common as c
+from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE
 from logos_writing.steps.intake import FetchFactory, live_fetch
 from logos_writing.steps.whole import WHOLE_READ_JSON
 from logos_writing.synthesis import SYNTHESIS_PLAN
@@ -122,6 +125,9 @@ OUTPUTS = {
     c.FROZEN: "frozen_graph",
     c.CLAIMS_VIEW: "claims_to_lock",
     c.ARGUMENT_PLAN: "argument_plan",
+    BANK_CLAIMS_FILE: "bank_claims",
+    bank_writing.TRACE_FILE: "bank_trace",
+    bank_writing.CHECKS_FILE: "bank_checks",
     c.WRITING_FRAME: "frame",
     c.JOIN_REPORT: "join",
     c.JOURNAL_CONTRACT: "journal_contract",
@@ -527,7 +533,14 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         },
         # The hypothesis stage's artifacts are optional: without them the paper is written from
         # the experiment result alone, and the run says the cards are missing.
-        input_schemas=[PLATFORM_EXPERIMENT_RESULT, HYPOTHESIS_HYPOTHESES, HYPOTHESIS_EVIDENCE],
+        input_schemas=[
+            PLATFORM_EXPERIMENT_RESULT,
+            HYPOTHESIS_HYPOTHESES,
+            HYPOTHESIS_EVIDENCE,
+            # The Writing Bank snapshot of the chosen journal and research context (logos spec
+            # 11, WB-202); without it the paper follows the generic profile.
+            PLATFORM_WRITING_BANK_FRAME,
+        ],
         required_input_schemas=[PLATFORM_EXPERIMENT_RESULT],
         activity_types=ACTIVITY_TYPES,
         # A run set to stop after the contracts publishes the manuscript tree; after the draft,

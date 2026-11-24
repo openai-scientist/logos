@@ -10,7 +10,7 @@ from logos_writing.evidence import build_evidence
 from logos_writing.exhibits import repeated_figures
 from logos_writing.journal import GENERIC
 from logos_writing.lay import LaySentence, LaySummary, lay_problems
-from logos_writing.paper import Frame, citing_problems, typed_numbers
+from logos_writing.paper import Frame, Sentence, citing_problems, typed_numbers
 from logos_writing.sources import Source
 from logos_writing.synthesis import (
     Attribute,
@@ -86,6 +86,40 @@ def test_a_quotation_stands_only_word_for_word_with_its_citation_and_short():
     assert style.quotation_problems(block, stated, block_words=50) == []
     # A short name in quotation marks is a name, not a quotation.
     assert style.quotation_problems("The class “Dropout” [@kemper2020].", quotes) == []
+
+
+def test_an_uncited_quotation_needs_its_citation_unless_the_record_says_it():
+    # Writing Craft CR-1305: a quotation stands with its citation. The study's own record is not
+    # another work, so its words may be quoted as it states them.
+    frame = _frame([_kemper(quotes=[QUOTE])])
+    uncited = f"Prior work found that “{QUOTE[:-1]}”."
+    assert "needs the citation" in citing_problems(uncited, frame)[0]
+    record = (
+        "The protocol excludes students still enrolled: “their final outcome is not known yet”."
+    )
+    assert citing_problems(record, frame) == []
+    invented = "The protocol says “every student is followed for two years”."
+    assert "needs the citation" in citing_problems(invented, frame)[0]
+    assert citing_problems("The class “Dropout” was the outcome.", frame) == []
+
+
+def test_a_sentence_reporting_the_records_robustness_analysis_may_call_it_robust():
+    frame = _frame([_kemper(quotes=[QUOTE])])
+    frame.statements["R1"] = Statement(
+        statement_id="R1",
+        type="note",
+        status="supported",
+        keys=["A1-course"],
+        text="The course-level bootstrap kept the A1 interval above zero.",
+    )
+    robust = "The A1 gain was robust to clustering by course."
+
+    def told(statements: list[str]) -> list[str]:
+        sentence = Sentence(text=robust, statements=statements)
+        return [p for p in frame.sentence_problems("results-5.s1", sentence) if "“robust”" in p]
+
+    assert told(["R1"]) == []
+    assert told(["F1"])
 
 
 # ---------- what a citing sentence may say ----------

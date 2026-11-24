@@ -125,12 +125,17 @@ class Ctx:
     def __init__(self, answers, outputs=None):
         self.run_id = "run-1"
         self.mode = InteractionMode.light
-        self.settings = SETTINGS
+        # The researcher answers the frame's stop here: the light policy approves no stop for them.
+        self.settings = SETTINGS.model_copy(update={"light_policy_approval": False})
         self.answers = list(answers)
         self.asked = []
         self.outputs = outputs or {}
 
-    def ask(self, question, options, recommended, why):
+    def input(self, schema):
+        """No input artifact: the run has no Writing Bank snapshot."""
+        return None
+
+    def ask(self, question, options, recommended, why, **kw):
         self.asked.append([o.id for o in options])
         if not self.answers:
             raise AskLimitReached("no more")

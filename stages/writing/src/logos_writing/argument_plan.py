@@ -239,6 +239,19 @@ class Decision(BaseModel):
     drop: bool = False
     text: str = ""
     negation: str = ""  # a reworded conclusion or implication, turned into its opposite
+    #: With a bank snapshot: the claim's bank claim type and the modifiers that apply to it, as
+    #: the researcher decides them where the record does not (logos spec 11, WB-402 ``person``).
+    claim_type: str = ""
+    modifiers: dict[str, bool] = Field(default_factory=dict)
+
+    def bank_only(self) -> bool:
+        """It decides only the bank reading: the part itself is neither kept nor changed by it."""
+        return (
+            bool(self.claim_type or self.modifiers)
+            and not self.drop
+            and not self.text.strip()
+            and not self.negation.strip()
+        )
 
 
 def drop_item(plan: ArgumentPlan, item_id: str) -> list[str]:

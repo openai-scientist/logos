@@ -1,11 +1,14 @@
-"""The reporting checklists of machine-learning prediction studies, filled from the record and
-the paper.
+"""The reporting checklists a study answers, filled from the record and the paper.
 
-Which checklists apply follows the record: every study answers REFORMS (Kapoor et al., "REFORMS:
-Consensus-based recommendations for machine-learning-based science", Science Advances 2024; the
-items of arXiv:2308.07832v2, Table 2); a predictive one TRIPOD+AI too (Collins et al., BMJ
-2024;385:e078378, Table 2), written for health prediction models and used here for what it asks
-of any prediction model. Each item is said in this module's own words, never the checklist's.
+Which checklists apply follows the study's design and claim, as the record states them: a study
+that makes its claim by evaluating machine-learning models answers REFORMS (Kapoor et al.,
+"REFORMS: Consensus-based recommendations for machine-learning-based science", Science Advances
+2024; the items of arXiv:2308.07832v2, Table 2); a predictive claim TRIPOD+AI too (Collins et
+al., BMJ 2024;385:e078378, Table 2), written for health prediction models and used here for what
+it asks of any prediction model; an observational study whose claim is not a prediction answers
+STROBE (von Elm et al., PLoS Medicine 2007). Each item is said in this module's own words, never
+the checklist's. A checklist that applies but whose items this module does not hold is listed as
+the authors' to complete, never as met.
 
 Each item ends in one of four states: ``reported`` (with where), ``placeholder`` (the authors
 complete it), ``not_applicable`` (with the reason the record gives) or ``missing``. A missing item
@@ -29,8 +32,13 @@ State = Literal["reported", "placeholder", "not_applicable", "missing"]
 STANDARDS = {
     "REFORMS": "Kapoor et al., Science Advances 2024 (arXiv:2308.07832v2, Table 2)",
     "TRIPOD+AI": "Collins et al., BMJ 2024;385:e078378, Table 2 (published 16 April 2024)",
+    "STROBE": "von Elm et al., PLoS Medicine 2007 (doi:10.1371/journal.pmed.0040296)",
 }
-SELECTION_VERSION = "1 (2026-10-31)"
+#: The methods of a record that make a claim by evaluating machine-learning models.
+ML_METHODS = frozenset({"offline_evaluation", "benchmark"})
+#: The checklists this module states item by item; any other that applies is the authors' whole.
+ITEMISED = ("REFORMS", "TRIPOD+AI")
+SELECTION_VERSION = "2 (2026-11-24)"
 PLACEHOLDER = re.compile(r"\[\[To be completed by the authors: ([^\]]+)\]\]")
 
 
@@ -267,9 +275,31 @@ TRIPOD_AI = _items(
 )
 
 
-def standards_for(claim_kind: str) -> tuple[str, ...]:
-    """Which checklists a study answers: every study REFORMS, a predictive one TRIPOD+AI too."""
-    return ("REFORMS", "TRIPOD+AI") if claim_kind == "predictive" else ("REFORMS",)
+def standards_for(spec: Any) -> tuple[str, ...]:
+    """Which checklists a study answers, from its record's specification: REFORMS when it
+    evaluates machine-learning models, TRIPOD+AI when its claim is a prediction, STROBE when it
+    is observational and its claim is not a prediction. None when no rule names one."""
+    methods = set(spec.classification.methods)
+    out = []
+    if methods & ML_METHODS:
+        out.append("REFORMS")
+    if spec.claim_kind == "predictive":
+        out.append("TRIPOD+AI")
+    if "observational_evaluation" in methods and spec.claim_kind != "predictive":
+        out.append("STROBE")
+    return tuple(out)
+
+
+def whole_checklist(standard: str) -> Item:
+    """The one row of a checklist that applies but that this module does not state item by
+    item: the authors check the paper against it."""
+    return Item(
+        standard,
+        "all",
+        standard,
+        f"Every item of {standard}",
+        "whole",
+    )
 
 
 # ---------- where an item stands ----------
@@ -397,7 +427,18 @@ def _author(c: Context, item: Item) -> tuple[State, str, str, bool]:
     return "placeholder", "", f"the authors state {item.text.lower()}", False
 
 
+def _whole(c: Context, item: Item) -> tuple[State, str, str, bool]:
+    return (
+        "placeholder",
+        "",
+        f"the authors check the paper against every item of {item.standard}; this stage does "
+        "not state its items",
+        False,
+    )
+
+
 RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = {
+    "whole": _whole,
     "population": lambda c, i: _found(
         c, r"\b(population|students|entered|cohort)\b", ("data", "methods", "introduction")
     ),
@@ -551,8 +592,14 @@ def checklist(paper: Paper, frame: Frame, matter: list[WrittenSection]) -> list[
     c = Context(paper, frame, matter)
     items = [
         i
-        for standard in standards_for(c.pkg.protocol.specification.claim_kind)
-        for i in (REFORMS if standard == "REFORMS" else TRIPOD_AI)
+        for standard in standards_for(c.pkg.protocol.specification)
+        for i in (
+            REFORMS
+            if standard == "REFORMS"
+            else TRIPOD_AI
+            if standard == "TRIPOD+AI"
+            else (whole_checklist(standard),)
+        )
     ]
     out = []
     for i in items:
@@ -587,8 +634,13 @@ def markdown(rows: list[Row]) -> str:
         lines += [
             f"## {standard}",
             "",
-            f"Items as listed in {STANDARDS[standard]}, said in our own words; selection "
-            f"version {SELECTION_VERSION}.",
+            (
+                f"Items as listed in {STANDARDS[standard]}, said in our own words; selection "
+                f"version {SELECTION_VERSION}."
+                if standard in ITEMISED
+                else f"The items of {STANDARDS[standard]} are not stated here: the authors check "
+                f"the paper against each; selection version {SELECTION_VERSION}."
+            ),
             "",
             "| Item | Topic | What it asks | State | Where | Note |",
             "|---|---|---|---|---|---|",
