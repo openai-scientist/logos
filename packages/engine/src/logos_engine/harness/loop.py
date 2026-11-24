@@ -1716,7 +1716,12 @@ async def _repairs_once(
                     )
                 key = items[red.key].outcome or red.key
             outcome = outcomes.get(key)
-            goal = outcome is not None and outcome.task is not None
+            # a task that states no text for this run (its setting is off) is no goal task
+            goal = (
+                outcome is not None
+                and outcome.task is not None
+                and bool(outcome.task(ws).strip())
+            )
             members = _members(spec, key)
             held = (
                 state.waiting.keys()

@@ -174,3 +174,7 @@ class HypothesisSettings(BaseModel):
     #: of a two-million cap on a live run (see ``search_budget_share``), so the review outcome gets
     #: more than the harness default.
     outcome_budget_share: float = Field(0.7, gt=0, le=1)
+    #: The task of the hypotheses and the set states the scientific objective (develop the question
+    #: into hypotheses worth testing, the researcher's claim being one candidate) in place of the
+    #: list of items to turn green. Off: the task is the list.
+    outcome_tasks: bool = False
