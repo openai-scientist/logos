@@ -233,6 +233,27 @@ def problems(ask: Ask, rules: Sequence[HarnessRule] = ()) -> list[str]:
     return [problem for _, problem in violations((*FRAME, *rules), ask)]
 
 
+def _dumped(value: Any) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):  # a key json cannot write: the text of the value still has it
+        return str(value)
+
+
+def asked_problems(ctx: Any, ws: Workspace, question: Question, ask: Ask) -> list[str]:
+    """``problems`` of ``ask``, and for a question the agent chose to ask (``counted``: its words,
+    not a question code puts) the gate of student-facing text too: every number is a value of the
+    workspace or a fact of an option, the prompt fits a gate, and the words are in the run's
+    language when nothing translates them (``RunContext.text_problems``)."""
+    found = problems(ask, question.rules)
+    check = getattr(ctx, "text_problems", None)
+    if found or not question.counted or check is None:
+        return found
+    held = [_dumped(ws.get(name)) for name in ws.names()]
+    held += [str(f.value) for o in ask.options for f in o.facts if f.value is not None]
+    return check(ask.text, ask.options, ask.why, held)
+
+
 def _digest(ask: Ask) -> str:
     text = json.dumps(
         [ask.header, ask.text, [o.model_dump() for o in ask.options], ask.recommended],
@@ -325,7 +346,7 @@ class Questions:
                 continue
             if ask is None:
                 continue
-            if found_problems := problems(ask, question.rules):
+            if found_problems := asked_problems(self._ctx, self._ws, question, ask):
                 self._refuse(question, ask, found_problems)
                 continue
             self._order.setdefault(question.key, len(self._order))
@@ -451,7 +472,7 @@ class Questions:
         ask = question.build(self._ws)
         if ask is None:
             raise QuestionRefused(question.key, ["what the question needs is not known yet"])
-        if found := problems(ask, question.rules):
+        if found := asked_problems(self._ctx, self._ws, question, ask):
             self._refuse(question, ask, found)
             raise QuestionRefused(question.key, found)
         async with self._lock:
@@ -541,7 +562,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     ask = question.build(ws)
     if ask is None:
         raise QuestionRefused(question.key, ["what the question needs is not known yet"])
-    if found := problems(ask, question.rules):
+    if found := asked_problems(ctx, ws, question, ask):
         raise QuestionRefused(question.key, found)
     answer = ctx.ask(
         ask.text,
@@ -603,7 +624,7 @@ async def ask_or_decide(
     ask = question.build(ws)
     if ask is None:
         raise QuestionRefused(question.key, ["what the question needs is not known yet"])
-    if found := problems(ask, question.rules):
+    if found := asked_problems(ctx, ws, question, ask):
         raise QuestionRefused(question.key, found)
     taken = next(o for o in ask.options if o.id == ask.recommended)
     reason = ask.why or why or WHY

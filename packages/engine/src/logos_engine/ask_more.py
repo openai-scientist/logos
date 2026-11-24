@@ -13,10 +13,11 @@ import hashlib
 import json
 from typing import Any
 
-from logos_contract.language import NAMES, numbers
+from logos_contract.language import NAMES
 from pydantic import BaseModel
 
 from logos_engine.agent import Finish
+from logos_engine.ask_text import new_numbers
 from logos_engine.context import AskOption
 from logos_engine.framing import RULE as OUTSIDE
 from logos_engine.harness.calls import CallSpec, call
@@ -46,7 +47,7 @@ class _Held:
 
 
 def _no_new_numbers(h: _Held) -> str | None:
-    added = sorted(set(numbers(h.said)) - set(numbers(h.text)))
+    added = new_numbers(h.said, h.text)
     return f"the answer holds numbers that are not in the question ({added})" if added else None
 
 

@@ -159,6 +159,15 @@ _OUTCOME_RULES = (
     "item: finish then, and code makes that call, not you. If your tools cannot repair an item, "
     "call cannot_repair with that item and the reason, then finish.\n"
 )
+_GOAL_RULES = (
+    "The rows below are feedback on the work, not a list of tasks: choose the order, the method "
+    "and what is worth doing. The reasons, the values and the contract status are current when "
+    "this task starts: do not read them again. Read an object only when its value is cut or the "
+    "work needs another one, and call contract_status after a change to see what the checks say. "
+    "Finish when you judge the work done. A row without a boundary that is still red then stays "
+    "a stated limit of the study, with the check's reason: say in your finish note why you left "
+    "it. A row with a boundary must be met, or given up with cannot_repair and the reason.\n"
+)
 _STANDING = (
     "The researcher wrote these words when they refused an action of this stage. They stand "
     "for the whole stage: follow them. When you cannot, say why through cannot_repair.\n"
@@ -1024,11 +1033,18 @@ def _outcome_task(
     objects = list(dict.fromkeys(m.covers.partition(".")[0] for m in red))
     values = "".join(f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n" for obj in objects)
     drafts = "".join(_draft(m, ws) for m in red)
+    own = outcome.task(ws).strip() if outcome.task is not None else ""
+    # a stage that states its own task gives one goal; the items are then feedback rows
+    opening = (
+        f"{own}\nTask of outcome {outcome.key}: {outcome.goal}.\n{_GOAL_RULES}"
+        if own
+        else f"Reach outcome {outcome.key}: {outcome.goal}.\n{_OUTCOME_RULES}"
+    )
+    heading = "Feedback rows of the outcome" if own else "Items of the outcome"
     return (
-        f"Reach outcome {outcome.key}: {outcome.goal}.\n"
-        f"{_OUTCOME_RULES}"
+        f"{opening}"
         f"{_shared(spec, ws, guidance, standing)}"
-        f"Items of the outcome:\n" + "\n".join(lines) + "\n"
+        f"{heading}:\n" + "\n".join(lines) + "\n"
         f"{values}"
         f"{drafts}"
         f"Contract status:\n{_rows(spec, ws)}\n"
@@ -1694,6 +1710,7 @@ async def _repairs_once(
                     )
                 key = items[red.key].outcome or red.key
             outcome = outcomes.get(key)
+            goal = outcome is not None and outcome.task is not None
             members = _members(spec, key)
             held = (
                 state.waiting.keys()
@@ -1760,6 +1777,7 @@ async def _repairs_once(
                             coded,
                             items,
                             state.limited,
+                            goal=goal,
                         ),
                     ),
                     limits=AgentLimits(
@@ -1783,7 +1801,7 @@ async def _repairs_once(
                     limit = _item_allowance(ctx, allowance, items[key])
                 else:
                     spent_so_far = state.spent.get(key, 0) + spent
-                    limit = _outcome_allowance(ctx, allowance, len(members))
+                    limit = _outcome_allowance(ctx, allowance, len(members), outcome)
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
             finally:
                 current_unit.reset(unit_token)
@@ -1834,6 +1852,9 @@ async def _repairs_once(
                 cause = _stuck_cause(
                     bool(reasons), now, spent_so_far, limit, pending["attempt"], max_attempts
                 )
+                if not cause and goal and not m.boundary and result.output is not None:
+                    # the agent finished the goal task with this row open: its stated limit
+                    cause = "The agent finished its task with it still open."
                 if not cause or (handover and not reasons):
                     continue
                 if m.last_resort is not None and m.last_resort(ws):
@@ -2002,9 +2023,11 @@ def _start(
             spec, outcome, scope, status, ws, notes, _guidance(ctx), words, nonce, state.limited
         )
         members = len(_members(spec, key))
-        budget = _outcome_allowance(ctx, allowance, members) - state.spent.get(key, 0)
+        budget = _outcome_allowance(ctx, allowance, members, outcome) - state.spent.get(key, 0)
         red = sum(1 for m in scope if status[m.key].state is ItemState.red)
-        turns = min(spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns)
+        turns = outcome.turns or min(
+            spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns
+        )
     if _setting(ctx, "continue_tasks", False):
         task += _continuation(spec, ws, notes, nonce, "item" if outcome is None else "outcome")
     task += _sent_back(ctx)
@@ -2028,11 +2051,17 @@ def _item_allowance(ctx: RunContext, allowance: int, item: ContractItem) -> int:
     return max(1, int(allowance * item.budget_share / ctx.settings.item_budget_share))
 
 
-def _outcome_allowance(ctx: RunContext, allowance: int, items: int) -> int:
+def _outcome_allowance(
+    ctx: RunContext, allowance: int, items: int, outcome: ContractOutcome | None = None
+) -> int:
     """The tokens one outcome may spend: an item's allowance for each of its items, at most
-    ``outcome_budget_share`` of the stage budget the step started with."""
+    ``outcome_budget_share`` (or the outcome's own ``budget_share``) of the stage budget the step
+    started with."""
     share = ctx.settings.item_budget_share
-    return max(1, int(allowance * min(items, ctx.settings.outcome_budget_share / share)))
+    cap = ctx.settings.outcome_budget_share
+    if outcome is not None and outcome.budget_share is not None:
+        cap = outcome.budget_share
+    return max(1, int(allowance * min(items, cap / share)))
 
 
 def _note(
@@ -2300,12 +2329,14 @@ def _accepted(
     coded: dict[str, list[str]],
     items: Mapping[str, ContractItem],
     limited: Collection[str],
+    goal: bool = False,
 ):
     """The finish check: accepted when this task queued an action for the away researcher (its
     items wait for the answer), or when every item of the task is met or given up with
     ``cannot_repair``. An item of an outcome that still waits for an unmet item is not asked.
     A task of an outcome is also accepted when a red item of it has a call by code ready: the
-    loop makes that call next, so the agent does not do code's work."""
+    loop makes that call next, so the agent does not do code's work. In a task with a goal
+    (``goal``) an item without a boundary may stay red: it becomes a stated limit."""
 
     def check(_: Repaired, __: Any) -> list[str]:
         if any(e.outcome is Outcome.queued for e in pipeline.entries()[entries_before:]):
@@ -2324,6 +2355,7 @@ def _accepted(
             for item in scope
             if rows[item.key]["state"] == "red"
             and item.key not in given
+            and not (goal and not item.boundary)
             and all(_settled(r, states, items, limited) for r in item.requires)
         ]
         if any(_code_ready(item, ws, rows[item.key]["reason"], coded) for item in left):

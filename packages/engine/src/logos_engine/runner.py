@@ -51,6 +51,7 @@ from .context import (
     StepError,
     UsageMeter,
 )
+from .disclosure import DEFAULT_MIN_CELL, disclosure_problem
 from .harness.timing import emit_span
 from .i18n import presenter_for
 from .narrate import narrate
@@ -802,6 +803,10 @@ class Runner:
         cache_key = f"{name}@{digest}@{int(primary)}"
         if cache_key in record.uploaded and not fresh:
             return record.uploaded[cache_key]
+        floor = getattr(self.ctx.settings, "min_cell", DEFAULT_MIN_CELL)
+        if blocked := disclosure_problem(data, media_type(name), floor):
+            # S3: no artifact of any stage carries a count that picks out a few rows
+            raise StepError("DISCLOSURE_BLOCKED", f"{name} is not published: {blocked}")
         version = record.versions.get(schema_id, 0) + 1
         meta = ArtifactMeta(
             schema_id=schema_id,

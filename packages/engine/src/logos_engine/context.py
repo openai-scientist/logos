@@ -46,7 +46,15 @@ from logos_contract import (
 from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, Field, SecretStr
 
-from .ask_text import ASK_MAX_CHARS, IN_REPORT, YOURS_TAG, asks_more, capped, split_background
+from .ask_text import (
+    ASK_MAX_CHARS,
+    IN_REPORT,
+    YOURS_TAG,
+    agent_text_problems,
+    asks_more,
+    capped,
+    split_background,
+)
 from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .jobs import run_job
@@ -998,6 +1006,7 @@ class RunContext:
         header: str = "",
         action: str = "",
         yours: bool = False,
+        held: Sequence[str] | None = None,
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
@@ -1011,7 +1020,31 @@ class RunContext:
                 header=header,
                 action=action,
                 yours=yours,
+                held=held,
             )
+        )
+
+    @property
+    def translates(self) -> bool:
+        """Whether the words of a question are rewritten in the researcher's language before the
+        gate shows them; when not, the words an agent wrote go out as written."""
+        return not isinstance(self._presenter, AsWritten)
+
+    def text_problems(
+        self, question: str, options: Sequence[AskOption], why: str, held: Sequence[str]
+    ) -> list[str]:
+        """What keeps the words an agent wrote for the researcher from going out: a number that is
+        not in ``held`` (the values of the workspace and the question's own data), a prompt too
+        long for the gate, and, when nothing translates it, a language other than the run's."""
+        return agent_text_problems(
+            [
+                question,
+                why,
+                *(f"{o.label} {o.description}" for o in options),
+            ],
+            held,
+            shown=split_background(question)[0],
+            language=None if self.translates else self.language,
         )
 
     async def ask_async(
@@ -1027,11 +1060,15 @@ class RunContext:
         data: dict[str, Any] | None = None,
         action: str = "",
         yours: bool = False,
+        held: Sequence[str] | None = None,
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
         the option that asks more). The prompt shows the part of ``question`` before its
         background line, at most ``ASK_MAX_CHARS`` characters; ``yours`` adds the mark that the
-        decision is the researcher's alone.
+        decision is the researcher's alone. ``held`` is given when an agent wrote the words: the
+        texts that hold the values the question may state. The words then pass the one gate of
+        student-facing text (``text_problems``) or the call raises ``ValueError`` saying why;
+        code that built the question leaves ``held`` out.
         ``recommended`` is the id of the agent's own pick; ``why`` says why it is unsure;
         ``header`` is a short topic label the researcher sees above the question; ``data`` is
         what the gate carries beside the words (``Gate.data``); ``action`` names what the
@@ -1058,6 +1095,8 @@ class RunContext:
             )
         if recommended not in ids:
             raise ValueError("recommended must be the id of one of the options")
+        if held is not None and (found := self.text_problems(question, options, why, held)):
+            raise ValueError("; ".join(found))
         async with self._ask_lock:
             n = self._asked
             entries = self._read_asked()
