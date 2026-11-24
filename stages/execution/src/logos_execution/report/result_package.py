@@ -211,8 +211,9 @@ def _chosen_rows(
 ) -> list[dict[str, Any]]:
     """The analyses of the findings the researcher chose for ``h``: a registry node that is the
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
-    analysis of the class of the main one, run once in the sandbox, so its ``computation`` is computed once, it
-    has no decision and its ``result`` is the released estimate or why there is none."""
+    analysis of the class of the main one, run once in the sandbox, so its ``computation`` is
+    computed once, it has no decision and its ``result`` is the released estimate or why there
+    is none."""
     rows = []
     released = {r["node_id"]: r for r in searched if r.get("chosen")}
     for a in h.get("chosen_analyses") or []:
