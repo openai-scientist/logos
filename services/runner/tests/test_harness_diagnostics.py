@@ -69,6 +69,23 @@ def test_a_continuous_exposure_has_no_overlap_or_balance_and_says_why():
     assert binary["not_applicable"] == {}
 
 
+def test_a_coded_exposure_says_it_is_not_numeric_instead_of_staying_silent():
+    coded = frame().assign(a=lambda d: np.where(d["a"] == 1, "yes", "no"))
+    own = {"fit_exposure": lambda train: float((train[EXPOSURE] == "yes").mean())}
+    found = harness.diagnose(hooks(**own), coded, search(folds=4))
+    assert (found["exposure_cv_loss"], found["overlap_outside_share"], found["smd_max"]) == (
+        None,
+        None,
+        None,
+    )
+    assert found["not_applicable"] == {
+        "exposure_cv_loss": "exposure_not_numeric",
+        "overlap_outside_share": "exposure_not_numeric",
+        "smd_max": "exposure_not_numeric",
+    }
+    assert found["fold_failures"] == 0
+
+
 def test_the_cv_losses_equal_the_closed_form_of_leave_one_out_means():
     data = frame()
     found = harness.diagnose(hooks(), data, search())
