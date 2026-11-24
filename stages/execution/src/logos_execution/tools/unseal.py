@@ -37,8 +37,8 @@ add_sentences(
 
 
 def unseal_refusal(ws: Workspace) -> str | None:
-    """Why the results cannot be opened yet, or None. Used by the tool and by the guard that keeps
-    the researcher from being asked early."""
+    """Why the results cannot be opened yet, or None. The tool's own refusal, and its precheck: a
+    call code can already refuse never reaches the pipeline."""
     if ended := ws.get("blind_end"):
         return "the run ended before the unseal: " + "; ".join(ended)
     if unmet := items.unmet(ws, BEFORE_UNSEAL):
@@ -48,6 +48,11 @@ def unseal_refusal(ws: Workspace) -> str | None:
 
 class NoArgs(BaseModel):
     pass
+
+
+def _unseal_precheck(args: NoArgs) -> str | None:
+    ws = current_workspace()
+    return unseal_refusal(ws) if sealed(ws) else None
 
 
 def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
@@ -166,6 +171,7 @@ def unseal_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             UNSEAL.name,
+            precheck=_unseal_precheck,
         ),
         HarnessTool(
             Tool(

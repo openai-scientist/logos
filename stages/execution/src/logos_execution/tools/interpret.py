@@ -1031,7 +1031,7 @@ async def _interpret(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get("unseal") is None:
         return {"error": "the results are sealed until request_unseal succeeds"}
-    if ws.get(KEY) is not None:
+    if (ws.get(KEY) or {}).get("readings"):
         return {"error": "the interpretation is written already"}
     return await interpret(ctx, ws)
 
@@ -1042,14 +1042,17 @@ async def _interpret(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
 def check_interpretation(ws: Workspace) -> CheckResult:
     if ws.get("unseal") is None:
         return CheckResult(False, "the results are sealed")
-    if ws.get(KEY) is None:
+    stored = ws.get(KEY)
+    if stored is None:
         return CheckResult(False, "the interpretation is not written; call interpret")
+    if not stored.get("readings") and mains(ws):
+        why = "; ".join(stored.get("findings") or []) or "no reading was published"
+        return CheckResult(
+            False,
+            f"the interpretation has no reading ({why}); call interpret again, or say with "
+            "cannot_repair that it cannot be written",
+        )
     return CheckResult(True)
-
-
-def interpretation_call(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call that writes the interpretation, once the results are open and it is not written."""
-    return None if check_interpretation(ws).ok or ws.get("unseal") is None else (TOOL, NoArgs())
 
 
 def interpret_tools() -> list[HarnessTool]:
@@ -1059,9 +1062,10 @@ def interpret_tools() -> list[HarnessTool]:
                 TOOL,
                 "Write a scientific reading of each main result: what it rests on, the live "
                 "explanations, its size, how it stands against the literature and what would "
-                "change it, in one model call checked part by part by code. Code calls it when "
-                "the exploration is done; you do not need to. It changes no verdict, grade or "
-                "tier.",
+                "change it, in one model call checked part by part by code. Call it once the "
+                "results are judged and you have read the verdicts, flags, replication and "
+                "rival tests; call it again when it published no reading. It changes no "
+                "verdict, grade or tier.",
                 NoArgs,
                 _interpret,
                 mutates=True,

@@ -1,10 +1,12 @@
-"""choose_findings: at the end of the exploration round the researcher chooses 0 to 2 findings of
-the research tree to confirm on the sealed rows. The tool puts one short question itself and
-records only the researcher's own reply: the agent never chooses. With no researcher the answer
-is none, so the run ends with the exploration package. A choice of 1 or 2 findings is the stage's
-request to go back to the design stage with them (``chosen_findings``: node id, hypothesis id and
-line, as the contract's ``ChosenFinding``); the design stage locks them with the researcher and
-the next round tests them on rows no try has touched."""
+"""choose_findings: at the end of the exploration round the Engineer proposes 0 to 2 findings of
+the research tree to confirm on the sealed rows, with its reasons, and the researcher approves the
+proposal or changes it. The tool puts one short question with the proposal as its first option and
+records the researcher's own reply: only that reply is the choice. With no researcher the answer
+is none, so the run ends with the exploration package; the proposal alone confirms nothing. A
+choice of 1 or 2 findings is the stage's request to go back to the design stage with them
+(``chosen_findings``: node id, hypothesis id and line, as the contract's ``ChosenFinding``); the
+design stage locks them with the researcher and the next round tests them on rows no try has
+touched. The numbers of each finding come from the tree, never from the proposal's words."""
 
 from __future__ import annotations
 
@@ -24,11 +26,11 @@ from logos_engine.harness import (
     ask_question,
     current_workspace,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from logos_execution import tree
 from logos_execution.report_words import say
-from logos_execution.tools.common import refuse
+from logos_execution.tools.common import number_refusal, refuse
 from logos_execution.workspace import mapping, now, put
 
 #: The tool puts the question itself and records only a researcher's reply, so the action passes
@@ -39,8 +41,9 @@ KEY = "finding_choice"
 TOOL = "choose_findings"
 #: The most findings one round confirms, and the most the question lists.
 MAX_CHOSEN, MAX_LISTED = 2, 6
-NONE, ALL, TYPE = "none", "all", "type"
+NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
+_REASONS_MAX = 400
 
 
 def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
@@ -80,7 +83,9 @@ def node_line(i: int, node: dict[str, Any], lang: str) -> str:
     )
 
 
-def _text(ws: Workspace, nodes: list[dict[str, Any]], retry: bool) -> str:
+def _text(
+    ws: Workspace, nodes: list[dict[str, Any]], proposed: list[int], reasons: str, retry: bool
+) -> str:
     lang = ws.ctx.language
     shown = tree.research_tree(ws)
     counts = shown["counts"]
@@ -89,12 +94,25 @@ def _text(ws: Workspace, nodes: list[dict[str, Any]], retry: bool) -> str:
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
+    lines.append(
+        say(
+            "choose_proposal" if proposed else "choose_proposal_none",
+            lang,
+            picks=", ".join(str(i) for i in proposed),
+            reasons=_cut(reasons),
+        )
+    )
     lines.append(say("choose_retry" if retry else "choose_type_hint", lang))
     return "\n".join(lines)
 
 
-def _ask(ws: Workspace, retry: bool = False) -> Ask | None:
-    nodes = kept_nodes(ws)
+def _ask(
+    ws: Workspace,
+    nodes: list[dict[str, Any]],
+    proposed: list[int],
+    reasons: str,
+    retry: bool = False,
+) -> Ask | None:
     if not nodes:
         return None
     lang = ws.ctx.language
@@ -104,37 +122,28 @@ def _ask(ws: Workspace, retry: bool = False) -> Ask | None:
         description=say("choose_none_does", lang),
     )
     options = [none]
-    if len(nodes) == 1:
-        options.append(
+    if proposed:
+        options.insert(
+            0,
             AskOption(
-                id=ALL,
-                label=say("choose_all_label", lang),
+                id=PROPOSAL,
+                label=say("choose_proposal_label", lang),
                 description=say("choose_all_does", lang),
-            )
+            ),
         )
-    else:
-        if len(nodes) == MAX_CHOSEN:
-            options.append(
-                AskOption(
-                    id=ALL,
-                    label=say("choose_all_label", lang),
-                    description=say("choose_all_does", lang),
-                )
-            )
-        options.append(
-            AskOption(
-                id=TYPE,
-                label=say("choose_type_label", lang),
-                description=say("choose_type_does", lang),
-            )
+    options.append(
+        AskOption(
+            id=TYPE,
+            label=say("choose_type_label", lang),
+            description=say("choose_type_does", lang),
         )
+    )
     return Ask(
         header="Phát hiện" if lang == "vi" else "Findings",
-        text=_text(ws, nodes, retry),
+        text=_text(ws, nodes, proposed, reasons, retry),
         options=tuple(options),
-        recommended=NONE,
+        recommended=PROPOSAL if proposed else NONE,
         why=say("choose_why", lang),
-        sealed=True,  # the suggestion would lean the choice; with no researcher, none stands
     )
 
 
@@ -162,7 +171,14 @@ def _kept(ws: Workspace, answer: Answer) -> None:
     """The tool reads the answer it gets back and writes it itself."""
 
 
-def _put(ws: Workspace, nodes: list[dict[str, Any]], picked: list[int], by: str, why: str) -> None:
+def _put(
+    ws: Workspace,
+    nodes: list[dict[str, Any]],
+    picked: list[int],
+    by: str,
+    why: str,
+    proposal: dict[str, Any] | None = None,
+) -> None:
     chosen = [
         {
             "node_id": nodes[i - 1]["node_id"],
@@ -180,13 +196,46 @@ def _put(ws: Workspace, nodes: list[dict[str, Any]], picked: list[int], by: str,
             "offered": [n["node_id"] for n in nodes],
             "chosen": chosen,
             "reason": why,
+            # the Engineer's proposal and whether the researcher's choice is the same set: the
+            # proposal is a recommendation and never the record
+            **({"proposal": proposal} if proposal is not None else {}),
         },
         Actor.user if by == "researcher" else Actor.code,
     )
 
 
 class ChooseArgs(BaseModel):
-    pass
+    findings: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_CHOSEN,
+        description="The node ids of the 0 to 2 kept findings you propose to confirm on the "
+        "sealed rows; empty when no finding is worth confirming.",
+    )
+    reasons: str = Field(
+        min_length=1,
+        max_length=_REASONS_MAX,
+        description="Why these findings, or why none, in the run language and in plain words. "
+        "No digit: the researcher reads each finding's computed numbers beside it.",
+    )
+
+
+def _precheck(args: ChooseArgs) -> str | None:
+    ws = current_workspace()
+    if ws.get(KEY) is not None:
+        return "the findings to confirm are chosen already"
+    if not tree.ended(ws):
+        return "the experiment tree has not ended: grow it with grow_tree, then end it"
+    if reason := number_refusal(ws, args.reasons):
+        return reason
+    offered = [n["node_id"] for n in kept_nodes(ws)]
+    if len(set(args.findings)) != len(args.findings):
+        return "a finding is named twice"
+    if unknown := [i for i in args.findings if i not in offered]:
+        return (
+            f"{', '.join(unknown)} is not a kept finding of the tree; the kept findings are "
+            f"{', '.join(offered) or 'none'}"
+        )
+    return None
 
 
 def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
@@ -197,6 +246,9 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
     if not nodes:
         _put(ws, [], [], "code", "the tree kept no finding to confirm")
         return {"ok": True, "chosen": []}
+    ids = [n["node_id"] for n in nodes]
+    proposed = [ids.index(i) + 1 for i in args.findings]
+    proposal = {"findings": list(args.findings), "reasons": args.reasons}
     answer = None
     for attempt in range(2):
         try:
@@ -204,32 +256,32 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
                 ctx,
                 Question(
                     f"{KEY}:{attempt}",
-                    lambda w, retry=bool(attempt): _ask(w, retry),
+                    lambda w, retry=bool(attempt): _ask(w, nodes, proposed, args.reasons, retry),
                     _kept,
                 ),
             )
         except QuestionRefused as exc:
             return refuse(str(exc))
-        if answer.by != "researcher" or answer.option_id == NONE:
-            break
-        if answer.option_id == ALL:
+        if answer.by != "researcher" or answer.option_id in (NONE, PROPOSAL):
             break
         if parse_numbers(answer.text, len(nodes)) is not None and answer.text.strip():
             break
     if answer is None or answer.by != "researcher":
-        _put(ws, nodes, [], "code", "no researcher answered the question")
+        _put(ws, nodes, [], "code", "no researcher answered the question", proposal)
         return {"ok": True, "chosen": []}
     if answer.option_id == NONE:
-        _put(ws, nodes, [], "researcher", "the researcher chose no finding to confirm")
+        _put(ws, nodes, [], "researcher", "the researcher chose no finding to confirm", proposal)
         return {"ok": True, "chosen": []}
-    if answer.option_id == ALL:
-        picked = list(range(1, len(nodes) + 1))
+    if answer.option_id == PROPOSAL:
+        picked = proposed
+        why = "the researcher approved the proposed findings"
     else:
         picked = parse_numbers(answer.text, len(nodes)) or []
+        why = "the researcher chose these findings to confirm"
     if not picked or len(picked) > MAX_CHOSEN:
-        _put(ws, nodes, [], "researcher", "no valid choice of 1 or 2 findings was typed")
+        _put(ws, nodes, [], "researcher", "no valid choice of 1 or 2 findings was typed", proposal)
         return {"ok": True, "chosen": []}
-    _put(ws, nodes, picked, "researcher", "the researcher chose these findings to confirm")
+    _put(ws, nodes, picked, "researcher", why, proposal)
     tree.mark_chosen(ws, chosen_ids(ws))
     return {"ok": True, "chosen": chosen_of(ws), "next": "send_back_to_experiment_design"}
 
@@ -239,17 +291,23 @@ def choose_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 TOOL,
-                "At the end of the exploration round, ask the researcher to choose 0 to 2 "
-                "findings of the research tree to confirm on the sealed rows. You pass nothing: "
-                "the question lists the kept nodes with their computed numbers, and only the "
-                "researcher's reply counts. 0 chosen ends the run with the exploration package; "
-                "1 or 2 send the run back to the design stage to lock and confirm them. Call it "
-                "once, when the search is done.",
+                "At the end of the exploration round, propose 0 to 2 findings of the research "
+                "tree to confirm on the sealed rows, with your reasons; the researcher approves "
+                "the proposal or changes it, and only their reply is the choice. Read the tree "
+                "first. Weigh what each finding rests on: the held-out fit of its approach, the "
+                "p adjusted over every direction tried, and whether it answers the question the "
+                "plan asked. Do not propose a finding for the size of its effect or the "
+                "smallness of its p: the search tried many directions, and the winner of many "
+                "tries is optimistic. Propose none when no finding is worth the sealed rows. 0 "
+                "chosen ends the run with the exploration package; 1 or 2 send the run back to "
+                "the design stage to lock and confirm them. Call it once, when the search is "
+                "done.",
                 ChooseArgs,
                 _choose,
                 mutates=True,
             ),
             CHOOSE_FINDINGS.name,
+            precheck=_precheck,
             writes=(KEY, tree.KEY),
         )
     ]

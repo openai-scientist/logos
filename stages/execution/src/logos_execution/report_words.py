@@ -1089,7 +1089,15 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "The run ends with the exploration package: the findings stay exploratory.",
         "Lần chạy kết thúc với gói khám phá: các phát hiện vẫn chỉ là khám phá.",
     ),
-    "choose_all_label": ("Confirm all of them", "Xác nhận tất cả"),
+    "choose_proposal": (
+        "Proposal: confirm {picks}. Reason: {reasons}",
+        "Đề xuất: xác nhận {picks}. Lý do: {reasons}",
+    ),
+    "choose_proposal_none": (
+        "Proposal: confirm none. Reason: {reasons}",
+        "Đề xuất: không xác nhận phát hiện nào. Lý do: {reasons}",
+    ),
+    "choose_proposal_label": ("Confirm the proposed ones", "Xác nhận các phát hiện được đề xuất"),
     "choose_all_does": (
         "The design stage locks them with you and tests them on the sealed rows.",
         "Giai đoạn thiết kế sẽ khóa chúng cùng bạn rồi kiểm tra trên các dòng được niêm phong.",

@@ -15,7 +15,7 @@ from logos_engine.harness import CheckResult, ContractItem, Workspace
 
 from logos_execution import handoff, programs, tree
 from logos_execution.tools import acceptance, choose
-from logos_execution.tools.interpret import NoArgs, check_interpretation, interpretation_call
+from logos_execution.tools.interpret import NoArgs, check_interpretation
 from logos_execution.workspace import all_rows_chosen, listing, mapping, plan_of
 
 _SHOWN = 3
@@ -203,7 +203,6 @@ _ITEMS = [
         "interpretation",
         check_interpretation,
         requires=("verdicts", "replication"),
-        by_code=interpretation_call,
     ),
     ContractItem(
         "claim_acceptance",
@@ -234,43 +233,99 @@ def _unless_ended(check: Callable[[Workspace], CheckResult]) -> Callable[[Worksp
     return checked
 
 
+#: The turns and the share of the stage budget of the task that grows the tree and the task that
+#: proposes the findings. The tree is the main work of an explore round: each grow_tree call runs
+#: nodes on the runner and the Engineer reads the tree between calls.
+TREE_TURNS, TREE_BUDGET_SHARE = 40, 0.6
+CHOICE_TURNS = 12
+
+TREE_TASK = (
+    "Grow the experiment tree of this explore round and steer it, then propose the findings to "
+    "confirm. The rows are the exploration rows only, and nothing is unsealed. grow_tree makes "
+    "the nodes a few at a time: read the object tree between calls and choose the next stage, "
+    "your own directions for the explore stage (a subgroup, a modifier, another outcome, each "
+    "for a scientific reason from the plan and the column meanings) and when more nodes would "
+    "not help. Code writes and runs every node, counts every test and adjusts p over the whole "
+    "tree. The best approach of a hypothesis is the one with the best held-out fit: do not steer "
+    "toward a larger effect or a smaller p, because the winner of many tries is optimistic. A "
+    "stage you leave unfinished, or a direction that failed, is a limit the package states, not "
+    "a defect to remove. When the tree has ended, choose_findings puts your proposal of 0 to 2 "
+    "findings to the researcher."
+)
+
+CHOICE_TASK = (
+    "Propose which of the kept findings of the tree, 0 to 2, are worth confirming on the sealed "
+    "rows, and say why, with choose_findings. The researcher approves your proposal or changes "
+    "it, and their choice sets what the next round locks. Read the object tree first: weigh what "
+    "each finding rests on (the held-out fit of its approach, the p adjusted over every "
+    "direction tried, the question the plan asked) and what the search could not show. Do not "
+    "propose a finding for the size of its effect or the smallness of its p. Propose none when "
+    "no finding is worth the sealed rows: that is a result of the round."
+)
+
+
 def check_tree(ws: Workspace) -> CheckResult:
-    """The experiment tree of an explore round: code grows it before any repair, and it always
-    ends (every stage has a node cap), so this is red only while the run has not reached it."""
+    """The experiment tree of an explore round: the Engineer grows it with grow_tree, so it is red
+    until the tree ended (its last stage finished, or the Engineer ended it)."""
     if not tree.explore_round(ws):
         return CheckResult(True, "a confirm round has no experiment tree", not_applicable=True)
     if not tree.ended(ws):
-        return CheckResult(False, "the experiment tree has not finished")
+        return CheckResult(False, "the experiment tree has not ended; grow it with grow_tree")
     return CheckResult(True)
+
+
+def tree_task(ws: Workspace) -> str:
+    return TREE_TASK
+
+
+def choice_task(ws: Workspace) -> str:
+    return CHOICE_TASK
+
+
+def end_unfinished_tree(ws: Workspace) -> bool:
+    """When the repair of the tree item ended with the tree still open, the tree ends with the
+    stated limit that its stages were not finished, so the choice of findings is not held up."""
+    from logos_execution import explore  # explore loads the tools, which load this module
+
+    if tree.ended(ws):
+        return False
+    explore.end_tree(ws, "the repair of the tree ended before it finished")
+    return True
 
 
 def check_choice(ws: Workspace) -> CheckResult:
     """The end of an explore round: the researcher's choice of 0 to 2 findings to confirm exists
-    (``choose_findings``). A choice of none is a choice, so the round always ends with one."""
+    (``choose_findings``, which puts the Engineer's proposal to them). A choice of none is a
+    choice, so the round always ends with one."""
     if not tree.explore_round(ws):
         return CheckResult(True, "a confirm round chooses no findings", not_applicable=True)
     if ws.get(choose.KEY) is None:
-        return CheckResult(False, "the findings to confirm are not chosen; call choose_findings")
+        return CheckResult(
+            False, "the findings to confirm are not chosen; propose them with choose_findings"
+        )
     return CheckResult(True)
-
-
-def choice_call(ws: Workspace):
-    """The choice question, once the tree ended: code asks it and the researcher answers."""
-    if not tree.explore_round(ws) or not tree.ended(ws) or ws.get(choose.KEY) is not None:
-        return None
-    return choose.TOOL, choose.ChooseArgs()
 
 
 CONTRACT = [
     *[replace(item, check=_unless_ended(item.check)) for item in _ITEMS],
-    ContractItem("tree", "tree", check_tree, label="the experiment tree"),
+    ContractItem(
+        "tree",
+        "tree",
+        check_tree,
+        label="the experiment tree",
+        task=tree_task,
+        turns=TREE_TURNS,
+        budget_share=TREE_BUDGET_SHARE,
+        last_resort=end_unfinished_tree,
+    ),
     ContractItem(
         "choice",
         choose.KEY,
         check_choice,
         requires=("tree",),
-        by_code=choice_call,
         label="the findings to confirm",
+        task=choice_task,
+        turns=CHOICE_TURNS,
     ),
 ]
 
