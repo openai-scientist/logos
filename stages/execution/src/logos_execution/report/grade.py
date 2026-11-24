@@ -100,7 +100,7 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
     rv = robustness["rv_qa"]
     if not rv > 0:
         return _not_assessed(
-            "the interval of the least-squares fit already holds zero, so there is no estimate for "
+            "the interval of the estimate already holds zero, so there is no estimate for "
             "a confounder to explain away"
         )
     bounds = [b for b in robustness.get("bounds") or [] if "gap" not in b]

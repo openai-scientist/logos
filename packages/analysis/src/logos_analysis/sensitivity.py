@@ -13,10 +13,12 @@ Two pieces, split by what they need:
   the block of the student report, adding the observed-covariate E-value of McGowan and Greevy
   (2020) from ``logos_analysis.confounding``.
 
-The robustness value is a statement about the classical OLS fit (the t statistic of the usual
-standard error), as in ``sensemakr``; the estimate of the program uses HC3 or CR1 standard errors.
-The formulas were compared with PySensemakr (nlapier2/PySensemakr) and are tested against
-``sensemakr`` 0.1.6 and ``tipr`` 1.0.2 of R.
+The robustness value and the bounds read the t statistic and the standard error of the estimate
+the program reports (HC3 for independent rows), so the sensitivity and the verdict speak about the
+same statistic; ``sensemakr`` takes the classical standard error, and the formulas accept any
+standard error with the same degrees of freedom. The classical fit is kept as ``robust=False``, the
+form the R reference tests. The formulas were compared with PySensemakr (nlapier2/PySensemakr) and
+are tested against ``sensemakr`` 0.1.6 and ``tipr`` 1.0.2 of R.
 """
 
 from __future__ import annotations
@@ -33,7 +35,13 @@ from scipy import stats
 from logos_analysis.confounding import observed_covariate_evalue
 from logos_analysis.registry import CI_LEVEL, Analysis, NotComputedError, estimate
 from logos_analysis.registry.contract import having
-from logos_analysis.registry.regression import _design, _is_numeric, _outcome
+from logos_analysis.registry.regression import (
+    _design,
+    _is_numeric,
+    _ols,
+    _outcome,
+    cluster_groups,
+)
 
 NOT_COMPUTED = "not_computed"
 COMPUTED = "computed"
@@ -136,11 +144,17 @@ def _covariate_columns(analysis: Analysis) -> dict[str, list[str]]:
     return owned
 
 
-def _linear(analysis: Analysis) -> dict[str, Any]:
-    """The robustness values and benchmark bounds of the exposure coefficient of the classical OLS
-    fit of the row. ``{"gap": reason}`` when they cannot be given."""
+def _linear(analysis: Analysis, robust: bool = True) -> dict[str, Any]:
+    """The robustness values and benchmark bounds of the exposure coefficient of the OLS fit of
+    the row, with the standard error the estimate of the program has (HC3), or the classical one
+    when ``robust`` is False. ``{"gap": reason}`` when they cannot be given."""
     if analysis.design is not None:
         return {"gap": "the rows carry a survey design, which the robustness value does not read"}
+    if robust and cluster_groups(analysis) is not None:
+        return {
+            "gap": "the rows repeat a unit, so the estimate has cluster-robust standard errors, "
+            "which the robustness value does not read"
+        }
     design = _design(analysis)
     outcome = _outcome(analysis)
     if not _is_numeric(outcome):
@@ -152,10 +166,13 @@ def _linear(analysis: Analysis) -> dict[str, Any]:
     if dof < 2:
         return {"gap": "too few rows beyond the model's parameters"}
     beta = np.linalg.lstsq(full, y, rcond=None)[0]
-    sigma2 = _rss(y, full) / dof
-    se = math.sqrt(sigma2 * float(np.linalg.pinv(full.T @ full)[1, 1]))
+    if robust:
+        se = float(_ols(analysis)[2].bse[1])
+    else:
+        sigma2 = _rss(y, full) / dof
+        se = math.sqrt(sigma2 * float(np.linalg.pinv(full.T @ full)[1, 1]))
     if not se > 0:
-        return {"gap": "the classical standard error of the exposure is zero"}
+        return {"gap": "the standard error of the exposure is zero"}
     value = float(beta[1])
     t_statistic = value / se
     found: dict[str, Any] = {

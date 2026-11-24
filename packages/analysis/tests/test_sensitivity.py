@@ -9,10 +9,15 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import statsmodels.api as sm
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 
 from logos_analysis.confounding import observed_covariate_evalue
 from logos_analysis.registry import Analysis, estimate
+from logos_analysis.registry.regression import _design, _outcome
+from logos_analysis.sensitivity import (
+    _linear as _linear_of,
+)
 from logos_analysis.sensitivity import (
     benchmark_bound,
     confounding_block,
@@ -59,7 +64,29 @@ def _analysis(name: str, family: str = "linear_regression", **row) -> Analysis:
 
 
 def _linear(name: str) -> dict:
+    """The classical-standard-error form, which is the one ``sensemakr`` computes."""
+    return _linear_of(_analysis(name), robust=False)
+
+
+def _robust(name: str) -> dict:
     return unmeasured_confounding(_analysis(name), AnalysisFamily.linear_regression)["linear"]
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_the_robustness_value_reads_the_hc3_statistic_of_the_estimate(name):
+    analysis = _analysis(name)
+    got = _robust(name)
+    estimate_ = estimate(analysis, AnalysisFamily.linear_regression)
+    # the same t as the estimate of the program and as statsmodels HC3 on the same design
+    design = _design(analysis)
+    outcome = _outcome(analysis).astype(float).to_numpy()
+    exog = sm.add_constant(design.x.to_numpy(dtype=float), prepend=True)
+    fitted = sm.OLS(outcome, exog).fit(cov_type="HC3", use_t=True)
+    assert got["estimate"] == pytest.approx(estimate_.value, abs=TOLERANCE)
+    assert got["se"] == pytest.approx(estimate_.se, abs=TOLERANCE)
+    assert got["se"] == pytest.approx(fitted.bse[1], abs=TOLERANCE)
+    assert got["t"] == pytest.approx(fitted.tvalues[1], abs=TOLERANCE)
+    assert got["dof"] == int(fitted.df_resid)
 
 
 @pytest.mark.parametrize("name", SCENARIOS)

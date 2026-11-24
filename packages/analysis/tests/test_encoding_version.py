@@ -26,6 +26,8 @@ ENCODED = {
     (4, 6): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
     # an ordinal outcome of whole numbers is read as one number; this card has none: same encoding
     (5, 6): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
+    # the sensitivity checks of a linear estimate read its HC3 standard error; same encoding
+    (6, 6): "20adb08f19923f51df3f134b975411ccefe97d56c50e2f12972cc39547ff6aac",
 }
 
 
