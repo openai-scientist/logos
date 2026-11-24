@@ -2,6 +2,7 @@
   "diagnostics": null,
   "error": {
     "line": 2,
+    "module": null,
     "phase": "analyze",
     "type": "KeyError"
   },

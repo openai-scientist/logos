@@ -30,7 +30,11 @@ _CODE = (
     "of the effect of the exposure on the outcome that the committed code gives on the "
     "confirmation rows. The frame holds the outcome, the exposure and the covariates of the main "
     "program, nothing else, with the dataset's own values (no transform of the plan is applied). "
-    "numpy, pandas, scipy and statsmodels are installed; there is no network and no other file."
+    "The sandbox offers these modules and no others: numpy, pandas, scipy, statsmodels (with "
+    "patsy and formulaic), scikit-learn (import sklearn), pyarrow and the standard library. A "
+    "module outside this list fails the import (torch, tensorflow, xgboost, lightgbm, pygam, "
+    "matplotlib and seaborn are absent): write the method with the modules above. There is no "
+    "network and no other file."
 )
 
 

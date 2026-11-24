@@ -5,7 +5,8 @@ into the scratch folder (a tmpfs) and the result as JSON on stdout. While the bu
 output goes to stderr. The bundle defines ``analyze(frame) -> dict`` with the keys
 in ``ESTIMATE_KEYS``. It runs on the frame, and for the negative control on ``k`` frames whose
 exposure columns are permuted. The result holds the estimate, the control counts and, on a
-failure, only the exception type, the line in the bundle and the phase: never a message.
+failure, only the exception type, the line in the bundle and the phase (and, for an import that
+failed, the name of the module): never a message.
 With ``search`` in the params the harness instead scores the bundle's fit hooks by k-fold
 (``diagnose``) and returns the diagnostics it computed, no estimate.
 
@@ -80,7 +81,11 @@ def _error(error: BaseException, bundle: Path, phase: str, frame: pd.DataFrame |
             name = UNDECLARED_COLUMN
     if not _TYPE_NAME.match(name):
         name = "Error"
-    return {"type": name, "line": _line(error, bundle), "phase": phase}
+    found = {"type": name, "line": _line(error, bundle), "phase": phase}
+    if isinstance(error, ImportError) and isinstance(error.name, str):
+        # the top-level module the import named; the runner keeps it only when it is on its list
+        found["module"] = error.name.split(".", 1)[0]
+    return found
 
 
 def _load(bundle: Path):

@@ -310,7 +310,15 @@ def _hypothesis(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _error_text(error: dict[str, Any]) -> str:
-    return f"{error.get('type')} in the {error.get('phase')} phase"
+    """The exception type and phase of a failed node, with the module a failed import named: the
+    text the repair prompt shows, so the repair drops or replaces that module."""
+    text = f"{error.get('type')} in the {error.get('phase')} phase"
+    missing = error.get("type") == "ModuleNotFoundError"
+    if module := error.get("module"):
+        text += f" (module {module} {'is not in the sandbox image' if missing else 'failed'})"
+    elif missing:  # the runner names only the modules on its list
+        text += " (a module that is not in the sandbox image)"
+    return text
 
 
 def _fail(node: dict[str, Any], text: str, reason: str | None = None) -> None:
@@ -928,7 +936,7 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
         return f"{NO_RUNNER_LIMIT}: a direction runs own code, so none is opened"
     if (found["stages"].get(EXPLORE) or {}).get("done"):
         return "the explore stage has finished: its directions are fixed"
-    have = sum(n["stage"] == EXPLORE for n in found["nodes"])
+    have =sum(n["stage"] == EXPLORE for n in found["nodes"])
     if have + len(given) > cap:
         return (
             f"the explore stage holds at most {cap} directions and {have} are open or run: "

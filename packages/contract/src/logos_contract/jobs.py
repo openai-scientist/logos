@@ -391,11 +391,14 @@ class BundleEstimate(ContractModel):
 
 
 class BundleError(ContractModel):
-    """Where a bundle failed: the exception type, the line of the bundle and the phase only."""
+    """Where a bundle failed: the exception type, the line of the bundle and the phase only. An
+    import that failed adds the top-level module it named, when the runner's closed list of module
+    names holds it; no other text of the bundle or the data leaves."""
 
     type: BundleErrorType
     line: int | None = Field(default=None, ge=1)
     phase: Literal["load", "import", "analyze", "control"]
+    module: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
 
 
 class BundleDiagnostics(ContractModel):
