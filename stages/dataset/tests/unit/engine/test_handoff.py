@@ -160,9 +160,9 @@ def test_unconfirmed_source_attributes_read_as_the_agents_guess_with_a_gap(tmp_p
     assert not any("not confirmed" in g for g in handoff.build_data_card(ws)["gaps"])
     stated = text.split("## Source attributes")[1].split("\n## ")[0]
     assert "not confirmed" not in stated
-    # the one question confirms the attributes, not a kind of data nobody stated: an upload read
-    # as the researcher's own stays a proposal
-    assert handoff.build_snapshot(ws).origin["states"]["data_kind"] == "proposed"
+    # the one question confirms the attributes, not a kind of data nobody stated: an upload says
+    # nothing of it
+    assert handoff.build_snapshot(ws).origin["states"]["data_kind"] == "unknown"
 
 
 def _signals(ws):

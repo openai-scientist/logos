@@ -451,38 +451,42 @@ def _read_for_upload(ws: Workspace) -> tuple[dict[str, str], dict[str, str]]:
 
 
 def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
-    """Where the data came from, each part as the researcher's record in force states it. Data
-    the researcher uploaded is their own by origin: nothing is asked about its source; what the
-    documentation states of it is a proposal with its quote; the parts a published dataset has
-    (citation, DOI, address, licence, release) that nothing states are none by nature; and
-    whatever the researcher said of the source in their own words stands over all of that."""
+    """Where the data came from, each part as the researcher's record in force states it. An upload
+    is a way the file arrived, not a statement of where the data came from: the kind of data stays
+    unstated until the documentation proposes a published source (a DOI, a citation, an address or
+    a licence), when it is proposed as published with that passage; the parts a published dataset
+    has are then the documentation's proposals, and none of them reads as none by nature, which
+    belongs to data the researcher said is unpublished. Whatever the researcher said of the source
+    in their own words stands over all of that."""
     parts = dict.fromkeys(r.subject for r in records if r.kind == ORIGIN_PART)
     found = {p: ledger.in_force(records, ORIGIN_PART, p) for p in parts}
     given = {p: r.value for p, r in found.items() if r is not None}
     if "data_kind" in given or not uploaded(ws):
         return record.origin_of(given or None)
-    kind = "own_unpublished"
     read, quotes = _read_for_upload(ws)
     proposed = {p: v for p, v in read.items() if p not in given and p in record.FIELDS}
-    stated = {*given, *proposed}
-    nothing = [
-        name for name in (*record.NO_VALUE_UNPUBLISHED, *record.NO_VALUE_OWN) if name not in stated
-    ]
+    published = next((p for p in record.PUBLISHED_PARTS if p in proposed), None)
     own = {
         **given,
         **proposed,
-        "data_kind": kind,
-        record.STATE_PREFIX + "data_kind": "proposed",
+        **(
+            {"data_kind": "published", record.STATE_PREFIX + "data_kind": "proposed"}
+            if published
+            else {}
+        ),
         **{record.STATE_PREFIX + p: "proposed" for p in proposed},
-        **{name: record.NONE_BY_NATURE[kind] for name in nothing},
-        **{record.STATE_PREFIX + name: "none_by_nature" for name in nothing},
     }
     origin = record.origin_of(own)
-    extra = [_BY_AUTHOR] + ([] if "ethics" in stated else [_ETHICS_TO_COME])
+    extra = [_BY_AUTHOR] + (
+        [] if published or "ethics" in {*given, *proposed} else [_ETHICS_TO_COME]
+    )
     return {
         **origin,
         "provided_by": "author",
-        "quotes": {p: q for p, q in quotes.items() if p in proposed},
+        "quotes": {
+            **{p: q for p, q in quotes.items() if p in proposed},
+            **({"data_kind": quotes[published]} if published and published in quotes else {}),
+        },
         # what the documentation said of a part the researcher then stated in their own words
         "superseded": {p: q for p, q in quotes.items() if p in given},
         "limits": [*origin["limits"], *extra],

@@ -272,6 +272,10 @@ def proposals(ws: Any) -> dict[str, tuple[str, str]]:
     held = ws.get(DATA_SOURCE) or {}
     for part, text in (held.get("fields") or {}).items():
         found[part] = (text, held["sources"][part])
+    if "data_kind" not in found:  # a published source stated in a document makes it published
+        stated = next((p for p in record.PUBLISHED_PARTS if p in found), None)
+        if stated is not None:
+            found["data_kind"] = ("published", found[stated][1])
     return found
 
 
