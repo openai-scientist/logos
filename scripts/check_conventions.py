@@ -1,6 +1,6 @@
 """Fail when a workflow, a Taskfile, a Dockerfile or an ignore file leaves the one shared pattern.
 
-The patterns, written out in AGENTS.md ("Repository layer"):
+The patterns:
 
 - a workflow job has a lowercase name, a matrix value in parentheses (``test (<project>)``);
   every step has a name; an action is used at its major tag (``actions/checkout@v4``);
