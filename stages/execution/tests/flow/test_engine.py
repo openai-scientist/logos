@@ -46,6 +46,7 @@ AFTER_THE_UNSEAL = {
     "candidates",
     "post_hoc",
     "interpretation",
+    "figure_sets",
 }
 
 
