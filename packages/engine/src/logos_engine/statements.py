@@ -715,6 +715,23 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
     return told
 
 
+_ROLE_VI = {
+    _ROLE_WORDS["common_cause"]: "là nguyên nhân chung của {e} và {o}: nó làm thay đổi cả hai, "
+    "và không bên nào làm thay đổi nó",
+    _ROLE_WORDS["mediator"]: "là bước trung gian giữa {e} và {o}: {e} làm thay đổi nó, và nó làm "
+    "thay đổi {o}",
+    _ROLE_WORDS["collider"]: "bị thay đổi bởi cả {e} và {o}",
+    _ROLE_WORDS["not_a_cause"]: "không phải nguyên nhân của {e} cũng không phải của {o}",
+}
+_LINE_VI = {
+    "{n} changes both {e} and {o}, and no column measures it": (
+        "{n} làm thay đổi cả {e} và {o}, và không cột nào đo nó"
+    ),
+    "who got {e} was decided at random, for {hid}": "ai nhận {e} được quyết định ngẫu nhiên, cho {hid}",
+    "the smallest difference in {o} that matters for {hid} is {v}": (
+        "chênh lệch nhỏ nhất của {o} còn có ý nghĩa cho {hid} là {v}"
+    ),
+}
 _ORDER_VI = {FIXED_BEFORE: "có trước", CAME_AFTER: "đến sau"}
 add_templates(
     "vi",
@@ -731,6 +748,24 @@ add_templates(
             for when, said in _ORDER_VI.items()
         ),
         (f"{{c}} {STAYS_OPEN} {WROTE}", "{c} vẫn để mở (bạn đã viết: "),
+        *(
+            (f"{{c}} is {english}{tail}", f"{{c}} {said}{shown_tail}")
+            for english, said in _ROLE_VI.items()
+            for tail, shown_tail in (
+                (f" {WROTE}", " (bạn đã viết: "),
+                (f": {DIFFERS} ({{held}}); {{ground}}",
+                 ": khác với điều lượt chạy đang giữ ({held}); {ground}"),
+            )
+        ),
+        *(
+            (f"{english}{tail}", f"{said}{shown_tail}")
+            for english, said in _LINE_VI.items()
+            for tail, shown_tail in (
+                (f" {WROTE}", " (bạn đã viết: "),
+                (f": {DIFFERS} ({{held}}); {{ground}}",
+                 ": khác với điều lượt chạy đang giữ ({held}); {ground}"),
+            )
+        ),
         # ``ground_words`` of the contract package writes these; it cannot reach the catalog
         ('you said so: "{reason}"', 'bạn đã nói vậy: "{reason}"'),
         ('a document of this run says "{sentence}"; an independent reading agrees',
