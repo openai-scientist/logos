@@ -847,7 +847,7 @@ and the facts of the run: "How this study was done", "How to read these results"
 can do next"). When the lock holds model forecasts, `results.md` adds a section "Model forecasts":
 code scores each with the Brier score `(p - outcome) ** 2` (`report/forecast.py`), where `supported`
 is 1, `contradicted`, `trivial` and `equivalent` are 0, and `inconclusive`, `not_computed` and a
-hypothesis with no verdict are listed as not scored. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`,
+hypothesis with no verdict are listed as not scored. Settings (`ExecutionSettings`): `min_cell`, `permutation_k`, `freedman_lane_k`,
 `drift_tolerance`, `differential_missing_flag`, the missing-data sensitivity knobs
 (`missing_data_sensitivity_at`, `sensitivity_imputations`, `sensitivity_deltas`) and the
 `explore_*` limits (`explore_max_failed_share` among them), `investigation_max_checks` and

@@ -267,7 +267,7 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/10"
+RULE_ID = "assessment/11"
 #: The value and the code of a supported verdict read on every row with no part held back to test
 #: it: the claim is consistent with the hypothesis and not confirmed.
 EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
@@ -454,6 +454,12 @@ def judge_claim(
        whatever direction the claim predicts.
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
     8. ``inconclusive``: ``inconclusive``.
+
+    The ceilings of row 5 hold both ways. An ``unsupported`` value (rows 6 and 7) read on every
+    row with no part held back, with a weak confirmation, with a claim seen on these rows before
+    or with no margin carries the same code, and its reason says that it is an exploratory
+    reading, not a confirmed refutation; the value stays ``unsupported``, because a verdict
+    that found the effect on the other side is not turned into a claim that the effect is there.
 
     The reason places the interval against the margin from the numbers (``place_words``), not
     from the verdict word's reading, so a word and an interval never say two things.
@@ -647,6 +653,14 @@ def judge_claim(
         parts = [
             f"the verdict is {verdict}: {place_words(estimate, sesoi) or VERDICT_READING[verdict]}"
         ]
+    if value == "unsupported":
+        held_back = _held_back(all_rows, weak, not_fresh, margin)
+        codes += [code for code, _ in held_back]
+        if held_back:
+            parts.append(
+                "an exploratory reading, not a confirmed refutation: "
+                + "; ".join(why for _, why in held_back)
+            )
     if (flipped or led_words) and FLIPS not in codes:
         codes.append(FLIPS)
     if led_words:
@@ -694,6 +708,30 @@ def judge_claim(
 
 #: The flag a disagreement under a standing premise carries: a limit that bears on the claim.
 FLIPS = "adjustment_flips"
+
+
+def _held_back(
+    all_rows: bool, weak: str | None, not_fresh: bool, margin: bool
+) -> list[tuple[str, str]]:
+    """The ceilings that keep a claim from being a confirmed one, each as its code and its reason:
+    every row used with no part held back, a confirmation that cannot carry the claim, rows the
+    claim was seen on before, and no margin to clear."""
+    found: list[tuple[str, str]] = []
+    if all_rows:
+        found.append((EXPLORATORY_ALL, "no part was held back to test it"))
+    if weak:
+        found.append((WEAK_CONFIRMATION, weak[:1].lower() + weak[1:]))
+    if not_fresh:
+        found.append(
+            (
+                "not_fresh",
+                "earlier runs already unsealed this claim on these rows, so this is a second "
+                "look at seen rows",
+            )
+        )
+    if not margin:
+        found.append((NO_MARGIN, "no smallest effect that matters was stated"))
+    return found
 
 
 def _lead(

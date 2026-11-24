@@ -167,6 +167,7 @@ def _fork_with_rows(
         "rows_added": added if shown else f"<{limits.min_cell}",
         "n_used": result["n_used"] if shown else None,
         "estimate": result["estimate"],
+        "se_method": result.get("se_method"),
         "permutation_p": result.get("permutation_p"),
         "fallback": result.get("fallback"),
     }
@@ -229,6 +230,7 @@ def fork_body(
         "rows_left_out": left_out if shown else f"<{limits.min_cell}",
         "n_used": result["n_used"] if shown else None,
         "estimate": result["estimate"],
+        "se_method": result.get("se_method"),
         "permutation_p": result.get("permutation_p"),
         "fallback": result.get("fallback"),
         **(

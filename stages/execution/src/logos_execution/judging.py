@@ -440,7 +440,9 @@ def judge_results(
             scale=None if contrast is None else contrast.scale,
             rare=rare,
         )
-        verdict["identification"] = identification(verdict["confounding_sensitivity"])
+        verdict["identification"] = identification(
+            verdict["confounding_sensitivity"], result.get("estimate"), result.get("se_method")
+        )
         if ceiling := ceiling_of(plan, verdict["hypothesis_id"]):
             verdict["claim_ceiling"] = ceiling
     mains = {v["experiment_id"] for v in verdicts}

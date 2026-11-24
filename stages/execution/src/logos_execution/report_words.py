@@ -47,8 +47,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "contradicted when the interval lies wholly on the other side of zero; otherwise it is "
         "not shown.",
         "{hid} ({label}): hiệu ứng được dự đoán {direction}; alpha {alpha}. Giả thuyết được ủng "
-        "hộ khi khoảng tin cậy {level} nằm hoàn toàn {direction}{margin}; bị bác bỏ khi khoảng "
-        "nằm hoàn toàn ở phía bên kia của không; nếu không thì không được chứng minh.",
+        "hộ khi khoảng tin cậy {level} nằm hoàn toàn {direction}{margin}; đi ngược dự đoán khi "
+        "khoảng nằm hoàn toàn ở phía bên kia của không; nếu không thì không được chứng minh.",
     ),
     "prior_not_recorded": (
         "no statement of what the researcher had already seen of the data was recorded",

@@ -81,7 +81,11 @@ def _not_assessed(reason: str) -> dict[str, Any]:
     return {"status": NOT_ASSESSED, "reason": f"not assessed: {reason}"}
 
 
-def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
+def identification(
+    block: Mapping[str, Any] | None,
+    estimate: Mapping[str, Any] | None = None,
+    se_method: str | None = None,
+) -> dict[str, Any]:
     """Whether an unmeasured confounder as strong as the strongest measured covariate could
     remove the main effect, read from the sensitivity block of the verdict.
 
@@ -90,7 +94,11 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
     insignificance at alpha. The benchmark is each measured covariate's bound (kd = ky = 1); the
     strongest is the one with the largest of its two partial R2. ``robust`` when the robustness
     value is larger than that bound, ``fragile`` when it is not, ``not_assessed`` when the block
-    gives no robustness value, no covariate bound, or an interval that already holds zero."""
+    gives no robustness value, no covariate bound, or a classical interval that already holds zero.
+
+    The robustness value is derived from the classical least-squares t (sensemakr), while the
+    estimate of a linear regression carries an HC3 interval; ``estimate`` and ``se_method`` let the
+    reason say which standard error each reads and, when they disagree about zero, say that."""
     if not block or block.get("status") != "computed":
         return _not_assessed("the sensitivity block of the result was not computed")
     robustness = block.get("robustness") or {}
@@ -98,10 +106,26 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
         reason = robustness.get("reason") or "no robustness value was recorded"
         return _not_assessed(f"the robustness value was not computed ({reason})")
     rv = robustness["rv_qa"]
+    hc3 = se_method == "hc3"
+    basis = (
+        " The robustness value is computed on the classical least-squares fit, as in sensemakr, "
+        "while the interval of the estimate uses HC3 standard errors."
+        if hc3
+        else ""
+    )
     if not rv > 0:
+        low, high = (estimate or {}).get("ci_low"), (estimate or {}).get("ci_high")
+        if hc3 and low is not None and high is not None and (low > 0 or high < 0):
+            return _not_assessed(
+                "on the classical least-squares fit the interval holds zero (t "
+                f"{robustness['t']:.3g}), so the robustness value is 0; the interval of the "
+                "estimate, with HC3 standard errors, does not hold zero. The two standard errors "
+                "disagree on whether the effect differs from zero, and no robustness value is "
+                "read for the estimate"
+            )
         return _not_assessed(
-            "the interval of the least-squares fit already holds zero, so there is no estimate for "
-            "a confounder to explain away"
+            "the interval of the classical least-squares fit already holds zero, so there is no "
+            "estimate for a confounder to explain away" + (f".{basis}" if hc3 else "")
         )
     bounds = [b for b in robustness.get("bounds") or [] if "gap" not in b]
     if not bounds:
@@ -131,6 +155,13 @@ def identification(block: Mapping[str, Any] | None) -> dict[str, Any]:
         reason = (
             f"{numbers}, so an unmeasured confounder as strong as {name} could explain the "
             f"estimate away; {caveat}"
+        )
+    reason += basis
+    low, high = (estimate or {}).get("ci_low"), (estimate or {}).get("ci_high")
+    if hc3 and low is not None and high is not None and low <= 0 <= high:
+        reason += (
+            " On the classical fit the effect differs from zero, but the interval of the "
+            "estimate with HC3 standard errors holds zero: the two disagree."
         )
     return {
         "status": status,

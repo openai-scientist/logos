@@ -65,7 +65,10 @@ class ExecutionStatus(ContractModel):
 #: ``exploratory`` (``assessment/9``): a supported verdict read on every row, with no confirmation
 #: part, so the claim is consistent with the hypothesis and not confirmed. Under ``assessment/10``
 #: also a supported verdict whose confirmation is weak (a prior look, or low confirmation power),
-#: with the first code ``weak_confirmation``.
+#: with the first code ``weak_confirmation``. Under ``assessment/11`` the codes ``exploratory_all``,
+#: ``weak_confirmation``, ``not_fresh`` and ``no_margin`` also qualify an ``unsupported`` value,
+#: which stays ``unsupported``: a negative result under those ceilings is not a confirmed
+#: refutation.
 AssessmentValue = Literal[
     "supported", "unsupported", "inconclusive", "invalid", "conditional", "exploratory"
 ]
@@ -134,6 +137,7 @@ class ClaimAssessment(ContractModel):
         "assessment/8",
         "assessment/9",
         "assessment/10",
+        "assessment/11",
     ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.
