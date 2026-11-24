@@ -48,6 +48,9 @@ def main_table(evidence: Evidence) -> Table | None:
     for j in evidence.judgements:
         for cid in j.comparison_ids:
             verdict_of[cid] = VERDICT_WORDS[j.verdict]
+    # a run that explored first says which round each result came from: every comparison here was
+    # computed on the confirmation rows, the search's own estimates are in the methods
+    searched = bool((pkg.model_extra or {}).get("research_tree"))
     rows = []
     for c in comparisons:
         a = analyses.get(c.analysis_id)
@@ -69,6 +72,7 @@ def main_table(evidence: Evidence) -> Table | None:
                 _num(c.estimate, signed=True),
                 interval,
                 verdict_of.get(c.comparison_id, ""),
+                *([f"confirmation, round {pkg.version}"] if searched else []),
             ]
         )
     level = next((c.ci_level for c in comparisons if c.ci_level), None)
@@ -91,9 +95,10 @@ def main_table(evidence: Evidence) -> Table | None:
             "Estimate",
             f"{width} interval".strip(),
             "Verdict",
+            *(["Rows"] if searched else []),
         ],
         rows,
-        "llllrcl",
+        "llllrcl" + ("l" if searched else ""),
         {
             *[k for c in comparisons for k in (c.comparison_id, *suffixed(c.comparison_id))],
             *[f"{j.hypothesis_id}.verdict" for j in evidence.judgements if j.comparison_ids],
