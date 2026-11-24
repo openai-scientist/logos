@@ -227,11 +227,12 @@ from .service import (
     OutputDecl,
     StepInfo,
 )
-from .tree import RESEARCH_TREE, ChosenFinding, ResearchTree, TreeNode
+from .tree import RESEARCH_TREE, ChosenFinding, ChosenMethod, ResearchTree, TreeNode
 
 __all__ = [
     "RESEARCH_TREE",
     "ChosenFinding",
+    "ChosenMethod",
     "ResearchTree",
     "TreeNode",
     "EXPLORATION_NODE_ADDED",
