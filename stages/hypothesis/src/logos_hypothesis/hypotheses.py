@@ -1783,6 +1783,13 @@ def handed_set_lines(ws: Workspace) -> list[str]:
     return [SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"])]
 
 
+def set_awaits_approval(ws: Workspace) -> bool:
+    """Whether the stage hands over a set the researcher never approved: no valid selection is
+    stored (``select_set`` stores one only after the researcher approved it at its question) and
+    a best set exists. The review question comes again while this holds."""
+    return handover_selection(ws) is not None and not check_selected_set(ws).ok
+
+
 SET_BY_POLICY = "Hypothesis set handed over as chosen by the policy, not approved by you"
 add_templates(
     "vi", [(SET_BY_POLICY, "bộ giả thuyết chuyển đi do chính sách tự chọn, chưa được bạn duyệt")]

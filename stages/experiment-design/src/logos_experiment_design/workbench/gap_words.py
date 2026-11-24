@@ -232,10 +232,11 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "hỏi người nghiên cứu)",
     ),
     "timing_not_asked": (
-        "the researcher was not asked which columns came before the exposure, so the "
-        "design adjusts only for the columns the timeline already places before it",
-        "chưa hỏi người nghiên cứu cột nào có trước yếu tố nghiên cứu, nên thiết kế "
-        "chỉ điều chỉnh theo các cột mà dòng thời gian đã xếp trước nó",
+        "the researcher has not placed {columns} relative to the exposure, so the design "
+        "adjusts only for the columns the timeline or their own answers place before it",
+        "người nghiên cứu chưa xếp {columns} so với yếu tố nghiên cứu, nên thiết kế "
+        "chỉ điều chỉnh theo các cột mà dòng thời gian hoặc câu trả lời của họ đã xếp "
+        "trước nó",
     ),
 }
 

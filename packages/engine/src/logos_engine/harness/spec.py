@@ -323,6 +323,10 @@ class HarnessSpec:
     #: Called with the workspace and the gate id when the researcher accepts the stage at that
     #: question: it records what the stage handed over unapproved as the researcher's.
     on_stage_approved: Callable[[Workspace, str], None] | None = None
+    #: Whether the stage still hands over a decision of the researcher that nobody approved. When
+    #: only owed gates are asked and a note was revised, the review question comes again once
+    #: while this holds, so the researcher approves or refuses it before the stage ends.
+    stage_review_owes: Callable[[Workspace], bool] | None = None
     #: The outputs (names of ``outputs``) the researcher can open while that question is open:
     #: each is built and delivered before it is asked, so what they accept can be read first.
     review_reads: tuple[str, ...] = ()
@@ -1081,6 +1085,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     once=owed_request(ctx.request),
                     split_note=h.split_note,
                     on_approved=h.on_stage_approved,
+                    owes=h.stage_review_owes,
                 )
             if h.on_stage_approved is not None:
                 # a set the researcher approved now holds: the items it met are met

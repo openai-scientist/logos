@@ -67,6 +67,19 @@ def held(ws: Workspace) -> list[dict[str, Any]]:
     return [dict(r) for r in (ws.get(REQUESTS) or {}).get("requests") or []]
 
 
+def agent_view(value: Mapping[str, Any]) -> dict[str, Any]:
+    """The requests as an agent reads them: each without its ``baseline``, the id of every record
+    the ledger held when it was made. Code keeps those to tell a later record from an earlier one;
+    on a long ledger they are most of the object, and an agent that reads it in pieces of a few
+    thousand characters never reaches the words of the later requests."""
+    return {
+        **value,
+        "requests": [
+            {k: v for k, v in r.items() if k != "baseline"} for r in value.get("requests") or []
+        ],
+    }
+
+
 def add(ws: Workspace, quotes: Sequence[str], stage: str) -> list[dict[str, Any]]:
     """Keep each of ``quotes`` as an open request of ``stage``, once; the requests kept now."""
     found = held(ws)

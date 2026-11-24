@@ -16,6 +16,7 @@ from logos_hypothesis.hypotheses import (
     check_selected_set,
     handed_set_lines,
     handover_selection,
+    set_awaits_approval,
 )
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -124,10 +125,12 @@ def test_the_set_handed_over_is_approved_only_by_the_researchers_accept():
     ws = workspace()
     assert not check_selected_set(ws).ok
     assert "H1, H2, H3" in handed_set_lines(ws)[0]
+    assert set_awaits_approval(ws)  # the review question is asked again while this holds
     approve_handed_set(ws, "ask_user-3")
     stored = ws.get("selected_set")
     assert stored["approved_by"] == "researcher" and stored["gate_id"] == "ask_user-3"
     assert check_selected_set(ws).ok and handed_set_lines(ws) == []
+    assert not set_awaits_approval(ws)
 
 
 @pytest.mark.parametrize(

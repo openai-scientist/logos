@@ -12,6 +12,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_experiment_design import ledger
+from logos_experiment_design.timing import ranked_columns
 from logos_experiment_design.workbench import build, families, state
 from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
@@ -33,7 +34,6 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
     build.build_all(ctx, ws, chosen)
     for kind, field, key in NOT_DONE:
         state.add_gap(ws, kind, field, say(key))
-    state.add_gap(ws, state.TIMING_NOT_ASKED, "timing", say("timing_not_asked"))
     # who chose each family: the agent's pick, or code where nobody chose or the pick did not adjust
     by_code = {
         g["field"]: g["text"]
@@ -49,4 +49,21 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
     # records of the ledger from the start
     from logos_experiment_design.tools.timing import carry_timing  # noqa: PLC0415
 
-    carry_timing(ctx, ws)
+    if not carry_timing(ctx, ws):
+        _note_open_timing(ws)
+
+
+#: How many open columns the timing gap names before it counts the rest.
+_NAMED = 8
+
+
+def _note_open_timing(ws: Workspace) -> None:
+    """The timing gap names only what the records of the run leave unplaced: a column the
+    researcher already placed (in the hypothesis stage or an earlier run) is not "not asked", and
+    with none left there is no gap."""
+    open_ = [item.column for item in ranked_columns(ws)]
+    if not open_:
+        return
+    more = f" and {len(open_) - _NAMED} more" if len(open_) > _NAMED else ""
+    columns = ", ".join(open_[:_NAMED]) + more
+    state.add_gap(ws, state.TIMING_NOT_ASKED, "timing", say("timing_not_asked", columns=columns))

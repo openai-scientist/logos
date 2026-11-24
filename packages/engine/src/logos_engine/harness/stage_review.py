@@ -447,9 +447,15 @@ async def ask_stage_review(
     once: bool = False,
     split_note: bool = False,
     on_approved: Callable[[Workspace, str], None] | None = None,
+    owes: Callable[[Workspace], bool] | None = None,
 ) -> None:
     """``on_approved`` gets the workspace and the id of the gate when the researcher accepts, before
     ``on_accepted``: what the stage handed over without an approval is theirs from then on.
+
+    ``owes`` says whether the stage still hands over a decision of the researcher that nobody has
+    approved. Under ``once`` a note is revised one time and the question does not come again; with
+    something owed it comes again once after that revision, so the researcher approves or refuses
+    what the stage hands over instead of the stage ending with it unapproved.
 
     With ``split_note`` a note is one request for each numbered part or line of it, and its
     reply under ``once`` is one line for each of them.
@@ -669,6 +675,10 @@ async def ask_stage_review(
             )
             if once and not reasked:
                 reasked = asked_again = True
+        if once and not reasked and owes is not None and owes(ws):
+            # the note was answered, yet a decision only the researcher can settle is still handed
+            # over unapproved: the question comes again once, with what the revision did
+            reasked = asked_again = True
         if once:
             if asked_again:
                 journal.save()
