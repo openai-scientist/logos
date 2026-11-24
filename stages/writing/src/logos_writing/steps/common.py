@@ -385,9 +385,38 @@ def _evidence(ctx: RunContext) -> EvidenceArtifact | None:
     if found is None:
         return None
     try:
-        return EvidenceArtifact.model_validate_json(Path(found.path).read_bytes())
+        evidence = EvidenceArtifact.model_validate_json(Path(found.path).read_bytes())
     except ValidationError:
         return None
+    try:
+        held = {h.hypothesis_id for h in package_of(ctx).protocol.specification.hypotheses}
+    except StepError:
+        return evidence
+    return evidence_for(evidence, held)
+
+
+def evidence_for(evidence: EvidenceArtifact, held: set[str]) -> EvidenceArtifact:
+    """The literature the paper of ``held`` (the hypotheses of the result package) writes from:
+    the gaps of those hypotheses and the gaps that name none; the cards a held hypothesis or a
+    kept gap cites, and the cards whose findings the hypothesis stage extracted; the findings of
+    the cards kept. A card the search kept that none of these reads is no source of this paper,
+    and every card read is a prompt of every step and a lookup of intake. With no held
+    hypothesis the literature is taken whole."""
+    if not held:
+        return evidence
+    gaps = [g for g in evidence.gaps if not g.hypothesis_ids or set(g.hypothesis_ids) & held]
+    read = {
+        *(c.card_id for c in evidence.cards if set(c.hypothesis_ids) & held),
+        *(cid for g in gaps for cid in g.card_ids),
+        *(f.card_id for f in evidence.findings),
+    }
+    return evidence.model_copy(
+        update={
+            "cards": [c for c in evidence.cards if c.card_id in read],
+            "gaps": gaps,
+            "findings": [f for f in evidence.findings if f.card_id in read],
+        }
+    )
 
 
 def cards_of(ctx: RunContext) -> list[EvidenceCard]:
@@ -889,10 +918,46 @@ def ledger_lines(evidence: Evidence) -> list[str]:
     from logos_writing.paper import exploratory_keys
 
     marked = exploratory_keys(evidence)
+    shown = table_one_shown(evidence)
     return [
         f"{k} = {render_value(e, None)} ({e.label}{'; exploratory' if k in marked else ''})"
         for k, e in evidence.ledger.items()
+        if shown(k)
     ]
+
+
+#: A statistic of Table 1 a sentence never quotes: a count of one bin of a histogram, which only
+#: a figure shows.
+_TABLE_ONE = "-table-one-"
+_BIN = re.compile(r"-bin-\d+(?:\.n)?$")
+#: The count of rows of one group of Table 1 ("{entry}-table-one-{group}-n").
+_COUNT = re.compile(r"-table-one-[^-]+-n(?:\.n)?$")
+
+
+def table_one_shown(evidence: Evidence) -> Callable[[str], bool]:
+    """Whether a model reads a ledger key of Table 1. The ledger keeps every one, so code can still
+    check and print it; a model reads the group counts and the statistics of the columns the
+    analyses use (the inputs they name and the outcome), and no bin of a histogram. A table of
+    every column of a wide file is thousands of lines that every prompt of the stage would carry.
+    A package that names no column of its inputs shows every column."""
+    spec = evidence.pkg.protocol.specification
+    outcome = getattr(spec, "outcome", None)
+    source = getattr(outcome, "source_columns", None)
+    if source is None and isinstance(outcome, dict):
+        source = outcome.get("source_columns")
+    used = {c for g in spec.inputs if g.used for c in g.column_names} | set(source or [])
+    named = any(g.column_names for g in spec.inputs)
+
+    def shown(key: str) -> bool:
+        if _TABLE_ONE not in key:
+            return True
+        if _BIN.search(key):
+            return False
+        if not named or _COUNT.search(key):
+            return True
+        return any(f"-{c}-" in key for c in used)
+
+    return shown
 
 
 def sources_brief(sources: list[Source], atoms: list | None = None) -> list[dict[str, Any]]:
