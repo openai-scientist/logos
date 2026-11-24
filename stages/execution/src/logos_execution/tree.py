@@ -167,6 +167,7 @@ def state(ws: Workspace) -> dict[str, Any]:
         "limits": list(found.get("limits") or []),
         # what the Engineer said it learned, kept only when it said any
         **({"learning": list(found["learning"])} if found.get("learning") else {}),
+        **({"forks": dict(found["forks"])} if found.get("forks") else {}),
     }
 
 
@@ -653,6 +654,7 @@ def inquiries(ws: Workspace) -> list[dict[str, Any]]:
                 "p_bh": n["p_bh"],
                 "failure": n["error"],
                 "learning": learned.get(n["node_id"], ""),
+                "fork_assessment": (found.get("forks") or {}).get(n["node_id"]),
             }
         )
     return out

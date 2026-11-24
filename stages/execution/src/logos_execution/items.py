@@ -287,7 +287,8 @@ INQUIRY_TASK = (
     "meanings allow, an earlier measurement of a column as a sensitivity when the researcher's "
     "timing allows it (never as an adjuster of the main analysis). Give each direction a purpose "
     "(why it bears on the claim) and what result would change the reading. Code proposes forks "
-    "of the planned analysis: keep or drop each, and say why when you drop one or end the tree. "
+    "of the planned analysis: assess each (keep it, or say it asks a different question and why) "
+    "with the forks field; code deletes none and the package reports every fork. "
     "Roles stay as the plan sets them. Do not choose a primary analysis by its p-value or "
     "steer toward a larger effect: the winner of many tries is optimistic. After a few nodes, "
     "say what they showed with the learned field. Stop when more work has low information "
@@ -306,8 +307,32 @@ INQUIRY_CHOICE_TASK = (
 )
 
 
+def suggested_directions(ws: Workspace) -> str:
+    """The open rivals and the questions of the plan as suggestions, each with its reason. The
+    Engineer chooses among them or beyond them and says why."""
+    lines = []
+    for h in plan_of(ws).hypotheses:
+        for rival in h.get("rivals") or []:
+            cols = ", ".join(rival.get("columns") or []) or "no measured column"
+            lines.append(
+                f"- {h['id']}, open rival ({rival.get('kind')}; columns: {cols}): an experiment "
+                "that bears on it, or the reason these rows cannot tell it apart."
+            )
+        question = h.get("statement") or h.get("question")
+        if question:
+            lines.append(
+                f"- {h['id']}, the question as asked ({str(question)[:160]}): which part of it "
+                "the planned analysis leaves unanswered."
+            )
+    if not lines:
+        return ""
+    return "\nSuggestions only (choose among them or beyond, and say why):\n" + "\n".join(lines)
+
+
 def tree_task(ws: Workspace) -> str:
-    return INQUIRY_TASK if limits_of(ws).outcome_tasks else TREE_TASK
+    if limits_of(ws).outcome_tasks:
+        return INQUIRY_TASK + suggested_directions(ws)
+    return TREE_TASK
 
 
 def choice_task(ws: Workspace) -> str:

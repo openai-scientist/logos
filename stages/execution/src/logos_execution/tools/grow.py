@@ -43,6 +43,12 @@ class Direction(BaseModel):
     )
 
 
+class ForkNote(BaseModel):
+    node_id: str
+    assessment: Literal["keep", "different_question"]
+    reason: str = Field(max_length=300, description="Plain words, no digit.")
+
+
 class GrowArgs(BaseModel):
     stage: Literal["initial", "tune", "explore", "robust", "end"] = Field(
         description="The stage to grow. A stage opens when the one before it is finished: "
@@ -69,6 +75,12 @@ class GrowArgs(BaseModel):
         max_length=200,
         description="With stage 'end': why the tree ends here, in plain words with no digit.",
     )
+    forks: list[ForkNote] = Field(
+        default_factory=list,
+        description="Your assessment of forks that code added (robustness nodes): keep, or "
+        "different_question when the fork asks another question than the claim, with the "
+        "reason. Code deletes no fork and the package reports every one.",
+    )
     learned: str = Field(
         "",
         max_length=400,
@@ -85,6 +97,11 @@ def _precheck(args: GrowArgs) -> str | None:
         return "the tree has ended: choose the findings to confirm with choose_findings"
     if args.learned and (reason := number_refusal(ws, args.learned)):
         return reason
+    for note in args.forks:
+        if tree.node_of(tree.state(ws), note.node_id) is None:
+            return f"{note.node_id} is not a node of the tree"
+        if reason := number_refusal(ws, note.reason):
+            return reason
     if args.stage == END:
         return number_refusal(ws, args.reason) if args.reason else None
     if args.directions and args.stage != tree.EXPLORE:
@@ -111,6 +128,13 @@ def _grow(ctx: RunContext, args: GrowArgs) -> dict[str, Any]:
     from logos_execution import explore  # explore imports the tools, so it loads when called
 
     ws = current_workspace()
+    if args.forks:
+        found = tree.state(ws)
+        found["forks"] = {
+            **(found.get("forks") or {}),
+            **{f.node_id: f.model_dump() for f in args.forks},
+        }
+        tree.save(ws, found)
     if args.learned:
         found = tree.state(ws)
         said = {i for item in found.get("learning") or [] for i in item["nodes"]}
