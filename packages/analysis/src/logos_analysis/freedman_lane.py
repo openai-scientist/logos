@@ -4,10 +4,16 @@ covariates (Freedman and Lane 1983).
 The outcome is regressed on the covariates alone (the reduced model). Its residuals are permuted,
 added back to the reduced fit and the full model (outcome on exposure and covariates) is fitted
 again; the statistic is the t of the exposure coefficient with the HC3 standard error, the one the
-linear regression of independent rows reports, so the permutation p and the p of the estimate speak
-about the same statistic. The p value is (1 + the permutations with |t*| >= |t|) / (1 + the
-permutations), the observed fit counting as one permutation. The test needs exchangeable
-residuals, so it does not run on rows of a repeated unit or under a survey design."""
+linear regression of independent rows reports. The grounds are the studentized permutation test:
+a permutation test of a coefficient keeps its level when the errors have unequal variance only if
+the statistic is asymptotically pivotal, which the classical t is not and a heteroscedasticity-
+robust t is (DiCiccio and Romano 2017, JASA 112, "Robust permutation tests for correlation and
+regression coefficients"; Freedman and Lane 1983 for the permutation of the reduced-model
+residuals). It is not required that every check of an estimate use the standard error of the
+estimate: this one does because its validity depends on it. The p value is (1 + the permutations
+with |t*| >= |t|) / (1 + the permutations), the observed fit counting as one permutation. The test
+needs exchangeable residuals, so it does not run on rows of a repeated unit or under a survey
+design."""
 
 from __future__ import annotations
 

@@ -303,7 +303,7 @@ def freedman_lane(
             found.primary,
             part_rows(found.labels, names.CONFIRMATION),
             seed_of(ws, slot),
-            limits_of(ws).permutation_k,
+            limits_of(ws).freedman_lane_k,
         )
     except Exception as error:  # noqa: BLE001 - a failed test is a recorded gap
         body = {"status": "gap", "gap": f"the test raised {type(error).__name__}"}

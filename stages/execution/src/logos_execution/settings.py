@@ -6,6 +6,10 @@ from pydantic import BaseModel, Field
 class ExecutionSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
+    # permutations of the Freedman-Lane test: at 999 the Monte Carlo error of a p near 0.05 is
+    # 0.007 and the smallest p is 0.001 (at 100 they were 0.022 and 0.0099); the test is one
+    # vectorized pass, about 40 ms for 316 rows
+    freedman_lane_k: int = Field(999, ge=1)
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
     differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags
     # returns to the design stage that a run may make after it ended before the unseal; once they

@@ -200,10 +200,11 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
             f"to zero; {_share(rv_qa)} would make it insignificant at the 5% level."
             if rv_qa > 0
             else f"to zero. {subject[0].upper()}{subject[1:]} is already insignificant at the 5% "
-            "level."
+            "level on this fit."
         ),
-        f"  It is read on the estimate above ({fmt(found['estimate'])} per unit of the exposure) "
-        "with its own standard error.",
+        f"  It is read on the classical least-squares fit ({fmt(found['estimate'])} per unit of "
+        "the exposure, usual standard errors), not on the robust standard errors of the "
+        "estimate above.",
     ]
     bounds = found["bounds"]
     if not bounds:
@@ -372,8 +373,7 @@ def _hypothesis_lines(
         used = _method_words(result) or "as the result states"
         lines.append(
             f"- reported, bears on no claim: unequal variance found{p}; the estimate's interval "
-            f"uses standard errors {used}; the permutation and sensitivity checks read the same "
-            "statistic"
+            f"uses standard errors {used}. The sensitivity block uses classical standard errors"
         )
     lines += ["", "Limits that bear on the claim:"]
     lines += [f"- {reason}" for reason in grade["reasons"]] or ["- none"]
