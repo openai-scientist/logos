@@ -243,6 +243,7 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "review_depth": ctx.settings.review_depth,
             "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
+            "outcome_tasks": ctx.settings.outcome_tasks,
         },
         Actor.code,
     )
@@ -382,6 +383,34 @@ REVIEW = "evidence_review"
 #: The hypotheses and the set: one task proposes, hears the review of the set, revises its own
 #: claims and selects, so a finding of the review reaches the author of the claim.
 CLAIMS = "hypothesis_set"
+
+
+def _claims_task(ws: Workspace) -> str:
+    """The scientific objective of the hypotheses and the set, when the setting asks for it; no
+    text otherwise, and the task is then the list of items."""
+    if not (ws.get("limits") or {}).get("outcome_tasks"):
+        return ""
+    return (
+        "Develop the researcher's question into hypotheses worth testing. Start from what the "
+        "run holds: the object \"snapshot\" (the dataset hand-off with its findings and limits, "
+        "and research leads when it has them), the evidence cards and the map, the brief, "
+        "\"earlier_results\" and \"exploration_scans\" when they exist, and the researcher's own "
+        "words. The researcher's own claim is one candidate and stays as it is. You may propose "
+        "other candidates, each on the columns that carry it, which need not be the researcher's "
+        "pair: an effect modifier, a difference between schools, courses or groups, a selection "
+        "mechanism with its own columns, a competing explanation of the same pair. Where an "
+        "alternative explanation of a claim has its own mechanism, add it as a rival with the "
+        "observable it predicts that the claim does not. Ground each candidate in cards or in a "
+        "computed result of the run, never in your own figures, and say why it matters: what the "
+        "researcher would learn from it that the claim alone does not give. No count is asked "
+        "for; proposing none besides the researcher's claim is a valid answer when nothing else "
+        "is worth testing. The researcher chooses the set and the primary hypothesis: select "
+        "what you recommend with your reasons. When a tool refuses a candidate for a reason that "
+        "protects the integrity of the study, take the reason as given; when it refuses for "
+        "another reason, say so in your finish note."
+    )
+
+
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
@@ -392,6 +421,7 @@ OUTCOMES = (
         CLAIMS,
         "hypotheses that stand against the evidence and the review, and the set the researcher "
         "approves",
+        task=_claims_task,
     ),
 )
 CONTRACT = [
