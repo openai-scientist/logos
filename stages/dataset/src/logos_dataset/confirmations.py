@@ -561,10 +561,10 @@ _FLOOR_LINES = (
         "Hãy giữ chúng là điểm thật, trừ khi bạn biết người có số 0 đã rời đi trước lần đo cuối.",
     ),
     (
-        "If you read them as missing, the analysis is also run without those rows, and the claim "
-        "says so.",
-        "Nếu bạn đọc chúng là giá trị thiếu, phân tích cũng được chạy thêm không có các dòng đó, "
-        "và kết luận sẽ nói rõ điều này.",
+        "If you read them as missing, the main analysis leaves those rows out, a second analysis "
+        "reads them back in, and the claim says so.",
+        "Nếu bạn đọc chúng là giá trị thiếu, phân tích chính bỏ các dòng đó ra, một phân tích "
+        "thứ hai đọc chúng trở lại, và kết luận sẽ nói rõ điều này.",
     ),
     (
         "A 0 may be a real lowest score, or a value nobody measured (a person who left before the "
@@ -579,8 +579,12 @@ _FLOOR_OPTIONS_VI = {
         "Các số 0 được tính là điểm thấp nhất và không hỏi thêm."
     ),
     "Exclude: they are missing values": "Loại: đó là giá trị thiếu",
-    "The 0s are read as no measure; a later stage also analyses without them.": (
-        "Các số 0 được đọc là chưa đo; một giai đoạn sau cũng phân tích khi không có chúng."
+    (
+        "The 0s are read as no measure; the main analysis leaves them out and a later "
+        "stage reads them back in."
+    ): (
+        "Các số 0 được đọc là chưa đo; phân tích chính bỏ chúng ra và một giai đoạn sau đọc "
+        "chúng trở lại."
     ),
 }
 _FLOOR_WHY = (
@@ -649,7 +653,10 @@ def _floor_options() -> list[AskOption]:
         AskOption(
             id=outcome_floor.EXCLUDE,
             label="Exclude: they are missing values",
-            description="The 0s are read as no measure; a later stage also analyses without them.",
+            description=(
+                "The 0s are read as no measure; the main analysis leaves them out and a later "
+                "stage reads them back in."
+            ),
         ),
     ]
 

@@ -655,12 +655,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "all rows of the confirmation part",
         "mọi dòng của phần xác nhận",
     ),
-    "f_zero_left_out": (
-        "the table keeps them, so the main result about {outcome} leaves those rows out, as the "
-        "plan states, and a second analysis reads them back in ({added} added).",
-        "bảng vẫn giữ chúng, nhưng kết quả chính về {outcome} bỏ những dòng đó ra theo kế hoạch, "
-        "và một phân tích thứ hai đọc chúng trở lại ({added} dòng được thêm).",
-    ),
     "f_requirement": (
         'the question asks about "{requirement}" ({column}): {why}',
         'câu hỏi nói về "{requirement}" ({column}): {why}',

@@ -59,16 +59,23 @@ def _leakage(f: Entry) -> str:
     )
 
 
+def zero_left_out(outcome: str) -> str:
+    """The one statement of what a 0 read as missing does: the table keeps the value, the main
+    analysis of ``outcome`` leaves those rows out (the design stage sets that rule from the
+    answer) and a second analysis reads them back in. Every sentence about it comes from here."""
+    return (
+        f"the table keeps them, but the main analysis of {outcome} leaves those rows out and a "
+        "second analysis reads them back in"
+    )
+
+
 def zero_reading(outcome: str, status: str | None) -> str:
     """What happens to the 0s of ``outcome`` under the researcher's answer: ``keep``, ``exclude``,
     or None while no answer was given."""
     if status == "keep":
         return f"You read them as real scores: a result about {outcome} counts those rows."
     if status == "exclude":
-        return (
-            f"You read them as missing: the table keeps them, so the main result about {outcome} "
-            "still counts those rows and a second analysis leaves them out."
-        )
+        return f"You read them as missing: {zero_left_out(outcome)}."
     return (
         f"Nothing is recoded: until you say, a result about {outcome} counts those rows as real "
         "zeros."
