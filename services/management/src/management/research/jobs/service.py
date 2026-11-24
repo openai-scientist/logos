@@ -9,7 +9,7 @@ from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.jobs.models import RunnerJob
 from management.runners.models import Runner
-from management.runners.service import is_online
+from management.runners.service import cloud_worker_online, is_online
 
 
 async def get_job(db: AsyncSession, job_id: UUID, *, lock: bool = False) -> RunnerJob:
@@ -135,8 +135,9 @@ def finish(job: RunnerJob, result: JobResult) -> None:
 
 
 async def job_state(db: AsyncSession, job: RunnerJob, offline_after_seconds: int) -> JobState:
-    """A queued job of a local dataset says `runner_offline` while its runner is revoked or has
-    not called the Platform for `offline_after_seconds`."""
+    """A queued job says `runner_offline` while nobody online can run it: for a local dataset its
+    runner is revoked or has not called the Platform for `offline_after_seconds`; for a stored file
+    the cloud worker has not called for that long (or never did)."""
     waiting = None
     if job.state == "queued":
         runner_id = await db.scalar(
@@ -146,6 +147,8 @@ async def job_state(db: AsyncSession, job: RunnerJob, offline_after_seconds: int
             runner = await db.get(Runner, runner_id)
             if runner is None or not is_online(runner, offline_after_seconds):
                 waiting = "runner_offline"
+        elif not await cloud_worker_online(db, offline_after_seconds):
+            waiting = "runner_offline"
     return JobState(
         job_id=str(job.id),
         state=job.state,

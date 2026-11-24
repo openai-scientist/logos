@@ -676,11 +676,16 @@ class RunContext:
         poll_seconds: float = 5.0,
         timeout_seconds: float,
         fresh: bool = False,
+        on_offline: Literal["pause", "fail"] = "pause",
+        queued_timeout_seconds: float | None = None,
     ) -> JobResult:
         """Run a job on the runner and wait for it. The job id is saved in the step directory
         before the first poll, so a resumed step waits for the same job instead of submitting
         again; ``fresh`` submits a new job instead (a retry after a failed one). A wait past
-        ``timeout_seconds`` returns a ``failed_technical`` result."""
+        ``timeout_seconds`` returns a ``failed_technical`` result; it counts from the moment a
+        runner claims the job, and a job still queued waits up to ``queued_timeout_seconds`` (no
+        bound when None). When no runner is online the run pauses, or with ``on_offline="fail"``
+        the result is ``failed_technical`` with ``logos_engine.jobs.NO_RUNNER`` at once."""
         if self._platform is None:
             raise RuntimeError("run_job is only available while a run is being driven")
         return await run_job(
@@ -692,6 +697,8 @@ class RunContext:
             checkpoint=self.checkpoint,
             request_pause=self._control.request_pause,
             fresh=fresh,
+            on_offline=on_offline,
+            queued_timeout_seconds=queued_timeout_seconds,
         )
 
     def run_job_blocking(
@@ -701,11 +708,18 @@ class RunContext:
         poll_seconds: float = 5.0,
         timeout_seconds: float,
         fresh: bool = False,
+        on_offline: Literal["pause", "fail"] = "pause",
+        queued_timeout_seconds: float | None = None,
     ) -> JobResult:
         """``run_job`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
             self.run_job(
-                request, poll_seconds=poll_seconds, timeout_seconds=timeout_seconds, fresh=fresh
+                request,
+                poll_seconds=poll_seconds,
+                timeout_seconds=timeout_seconds,
+                fresh=fresh,
+                on_offline=on_offline,
+                queued_timeout_seconds=queued_timeout_seconds,
             )
         )
 
