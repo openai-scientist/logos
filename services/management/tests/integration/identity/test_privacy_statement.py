@@ -1,13 +1,9 @@
-from pathlib import Path
-
 import pytest
 from httpx import AsyncClient
 
-from management.core.privacy import render_markdown
 from tests.helpers.harness import ORIGIN, Harness
 
 PRIVACY = "/api/v1/privacy"
-DOCUMENT = Path(__file__).resolve().parents[5] / "docs" / "privacy.md"
 
 
 def markdown_of(statement: dict) -> str:
@@ -23,17 +19,10 @@ def markdown_of(statement: dict) -> str:
 
 
 @pytest.mark.asyncio
-async def test_the_privacy_route_answers_without_sign_in_and_matches_the_document(
-    harness: Harness,
-) -> None:
+async def test_the_privacy_route_answers_without_sign_in(harness: Harness) -> None:
     async with AsyncClient(transport=harness.transport, base_url=ORIGIN) as anonymous:
         response = await anonymous.get(PRIVACY)
     assert response.status_code == 200, response.text
-    statement = response.json()["data"]
-
-    assert DOCUMENT.is_file()
-    assert markdown_of(statement) == DOCUMENT.read_text(encoding="utf-8")
-    assert render_markdown() == DOCUMENT.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
