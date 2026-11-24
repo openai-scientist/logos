@@ -283,7 +283,11 @@ class Lead(_Fact):
     id: str = Field(min_length=1)
     kind: Literal["relation"] = "relation"
     label: Literal["exploratory"] = "exploratory"
-    finding_id: str = Field(min_length=1)  # the finding whose column the search started from
+    # the finding whose column the search started from; a lead the agent recorded for the
+    # researcher's question has none
+    finding_id: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     target: str = Field(min_length=1)
     column: str = Field(min_length=1)
     p_value: float = Field(ge=0, le=1)
@@ -291,6 +295,10 @@ class Lead(_Fact):
     n: int = Field(ge=0)  # exploration rows that hold both columns
     candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
     call: dict[str, Any] = Field(default_factory=dict)
+    #: Why the agent holds it bears on the researcher's question (a possible selection or effect
+    #: modifier), and how far it stands; the numbers above are the computation's, never these words.
+    why: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    uncertainty: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SensitivityRequest(_Fact):

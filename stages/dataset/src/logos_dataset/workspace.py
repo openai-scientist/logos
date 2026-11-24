@@ -360,6 +360,7 @@ _AS_STORED = (
     "findings",
     "skipped_checks",
     "public_data",
+    "research_leads",
 )
 #: The one owner of what a model reads of the workspace, for ``read_object``, a repair task and the
 #: Data Auditor alike. An object with no entry cannot be read: ``pair_complete`` holds true counts

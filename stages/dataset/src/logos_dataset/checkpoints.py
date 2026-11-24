@@ -209,6 +209,15 @@ _WORDS: dict[str, Checkpoint] = {
         "changed and nothing is applied.",
         risk="A stand-in column can measure something other than what your question means.",
     ),
+    "dataset.record_leads": Checkpoint(
+        decides="Note what the data show that bears on your question.",
+        why="A difference between the groups of your question, or a column that may change an "
+        "effect, is worth knowing before hypotheses are formed.",
+        if_approved="Code computes each relation on the exploration rows only, and the leads go "
+        "to the hypothesis stage as exploratory notes. Your question is not changed.",
+        risk="A relation can come from chance or from how the people were chosen; a lead is "
+        "never a finding.",
+    ),
     "dataset.read_sample": Checkpoint(
         decides="Look at a few rows of public data to see how the cells are written.",
         why="Only public data that are already on the platform may be read this way; any "
@@ -365,6 +374,7 @@ HEADERS: dict[str, str] = {
     "dataset.add_card_line": "Card line",
     "dataset.group_labels": "Groups",
     "dataset.propose_variant": "Variants",
+    "dataset.record_leads": "Leads",
     "dataset.read_sample": "Sample",
     "dataset.undo_kind_fix": "Undo",
     "dataset.encode_order": "Order",
@@ -412,6 +422,7 @@ _LABELS_VI = {
     "dataset.add_card_line": "đưa một giới hạn hoặc ghi chú bạn yêu cầu lên thẻ dữ liệu",
     "dataset.group_labels": "đề xuất nhóm cho nhiều nhãn của một cột",
     "dataset.propose_variant": "đưa ra các biến thể câu hỏi mà nhiều dòng hơn trả lời được",
+    "dataset.record_leads": "ghi lại những gì dữ liệu cho thấy có liên quan đến câu hỏi của bạn",
     "dataset.read_sample": "xem vài dòng dữ liệu công khai để biết các ô được viết ra sao",
     "dataset.encode_order": "mã hóa các nhãn chữ có thứ tự của một cột thành số",
     "dataset.undo_kind_fix": "hoàn tác một thay đổi mã đã làm trên giá trị của một cột",

@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class DatasetSettings(BaseModel):
+    # the outcome task states the scientific objective in place of a list of items to turn green,
+    # and the agent may record research leads (``record_leads``) for the stages after it
+    outcome_tasks: bool = False
     min_cell: int = Field(5, ge=1)  # a category with fewer rows shows no count
     high_missing: float = Field(0.5, gt=0, le=1)  # missing share above which a column is flagged
     # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
