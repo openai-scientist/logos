@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
 
+from logos_writing import figures as pf
 from logos_writing.evidence import VERDICT_WORDS, Evidence
 from logos_writing.tokens import MINUS
 
@@ -205,8 +206,28 @@ def models_table(evidence: Evidence) -> Table | None:
     )
 
 
+def flow_table(evidence: Evidence) -> Table | None:
+    """The rows left after each filtering step: a table, since a flow is read as numbers."""
+    pkg = evidence.pkg
+    flow = pf.flow_figure(pkg)
+    if flow is None:
+        return None
+    header, rows = pf.flow_cells(flow)
+    searched = bool((pkg.model_extra or {}).get("research_tree"))
+    return Table(
+        "tab:flow",
+        "Rows that remain after each filtering step of the analysis"
+        + (" on the confirmation half" if searched else "")
+        + ". Removed is the difference from the step before.",
+        header,
+        rows,
+        "l" * (len(header) - 2) + "rr",
+        {k for sid in flow.source_ids for k in (sid, *suffixed(sid)) if k in evidence.ledger},
+    )
+
+
 def tables(evidence: Evidence) -> dict[str, Table]:
-    out = [t for t in (main_table(evidence), models_table(evidence)) if t]
+    out = [t for t in (main_table(evidence), models_table(evidence), flow_table(evidence)) if t]
     return {t.key: t for t in out}
 
 
@@ -219,18 +240,22 @@ def shown(evidence: Evidence) -> dict[str, set[str]]:
     pkg = evidence.pkg
     out = {k: t.keys for k, t in tables(evidence).items()}
     metric_of = {o.observation_id: o.metric_id for o in pkg.results.observations}
-    for f in pkg.figures:
-        if f.chart == "table":
+    for e in pf.plan(pkg):
+        if e.appendix:
             continue
-        keys = {k for sid in f.source_ids for k in (sid, *suffixed(sid)) if k in evidence.ledger}
-        # A figure of runs also shows their summaries: the means of the same metric.
-        metrics = {metric_of[sid] for sid in f.source_ids if sid in metric_of}
-        keys |= {
-            d.descriptive_id
-            for d in pkg.results.descriptives
-            if any(m in d.descriptive_id for m in metrics)
-        }
-        out[f"fig:{f.figure_id}"] = keys
+        keys = set(e.marks)  # what only this figure shows is in no table
+        for f in e.panels:
+            keys |= {
+                k for sid in f.source_ids for k in (sid, *suffixed(sid)) if k in evidence.ledger
+            }
+            # A figure of runs also shows their summaries: the means of the same metric.
+            metrics = {metric_of[sid] for sid in f.source_ids if sid in metric_of}
+            keys |= {
+                d.descriptive_id
+                for d in pkg.results.descriptives
+                if any(m in d.descriptive_id for m in metrics)
+            }
+        out[e.key] = keys
     return out
 
 
@@ -264,7 +289,42 @@ def figure_caption(figure: FigureData, pkg: ExperimentResultPackage) -> str:
 
 
 def figure_keys(pkg: ExperimentResultPackage) -> list[str]:
-    return [f"fig:{f.figure_id}" for f in pkg.figures if f.chart != "table"]
+    """The figures the text names: the paper's main figures. The rest go to the appendix, which
+    code writes (``appendix_figures``)."""
+    return [e.key for e in pf.plan(pkg) if not e.appendix]
+
+
+def exhibit_of(pkg: ExperimentResultPackage, key: str) -> pf.Exhibit | None:
+    return next((e for e in pf.plan(pkg) if e.key == key), None)
+
+
+def appendix_figures(pkg: ExperimentResultPackage) -> list[pf.Exhibit]:
+    return [e for e in pf.plan(pkg) if e.appendix]
+
+
+def exhibit_caption(pkg: ExperimentResultPackage, key: str, language: str = "en") -> str:
+    """The caption of a paper figure by its key: a figure of a known kind reads from its rows, one
+    without a kind as its chart does."""
+    e = exhibit_of(pkg, key)
+    if e is None:
+        return ""
+    return figure_caption(e.lead, pkg) if e.layout == "plain" else pf.caption(e, pkg, language)
+
+
+def render_exhibit(pkg: ExperimentResultPackage, key: str, fmt: str, language: str = "en") -> bytes:
+    """The paper figure ``key`` drawn from the package, as PDF (LaTeX) or PNG (Markdown)."""
+    e = exhibit_of(pkg, key)
+    if e is None:
+        raise KeyError(key)
+    if e.layout == "plain":
+        return draw(e.lead, fmt)
+    fig = pf.build(e, pkg, language)  # selects the Agg backend before pyplot is used
+    from matplotlib import pyplot as plt
+
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format=fmt, dpi=200, metadata=_metadata(fmt), bbox_inches="tight")
+    plt.close(fig)
+    return buffer.getvalue()
 
 
 def repeated_figures(evidence: Evidence) -> list[str]:

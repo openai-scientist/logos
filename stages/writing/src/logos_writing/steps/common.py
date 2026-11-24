@@ -342,6 +342,7 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
         shown=shown(evidence),
         core=core_texts(evidence, cited, profile_of(ctx)),
         spelling=ctx.settings.spelling,
+        language=ctx.language,
         limits=craft.Limits.of(ctx.settings),
         numbers=profile_of(ctx).numbers or ctx.settings.numbers,
         interval_label=profile_of(ctx).interval_label or ctx.settings.interval_label,
