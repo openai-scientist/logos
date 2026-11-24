@@ -744,6 +744,22 @@ class FigureData(_Open):
     group: str | None
     rows: list[dict[str, str | Number | None]]
     source_ids: list[str]  # observations, descriptives or comparisons
+    #: What the rows are, so the paper picks the drawing: ``estimates`` (label, round, role,
+    #: estimate, ci_low, ci_high), ``distribution`` (group, n, q25, median, q75, mean, sd; q05 and
+    #: q95 when the group is large enough to release them), ``proportion`` (group, level, n, p,
+    #: ci_low, ci_high), ``flow`` (step, rows), ``tree`` (node_id, round, kind, status, estimate,
+    #: ci_low, ci_high), ``balance`` (covariate, smd_before, smd_after) or ``sensitivity`` (rows of
+    #: one of: forks as estimates, a binned permutation null, an E-value point and bound). A row
+    #: holds computed values only. ``chart`` stays for readers that do not know ``kind``.
+    #: Left out when absent, so a package of an older engine reads and dumps as it did.
+    kind: (
+        Literal["estimates", "distribution", "proportion", "flow", "tree", "balance", "sensitivity"]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    #: The null or margin line the rows are read against.
+    reference: Number | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: What ci_low and ci_high are, for example "95% CI".
+    interval: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DataProvenance(_Open):

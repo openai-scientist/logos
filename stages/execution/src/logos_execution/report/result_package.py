@@ -53,7 +53,12 @@ from logos_execution.report.claims import (
     held_claim_of,
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
-from logos_execution.report.figure_rows import estimate_figures, outcome_figures
+from logos_execution.report.figure_rows import (
+    estimate_figures,
+    outcome_figures,
+    sensitivity_figures,
+    tree_figures,
+)
 from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
 from logos_execution.report.references import METHODS, methods_used
@@ -993,16 +998,33 @@ def _table_one_descriptives(
                             stats.append(("mean", say("stat_mean", lang), signed, unit))
                         if column["sd"] is not None:
                             stats.append(("sd", say("stat_sd", lang), column["sd"], unit))
+                        # a group under the firewall's statistics floor has no quantiles
+                        for word, cut in (column.get("quantiles") or {}).items():
+                            signed = -cut["abs"] if cut["negative"] else cut["abs"]
+                            stats.append((word, say(f"stat_{word}", lang), signed, unit))
+                        for i, count in enumerate((column.get("bins") or {}).get("counts") or []):
+                            if count is not None:
+                                stats.append(
+                                    (f"bin-{i}", say("stat_bin", lang, i=i + 1), count, "rows")
+                                )
                     else:
-                        stats += [
-                            (
-                                f"share of {level['label']}",
-                                say("stat_share_of", lang, level=level["label"]),
-                                level["share"],
-                                "share",
-                            )
-                            for level in column["levels"]
-                        ]
+                        for level in column["levels"]:
+                            share_of = f"share of {level['label']}"
+                            said_of = say("stat_share_of", lang, level=level["label"])
+                            stats += [(share_of, said_of, level["share"], "share")]
+                            if "ci_low" in level:
+                                stats += [
+                                    (
+                                        f"{share_of} {side}",
+                                        f"{said_of} ({say(key, lang)})",
+                                        cut,
+                                        "share",
+                                    )
+                                    for side, key, cut in (
+                                        ("ci low", "stat_ci_low", level["ci_low"]),
+                                        ("ci high", "stat_ci_high", level["ci_high"]),
+                                    )
+                                ]
                     found += [
                         {
                             "descriptive_id": f"{base}-{name}-{what}",
@@ -1338,6 +1360,7 @@ def _figures(
                         "chart_key": key,
                         "title": title,
                         "chart": "table",
+                        "kind": "flow",
                         "x": {"field": "step", "label": say("figure_step", lang), "unit": None},
                         "y": {"field": "rows", "label": say("figure_rows", lang), "unit": "rows"},
                         "group": "program",
@@ -1351,10 +1374,21 @@ def _figures(
         if figure.get("chart_key") == "table_one"
         for table in (figure["data"].get("hypotheses") or {}).values()
     ]
+    tree = bundle.research_tree.model_dump(mode="json") if bundle.research_tree else None
+    compared = {c["comparison_id"] for c in comparisons}
+    # the main comparison is labelled with its entry id; the figure says what it is
+    labels = {
+        c["comparison_id"]: say("figure_primary", lang)
+        if c["role"] == "primary"
+        else str(c["label"])
+        for c in comparisons
+    }
     return [
         *found,
         *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids),
-        *estimate_figures(comparisons, analyses, hypothesis_of, units),
+        *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels),
+        *tree_figures(tree),
+        *sensitivity_figures(confounding_sensitivity(plan, bundle, compared), labels),
     ]
 
 

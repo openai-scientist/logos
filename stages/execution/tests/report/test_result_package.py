@@ -392,6 +392,19 @@ def test_no_data_row_is_in_the_package(done):
     # the forecast scores are probabilities and squared gaps to a verdict, never a row: a score
     # of 0.25 can equal a value of the column by chance
     body["results"].pop("forecast_scores")
+    # a percentile of a group of at least twice min_cell rows is released by the firewall's
+    # statistics rule and can be a row's value (the median of an odd count): the percentile
+    # cells of Table 1 and of the outcome figure are the one place a value may coincide
+    cut = ("p5", "p25", "median", "p75", "p95")
+    body["results"]["descriptives"] = [
+        d
+        for d in body["results"]["descriptives"]
+        if d["descriptive_id"].rsplit("-", 1)[-1] not in cut
+    ]
+    for figure in body["figures"]:
+        for row in figure["rows"]:
+            for field in ("q05", "q25", "median", "q75", "q95"):
+                row.pop(field, None)
     assert rows_in(body, values) == []
     # positive control: the scan sees a row value when one is there
     body["results"]["comparisons"][0]["note"] = None
@@ -547,6 +560,7 @@ def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
     assert check_result_package(package) == []
     assert [f for f in package.figures if f.chart == "interval"] == []
     assert any("no interval figure" in w for w in package.quality.validation.warnings)
+
     # sealed: Table 1 lists no outcome, so no outcome figure; the unsealed table above lists it
     def outcome_columns(held) -> list[Any]:
         return [
