@@ -6,7 +6,8 @@ The review states, column by column, whether the main design adjusts for a candi
 are read apart, so a plan can describe one design and run another. A column that differs is a
 disagreement between two readings of the plan, and the researcher is asked before the lock, once
 for each difference. Running the program as it stands keeps the difference as a stated limit;
-asking for the described set sends the agent back to ``set_adjustment``."""
+asking for the described set sends the agent back to ``set_adjustment``, and the set it then
+chooses is the record that decides: what still differs is stated at the lock, not asked again."""
 
 from __future__ import annotations
 
@@ -22,6 +23,9 @@ from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapp
 #: The differences the researcher let stand: ``{hypothesis: [column, ...]}``, the columns that
 #: differed when they answered.
 ANSWERED = "described_answers"
+#: The differences the researcher asked to follow, by hypothesis: the columns that differed and the
+#: set of the agent at that time, so a set chosen after the answer is told from one chosen before.
+FOLLOWED = "described_follow"
 RUN, FOLLOW = "run", "follow"
 
 
@@ -82,6 +86,17 @@ def refusal(ctx: RunContext, ws: Workspace) -> str | None:
         missing, extra = differences(ws, hid)
         if not (missing or extra) or answered.get(hid) == [*missing, *extra]:
             continue
+        if (asked := mapping(ws, FOLLOWED).get(hid)) and asked["differences"] == [*missing, *extra]:
+            # the researcher answered this difference already and is not asked it again: the set
+            # the agent chose since (its columns, roles and reasons) is the record that decides,
+            # and what still differs from the review is a stated limit of the plan
+            if mapping(ws, state.ADJUSTMENT).get(hid) != asked["adjustment"]:
+                put(ws, ANSWERED, {**answered, hid: [*missing, *extra]}, Actor.code)
+                continue
+            return (
+                f"{words(hid, missing, extra)}; the researcher asked for the described set: call "
+                f"set_adjustment for {hid} again"
+            )
         try:
             said = ask_researcher(
                 ctx,
@@ -95,6 +110,18 @@ def refusal(ctx: RunContext, ws: Workspace) -> str | None:
         if said.option_id == RUN:
             put(ws, ANSWERED, {**answered, hid: [*missing, *extra]}, Actor.code)
             continue
+        put(
+            ws,
+            FOLLOWED,
+            {
+                **mapping(ws, FOLLOWED),
+                hid: {
+                    "differences": [*missing, *extra],
+                    "adjustment": mapping(ws, state.ADJUSTMENT).get(hid),
+                },
+            },
+            Actor.code,
+        )
         return (
             f"{words(hid, missing, extra)}; the researcher asks for the described set: call "
             f"set_adjustment for {hid} again"
@@ -140,7 +167,16 @@ def lines(ws: Workspace) -> list[str]:
         out += reference_lines(ws, hid)
         missing, extra = differences(ws, hid)
         if missing or extra:
-            kept = " (you let it stand)" if mapping(ws, ANSWERED).get(hid) else ""
+            choice = (mapping(ws, state.ADJUSTMENT).get(hid)) or {}
+            if not mapping(ws, ANSWERED).get(hid):
+                kept = ""
+            elif mapping(ws, FOLLOWED).get(hid):
+                kept = (
+                    " (you asked for the described set; the agent's set stands on its reason: "
+                    f"{str(choice.get('reason') or '').strip()})"
+                )
+            else:
+                kept = " (you let it stand)"
             out.append(f"{words(hid, missing, extra)}{kept}")
         choice = (mapping(ws, state.ADJUSTMENT).get(hid)) or {}
         if choice.get("by") != "researcher" and (why := str(choice.get("reason") or "").strip()):

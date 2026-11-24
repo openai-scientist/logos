@@ -24,7 +24,7 @@ from logos_contract.handoff_decisions import (
     settled_order,
 )
 from logos_engine.decisions import of_workspace
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, CheckResult, Workspace, prose_numbers
 
 from logos_experiment_design.settings import ExperimentDesignSettings
 
@@ -122,6 +122,13 @@ def diagnosis_alpha(ws: Workspace, hid: str) -> float:
 def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:
     """The dictionary rows of the snapshot by column name."""
     return {row["column"]: row for row in ws.get("variables") or []}
+
+
+def number_free(ws: Workspace, text: str) -> CheckResult:
+    """Whether the agent's words hold no research number: a number inside a column name or a
+    hypothesis id names an object, and a number the researcher typed is theirs."""
+    names = [*variables_of(ws), *(h["id"] for h in hypotheses_of(ws))]
+    return prose_numbers(text, names, ws.researcher_words(with_approved=True))
 
 
 def findings_of(ws: Workspace) -> list[Finding]:
