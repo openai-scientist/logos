@@ -260,7 +260,8 @@ class Frame:
     story: StoryNeeds | None = None
     #: The spelling the printed paper uses.
     spelling: str = "en-US"
-    #: The language the researcher reads ("en" or "vi"): the words a figure draws.
+    #: The language of the manuscript, so its figures and captions match its text ("en"; the
+    #: Platform translates a download for the reader).
     language: str = "en"
     #: How the printed paper writes counts: "cse" as numerals, "default" as written.
     numbers: str = "cse"
