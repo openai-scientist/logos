@@ -287,6 +287,7 @@ DIRECTION = Checkpoint(
     "findings, if any, to confirm on the sealed rows.",
     risk="A direction you did not want costs a round of tries, not a result.",
     otherwise="Nothing starts. Answer no and type what to change.",
+    header="Direction",
 )
 
 

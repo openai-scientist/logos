@@ -93,16 +93,20 @@ def stored_gaps(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get(GAPS) or [])
 
 
-def gap_line(gap: dict[str, Any]) -> str:
-    """``kind at field: text``, without the id the text opens with when the field already names
-    it (``H1: ...`` under ``H1``, ``H1.rows``)."""
+def gap_text(gap: dict[str, Any]) -> str:
+    """The text of the gap, without the id it opens with when the field already names it
+    (``H1: ...`` under ``H1``, ``H1.rows``)."""
     head, _, rest = gap["text"].partition(": ")
-    text = (
+    return (
         rest
         if rest and (gap["field"] == head or gap["field"].startswith(f"{head}."))
         else gap["text"]
     )
-    return f"{gap['kind']} at {gap['field']}: {text}"
+
+
+def gap_line(gap: dict[str, Any]) -> str:
+    """``kind at field: text``, for the stage report and the work log, where the key is a handle."""
+    return f"{gap['kind']} at {gap['field']}: {gap_text(gap)}"
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:

@@ -13,9 +13,11 @@ import re
 from logos_engine.i18n import add_words
 
 from logos_experiment_design import adjustment
+from logos_experiment_design.checkpoints import DIRECTION
 from logos_experiment_design.ledger import ROLE_BAR
 from logos_experiment_design.timing import AFTER, BEFORE
 from logos_experiment_design.tools.dag import NOT_PLACED
+from logos_experiment_design.tools.lock import _SCOPE_DOES, _SCOPE_LABELS
 from logos_experiment_design.tools.timing import UNKNOWN
 
 _ROLES_VI = {
@@ -205,4 +207,101 @@ _PHRASES = {
     ),
 }
 
-add_words("vi", phrases=_PHRASES, anchored=_ANCHORED)
+_SCOPE_VI = {
+    "narrow": (
+        "Chỉ câu hỏi của tôi",
+        "Chỉ câu hỏi của bạn: không nhóm con, không biến thêm; ít phép kiểm nhất.",
+    ),
+    "wide": (
+        "Thêm nhóm con",
+        "Câu hỏi của bạn cộng các nhóm con và biến điều biến từ các cột của kế hoạch; nhiều "
+        "phép kiểm hơn, hiệu chỉnh BH chặt hơn.",
+    ),
+    "free": (
+        "Thử mọi hướng",
+        "Mọi hướng hợp lý đến giới hạn của cây; nhiều phép kiểm nhất, hiệu chỉnh BH chặt nhất.",
+    ),
+}
+_DIRECTION = {
+    DIRECTION.decides: "Đồng ý hướng sẽ thử trên các dòng khám phá.",
+    DIRECTION.why: "Agent chỉ thử các cách này trên các dòng khám phá; chưa có gì được xác nhận.",
+    DIRECTION.if_approved: (
+        "Agent chạy các lần thử và cho bạn xem điều tìm được. Sau đó bạn chọn kết quả nào, nếu "
+        "có, để xác nhận trên các dòng niêm phong."
+    ),
+    DIRECTION.risk: "Một hướng bạn không muốn chỉ tốn một lượt thử, chưa phải một kết quả.",
+    DIRECTION.otherwise: "Chưa có gì bắt đầu. Trả lời không và gõ điều cần đổi.",
+    "Questions and approaches to try on the exploration rows:": (
+        "Câu hỏi và cách tiếp cận sẽ thử trên các dòng khám phá:"
+    ),
+    "Main limits:": "Hạn chế chính:",
+}
+
+
+def _columns(text: str) -> str:
+    """The columns a design adjusts for, as ``direction_words`` lists them."""
+    if text == "nothing":
+        return "không cột nào"
+    names, more = text, ""
+    if found := re.search(r" and (\d+) more$", text):
+        names, more = text[: found.start()], f" và {found[1]} cột nữa"
+    return names + more
+
+
+_DIRECTION_ANCHORED = [
+    (
+        re.compile(
+            r"^- (\w+)( \(primary\))?: (.+?); (.+?), adjusting for (.+?)"
+            r"(?:, with (\d+) comparison designs?)?$",
+            re.M,
+        ),
+        lambda m: (
+            f"- {m[1]}{' (chính)' if m[2] else ''}: {m[3]}; {m[4]}, điều chỉnh theo "
+            f"{_columns(m[5])}" + (f", kèm {m[6]} thiết kế so sánh" if m[6] else "")
+        ),
+    ),
+    (re.compile(r"^- and (\d+) more questions$", re.M), lambda m: f"- và {m[1]} câu hỏi nữa"),
+    (
+        re.compile(
+            r"^Rows: the exploration rows only(?: \((\d+) rows\))?; no confirmation row is read "
+            r"and nothing is confirmed in this round\.$",
+            re.M,
+        ),
+        lambda m: (
+            "Dòng dữ liệu: chỉ các dòng khám phá"
+            + (f" ({m[1]} dòng)" if m[1] else "")
+            + "; không đọc dòng xác nhận nào và chưa xác nhận gì trong lượt này."
+        ),
+    ),
+    (
+        re.compile(r"^- and (\d+) more in the stage report$", re.M),
+        lambda m: f"- và {m[1]} mục nữa trong báo cáo của bước này",
+    ),
+    (re.compile(r"^Agent's reading: ", re.M), lambda m: "Cách agent hiểu: "),
+]
+add_words(
+    "vi",
+    phrases={
+        **{_SCOPE_LABELS[k]: vi[0] for k, vi in _SCOPE_VI.items()},
+        **{_SCOPE_DOES[k]: vi[1] for k, vi in _SCOPE_VI.items()},
+        **_DIRECTION,
+        **_PHRASES,
+    },
+    anchored=[*_DIRECTION_ANCHORED, *_ANCHORED],
+    headers={
+        "Direction": "Hướng thử",
+        "Margin": "Mức tối thiểu",
+        "Comparison": "So sánh",
+        "Adjustment": "Điều chỉnh",
+        "Neg. control": "Đối chứng âm",
+        "Own question": "Câu hỏi riêng",
+        "Kept design": "Thiết kế giữ",
+        "Extra design": "Thiết kế thêm",
+        "Try design": "Thử thiết kế",
+        "Power": "Lực kiểm định",
+        "Family": "Họ mô hình",
+        "Prior look": "Đã xem trước",
+        "Forecast": "Dự đoán",
+        "Timing": "Thời điểm",
+    },
+)

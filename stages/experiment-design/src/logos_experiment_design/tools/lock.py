@@ -666,10 +666,11 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
         + (f" ({rows} rows)" if rows else "")
         + "; no confirmation row is read and nothing is confirmed in this round."
     )
-    gaps = [workbench.gap_line(g) for g in workbench.gaps_of(ws)]
+    gaps = [workbench.gap_text(g) for g in workbench.gaps_of(ws)]
     if gaps:
         lines.append("Main limits:")
-        lines += [f"- {_sentence(g)}" for g in gaps[:_GATE_LIMITS]]
+        # whole: a clipped text no longer matches its Vietnamese template
+        lines += [f"- {g}" for g in gaps[:_GATE_LIMITS]]
         if len(gaps) > _GATE_LIMITS:
             lines.append(f"- and {len(gaps) - _GATE_LIMITS} more in the stage report")
     if reading := explanation.strip():
