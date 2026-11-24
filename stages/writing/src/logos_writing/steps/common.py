@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import re
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -130,6 +132,19 @@ STAGE_OF = {
     "signoff": "S16",
     "export": "S16",
 }
+
+
+def zip_files(files: dict[str, bytes]) -> bytes:
+    """The files as one zip, the same bytes for the same files."""
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(files):
+            z.writestr(
+                zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)),
+                files[name],
+                zipfile.ZIP_DEFLATED,
+            )
+    return bundle.getvalue()
 
 
 def stage_event(ctx: RunContext, name: str, payload: dict[str, Any], summary: str) -> None:

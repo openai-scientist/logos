@@ -14,7 +14,7 @@ from logos_engine import AskOption, RunContext, StepError, StepResult
 from logos_writing import checkpoints, craft
 from logos_writing.checkpoints import Option, Scorecard, rows_from, run_checkpoint
 from logos_writing.desk import editor_comments, kept_section
-from logos_writing.exhibits import figure_caption, tables
+from logos_writing.exhibits import draw, figure_caption, tables
 from logos_writing.feedback import Feedback
 from logos_writing.moves import recipes_for
 from logos_writing.paper import (
@@ -39,6 +39,7 @@ from logos_writing.steps.common import (
     BLUEPRINT,
     DECISIONS,
     DRAFT_1,
+    PACKAGE_ZIP,
     PAPER,
     PAPER_JSON,
     PROVENANCE,
@@ -57,6 +58,7 @@ from logos_writing.steps.common import (
     stage_event,
     statements_brief,
     tree_of,
+    zip_files,
 )
 from logos_writing.story import StoryPlan, story_brief
 from logos_writing.structure import point_problems
@@ -670,24 +672,23 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         sections=sections,
     )
     paper = unify_scales(paper, frame)
-    titles = figure_titles(frame)
     md = markdown(
-        paper, frame.ledger, frame.sources, tables(frame.evidence), titles, polish=frame.polish
-    )
-    unchecked = markdown(
         paper,
         frame.ledger,
         frame.sources,
         tables(frame.evidence),
-        titles,
-        banner=UNCHECKED,
+        figure_titles(frame),
         polish=frame.polish,
     )
+    unchecked, package, undrawn = unchecked_paper(ctx, frame, paper)
+    gaps += undrawn
     return StepResult(
         outputs={
             DRAFT_1: md,
-            # What the run publishes if it stops before the final checks (a token cap): never ready.
+            # What the run publishes if it stops before the final checks (a token cap): never
+            # ready, and with its figures.
             PAPER: unchecked,
+            PACKAGE_ZIP: package,
             PROVENANCE: {"sentences": provenance(paper)},
             PAPER_JSON: paper.model_dump(mode="json"),
             DECISIONS: {
@@ -715,4 +716,45 @@ def figure_titles(frame: Frame) -> dict[str, str]:
     }
 
 
-__all__ = ["SECTION_ORDER", "Sentence", "figure_titles", "neutralize", "run", "section_run"]
+def unchecked_paper(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[str, bytes, list[str]]:
+    """The paper a run publishes when it stops before its final checks: the Markdown under the
+    unchecked banner, and a package of it with each figure drawn by code from the result package
+    (no model call), the same images the final package carries. The last item lists the figures
+    that could not be drawn; the paper shows their captions alone."""
+    titles = figure_titles(frame)
+    figures = {f.figure_id: f for f in frame.evidence.pkg.figures}
+    files: dict[str, bytes] = {}
+    linked: dict[str, str] = {}
+    undrawn: list[str] = []
+    for key in titles:
+        ctx.checkpoint()
+        fid = key.split(":", 1)[1]
+        try:
+            files[f"figures/{fid}.png"] = draw(figures[fid], "png")
+        except Exception as exc:  # noqa: BLE001 - a chart that cannot be drawn never ends the run
+            undrawn.append(f"figure {fid} was not drawn: {exc}")
+        else:
+            linked[key] = f"figures/{fid}.png"
+    md = markdown(
+        paper,
+        frame.ledger,
+        frame.sources,
+        tables(frame.evidence),
+        titles,
+        linked,
+        banner=UNCHECKED,
+        polish=frame.polish,
+    )
+    files[PAPER] = md.encode()
+    return md, zip_files(files), undrawn
+
+
+__all__ = [
+    "SECTION_ORDER",
+    "Sentence",
+    "figure_titles",
+    "neutralize",
+    "run",
+    "section_run",
+    "unchecked_paper",
+]

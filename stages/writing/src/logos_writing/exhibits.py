@@ -242,10 +242,20 @@ def figure_caption(figure: FigureData, pkg: ExperimentResultPackage) -> str:
     metric = next(
         (m for m in pkg.protocol.specification.metrics if m.name.lower() in axis.lower()), None
     )
+    kept = [r for r in figure.rows if r.get(figure.y.field) is not None]
     if figure.chart == "interval":
         parts.append("Points are estimates and bars their intervals.")
+        if any(r.get("margin") is not None for r in figure.rows):
+            parts.append("The dotted lines mark the margin the plan decided by.")
     elif figure.chart in ("bar", "line", "scatter", "box"):
         parts.append(f"The vertical axis is {axis}; the horizontal, {_lowered(figure.x.label)}.")
+        if figure.chart == "bar" and not figure.group and _spread(kept, figure.y.field):
+            how = (
+                "their intervals"
+                if any(r.get("ci_low") is not None for r in kept)
+                else "one standard deviation each way"
+            )
+            parts.append(f"Points are means and bars {how}; n is the records in each group.")
     if metric is not None:
         parts.append(f"{metric.direction[:1].upper()}{metric.direction[1:]} is better.")
     cells = [[str(v) for v in r.values() if v is not None] for r in figure.rows]
@@ -273,11 +283,12 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(6.0, 3.4))
     rows = figure.rows
     x, y, group = figure.x.field, figure.y.field, figure.group
+    fig, ax = plt.subplots(figsize=(6.0, max(3.4, 0.45 * len(rows) + 1.4)))
     if figure.chart == "interval":
-        labels = [str(r.get(y, "")) for r in rows]
+        # one row per analysis, named by its label; the horizontal axis is the estimate
+        labels = [str(r.get(x, "")) for r in rows]
         est = [float(r["estimate"]) for r in rows]
         lo = [float(r["ci_low"]) for r in rows]
         hi = [float(r["ci_high"]) for r in rows]
@@ -293,9 +304,28 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
             color="#1f4e79",
             capsize=4,
         )
-        ax.axvline(0, color="#888888", linewidth=0.8, linestyle="--")
+        null = next((float(r["null_value"]) for r in rows if r.get("null_value") is not None), 0.0)
+        ax.axvline(null, color="#888888", linewidth=0.8, linestyle="--")
+        margin = next((abs(float(r["margin"])) for r in rows if r.get("margin") is not None), None)
+        if margin:
+            for side in (null - margin, null + margin):
+                ax.axvline(side, color="#b5651d", linewidth=0.9, linestyle=":")
+            ax.plot([], [], color="#b5651d", linestyle=":", label=f"margin, ±{margin:g}")
+            ax.legend(fontsize=7, frameon=False, loc="best")
         ax.set_yticks(pos, [textwrap.fill(label, 28) for label in labels])
-        ax.set_xlabel(_axis(figure.x.label, figure.x.unit))
+        ax.set_xlabel(_axis(figure.y.label, figure.y.unit))
+    elif figure.chart == "table" and rows and y in rows[0]:
+        # the rows left after each step, one block of steps for each program
+        several = bool(group) and len({r.get(group) for r in rows}) > 1
+        names = [f"{r.get(group)}: {r.get(x)}" if several else str(r.get(x)) for r in rows]
+        counts = [float(r[y]) for r in rows]
+        pos = list(range(len(rows)))[::-1]
+        ax.barh(pos, counts, color="#1f4e79")
+        ax.set_yticks(pos, [textwrap.fill(name, 30) for name in names])
+        for p, n in zip(pos, counts, strict=True):
+            ax.text(n, p, f" {n:,.0f}", va="center", fontsize=8)
+        ax.set_xlim(0, max(counts, default=1) * 1.15)
+        ax.set_xlabel(_axis(figure.y.label, figure.y.unit))
     elif figure.chart in ("bar", "line", "scatter", "box"):
         series: dict[str, list[tuple[object, float]]] = defaultdict(list)
         for r in rows:
@@ -304,7 +334,25 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
             series[str(r.get(group)) if group else ""].append((r.get(x), float(r[y])))  # type: ignore[arg-type]
         cats = list(dict.fromkeys(str(r.get(x)) for r in rows))
         index = {c: i for i, c in enumerate(cats)}
-        if figure.chart == "bar" and not group:
+        kept = [r for r in rows if r.get(y) is not None]
+        spread = _spread(kept, y) if figure.chart == "bar" and not group else None
+        if spread is not None:
+            # a mean with its spread, and how many records each group holds
+            names = [
+                f"{figure.x.label} = {r.get(x)}" + (f"\n(n = {r['n']:g})" if r.get("n") else "")
+                for r in kept
+            ]
+            ax.errorbar(
+                range(len(kept)),
+                [float(r[y]) for r in kept],
+                yerr=[[s[0] for s in spread], [s[1] for s in spread]],
+                fmt="o",
+                color="#1f4e79",
+                capsize=5,
+            )
+            ax.set_xticks(range(len(kept)), names)
+            ax.set_xlim(-0.6, len(kept) - 0.4)
+        elif figure.chart == "bar" and not group:
             pts = series[""]
             ax.bar([str(p[0]) for p in pts], [p[1] for p in pts], color="#1f4e79")
             ax.tick_params(axis="x", labelrotation=45 if len(pts) > 6 else 0)
@@ -333,7 +381,8 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
                     loc="upper center",
                     bbox_to_anchor=(0.5, -0.2),
                 )
-        ax.set_xlabel(_axis(figure.x.label, figure.x.unit))
+        if spread is None:  # the points' own labels already name the axis
+            ax.set_xlabel(_axis(figure.x.label, figure.x.unit))
         ax.set_ylabel(_axis(figure.y.label, figure.y.unit))
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
@@ -341,6 +390,21 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
     fig.savefig(buffer, format=fmt, dpi=200, metadata=_metadata(fmt), bbox_inches="tight")
     plt.close(fig)
     return buffer.getvalue()
+
+
+def _spread(rows: list[dict], y: str) -> list[tuple[float, float]] | None:
+    """How far each point's bar reaches below and above it, from the figure's own rows: their
+    interval when they carry one, else one standard deviation; None when a row has neither."""
+    out: list[tuple[float, float]] = []
+    for r in rows:
+        point = float(r[y])
+        if r.get("ci_low") is not None and r.get("ci_high") is not None:
+            out.append((point - float(r["ci_low"]), float(r["ci_high"]) - point))
+        elif r.get("sd") is not None:
+            out.append((float(r["sd"]), float(r["sd"])))
+        else:
+            return None
+    return out or None
 
 
 def _metadata(fmt: str) -> dict[str, None]:
