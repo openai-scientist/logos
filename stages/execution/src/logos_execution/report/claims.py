@@ -352,6 +352,20 @@ def declared_prior(
     }
 
 
+def with_declared_prior(plan: AnalysisPlan, records: Sequence[Decision]) -> AnalysisPlan:
+    """``plan`` as the claim is judged now: a hypothesis whose locked plan holds no prior-knowledge
+    declaration takes the researcher's ``prior_look`` record in force (made after the lock), so the
+    claim assessment states the limit. The locked plan, its hash and the verdict are untouched."""
+    changed = False
+    hypotheses = []
+    for h in plan.hypotheses:
+        prior = h.get("prior_knowledge") or {}
+        found = declared_prior(prior, records)
+        changed = changed or found is not prior
+        hypotheses.append({**h, "prior_knowledge": found} if found is not prior else h)
+    return plan.model_copy(update={"hypotheses": hypotheses}) if changed else plan
+
+
 def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[FailedMust]:
     """The failed requirements of one hypothesis, at most one of each kind. ``hypothesis`` is its
     item of the plan. The data fail a requirement only when the table can carry no claim (too few

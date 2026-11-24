@@ -35,6 +35,7 @@ from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
 from logos_execution.report.assessment import unposted_rows, with_layers
 from logos_execution.report.bundle import build_bundle as assemble_bundle
+from logos_execution.report.claims import with_declared_prior
 from logos_execution.report.figures import figure_data
 from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.grade import grade
@@ -262,7 +263,7 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
     snapshot = ws.get("snapshot")
     meanings = column_meanings(snapshot.get("dictionary") or []) if snapshot else None
     layered = with_layers(
-        plan,
+        with_declared_prior(plan, of_workspace(ws, plan.decisions)),
         verdicts,
         all_results(ws),
         deviations,
@@ -348,7 +349,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
     records = bundle_records(of_workspace(ws, plan.decisions), bundle)
     case = (ws.ctx.params or {}).get("case") or {}
     findings = build_findings(
-        plan.model_dump(mode="json"),
+        with_declared_prior(plan, records).model_dump(mode="json"),
         bundle.model_dump(mode="json"),
         snapshot=snapshot.model_dump(mode="json"),
         lock=lock.model_dump(mode="json"),
