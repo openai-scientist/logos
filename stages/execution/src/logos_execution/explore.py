@@ -892,6 +892,8 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
         )
     hypotheses = {h["id"] for h in plan_of(ws).hypotheses}
     known = _columns_known(ws)
+    if scope_of(ws) == "wide":
+        known = _named_columns(ws, known)
     ordered: list[tuple[str, dict[str, Any]]] = []
     for item in given:
         if item.hypothesis_id not in hypotheses:
