@@ -1129,6 +1129,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{i}. {line} (estimate {value}, 95% interval {low} to {high}, n {n}, BH p {p})",
         "{i}. {line} (ước lượng {value}, khoảng tin cậy 95% từ {low} đến {high}, n {n}, p BH {p})",
     ),
+    "choose_same_estimate": (
+        "Same estimate of {hid} by another code path on the exploration rows: {value} (95% "
+        "interval {low} to {high}). It is a check, not another finding and not the independent "
+        "recompute.",
+        "Cùng ước lượng của {hid} bằng một đường mã khác trên các dòng khám phá: {value} (khoảng "
+        "tin cậy 95% từ {low} đến {high}). Đây là một phép kiểm tra, không phải một phát hiện "
+        "khác và không phải phép tính lại độc lập.",
+    ),
     "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
     "choose_best_held_out_fit": (
         "Best node of {hid}: {node}, the one with the lowest held-out loss among the nodes whose "

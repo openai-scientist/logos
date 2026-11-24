@@ -16,7 +16,7 @@ from logos_engine.harness import CheckResult, ContractItem, Workspace
 from logos_execution import handoff, programs, tree
 from logos_execution.tools import acceptance, choose
 from logos_execution.tools.interpret import NoArgs, check_interpretation
-from logos_execution.workspace import all_rows_chosen, listing, mapping, plan_of
+from logos_execution.workspace import all_rows_chosen, limits_of, listing, mapping, plan_of
 
 _SHOWN = 3
 
@@ -276,12 +276,67 @@ def check_tree(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
+#: The investigation form of the two tasks (setting ``outcome_tasks``): an objective with the
+#: evidence boundary and the tools, no tree to fill.
+INQUIRY_TASK = (
+    "Investigate what bears on the claim of this plan, on the exploration rows only: nothing is "
+    "unsealed and no sealed row is read. Read the plan's open rivals and stated limits, the "
+    "researcher's concerns, and the tree for results that are unexpected or unstable. Then "
+    "choose the experiments that carry the most information with grow_tree: a sensitivity "
+    "analysis, an alternative specification, a subgroup or modifier the plan and the column "
+    "meanings allow, an earlier measurement of a column as a sensitivity when the researcher's "
+    "timing allows it (never as an adjuster of the main analysis). Give each direction a purpose "
+    "(why it bears on the claim) and what result would change the reading. Code proposes forks "
+    "of the planned analysis: assess each (keep it, or say it asks a different question and why) "
+    "with the forks field; code deletes none and the package reports every fork. "
+    "Roles stay as the plan sets them. Do not choose a primary analysis by its p-value or "
+    "steer toward a larger effect: the winner of many tries is optimistic. After a few nodes, "
+    "say what they showed with the learned field. Stop when more work has low information "
+    "value and state that as the reason; there is no tree size to fill. A rival the rows cannot "
+    "tell apart, or a direction that failed, is a limit the package states. Then propose the "
+    "findings with choose_findings."
+)
+
+INQUIRY_CHOICE_TASK = (
+    "Propose which distinct inquiries of the round, 0 to 2, are worth confirming on the sealed "
+    "rows, and say why, with choose_findings. The same estimate by another code path is "
+    "evidence for it and is shown as such, not as another finding. Weigh what each inquiry "
+    "answers about the claim and its open rivals, what it rests on and what the search could "
+    "not show. Do not propose a finding for the size of its effect or the smallness of its p. "
+    "Propose none when no inquiry is worth the sealed rows."
+)
+
+
+def suggested_directions(ws: Workspace) -> str:
+    """The open rivals and the questions of the plan as suggestions, each with its reason. The
+    Engineer chooses among them or beyond them and says why."""
+    lines = []
+    for h in plan_of(ws).hypotheses:
+        for rival in h.get("rivals") or []:
+            cols = ", ".join(rival.get("columns") or []) or "no measured column"
+            lines.append(
+                f"- {h['id']}, open rival ({rival.get('kind')}; columns: {cols}): an experiment "
+                "that bears on it, or the reason these rows cannot tell it apart."
+            )
+        question = h.get("statement") or h.get("question")
+        if question:
+            lines.append(
+                f"- {h['id']}, the question as asked ({str(question)[:160]}): which part of it "
+                "the planned analysis leaves unanswered."
+            )
+    if not lines:
+        return ""
+    return "\nSuggestions only (choose among them or beyond, and say why):\n" + "\n".join(lines)
+
+
 def tree_task(ws: Workspace) -> str:
+    if limits_of(ws).outcome_tasks:
+        return INQUIRY_TASK + suggested_directions(ws)
     return TREE_TASK
 
 
 def choice_task(ws: Workspace) -> str:
-    return CHOICE_TASK
+    return INQUIRY_CHOICE_TASK if limits_of(ws).outcome_tasks else CHOICE_TASK
 
 
 def end_unfinished_tree(ws: Workspace) -> bool:

@@ -5,6 +5,10 @@ from pydantic import BaseModel, Field
 
 class ExecutionSettings(BaseModel):
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
+    # prototype: the explore round is an investigation objective (what bears on the claim, which
+    # experiments carry information) instead of a tree to grow, and the findings offered are
+    # distinct inquiries; off, the round runs as before
+    outcome_tasks: bool = False
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     # permutations of the Freedman-Lane test: at 999 the Monte Carlo error of a p near 0.05 is
     # 0.007 and the smallest p is 0.001 (at 100 they were 0.022 and 0.0099); the test is one
