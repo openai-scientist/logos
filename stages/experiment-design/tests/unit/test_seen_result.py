@@ -1,7 +1,9 @@
 """A claim the researcher may have seen, or that an earlier run unsealed, keeps its label
 exploratory."""
 
+from logos_analysis.verdict import weak_confirmation
 from logos_contract import PriorUnseal
+from logos_contract.handoff_decisions import PRIOR_LOOK, PRIOR_LOOK_SUBJECT, Decision
 
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.decision import label_for
@@ -35,6 +37,29 @@ def test_a_researcher_who_saw_the_data_gets_exploratory_even_with_power_and_a_cl
     assert _label(ws) == "exploratory"
     reason = next(h["label_reason"] for h in assemble(ws).hypotheses if h["id"] == "H1")
     assert "already looked at this data" in reason
+
+
+def test_a_look_the_researcher_stated_at_an_earlier_stage_holds_the_claim_back(tmp_path):
+    """Their words at a question of the hypothesis stage, recorded there as a ``prior_look``,
+    reach the plan as recorded prior knowledge, whatever the design agent asks."""
+    said = Decision(
+        id="prior_look:data#1",
+        kind=PRIOR_LOOK,
+        subject=PRIOR_LOOK_SUBJECT,
+        value="seen",
+        by="researcher",
+        reason="An earlier run on this file gave the opposite of my prediction.",
+        status="confirmed",
+        stage="hypothesis",
+        at="2026-11-24",
+    )
+    held = world.set_dict()
+    held["decisions"] = [*held.get("decisions", []), said.model_dump(mode="json")]
+    _, ws, entry = _diagnosed(tmp_path, hypothesis_set=held)
+    assert label_for(ws, "H1", entry) == "exploratory"
+    h1 = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+    assert h1["prior_knowledge"] == {"status": "recorded", "text": said.reason, "reason": ""}
+    assert weak_confirmation(h1) is not None
 
 
 def test_a_claim_an_earlier_run_unsealed_is_exploratory_and_so_is_one_chosen_after_it(tmp_path):
