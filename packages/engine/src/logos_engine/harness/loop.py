@@ -2031,7 +2031,14 @@ def _start(
             spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns
         )
     if _setting(ctx, "continue_tasks", False):
-        task += _continuation(spec, ws, notes, nonce, "item" if outcome is None else "outcome")
+        task += _continuation(
+            spec,
+            ws,
+            notes,
+            nonce,
+            "item" if outcome is None else "outcome",
+            _setting(ctx, "continue_on_no_progress", True),
+        )
     task += _sent_back(ctx)
     return {
         ("outcome" if outcome else "item"): key,
@@ -2133,13 +2140,21 @@ _CONTINUE = (
 
 
 def _continuation(
-    spec: "HarnessSpec", ws: Workspace, notes: Sequence[AttemptNote], nonce: str, noun: str
+    spec: "HarnessSpec",
+    ws: Workspace,
+    notes: Sequence[AttemptNote],
+    nonce: str,
+    noun: str,
+    after_no_progress: bool = True,
 ) -> str:
     """The section of a task that goes on from the last task of its item or outcome, when that
-    task ended before it finished; nothing otherwise."""
+    task ended before it finished (a task that made no progress only when ``after_no_progress``);
+    nothing otherwise."""
     if not notes or not notes[-1].stopped:
         return ""
     last = notes[-1]
+    if last.stopped == "no_progress" and not after_no_progress:
+        return ""
     lines = [
         f"- it wrote {name} (version {version}); its value now: {_shown(spec, ws, name, nonce)}"
         for name, version in last.written.items()

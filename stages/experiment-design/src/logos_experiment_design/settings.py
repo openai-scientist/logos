@@ -4,6 +4,10 @@ from pydantic import BaseModel, Field
 
 
 class ExperimentDesignSettings(BaseModel):
+    # a repair task that ran out of turns or time goes on from what it left; one that made no
+    # progress starts again
+    continue_tasks: bool = True
+    continue_on_no_progress: bool = False
     alpha: float = Field(0.05, gt=0, lt=1)  # level of every test of the plan
     min_power: float = Field(0.8, gt=0, lt=1)  # below it a hypothesis is labelled exploratory
     power_reps: int = Field(200, ge=1)  # fresh twins run to measure power, bias and coverage

@@ -202,6 +202,10 @@ class HarnessSettings(BaseModel):
     #: starts from what that task left (what it wrote, the calls refused, its last words, the
     #: items still red) instead of from the beginning.
     continue_tasks: bool = False
+    #: Whether a task that ended for want of progress is continued too; off, only a task that
+    #: ended on its turns or its time is, since a task that went round in a circle should start
+    #: again, not repeat what it did.
+    continue_on_no_progress: bool = True
 
 
 @dataclass(frozen=True)
