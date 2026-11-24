@@ -33,6 +33,8 @@ class PlatformSettings(BaseModel):
         return data
 
     max_auto_revisions: int = Field(2, ge=0)
+    # Send-backs a run may use that start no evidence round (a stage done again, a revision);
+    # the rounds have their own limit.
     max_iterations: int = Field(3, ge=1)
     # Evidence rounds a run may use: a send-back out of a stage that published records starts one.
     max_rounds: int = Field(3, ge=1)
