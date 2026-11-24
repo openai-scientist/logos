@@ -1,6 +1,7 @@
-"""The question to the researcher about who the question is about. Code makes the call as soon as
-a column lists a label that shares a word with the question, before any map exists; the answer
-sets the population row of the map once there is one. The question never blocks: an away
+"""The question to the researcher about who the question is about. The prelude asks it as soon as
+a column lists a label that shares a word with the question, before any map exists; the agent
+calls the tool for an offer that only the map brings. The answer sets the population row of the
+map once there is one. The question never blocks: an away
 researcher and an auto run take the first option and the map records that nobody confirmed it."""
 
 from __future__ import annotations
@@ -26,13 +27,13 @@ ASK_POPULATION = ActionType(name=ACTION, group=ActionGroup.read_compute)
 
 _SUMMARY = (
     "Ask the researcher who the question is about, among the columns that list a label of the "
-    "question. Code calls it; you do not."
+    "question, when the researcher has not been asked about it yet."
 )
 _EXAMPLE = "ask_population()"
 
 
 class AskPopulationArgs(BaseModel):
-    """Code makes the call: it takes no argument."""
+    """The call takes no argument."""
 
 
 def _is_offered(ws: Workspace) -> str | None:

@@ -14,6 +14,12 @@ from logos_dataset.tools.cleaning import (
     WRITE_RECIPE_STEP,
     cleaning_tools,
 )
+from logos_dataset.tools.confirm import (
+    CONFIRM_FLOOR,
+    CONFIRM_PROVENANCE,
+    CONFIRM_TIMING,
+    confirm_tools,
+)
 from logos_dataset.tools.data_source import PROPOSE_DATA_SOURCE, data_source_tools
 from logos_dataset.tools.design import SET_SURVEY_DESIGN, design_tools
 from logos_dataset.tools.dictionary import (
@@ -67,6 +73,9 @@ ACTIONS = {
         GROUP_LABELS,
         PROPOSE_VARIANT,
         ASK_POPULATION,
+        CONFIRM_TIMING,
+        CONFIRM_FLOOR,
+        CONFIRM_PROVENANCE,
         HARMONISE_PAIR,
         SEARCH_PUBLIC_DATA,
         IMPORT_PUBLIC_DATA,
@@ -92,6 +101,7 @@ def dataset_tools() -> list[HarnessTool]:
         *question_tools(),
         *roles_tools(),
         *population_tools(),
+        *confirm_tools(),
         *source_tools(),
         *fitness_tools(),
         *public_tools(),

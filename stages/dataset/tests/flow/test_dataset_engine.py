@@ -143,6 +143,9 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
             ]
         ]
     ],
+    # the agent puts the two questions that only the researcher can answer: when each column was
+    # recorded, and where the data came from
+    "confirmations": [[[("confirm_timing", {})], [("confirm_provenance", {})]]],
     "fitness": [
         [
             [

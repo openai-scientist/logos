@@ -1030,6 +1030,23 @@ def _time_key(item: dict[str, Any]) -> str:
     return f"{TIME_KIND}:{item['column']}"
 
 
+def timing_open(ws: Workspace) -> list[str]:
+    """The columns whose time the researcher has not been asked about yet."""
+    asked = set(recorded(ws)["asked"])
+    return [i["column"] for i in time_items(ws) if _time_key(i) not in asked]
+
+
+def floor_open(ws: Workspace) -> list[str]:
+    """The outcomes with 0s that may be missing values and that the researcher has not been asked
+    about yet."""
+    asked = set(recorded(ws)["asked"])
+    return [
+        i["column"]
+        for i in outcome_floor.due(ws)
+        if f"{outcome_floor.KIND}:{i['column']}" not in asked
+    ]
+
+
 def _ask_times(
     ctx: Any,
     ws: Workspace,
