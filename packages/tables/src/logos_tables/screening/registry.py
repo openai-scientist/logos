@@ -4,7 +4,8 @@ A check is given the values of an outcome only when it declares so. ``own_column
 that reads each column alone, so an outcome's values relate to nothing but themselves;
 ``reads_outcome`` is for the check that relates a column to an outcome on purpose. Every other check
 is given a table in which each filled cell of an outcome is one constant: it can see that an outcome
-is missing on a row, and it cannot see what the outcome is."""
+is missing on a row, and it cannot see what the outcome is. With ``rows`` both kinds read the
+outcome's values on those rows alone."""
 
 from __future__ import annotations
 
@@ -205,12 +206,14 @@ def _prepared(typed: pd.DataFrame, a: ScreeningArgs) -> Table:
     return Table(_blanked(typed, a.outcomes), numeric, categorical, a)
 
 
-def _single_columns(typed: pd.DataFrame, raw: pd.DataFrame, table: Table) -> Table:
-    """The view of a check that reads each column alone: the outcomes with their values among the
+def _single_columns(
+    typed: pd.DataFrame, raw: pd.DataFrame, table: Table, outcomes: list[str]
+) -> Table:
+    """The view of a check that reads each column alone: ``outcomes`` with their values among the
     measured columns."""
     a = table.args
-    numeric = [*table.numeric, *(c for c in a.outcomes if c in a.numeric)]
-    categorical = [*table.categorical, *(c for c in a.outcomes if c not in a.numeric)]
+    numeric = [*table.numeric, *(c for c in outcomes if c in a.numeric)]
+    categorical = [*table.categorical, *(c for c in outcomes if c not in a.numeric)]
     return Table(typed, numeric, categorical, a, raw=raw)
 
 
@@ -284,26 +287,39 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
         return {"error": UNKNOWN_COLUMN}
     typed = _typed(frame, a.numeric, a.missing_codes)
     table, gate_skips = _gated(_prepared(typed, a))
-    single, skipped = _shapes_of(_single_columns(typed, frame, table))
-    skipped += gate_skips
+    readable = _readable_rows(typed, frame, a)
+    unreadable = a.rows is not None and readable.empty
+    # with ``a.rows`` an outcome's own values are read on those rows alone, as every other read of
+    # it: a count over every row less the count over those rows is the count over the rows that
+    # confirm. The other columns keep every row.
+    apart = a.outcomes if a.rows is not None else []
+    single, skipped = _shapes_of(
+        _single_columns(typed, frame, table, [c for c in a.outcomes if c not in apart])
+    )
+    outcome_view, outcome_skipped = _shapes_of(
+        _single_columns(
+            readable, frame.loc[readable.index], replace(table, numeric=[], categorical=[]), apart
+        )
+    )
+    skipped += outcome_skipped + gate_skips
     shapes_failed = bool(skipped)
     findings: list[Answer] = []
     running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]
-
-    readable = _readable_rows(typed, frame, a)
-
-    def views(check: Check) -> Table:
-        view = single if check.own_column else table
-        return replace(view, frame=readable) if check.reads_outcome else view
-
-    unreadable = a.rows is not None and readable.empty
 
     def run(check: Check) -> list[Found]:
         if unreadable and check.reads_outcome:
             # a check that reads an outcome has no row to read: it did not judge, which is not the
             # same as finding nothing
             return [Skip([], NO_EXPLORATION_ROWS)] if a.outcomes else []
-        return _results(check, views(check))
+        if check.reads_outcome:
+            return _results(check, replace(table, frame=readable))
+        if not check.own_column:
+            return _results(check, table)
+        if not apart:
+            return _results(check, single)
+        if unreadable:
+            return [*_results(check, single), Skip(list(apart), NO_EXPLORATION_ROWS)]
+        return [*_results(check, single), *_results(check, outcome_view)]
 
     # the checks only read their table: with threads they run side by side, and their results are
     # listed in the order of ``CHECKS`` as they are with one
@@ -326,7 +342,9 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
                 )
             else:
                 findings.append(_entry(check, item, a.min_cell))
-    shapes = [{"column": c, "kind": kind} for c, kind in single.shapes.items()]
+    shapes = [
+        {"column": c, "kind": kind} for c, kind in {**single.shapes, **outcome_view.shapes}.items()
+    ]
     return {
         "screening": {
             "rows": len(typed),
