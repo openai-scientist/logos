@@ -223,6 +223,8 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
+    if ctx.settings.design_outcome_task:
+        put(ws, "design_outcome_task", True, Actor.code)
     put(
         ws,
         "prior_unseals",
