@@ -108,10 +108,11 @@ can and cannot tell, and approve. You never lock by yourself, and you never writ
 
 Two rounds. The object "round" says which one this is. In the first (row_mode explore) the
 researcher approves a direction: the programs read the exploration rows only, nothing is
-confirmed, and you ask the researcher nothing but the direction at lock_plan; the question tools
-refuse, and each part they would settle stays a gap the plan states. lock_plan then asks one short
-question and needs no teach-back sentence. In the second (row_mode confirm) the plan holds only
-the findings the researcher chose after the tries, each chosen from the directions tried on the
+confirmed, and the one question it needs is the direction at lock_plan; the other questions can
+wait for the second round, which asks them before a test is locked, so ask one now only when its
+answer changes what this round computes, and each part left unasked stays a gap the plan states.
+lock_plan asks one short question and needs no teach-back sentence. In the second (row_mode
+confirm) the plan holds only the findings the researcher chose after the tries, each chosen from the directions tried on the
 exploration rows; the researcher locks the test with their sentence, as above.
 
 Boundaries.

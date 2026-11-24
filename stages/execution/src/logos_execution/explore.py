@@ -1,5 +1,8 @@
-"""The experiment tree of an explore round: on the exploration rows alone, code grows a tree of
-analyses for each hypothesis of the plan and nothing is unsealed.
+"""The experiment tree of an explore round: on the exploration rows alone, a tree of analyses for
+each hypothesis of the plan grows and nothing is unsealed. The Engineer steers it with
+``grow_tree`` (``tools/grow.py``): it picks the stage to grow next, how many nodes a call makes,
+the directions of the explore stage, and when to end the tree; code makes every node, counts every
+test and keeps the caps, so what a node reads is still the exploration rows only.
 
 Four stages, each with a hard node cap (settings ``tree_*_max_nodes``) that beats every other
 check, so each stage ends. ``initial`` drafts approaches for each hypothesis (the plan's program
@@ -28,7 +31,7 @@ import hashlib
 import json
 import math
 import random
-from typing import Any, Literal
+from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.evidence import EvidenceRecords
@@ -47,6 +50,7 @@ from logos_execution.names import ENGINE_KEY
 from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.render import results_md
 from logos_execution.report_words import say
+from logos_execution.tools.grow import Direction
 from logos_execution.tools.search import TryArgs
 from logos_execution.tree import (
     CODE,
@@ -124,13 +128,6 @@ class CodeAnswer(BaseModel):
     note: str = Field("", max_length=400)
     code: str = Field(min_length=1, max_length=200_000)
     extra_columns: list[str] = []
-
-
-class Direction(BaseModel):
-    hypothesis_id: str
-    kind: Literal["subgroup", "modifier", "outcome"]
-    title: str = Field(max_length=120)
-    columns: list[str] = []
 
 
 class DirectionList(BaseModel):
@@ -847,7 +844,6 @@ def _propose(ctx: RunContext, ws: Workspace, cap: int) -> None:
                 raise
             except Exception:  # noqa: BLE001  # no direction is a stated limit, not a failure
                 by_hid[hid] = []
-    settings = limits_of(ws)
     ordered = [
         (hid, direction)
         for position in range(each)
@@ -855,6 +851,15 @@ def _propose(ctx: RunContext, ws: Workspace, cap: int) -> None:
         if position < len(by_hid[hid])
         for direction in [by_hid[hid][position]]
     ]
+    _open_directions(ctx, ws, ordered)
+
+
+def _open_directions(
+    ctx: RunContext, ws: Workspace, ordered: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Store each direction as an open node of the explore stage, under the best node of its
+    hypothesis."""
+    settings = limits_of(ws)
     for hid, direction in ordered:
         found = tree.state(ws)
         best = tree.best_of(found, hid, settings)
@@ -871,19 +876,50 @@ def _propose(ctx: RunContext, ws: Workspace, cap: int) -> None:
         _announce(ctx, ws, node["node_id"])
 
 
+def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> str | None:
+    """Open the directions the Engineer chose for the explore stage; the refusal, or None when they
+    are stored. Each names a hypothesis of the plan and columns of the table, and the explore
+    stage's node cap bounds the directions of the whole tree."""
+    found = tree.state(ws)
+    cap = limits_of(ws).tree_explore_max_nodes
+    if (found["stages"].get(EXPLORE) or {}).get("done"):
+        return "the explore stage has finished: its directions are fixed"
+    have = sum(n["stage"] == EXPLORE for n in found["nodes"])
+    if have + len(given) > cap:
+        return (
+            f"the explore stage holds at most {cap} directions and {have} are open or run: "
+            f"give {max(0, cap - have)} or fewer"
+        )
+    hypotheses = {h["id"] for h in plan_of(ws).hypotheses}
+    known = _columns_known(ws)
+    ordered: list[tuple[str, dict[str, Any]]] = []
+    for item in given:
+        if item.hypothesis_id not in hypotheses:
+            return f"{item.hypothesis_id} is not a hypothesis of the plan"
+        if missing := [c for c in item.columns if c not in known]:
+            return f"{', '.join(missing)} is not a column of the table"
+        ordered.append((item.hypothesis_id, {**item.model_dump(), "template": None}))
+    _open_directions(ctx, ws, ordered)
+    return None
+
+
 # -- the stages ----------------------------------------------------------------------------------
 
 
-def _run_stage(ctx: RunContext, ws: Workspace, stage: str) -> None:
+def _run_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
+    """Make the nodes of a stage until it has nothing more to do or reaches its cap, or until this
+    call has made ``most``. Whether the stage is done: a finished stage is marked, and a call that
+    stopped at ``most`` leaves it open for the next."""
     found = tree.state(ws)
     if (found["stages"].get(stage) or {}).get("done"):
-        return
+        return True
     cap = getattr(limits_of(ws), f"tree_{stage}_max_nodes")
     if stage == EXPLORE and scope_of(ws) == "narrow":
         cap = 0  # the researcher's question only: no direction beyond it is followed
     if stage == EXPLORE:
         _propose(ctx, ws, cap)
     reason = None
+    made = 0
     while True:
         ctx.checkpoint()
         spent = sum(n["stage"] == stage and n["ran"] for n in tree.state(ws)["nodes"])
@@ -893,48 +929,68 @@ def _run_stage(ctx: RunContext, ws: Workspace, stage: str) -> None:
         if spent >= cap:
             reason = f"stopped at the cap of {cap} nodes with work left"
             break
+        if made >= most:
+            return False
         _make(ctx, ws, stage, action)
+        made += 1
     found = tree.state(ws)
     found["stages"][stage] = {"done": True, "reason": reason}
     tree.save(ws, found)
+    return True
 
 
-def prelude_tree(ctx: RunContext, ws: Workspace) -> None:
-    """Grow the whole tree of an explore round, stage by stage, then mark it ended. Nothing in a
-    confirm round. A stage that raises ends there with its reason; the tree always ends."""
+def grow_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
+    """One call of ``grow_tree``: up to ``most`` nodes of ``stage``; the tree ends when its last
+    stage is done. A stage that raises ends there with its reason, as a failed node does, and never
+    raises into the Engineer's turn. Whether the stage is done."""
+    try:
+        done = _run_stage(ctx, ws, stage, most)
+    except RunInterrupted:
+        raise
+    except Exception as error:  # noqa: BLE001  # a stage that raises ends with its reason
+        done = True
+        found = tree.state(ws)
+        found["stages"][stage] = {"done": True, "reason": f"stopped after {type(error).__name__}"}
+        tree.save(ws, found)
+    if all((tree.state(ws)["stages"].get(s) or {}).get("done") for s in STAGES):
+        end_tree(ws)
+    return done
+
+
+def end_tree(ws: Workspace, reason: str = "") -> None:
+    """Mark the tree ended. A stage not finished ends with the words that the Engineer ended the
+    tree, so the package states the limit."""
+    found = tree.state(ws)
+    why = "the Engineer ended the tree before this stage finished"
+    why += f": {reason}" if reason else ""
+    for stage in STAGES:
+        if not (found["stages"].get(stage) or {}).get("done"):
+            found["stages"][stage] = {"done": True, "reason": why}
+    found["ended"] = now()
+    tree.save(ws, found)
+
+
+def start_tree(ctx: RunContext, ws: Workspace) -> None:
+    """The prelude of an explore round: record the rows the tree reads and the run language. It
+    makes no node: the Engineer grows the tree with ``grow_tree``. Nothing in a confirm round. A
+    table that cannot be read ends the tree empty, with a stated limit."""
     if not explore_round(ws) or tree.ended(ws):
         return
     found = tree.state(ws)
-    if not found["rows"]:
-        try:
-            data = held(ctx, ws)
-            part = "exploration" if (data.labels == 0).any() else "all"
-            found["rows"] = {"part": part, "n": int(part_rows(data.labels, part).sum())}
-        except RunInterrupted:
-            raise
-        except Exception as error:  # noqa: BLE001  # no table is a stated limit; the tree ends empty
-            found["limits"].append(
-                f"the table could not be read ({type(error).__name__}); no node ran"
-            )
-            found["ended"] = now()
-            tree.save(ws, found)
-            return
-        found["language"] = ctx.language
+    if found["rows"]:
+        return
+    try:
+        data = held(ctx, ws)
+        part = "exploration" if (data.labels == 0).any() else "all"
+        found["rows"] = {"part": part, "n": int(part_rows(data.labels, part).sum())}
+    except RunInterrupted:
+        raise
+    except Exception as error:  # noqa: BLE001  # no table is a stated limit; the tree ends empty
+        found["limits"].append(f"the table could not be read ({type(error).__name__}); no node ran")
+        found["ended"] = now()
         tree.save(ws, found)
-    for stage in STAGES:
-        try:
-            _run_stage(ctx, ws, stage)
-        except RunInterrupted:
-            raise
-        except Exception as error:  # noqa: BLE001  # a stage that raises ends with its reason
-            done = tree.state(ws)
-            done["stages"][stage] = {
-                "done": True,
-                "reason": f"stopped after {type(error).__name__}",
-            }
-            tree.save(ws, done)
-    found = tree.state(ws)
-    found["ended"] = now()
+        return
+    found["language"] = ctx.language
     tree.save(ws, found)
 
 

@@ -68,6 +68,15 @@ ACTIONS = {
 }
 
 
+def agent_tools() -> list[HarnessTool]:
+    """The tools the agent is offered: every tool but ``set_dag``. Code draws the causal diagram
+    whole from the hypothesis and the choices on record, and draws it again on every rebuild, so a
+    diagram typed whole by the agent would be lost; the agent states the part it chooses
+    (change_family, set_adjustment, set_comparison, set_population, set_negative_control,
+    set_fork) and code fills the rest."""
+    return [t for t in design_tools() if t.action != SET_DAG.name]
+
+
 def design_tools() -> list[HarnessTool]:
     return [
         *comparison_tools(),

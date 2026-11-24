@@ -18,11 +18,13 @@ to compare hashes (``judging.py``). ``handoff.py`` builds the published files: t
 with one finding per hypothesis, ``records.json`` and ``results.md``.
 
 A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
-Code grows an experiment tree on the exploration rows (``explore.py``, ``tree.py``) in the prelude,
-and the stage publishes the bundle with ``research_tree``, ``research_tree.json`` and
-``research_tree.md``. The round ends with ``choose_findings``: the researcher chooses 0 to 2
-findings to confirm, and with none the files it wrote (``records.json``, ``results.md``,
-``finding.md``, labelled exploratory) are the package.
+The Engineer grows an experiment tree on the exploration rows with ``grow_tree`` (``explore.py``,
+``tree.py``): it picks the stage, the directions and when to end, and code makes every node. The
+stage publishes the bundle with ``research_tree``, ``research_tree.json`` and
+``research_tree.md``. The round ends with ``choose_findings``: the Engineer proposes 0 to 2
+findings to confirm with its reasons, the researcher approves or changes the proposal, and with
+none the files it wrote (``records.json``, ``results.md``, ``finding.md``, labelled
+exploratory) are the package.
 """
 
 from __future__ import annotations
@@ -43,7 +45,6 @@ from logos_execution import (
     story,
 )
 from logos_execution.checkpoints import CHECKPOINTS
-from logos_execution.guards import GUARDS
 from logos_execution.items import CONTRACT
 from logos_execution.prelude import PRELUDE
 from logos_execution.report import result_package
@@ -113,10 +114,11 @@ _REST = """
   redesigns of a run, and a redesign past the cap is refused. It is a candidate with a tier from
   code and is never a verdict. Its adjusted p is its one-sided p times the tests the reserve rows
   may see: explore_max_candidates plus redesigns_on_reserve plus the earlier runs' tests.
-- interpret writes a scientific reading of each main result in one model call. Code calls it
-  once the results are judged; call it yourself only when code has not. The reference of an
-  explanation names a record of its own hypothesis, and no explanation holds a number outside a
-  mark of a fact. It changes no verdict, grade or tier.
+- interpret writes a scientific reading of each main result in one model call. Call it once
+  the results are judged and you have read the verdicts, flags, replication and rival tests; call
+  it again when it published no reading. The reference of an explanation names a record of its
+  own hypothesis, and no explanation holds a number outside a mark of a fact. It changes no
+  verdict, grade or tier.
 - accept_claim proposes that the researcher accepts the final claim of a main hypothesis, once the
   interpretation is written. Code asks the question for each claim; the researcher approves with
   one sentence of their own words that says what the result shows and what it does not. You never
@@ -137,9 +139,13 @@ _REST = """
 - Record every departure from the plan with deviate; the researcher approves it. Its text may
   hold no number except in a plan identifier such as H1: numbers come from code. The tools record
   a rerun for you.
-- In an explore round code grows the experiment tree on the exploration rows. Once the tree has
-  ended, call choose_findings exactly once: it asks the researcher to choose 0 to 2 findings to
-  confirm, and the round ends only after that choice exists. You never choose for them.
+- In an explore round you grow the experiment tree on the exploration rows with grow_tree: read
+  the object tree between calls, pick the stage, give your own directions for the explore stage,
+  and end the tree when more nodes would not help. Code makes each node, counts every test and
+  ranks a hypothesis's best node by held-out fit; steer by the science, never toward a larger
+  effect or a smaller p. Once the tree has ended, call choose_findings exactly once with your
+  proposal of 0 to 2 findings and your reasons: the researcher approves it or changes it, and the
+  round ends only after that choice exists. Their reply is the choice, never your proposal.
 
 When a tool refuses with a reason, act on that reason. When no tool of yours can repair an item,
 say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
@@ -165,20 +171,22 @@ def _gaps(ws: Workspace) -> list[str]:
 
 
 #: The prelude of a round. A confirm round runs every step as ever. An explore round reads the
-#: inputs, then grows the experiment tree on the exploration rows (``explore.py``): it checks no
-#: lock, posts nothing to the envelope and never unseals.
+#: inputs, then fixes the rows the experiment tree reads (``explore.py``): it checks no lock, posts
+#: nothing to the envelope and never unseals, and the Engineer grows the tree with ``grow_tree``.
 ROUND_PRELUDE = [
     PRELUDE[0],
     *[explore.confirm_only(step) for step in PRELUDE[1:]],
-    explore.prelude_tree,
+    explore.start_tree,
 ]
 
 
 #: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is
 #: 420 to 590 s of active time for a whole stage; the limits hold while the run's
 #: ``enforce_budgets`` setting is on, and the owner sets their values once the baseline is measured
-#: on the harness spans.
-BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=180)
+#: on the harness spans. An explore round's tree used to grow in the prelude, outside every task
+#: limit; the Engineer now grows it inside the task of the tree item, so the stage and the task
+#: get the time of that work (a node runs up to a model call and a runner job).
+BUDGETS = Budgets(stage_s=3600, call_s=120, task_s=900)
 
 
 def build_spec() -> EngineSpec:
@@ -196,7 +204,7 @@ def build_spec() -> EngineSpec:
         views_only=True,
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
-        guards=GUARDS,
+        guards=[],
         reviewers=[SKEPTIC],
         # the bundle is reviewed once, before the researcher is asked to accept a claim, so a
         # finding reaches the question while the answer can follow it, and the agent answers each

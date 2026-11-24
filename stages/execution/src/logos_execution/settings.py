@@ -56,6 +56,9 @@ class ExecutionSettings(BaseModel):
     tree_tune_max_nodes: int = Field(6, ge=0)
     tree_explore_max_nodes: int = Field(8, ge=0)
     tree_robust_max_nodes: int = Field(4, ge=0)
+    # the most nodes one grow_tree call makes: the Engineer reads the tree between calls and steers
+    # the next one, so a call stays short
+    tree_nodes_per_call: int = Field(3, ge=1)
     # approaches drafted for each hypothesis before the initial stage may end on one good node
     tree_drafts_per_hypothesis: int = Field(3, ge=1)
     # the chance that a step debugs a buggy leaf instead of growing the tree, and how many debug
