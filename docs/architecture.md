@@ -618,6 +618,7 @@ the researcher keeps with a yes or declines with a no; and only after a decline 
 researcher gives (kinds `researcher` and `instrument`). While code can compute the convention
 value and the researcher has not declined it, a typed value is refused. With no researcher
 present, the convention value stays and the plan states that nobody confirmed it.
+The executable program and its robustness forks carry the same SESOI source as the decision rule.
 
 **Prior unseals.** The Platform sends `prior_unseals` to this stage (see
 [The project record](#the-project-record)). The lock question names each claim that earlier runs

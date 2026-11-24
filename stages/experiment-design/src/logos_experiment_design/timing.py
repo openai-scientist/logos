@@ -427,7 +427,7 @@ def single_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
             "role": "exploratory",
             "covariates": moved,
         }
-        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        fork = programs.with_rule(ws, hid, row)
         found.append(
             {
                 "name": f"{TIMING_FORK}{name}",
@@ -499,7 +499,7 @@ def subset_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
             "role": "exploratory",
             "covariates": covs,
         }
-        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        fork = programs.with_rule(ws, hid, row)
         placed = ", ".join(c for c in opened if c in before) or "no column of open order"
         found.append(
             {
@@ -530,7 +530,7 @@ def unconfirmed_fork(ws: Workspace, hid: str) -> list[dict[str, Any]]:
         "role": "exploratory",
         "covariates": [*(program.get("covariates") or []), *columns],
     }
-    fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+    fork = programs.with_rule(ws, hid, row)
     return [
         {
             "name": UNCONFIRMED_FORK,

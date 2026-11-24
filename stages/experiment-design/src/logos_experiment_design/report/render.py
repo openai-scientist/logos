@@ -154,7 +154,8 @@ def _program_lines(program: dict[str, Any]) -> list[str]:
     ]
     lines.append(f"- Fallbacks: {'; '.join(fallbacks) if fallbacks else 'none'}")
     lines.append(f"- Alpha: {fmt(program.get('alpha'))}")
-    lines.append(f"- SESOI: {fmt(program.get('sesoi'))}")
+    source = program.get("sesoi_source")
+    lines.append(f"- SESOI: {fmt(program.get('sesoi'))}" + (f" ({source})" if source else ""))
     lines.append(f"- Rows: {fmt(program.get('rows'))}")
     return lines
 

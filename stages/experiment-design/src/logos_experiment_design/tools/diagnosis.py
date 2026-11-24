@@ -403,7 +403,7 @@ def _diagnose_one(
     # every different program of this hypothesis that did not compute: set_aside needs two
     failed = (mapping(ws, "compile_status").get(hid) or {}).get("failed_shas") or []
     status["failed_shas"] = sorted(
-        {*failed, programs.repair_sha(program)} if status["main"] != "ok" else failed
+        {*failed, programs.repair_sha(ws, hid, program)} if status["main"] != "ok" else failed
     )
     fork_programs = dict(programs.fork_programs(ws, hid))
     for name, row, args in rows[1:]:

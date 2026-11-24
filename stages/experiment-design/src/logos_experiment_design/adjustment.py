@@ -184,9 +184,7 @@ def trim_fork(ws: Workspace, hid: str) -> dict[str, Any] | None:
             f"Added by code: only the rows with {exposure[0]} at or below its {TRIM_PERCENT}th "
             f"percentile ({cut:g}), so that a few extreme values cannot drive the estimate."
         ),
-        "program": IndexedExperiment.model_validate(
-            programs.with_rule(fork, mapping(ws, "decision_rules").get(hid))
-        ),
+        "program": IndexedExperiment.model_validate(programs.with_rule(ws, hid, fork)),
     }
 
 
@@ -240,7 +238,7 @@ def comparison_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
             "role": "exploratory",
             "covariates": covariates,
         }
-        fork = programs.with_rule(row, mapping(ws, "decision_rules").get(hid))
+        fork = programs.with_rule(ws, hid, row)
         found.append(
             {
                 "name": name,

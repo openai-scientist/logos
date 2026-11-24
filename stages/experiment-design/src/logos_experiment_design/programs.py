@@ -29,6 +29,8 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    margin_source_text,
+    margin_statement,
     shown_levels,
     split_kind,
     variables_of,
@@ -546,11 +548,14 @@ def measure_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[s
     ]
 
 
-def with_rule(program: dict[str, Any], rule: dict[str, Any] | None) -> dict[str, Any]:
-    """The program with the SESOI of its decision rule, when there is one."""
+def with_rule(ws: Workspace, hid: str, program: dict[str, Any]) -> dict[str, Any]:
+    """The program with the SESOI and recorded source of its decision rule."""
+    rule = mapping(ws, "decision_rules").get(hid)
     if not rule:
         return program
-    return {**program, "sesoi": rule["sesoi"], "sesoi_source": rule["sesoi_source"]}
+    value = rule["sesoi"]
+    source = margin_source_text(margin_statement(ws, hid, value), rule["sesoi_source"])
+    return {**program, "sesoi": value, "sesoi_source": source}
 
 
 def current(ws: Workspace, hid: str) -> IndexedExperiment | None:
@@ -558,17 +563,15 @@ def current(ws: Workspace, hid: str) -> IndexedExperiment | None:
     program = mapping(ws, "programs").get(hid)
     if program is None:
         return None
-    return IndexedExperiment.model_validate(
-        with_rule(program, mapping(ws, "decision_rules").get(hid))
-    )
+    return IndexedExperiment.model_validate(with_rule(ws, hid, program))
 
 
 def fork_programs(ws: Workspace, hid: str) -> list[tuple[str, IndexedExperiment]]:
     """The robustness forks of ``hid`` as (name, program) with the SESOI of the decision rule."""
-    rule = mapping(ws, "decision_rules").get(hid)
     forks = (mapping(ws, "robustness").get(hid) or {}).get("forks") or []
     return [
-        (f["name"], IndexedExperiment.model_validate(with_rule(f["program"], rule))) for f in forks
+        (f["name"], IndexedExperiment.model_validate(with_rule(ws, hid, f["program"])))
+        for f in forks
     ]
 
 
@@ -579,10 +582,11 @@ def sha(program: IndexedExperiment) -> str:
     return program_sha256(program.model_copy(update={"sesoi_source": None}))
 
 
-def repair_sha(program: IndexedExperiment) -> str:
-    """The digest of the program without its role: a hypothesis that becomes the primary has the
-    same program to repair."""
-    return program_sha256(program.model_copy(update={"role": "secondary"}))
+def repair_sha(ws: Workspace, hid: str, program: IndexedExperiment) -> str:
+    """Keep recorded compile failures comparable across role and margin attribution changes."""
+    rule = mapping(ws, "decision_rules").get(hid)
+    source = rule["sesoi_source"] if rule else program.sesoi_source
+    return program_sha256(program.model_copy(update={"role": "secondary", "sesoi_source": source}))
 
 
 #: Consecutive words of a researcher's refusal that a waiver reason must repeat; a shorter refusal
