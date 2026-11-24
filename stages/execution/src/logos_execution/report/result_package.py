@@ -213,11 +213,9 @@ def _text(value: Any) -> str:
 
 
 def _label(hypothesis: Mapping[str, Any]) -> str:
-    """The class of a hypothesis's analyses: confirmatory when the plan labels it so, and when it
-    tests a finding the researcher chose after the experiment tree (the plan was locked before
-    rows no try touched); the plan's own label reason stays a limit beside it."""
-    if hypothesis.get("chosen_analyses"):
-        return "confirmatory"
+    """The class of a hypothesis's analyses: the one the locked plan labels it, never stronger. A
+    chosen finding lifts the first-round intent when the plan is built, so the plan's label
+    already says it; the package does not lift it again."""
     return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
 
 
@@ -226,8 +224,9 @@ def _chosen_rows(
 ) -> list[dict[str, Any]]:
     """The analyses of the findings the researcher chose for ``h``: a registry node that is the
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
-    confirmatory analysis, run once in the sandbox, so its ``computation`` is computed once, it
-    has no decision and its ``result`` is the released estimate or why there is none."""
+    analysis of the class of the main one, run once in the sandbox, so its ``computation`` is
+    computed once, it has no decision and its ``result`` is the released estimate or why there
+    is none."""
     rows = []
     released = {r["node_id"]: r for r in searched if r.get("chosen")}
     for a in h.get("chosen_analyses") or []:
@@ -242,7 +241,7 @@ def _chosen_rows(
             {
                 **main,
                 "analysis_id": a["analysis_id"],
-                "analysis_class": "confirmatory",
+                "analysis_class": main["analysis_class"],
                 "method": say(
                     "analysis_method_code",
                     lang,

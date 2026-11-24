@@ -163,6 +163,8 @@ def _feasibility_words(gap: dict[str, Any]) -> str:
         snapshot_view.ANSWERABLE: "On this table: the table can test this pair.",
         snapshot_view.PARTIAL: f"On this table: the table can test this pair only in part ({why}).",
         snapshot_view.UNKNOWN: "On this table: not known, the dataset stage did not assess it.",
+        snapshot_view.DESCRIBABLE: "On this table: the pair can be described and estimated with "
+        f"its interval, not tested for an association ({why}).",
         snapshot_view.NOT_ANSWERABLE: f"On this table: it cannot be answered ({why}).",
     }.get(fit, "")
 

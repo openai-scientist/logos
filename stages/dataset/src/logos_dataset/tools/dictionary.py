@@ -64,6 +64,7 @@ from logos_dataset.tools.common import (
     rule_refusal,
     wide_rule_refusal,
 )
+from logos_dataset.tools.data_source import typed_words
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
     PRIMARY,
@@ -88,6 +89,8 @@ SET_SOURCE_ATTRIBUTES = ActionType(
 _MEANING_MAX = 300
 _LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
+#: Where the statements about the source come from: a rule's sources, or the researcher's words.
+AttributeSource = Literal["file", "codebook", "model", "researcher"]
 
 
 # -- describe_columns --------------------------------------------------------------------------
@@ -1022,11 +1025,17 @@ class AttributesArgs(BaseModel):
     represents: Literal["yes", "no", "unknown"] = Field(
         "unknown", description="Whether the sample represents the larger set."
     )
-    source: RuleSource = Field(description="Where these statements come from.")
+    source: AttributeSource = Field(description="Where these statements come from.")
     quote: str | None = Field(
         None,
         description="With source codebook: the exact passage of the documentation that states "
-        "them, copied from read_document.",
+        "them, copied from read_document. With source researcher: their own typed words that "
+        "state them, copied exactly.",
+    )
+    stated: list[Literal["measurement", "design", "sampling", "larger_set", "represents"]] = Field(
+        default_factory=list,
+        description="With source researcher: the statements their quoted words state. Only these "
+        "are recorded as theirs; the others stay your reading, to confirm.",
     )
 
 
@@ -1035,7 +1044,9 @@ _ATTRIBUTES_SUMMARY = (
     "measurement_groups when columns were made in different ways), its design and its sampling "
     "(convenience when the people were those within reach), the larger set the sample is drawn "
     "from (empty only for a census) and whether the sample represents it (yes, no or unknown; a "
-    "self-selected or convenience sample is never yes), with where the statements come from. The "
+    "self-selected or convenience sample is never yes), with where the statements come from. When "
+    "the researcher typed them, use source researcher with their words copied exactly and the "
+    "statements those words state: those are recorded as theirs, not as your reading. The "
     "fitness verdict reads them."
 )
 _ATTRIBUTES_EXAMPLE = (
@@ -1090,7 +1101,23 @@ def _groups(call: _Attributes) -> str | None:
     return None
 
 
+def _attributes_typed(call: _Attributes) -> str | None:
+    if call.args.source != "researcher":
+        return None
+    quote = " ".join((call.args.quote or "").split()).casefold()
+    said = [" ".join(w.split()).casefold() for w in typed_words(call.ws)]
+    if not quote or not any(quote in w for w in said):
+        return "the quote is not words the researcher typed"
+    return None if call.args.stated else "name the statements their words state"
+
+
 ATTRIBUTES_RULES = (
+    ToolRule(
+        "With source researcher the quote is words the researcher typed, copied exactly, and the "
+        "statements it states are named.",
+        _attributes_typed,
+        "copy their words again without a change, and name what they state",
+    ),
     ToolRule(
         "A source of codebook needs documentation that was read.",
         _attributes_codebook,
@@ -1123,23 +1150,31 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if found := violations(ATTRIBUTES_RULES, _Attributes(ctx, ws, args)):
         return observation(found)
     evidence = documents.evidence_of(ws, args.quote or "") if args.source == "codebook" else None
+    if args.source == "researcher":
+        evidence = {"quote": (args.quote or "").strip(), "locator": "the researcher's own words"}
     groups = [g.model_dump() for g in args.measurement_groups]
     regrouped = groups != ((ws.get("source_attributes") or {}).get("measurement_groups") or [])
+    stated = {
+        "measurement": args.measurement,
+        "measurement_groups": groups,
+        "design": args.design,
+        "sampling": args.sampling,
+        "larger_set": args.larger_set.strip(),
+        "represents": args.represents,
+    }
+    # code cannot tell whether a passage states these, so they stay the agent's reading and are
+    # confirmed again; where it says they come from is shown to the researcher with the passage.
+    # The researcher's own typed words are their statement: the ones those words state are theirs,
+    # and the set is confirmed when they state every one that is known
+    own = set(args.stated) - _not_known(stated) if args.source == "researcher" else set()
     put(
         ws,
         "source_attributes",
         {
-            "measurement": args.measurement,
-            "measurement_groups": groups,
-            "design": args.design,
-            "sampling": args.sampling,
-            "larger_set": args.larger_set.strip(),
-            "represents": args.represents,
-            # code cannot tell whether a passage states these, so they stay the agent's reading;
-            # where it says they come from is shown to the researcher with the passage
-            "source_marks": {k: "model" for k in ATTRIBUTE_KEYS},
+            **stated,
+            "source_marks": {k: "researcher" if k in own else "model" for k in ATTRIBUTE_KEYS},
             "stated_from": args.source,
-            "confirmed": False,  # new statements are confirmed again
+            "confirmed": own == set(ATTRIBUTE_KEYS),
             **({"evidence": evidence} if evidence else {}),
         },
     )
@@ -1190,7 +1225,9 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
         return "the source attributes (none are stated yet)"
     stated_from = stored.get("stated_from", "model")
     origin = _ORIGIN.get(stated_from, "the agent")
-    if stated_from != "model":
+    if stated_from == "researcher":
+        origin += ", in your own words as the agent read them"
+    elif stated_from != "model":
         origin += ", as the agent read it; code did not check it"
     passage = (stored.get("evidence") or {}).get("quote")
     measurement = _MEASUREMENT.get(stored.get("measurement"), stored.get("measurement"))

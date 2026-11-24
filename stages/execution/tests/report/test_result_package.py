@@ -699,3 +699,23 @@ def test_the_students_forecast_is_scored_with_or_without_the_models(model, older
     found = forecast_scores(plan, lock, bundle)
     assert [(e["forecaster"], e["probability"]) for e in found] == scored
     assert all(e["brier"] == pytest.approx((1 - e["probability"]) ** 2) for e in found)
+
+
+def test_a_chosen_finding_never_lifts_an_exploratory_plan_to_a_confirmatory_analysis(done):
+    _, ws = done
+    plan = parts(ws)[0]
+
+    def classes(label: str, chosen: bool) -> tuple[set[str], set[str]]:
+        found = [{"analysis_id": "H-main", "approach": "registry", "node_id": "n01", "differs": []}]
+        held = [
+            {**h, "label": label, **({"chosen_analyses": found} if chosen else {})}
+            for h in plan.hypotheses
+        ]
+        spec = built(ws, plan=plan.model_copy(update={"hypotheses": held})).protocol.specification
+        return {a.analysis_class for a in spec.analyses}, {h.priority for h in spec.hypotheses}
+
+    # positive control: a confirmatory plan keeps its label, with or without a chosen finding
+    assert classes("confirmatory", False)[0] == {"confirmatory"}
+    assert classes("confirmatory", True)[0] == {"confirmatory"}
+    # the plan said exploratory: the package says so too, and no hypothesis is primary
+    assert classes("exploratory", True) == ({"exploratory"}, {"secondary"})
