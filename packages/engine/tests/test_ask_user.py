@@ -17,7 +17,7 @@ from logos_engine import (
 )
 from logos_engine.context import OptionFact
 from logos_engine.harness.actions import FRAMED_OPTIONS
-from logos_engine.harness.checkpoint import CHOOSE_OPEN, Checkpoint, render
+from logos_engine.harness.checkpoint import Checkpoint, render
 from logos_engine.language import language_rule
 from logos_engine.provider import ProviderUnavailable
 from logos_engine.runner import PROVIDER_WAITS
@@ -370,10 +370,6 @@ def _frame_said() -> dict:
         "lines": [
             "Xác nhận dữ liệu của bạn được thu thập thế nào: đo ra sao, thiết kế, cách chọn mẫu.",
             "Thu thập bởi, theo từng nhóm cột:",
-            'Chọn "Đồng ý" nếu bạn chấp nhận những gì ở trên. Các câu được ghi là bạn xác nhận.',
-            "Không có gì được lưu hay chạy.",
-            "Một trợ lý đọc những điều này từ dữ liệu và không thể biết chúng.",
-            "Một câu trả lời sai đưa một khẳng định sai về nguồn dữ liệu vào thẻ.",
         ],
         "options": [
             {"id": "approve", "label": "Đồng ý (khuyến nghị)", "description": "Agent làm tiếp."},
@@ -385,8 +381,7 @@ def _frame_said() -> dict:
 async def test_a_framed_question_whose_rewrite_fails_still_has_its_frame_translated(tmp_path):
     """The whole rewrite is rejected (it changes 2005-2006), so the second call translates the
     sentences of the frame only: the decision line is no longer the English source, the data block
-    is the lines code wrote, and the accept line is the catalog's. In English nothing is
-    translated."""
+    is the lines code wrote. In English nothing is translated."""
     said = _frame_said()
     rewrite = {**said, "question": FRAMED.replace("2005-2006", "2005-2007")}
     del rewrite["lines"]
@@ -401,7 +396,6 @@ async def test_a_framed_question_whose_rewrite_fails_still_has_its_frame_transla
             assert (decision.partition(": ")[2] == DECIDES) is (language == "en")
             assert all(row in lines for row in DATA_BLOCK[1:])  # the data block is code's
             assert [o["option_id"] for o in gate["options"]] == ["approve", "reject", "other"]
-            assert (CHOOSE_OPEN in gate["prompt"]) is (language == "en")
             assert gate["header"] == ("Nguồn" if language == "vi" else "Source")
             await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
             await finished(h, run_id)
