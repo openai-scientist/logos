@@ -82,7 +82,7 @@ from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end
 from logos_dataset.tools.provenance import _decide as decide_provenance
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import AGENT_VIEWS
+from logos_dataset.workspace import AGENT_VIEWS, limits_of
 
 #: The workspace object the review before a not_fit verdict's acceptance is keyed on: the card
 #: the snapshot the reviewer reads is built from.
@@ -223,10 +223,30 @@ _LABELS = {
 }
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.
+def _meaning_task(ws: Workspace) -> str:
+    """The objective of the first outcome when the run gives the agent a goal in place of items:
+    empty otherwise, so the outcome keeps its list of items."""
+    if not limits_of(ws).outcome_tasks:
+        return ""
+    return (
+        "Understand these data as they bear on the researcher's question, and leave what a "
+        "researcher should know before they form hypotheses: what each column means, what the "
+        "table can and cannot answer, and any structure you find that touches the question, "
+        "such as groups of the exposure that differ on other columns (a possible selection), a "
+        "column that may modify an effect, or a second population in the rows. Look at the data "
+        "with the tools you have and judge what is worth the time: the researcher's questions "
+        "come first, and leads come after the meaning is settled. Record each such structure "
+        "with record_leads: the numbers come from code on the exploration rows, you write why it "
+        "matters and what is uncertain. A lead never changes the question. Recording no lead is "
+        "a valid result when the data show none."
+    )
+
+
 OUTCOMES = (
     ContractOutcome(
         "meaning",
         "every column has a meaning, a type and a time axis, and the question names its columns",
+        task=_meaning_task,
     ),
     ContractOutcome(
         "validity",

@@ -157,9 +157,17 @@ def _question_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
-    """The snapshot as a model reads it. It holds no value and no statistic of a column."""
-    return {
+    """The snapshot as a model reads it. It holds no value of a column; the leads the dataset
+    stage recorded carry the p value of an exploratory relation, which is the only statistic."""
+    view = {
         "dictionary": dictionary_rows(snapshot, current_timeline(ws, snapshot)),
         "question_map": [_question_row(row) for row in snapshot.get("question_map") or []],
         "table_limits": list(snapshot.get("table_limits") or []),
     }
+    if leads := snapshot.get("leads"):
+        view["leads"] = [
+            {k: v for k, v in lead.items() if k != "call"}
+            for lead in leads
+            if isinstance(lead, dict)
+        ]
+    return view

@@ -733,7 +733,33 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
         split=split.get("kind"),
         split_reason=split.get("reason"),
         **({"population": population} if population else {}),
+        **_mapping_guidance(ws, rows),
     )
+
+
+#: Exposure columns from which the result of a mapping says what the number costs the literature
+#: stage; the agent decides, there is no cap.
+MANY_EXPOSURES = 5
+
+_COMPARATIVE = (
+    "In a comparative question (beyond, add to, compared with, so với), the block compared "
+    "against is the covariate or baseline, not the exposure; check that the map says so."
+)
+
+
+def _mapping_guidance(ws: Workspace, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Advice the agent reads after a mapping, only when the run gives it a goal; the choice and
+    its reason stay the agent's."""
+    if not limits_of(ws).outcome_tasks:
+        return {}
+    exposures = {r["column"] for r in rows if r.get("kind") == "exposure" and r.get("column")}
+    found = {"guidance": _COMPARATIVE}
+    if len(exposures) >= MANY_EXPOSURES:
+        found["observation"] = (
+            f"{len(exposures)} exposures make {len(exposures)} literature cells; keep them if the "
+            "question needs each, and say why in your note"
+        )
+    return found
 
 
 # -- define_outcome ----------------------------------------------------------------------------

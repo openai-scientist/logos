@@ -648,6 +648,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
         "findings": _findings_as_answered(ws),
+        "leads": list(ws.get("research_leads") or []),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
