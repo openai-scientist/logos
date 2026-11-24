@@ -43,6 +43,12 @@ class ExecutionSettings(BaseModel):
     search_folds: int = Field(5, ge=2, le=10)
     search_min_rows: int = Field(60, ge=10)
     search_job_seconds: int = Field(300, ge=1)
+    # seconds the engine waits for a job beyond its own time limit (claim, upload, result) before
+    # it counts the job as not answered
+    search_job_margin_seconds: int = Field(120, ge=0)
+    # the longest a tree job waits in the queue behind other researchers' jobs while a runner is
+    # online; the job's own wait starts when a runner claims it
+    search_queue_seconds: int = Field(1800, ge=1)
     search_max_overlap_outside: float = Field(0.10, ge=0, le=1)  # held-out exposure odds outside
     search_max_smd: float = Field(0.25, ge=0)  # weighted covariate imbalance
     # a loss within this share of the best counts as a tie, which the earliest approach wins

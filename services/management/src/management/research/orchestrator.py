@@ -184,7 +184,7 @@ from management.research.stage_runs import (
     sync_run_status,
 )
 from management.runners.models import Runner
-from management.runners.service import is_online
+from management.runners.service import cloud_worker_online, is_online
 
 logger = logging.getLogger(__name__)
 
@@ -3076,7 +3076,9 @@ async def _sweep_candidates(app_state):
 
 
 async def _dataset_runner_online(app_state, run_id) -> bool:
-    """True when the run's dataset is local and its runner called the Platform recently."""
+    """True when whoever computes the run's dataset called the Platform recently: its local
+    runner, or the cloud worker for a stored file."""
+    after = app_state.settings.runner_offline_after_seconds
     async with app_state.session_factory() as db:
         runner = await db.scalar(
             select(Runner)
@@ -3084,7 +3086,14 @@ async def _dataset_runner_online(app_state, run_id) -> bool:
             .join(ResearchRun, ResearchRun.dataset_version_id == DatasetVersion.id)
             .where(ResearchRun.id == run_id)
         )
-    return runner is not None and is_online(runner, app_state.settings.runner_offline_after_seconds)
+        if runner is not None:
+            return is_online(runner, after)
+        stored = await db.scalar(
+            select(DatasetVersion.id)
+            .join(ResearchRun, ResearchRun.dataset_version_id == DatasetVersion.id)
+            .where(ResearchRun.id == run_id, DatasetVersion.runner_id.is_(None))
+        )
+        return stored is not None and await cloud_worker_online(db, after)
 
 
 #: Times a cancel the engine never answered is sent; each wait doubles from a minute.

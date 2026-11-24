@@ -317,6 +317,12 @@ def _request(
     )
 
 
+def job_wait(settings: Any) -> int:
+    """Seconds the engine waits for one job: its own time limit plus the margin for the claim and
+    the result."""
+    return settings.search_job_seconds + settings.search_job_margin_seconds
+
+
 def sha256_of(code: str) -> str:
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
 
@@ -361,8 +367,13 @@ def _submit(
 ) -> dict[str, Any]:
     settings = limits_of(ws)
     request = _request(ctx, ws, program, code, "search")
-    wait = settings.search_job_seconds + 120
-    result = ctx.run_job_blocking(request, timeout_seconds=wait, fresh=fresh)
+    wait = job_wait(settings)
+    result = ctx.run_job_blocking(
+        request,
+        timeout_seconds=wait,
+        fresh=fresh,
+        queued_timeout_seconds=settings.search_queue_seconds,
+    )
     return classify(result, settings)
 
 
@@ -528,7 +539,11 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     request = _request(ctx, ws, hypothesis["program"], node["code"], "confirm")
     settings = limits_of(ws)
     try:
-        result = ctx.run_job_blocking(request, timeout_seconds=settings.search_job_seconds + 120)
+        result = ctx.run_job_blocking(
+            request,
+            timeout_seconds=job_wait(settings),
+            queued_timeout_seconds=settings.search_queue_seconds,
+        )
     except EnvelopeRefused as refused:
         commit["confirm"] = {"status": "failed", "failure": f"refused: {refused.code}"}
         _save(ws, found)

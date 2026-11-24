@@ -31,3 +31,14 @@ class Runner(Base):
     )
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CloudWorkerSeen(Base):
+    """When the cloud worker last called the Platform: the one row `cloud`. A local runner has its
+    own `last_seen_at`; the cloud worker holds no row of its own, so this is how a queued job of a
+    stored file can say that nobody is online to run it."""
+
+    __tablename__ = "cloud_worker_seen"
+
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

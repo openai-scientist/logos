@@ -41,6 +41,7 @@ from logos_contract.language import NAMES
 from logos_engine import Finish, RunContext, research_ledger
 from logos_engine.context import RunInterrupted
 from logos_engine.harness import CallSpec, Workspace, call_blocking
+from logos_engine.jobs import NO_RUNNER
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff, search, tree
@@ -82,6 +83,12 @@ TREE_FILE, TREE_MD_FILE = "research_tree.json", "research_tree.md"
 TREE_SCHEMA = f"{ENGINE_KEY}.research_tree/v1"
 TREE_MD_SCHEMA = f"{ENGINE_KEY}.research_tree_markdown/v1"
 SANDBOX_BUSY, DUPLICATE, NO_CODE_REASON = "sandbox_busy", "duplicate", "no_code"
+#: A node whose code could not run because no runner is online: the reason code, the node's error
+#: and the limit the tree states once. Debugging or redrafting cannot fix a missing runner, so the
+#: tree goes on with registry programs only.
+NO_RUNNER_REASON = "no_runner"
+NO_RUNNER_ERROR = "no runner online to run own code"
+NO_RUNNER_LIMIT = "own-code approaches not tried: no runner online"
 #: Columns shown to the model with their meaning, and the longest meaning.
 _MAX_COLUMNS, _MAX_MEANING = 60, 80
 _TRIED_SHOWN = 12
@@ -357,11 +364,25 @@ def _job_failed(node: dict[str, Any], ran: dict[str, Any]) -> bool:
         _fail(node, _error_text(ran["error"]))
     elif status == search.BUSY:
         _fail(node, "sandbox unavailable", SANDBOX_BUSY)
+    elif status == search.NOT_COMPUTED and ran.get("reason") == NO_RUNNER:
+        _fail(node, NO_RUNNER_ERROR, NO_RUNNER_REASON)
     elif status == search.NOT_COMPUTED:
         _fail(node, f"not computed: {ran.get('reason')}")
     else:
         return False
     return True
+
+
+def _run_job(ctx: RunContext, request: Any, settings: Any) -> Any:
+    """One job of the tree. The wait counts from the claim by a runner and a job queued behind
+    others keeps its place for ``search_queue_seconds``; with no runner online it fails at once,
+    because the tree cannot wait for one."""
+    return ctx.run_job_blocking(
+        request,
+        timeout_seconds=search.job_wait(settings),
+        on_offline="fail",
+        queued_timeout_seconds=settings.search_queue_seconds,
+    )
 
 
 def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool) -> None:
@@ -370,17 +391,16 @@ def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool
     settings = limits_of(ws)
     program = _hypothesis(ws, node["hypothesis_id"])["program"]
     extra = tuple(node["extra_columns"])
-    wait = settings.search_job_seconds + 120
     if scored:
         request = search._request(ctx, ws, program, node["code"], "search", extra)
-        fit = search.classify(ctx.run_job_blocking(request, timeout_seconds=wait), settings)
+        fit = search.classify(_run_job(ctx, request, settings), settings)
         node["fit"] = fit
         if _job_failed(node, fit):
             return
         if fit["status"] == search.SCORED:
             node["diagnostics"] = fit["diagnostics"]
     request = search._request(ctx, ws, program, node["code"], "explore", extra)
-    ran = search.classify_estimate(ctx.run_job_blocking(request, timeout_seconds=wait))
+    ran = search.classify_estimate(_run_job(ctx, request, settings))
     if _job_failed(node, ran):
         return
     _record_estimate(node, ran["estimate"], None)
@@ -430,7 +450,21 @@ def _execute(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     node["ran"] = True
     node["at"] = now()
     _store(ws, node)
+    if node["reason"] == NO_RUNNER_REASON:
+        _state_no_runner(ws)
     _announce(ctx, ws, node["node_id"])
+
+
+def _no_runner(found: dict[str, Any]) -> bool:
+    """Whether a node of this tree found no runner online: no other own-code node is tried."""
+    return NO_RUNNER_LIMIT in found["limits"]
+
+
+def _state_no_runner(ws: Workspace) -> None:
+    found = tree.state(ws)
+    if not _no_runner(found):
+        found["limits"].append(NO_RUNNER_LIMIT)
+        tree.save(ws, found)
 
 
 # -- what the model is asked ----------------------------------------------------------------------
@@ -680,6 +714,14 @@ def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
     rng = _coin(ws, stage, len(found["nodes"]))
     debug = rng.random() < settings.tree_debug_probability
     leaves = _buggy_leaves(found, stage, settings.tree_max_debug_depth)
+    if _no_runner(found):  # only the registry's own draft of each hypothesis can still run
+        if stage != INITIAL:
+            return None
+        for hid in hypotheses:
+            nodes = [n for n in found["nodes"] if n["stage"] == stage and n["hypothesis_id"] == hid]
+            if not nodes and _hypothesis(ws, hid)["program"].get("family"):
+                return {"op": DRAFT, "hid": hid, "variant": 0}
+        return None
 
     def repair(hid: str | None = None) -> dict[str, Any] | None:
         pool = [n for n in leaves if hid is None or n["hypothesis_id"] == hid]
@@ -882,6 +924,8 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
     stage's node cap bounds the directions of the whole tree."""
     found = tree.state(ws)
     cap = limits_of(ws).tree_explore_max_nodes
+    if _no_runner(found):
+        return f"{NO_RUNNER_LIMIT}: a direction runs own code, so none is opened"
     if (found["stages"].get(EXPLORE) or {}).get("done"):
         return "the explore stage has finished: its directions are fixed"
     have = sum(n["stage"] == EXPLORE for n in found["nodes"])
@@ -918,7 +962,7 @@ def _run_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
     cap = getattr(limits_of(ws), f"tree_{stage}_max_nodes")
     if stage == EXPLORE and scope_of(ws) == "narrow":
         cap = 0  # the researcher's question only: no direction beyond it is followed
-    if stage == EXPLORE:
+    if stage == EXPLORE and not _no_runner(found):
         _propose(ctx, ws, cap)
     reason = None
     made = 0
