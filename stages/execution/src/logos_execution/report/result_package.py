@@ -1617,6 +1617,19 @@ def result_package(
                 fork.get("change"),
                 entry.get("se_method"),
             )
+        elif (
+            entry.get("kind") == "data_doubt_fork"
+            and eid in run_ids
+            and (entry.get("estimate") or {}).get("value") is not None
+        ):
+            comparison(
+                eid,
+                entry["estimate"],
+                "robustness",
+                str(eid),
+                entry.get("rule"),
+                entry.get("se_method"),
+            )
         elif entry.get("kind") == "fork" and eid in run_ids and entry.get("not_computed"):
             failed[eid] = _failure(eid, entry["not_computed"], attempts, "data")
     for slot in slots(plan, sensitivity=True):
