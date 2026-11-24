@@ -302,6 +302,8 @@ NONE_BY_NATURE = {
 #: researcher's own data, which has no licence or release of anyone else's.
 NO_VALUE_UNPUBLISHED = ("citation", "doi", "source_url")
 NO_VALUE_OWN = ("licence", "release")
+#: Parts only published data has; the documentation stating one proposes the data as published.
+PUBLISHED_PARTS = ("doi", "citation", "licence", "source_url")
 #: Text that says nothing was said, typed as if it were an answer.
 _PLACEHOLDER = re.compile(
     r"^\W*(not\s+(stated|specified|provided|given|available|known|mentioned|applicable)\b"
@@ -329,9 +331,7 @@ def states_of(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     said and ``unknown`` for one nobody said. An absence is never confirmed."""
     said = provenance or {}
     return {
-        k: str(
-            said.get(STATE_PREFIX + k) or ("unknown" if text == NOT_STATED else "confirmed")
-        )
+        k: str(said.get(STATE_PREFIX + k) or ("unknown" if text == NOT_STATED else "confirmed"))
         for k, text in _stated(provenance).items()
     }
 
@@ -350,9 +350,7 @@ def provenance_lines(
         note = ""
         if states.get(k) == "proposed":
             quote = " ".join(str(quotes.get(k) or "").split())
-            if k == "data_kind":
-                source = "code reads an upload as your own data; say so, or correct it"
-            elif not quote:
+            if not quote:
                 source = "from the record of the source"
             elif k == "citation":  # the quote is the citation itself
                 source = "the documentation states it"

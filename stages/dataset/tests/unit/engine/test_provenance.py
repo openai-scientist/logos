@@ -8,7 +8,7 @@ import httpx
 import pytest
 from logos_discovery.sources.datacite import Record
 from logos_engine.context import Answer
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 
 from logos_dataset import handoff
 from logos_dataset.documents import DOCUMENTS
@@ -16,6 +16,7 @@ from logos_dataset.record import NOT_STATED
 from logos_dataset.tools import data_source
 from logos_dataset.tools.dictionary import attributes_question
 from logos_dataset.tools.provenance import (
+    DOCS_READ,
     PROVENANCE_ACCEPT,
     PROVENANCE_LEAVE,
     ask_provenance,
@@ -107,6 +108,39 @@ def test_own_unpublished_data_states_what_it_has_none_of_and_how_it_can_be_obtai
         "Approved by the school board",
     )
     assert source["states"]["availability"] == "confirmed"
+
+
+@pytest.mark.parametrize(
+    ("read", "kind", "state", "doi_state"),
+    [
+        ([], None, "unknown", "unknown"),  # an upload alone says nothing of where it came from
+        (
+            [("citation", "Cortez and Silva, 2008.", "Please cite: Cortez and Silva, 2008.")],
+            "published",
+            "proposed",
+            "unknown",
+        ),
+    ],
+)
+def test_an_upload_is_not_read_as_unpublished_data_unless_the_researcher_says_so(
+    tmp_path, read, kind, state, doi_state
+):
+    ctx, ws = _run(tmp_path)
+    put(
+        ws,
+        DOCS_READ,
+        {"parts": {p: {"value": v, "quote": q} for p, v, q in read}},
+        Actor.code,
+    )
+    snapshot = handoff.build_snapshot(ws)
+    assert snapshot.origin["states"]["data_kind"] == state
+    assert snapshot.origin["states"]["doi"] == doi_state
+    assert snapshot.sources[0]["data_kind"] == (kind or "unknown")
+    with as_researcher():  # control: their own word stands over everything
+        call(ctx, ws, "set_provenance", data_kind="own_unpublished")
+    source = _primary(ws)
+    assert source["data_kind"] == "own_unpublished"
+    assert source["states"]["doi"] == "none_by_nature"
 
 
 def test_what_a_public_import_states_of_itself_is_proposed_until_the_researcher_confirms(tmp_path):

@@ -157,6 +157,14 @@ def test_a_pair_that_cannot_show_an_association_stays_descriptive(changes):
     assert _one(_facts(**changes)).claim_ceiling == "descriptive"
 
 
+def test_a_count_code_could_not_make_is_carried_as_unknown_and_lowers_no_ceiling():
+    uncounted = _one(replace(_facts(), complete={}))
+    assert uncounted.sample_strength.status == "unknown"
+    assert uncounted.claim_ceiling == "association"
+    counted = _one(_facts(variables=_vars(y=_scale(8)), complete={("x", "y"): 8}, n_rows=8))
+    assert counted.sample_strength.status == "limited" and counted.claim_ceiling == "descriptive"
+
+
 def test_an_unconfirmed_statement_about_the_sample_gives_no_ok():
     stated = {"design": "cross_section", "sampling": "census", "represents": "yes"}
     pair = _one(_facts(attributes=stated))
