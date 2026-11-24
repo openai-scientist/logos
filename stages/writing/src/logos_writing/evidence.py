@@ -114,6 +114,18 @@ def noun_of_name(name: str) -> str:
     return " ".join(words)
 
 
+#: The parts a split of research rows can name in its facts.
+PARTS = ("exploration", "confirmation", "reserve")
+
+
+def part_words(split) -> tuple[str, str]:
+    """What a split calls its two counted parts: ``n_train`` and ``n_test`` hold the exploration
+    and the confirmation rows of a split whose facts name a confirmation part."""
+    if "confirmation" in split.facts:
+        return "exploration", "confirmation"
+    return "training", "test"
+
+
 @dataclass(frozen=True)
 class Judgement:
     hypothesis_id: str
@@ -379,7 +391,12 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
         for name, value in (("n_train", s.n_train), ("n_test", s.n_test), *s.facts.items()):
             kind: Kind = "count" if isinstance(value, int) else "number"
             noun = noun_of_name(name) if kind == "count" else ""
-            label = {"n_train": "records in the training set", "n_test": "records in the test set"}
+            first, second = part_words(s)
+            label = {
+                "n_train": f"records in the {first} set",
+                "n_test": f"records in the {second} set",
+                **{p: f"records in the {p} part" for p in PARTS},
+            }
             _add(
                 ledger,
                 Entry(
@@ -923,7 +940,8 @@ def derived_entries(
                         key,
                         round(value * positives),
                         "count",
-                        f"{noun} more found in a test set of {splits[0].n_test} for "
+                        f"{noun} more found in a {part_words(splits[0])[1]} set of "
+                        f"{splits[0].n_test} for "
                         f"{comparison.label}",
                         cid,
                         noun=f"more {noun}",

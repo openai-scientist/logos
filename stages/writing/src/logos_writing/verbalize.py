@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from logos_writing.evidence import Evidence, chosen_directions
+from logos_writing.evidence import Evidence, chosen_directions, part_words
 from logos_writing.paper import TO_COMPLETE, DraftParagraph, Sentence, WrittenSection
 from logos_writing.sources import Source, names_source
 
@@ -277,8 +277,14 @@ def methods_section(evidence: Evidence) -> list[DraftParagraph]:
         + _quoted(random.method)
         + (
             f" Each of the {len(splits)} splits ({_lower(splits[0].method)}) holds "
-            f"{{{{{splits[0].split_id}.n_train}}}} for training and "
-            f"{{{{{splits[0].split_id}.n_test}}}} for testing"
+            + (
+                f"{{{{{splits[0].split_id}.n_train}}}} in its exploration part, searched before "
+                f"the plan was locked, and {{{{{splits[0].split_id}.n_test}}}} in its "
+                "confirmation part, held sealed until the plan was locked"
+                if part_words(splits[0])[0] == "exploration"
+                else f"{{{{{splits[0].split_id}.n_train}}}} for training and "
+                f"{{{{{splits[0].split_id}.n_test}}}} for testing"
+            )
             if splits and same
             else ""
         ),
