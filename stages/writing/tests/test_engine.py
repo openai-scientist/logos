@@ -383,7 +383,9 @@ async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_p
             in [g for g in seen if g["kind"] == "artifact_review"][-1]["prompt"]
         )
         assert any(p.startswith("How strongly should the findings be worded?") for p in prompts)
-        assert any(p.startswith("A5 was not in the plan") for p in prompts)
+        # the analysis added after the lock is put to the researcher as exploratory or left out
+        kept = [g for g in seen if {"keep", "leave"} <= {o["option_id"] for o in g["options"]}]
+        assert [(g["step_key"], g["default_option_id"]) for g in kept] == [("data_report", "keep")]
         reviews = [g for g in seen if g["kind"] == "artifact_review"]
         assert [g["step_key"] for g in reviews] == ["evaluate", "signoff"]
         assert "Still open besides your signature" in reviews[-1]["prompt"]
