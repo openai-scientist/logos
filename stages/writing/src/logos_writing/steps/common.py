@@ -385,9 +385,38 @@ def _evidence(ctx: RunContext) -> EvidenceArtifact | None:
     if found is None:
         return None
     try:
-        return EvidenceArtifact.model_validate_json(Path(found.path).read_bytes())
+        evidence = EvidenceArtifact.model_validate_json(Path(found.path).read_bytes())
     except ValidationError:
         return None
+    try:
+        held = {h.hypothesis_id for h in package_of(ctx).protocol.specification.hypotheses}
+    except StepError:
+        return evidence
+    return evidence_for(evidence, held)
+
+
+def evidence_for(evidence: EvidenceArtifact, held: set[str]) -> EvidenceArtifact:
+    """The literature the paper of ``held`` (the hypotheses of the result package) writes from:
+    the gaps of those hypotheses and the gaps that name none; the cards a held hypothesis or a
+    kept gap cites, and the cards whose findings the hypothesis stage extracted; the findings of
+    the cards kept. A card the search kept that none of these reads is no source of this paper,
+    and every card read is a prompt of every step and a lookup of intake. With no held
+    hypothesis the literature is taken whole."""
+    if not held:
+        return evidence
+    gaps = [g for g in evidence.gaps if not g.hypothesis_ids or set(g.hypothesis_ids) & held]
+    read = {
+        *(c.card_id for c in evidence.cards if set(c.hypothesis_ids) & held),
+        *(cid for g in gaps for cid in g.card_ids),
+        *(f.card_id for f in evidence.findings),
+    }
+    return evidence.model_copy(
+        update={
+            "cards": [c for c in evidence.cards if c.card_id in read],
+            "gaps": gaps,
+            "findings": [f for f in evidence.findings if f.card_id in read],
+        }
+    )
 
 
 def cards_of(ctx: RunContext) -> list[EvidenceCard]:
