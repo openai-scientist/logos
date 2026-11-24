@@ -121,8 +121,25 @@ what this round computes. Then call lock_plan: it asks one short question, the d
 If your tools cannot finish, call cannot_repair with the reason, then finish."""
 
 
+DESIGN_TASK = """\
+Design the analysis that best tells each hypothesis apart from its open rivals, given this data, \
+the researcher's own words and the limits of the dataset. Code built a first design: its \
+adjustment set, forks and family are proposals. For each one, accept it, change it or drop it, and \
+state the reason (set_adjustment, try_adjustment, set_fork, change_family, set_population, \
+set_negative_control, add_rival and your other design tools). Start from what the researcher \
+stated in earlier stages, which you can read: the objects 'hypotheses', 'hypothesis_variables', \
+'prior_knowledge', 'timing' and 'variables' hold their words about which columns come before the \
+exposure and what each column is. A column they placed before the exposure is a candidate \
+adjuster even when its timing is not confirmed; say why you adjust for it or leave it out. For \
+each open rival, say which design choice answers it, or that none can, and what that leaves \
+unsettled. Answer each review challenge with a change to the design or a reasoned keep \
+(keep_design records a keep). The researcher locks: lock_plan only asks them. Finish by saying \
+what you decided and why. If your tools cannot finish, call cannot_repair with the reason, then \
+finish."""
+
+
 def lock_task(ws: Workspace) -> str:
     """The task of the lock: what to judge, then what is open now."""
     lines = open_lines(ws)
-    task = EXPLORE_TASK if exploring(ws) else TASK
+    task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
     return task + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"
