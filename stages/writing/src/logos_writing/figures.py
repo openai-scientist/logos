@@ -61,6 +61,12 @@ WORDS: dict[str, dict[str, str]] = {
         "program": "Program",
         "margin": "margin",
         "pointers": "shown",
+        "subgroup": "Subgroup",
+        "planned": "planned analysis",
+        "spec_axis": "Each column is one subset of the adjustment set; a mark means adjusted for",
+        "observed": "observed",
+        "panel_spec": "Estimate for every subset of the adjustment set",
+        "panel_null": "Permutation null of the exposure's t statistic",
     },
     "vi": {
         "explore": "Vòng 1 · nửa khám phá",
@@ -98,6 +104,12 @@ WORDS: dict[str, dict[str, str]] = {
         "program": "Chương trình",
         "margin": "biên",
         "pointers": "hiển thị",
+        "subgroup": "Nhóm con",
+        "planned": "phân tích theo kế hoạch",
+        "spec_axis": "Mỗi cột là một tập con các biến hiệu chỉnh; ô đặc là biến có trong mô hình",
+        "observed": "quan sát",
+        "panel_spec": "Ước lượng cho mọi tập con của các biến hiệu chỉnh",
+        "panel_null": "Phân phối hoán vị của thống kê t của phơi nhiễm",
     },
 }
 
@@ -137,6 +149,20 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "tree_skipped": "{k} rows whose estimate lies outside its own interval are not drawn.",
         "balance": "Absolute standardised difference between the groups for each covariate, "
         "before and after adjustment; the band marks values below 0.1.",
+        "balance_one": "Absolute standardised difference between the exposure groups for each "
+        "covariate of the adjustment set{n}; the band marks values below 0.1, orange marks the "
+        "covariates at or above it.",
+        "subgroups": "Points are the planned analysis within each level of a covariate and bars "
+        "their {interval}; the vertical line marks {ref}. A level where a group has too few rows "
+        "to estimate shows a note and no mark. Subgroups are an exploration of where the estimate "
+        "differs; none was planned ({round}).",
+        "spec": "(a) The estimate and its {interval} for every subset of the adjustment set, "
+        "sorted by estimate; blue bars are intervals that exclude the dotted reference line, and "
+        "the matrix below shows which covariates each subset adjusts for. It displays how the "
+        "estimate moves with the adjustment and decides nothing ({round}).",
+        "null": "(b) The t statistic of the exposure in each permutation of the residuals "
+        "(Freedman-Lane); the line is the observed t.",
+        "round_tag": "round 2, confirmatory{n}",
         "n_rows": ", n = {n} rows",
     },
     "vi": {
@@ -169,6 +195,19 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "tree_skipped": "{k} dòng có ước lượng nằm ngoài khoảng của chính nó không được vẽ.",
         "balance": "Chênh lệch chuẩn hóa tuyệt đối giữa hai nhóm cho từng biến hiệu chỉnh, trước "
         "và sau hiệu chỉnh; dải xám là các giá trị dưới 0.1.",
+        "balance_one": "Chênh lệch chuẩn hóa tuyệt đối giữa các nhóm phơi nhiễm cho từng biến hiệu "
+        "chỉnh{n}; dải xám là các giá trị dưới 0.1, màu cam là các biến từ 0.1 trở lên.",
+        "subgroups": "Chấm là phân tích theo kế hoạch trong từng mức của một biến và thanh là "
+        "{interval}; đường dọc đánh dấu {ref}. Mức mà một nhóm có quá ít dòng để ước lượng chỉ có "
+        "ghi chú, không có chấm. Nhóm con là thăm dò xem ước lượng khác nhau ở đâu; không nhóm nào "
+        "được lập kế hoạch từ trước ({round}).",
+        "spec": "(a) Ước lượng và {interval} cho mọi tập con của các biến hiệu chỉnh, xếp theo ước "
+        "lượng; thanh xanh là khoảng không chứa đường tham chiếu (đường chấm), ma trận bên dưới "
+        "cho biết mỗi tập con hiệu chỉnh cho biến nào. Hình chỉ cho thấy ước lượng dịch chuyển ra "
+        "sao theo hiệu chỉnh và không quyết định điều gì ({round}).",
+        "null": "(b) Thống kê t của phơi nhiễm trong từng hoán vị của phần dư (Freedman-Lane); "
+        "đường dọc là t quan sát được.",
+        "round_tag": "vòng 2, xác nhận{n}",
         "n_rows": ", n = {n} dòng",
     },
 }
@@ -241,7 +280,7 @@ def plan(pkg: ExperimentResultPackage) -> list[Exhibit]:
     def stats(f: FigureData) -> bool:
         return any(k in f.rows[0] for k in ("median", "q25"))
 
-    est = next((f for f in of("estimates") if _estimates(f.rows)), None)
+    est = next((f for f in of("estimates") if _estimates(f.rows) and not _is_subgroups(f)), None)
     ev = next((f for f in of("sensitivity") if _evalue_rows(f)), None)
     rows = _estimates(est.rows) if est else []
     if est and any(not _is_forks(r) for r in rows):
@@ -260,6 +299,9 @@ def plan(pkg: ExperimentResultPackage) -> list[Exhibit]:
     for f in of("proportion"):
         if any(_num(r, "p") is not None for r in f.rows):
             main.append(Exhibit(f"fig:{f.figure_id}", "proportion", (f,)))
+    for f in of("estimates"):
+        if _is_subgroups(f) and _estimates(f.rows):
+            main.append(Exhibit(f"fig:{f.figure_id}", "subgroups", (f,)))
     forks = est is not None and any(_is_forks(r) for r in rows)
     if forks or ev:
         panels = tuple(f for f in (est if forks else None, ev) if f is not None)
@@ -270,8 +312,16 @@ def plan(pkg: ExperimentResultPackage) -> list[Exhibit]:
         if tree_rows(f)[0]:
             appendix.append(Exhibit(f"fig:{f.figure_id}", "tree", (f,), appendix=True))
     for f in of("balance"):
-        if any(_num(r, "smd_before") is not None for r in f.rows):
+        if any(_num(r, k) is not None for r in f.rows for k in ("smd_before", "smd")):
             appendix.append(Exhibit(f"fig:{f.figure_id}", "balance", (f,), appendix=True))
+    sens = of("sensitivity")
+    curve = next((f for f in sens if f.layout == "spec_curve" and _estimates(f.rows)), None)
+    null = next((f for f in sens if f.layout == "permutation_null"), None)
+    if curve or null:
+        panels = tuple(f for f in (curve, null) if f is not None)
+        appendix.append(
+            Exhibit(f"fig:{panels[0].figure_id}", "specification", panels, appendix=True)
+        )
     # a package of an older engine names no kind: its chart is drawn as it always was
     main += [
         Exhibit(f"fig:{f.figure_id}", "plain", (f,))
@@ -328,6 +378,12 @@ def _fmt(value: float, places: int = 2) -> str:
 
 def _label(text: object) -> str:
     return str(text).replace("_", " ")
+
+
+def _group_text(row: dict, axis: str) -> str:
+    """What names a group: the plain word the package carries for its level, else the axis label
+    and the raw level."""
+    return str(row["group_label"]) if row.get("group_label") else f"{axis} = {row.get('group')}"
 
 
 def _axis_text(figure: FigureData) -> str:
@@ -404,6 +460,7 @@ class _Row:
     n: str = ""
     header: bool = False
     lines: int = 1
+    note: str = ""  # shown in place of the numbers when a row has none
 
     @property
     def h(self) -> float:
@@ -465,17 +522,18 @@ class _Forest(_Panel):
                     va="center",
                 )
             else:
-                ax.plot([r.lo, r.hi], [yc, yc], color=r.color, lw=1.6, solid_capstyle="butt")
-                ax.plot(
-                    r.est,
-                    yc,
-                    "o" if r.hollow else "s",
-                    ms=5.5,
-                    color=r.color,
-                    mfc="white" if r.hollow else r.color,
-                    mew=1.4,
-                    zorder=3,
-                )
+                if r.est is not None and r.lo is not None and r.hi is not None:
+                    ax.plot([r.lo, r.hi], [yc, yc], color=r.color, lw=1.6, solid_capstyle="butt")
+                    ax.plot(
+                        r.est,
+                        yc,
+                        "o" if r.hollow else "s",
+                        ms=5.5,
+                        color=r.color,
+                        mfc="white" if r.hollow else r.color,
+                        mew=1.4,
+                        zorder=3,
+                    )
                 fig.text(
                     lab_x / TEXT_W,
                     ytxt,
@@ -488,10 +546,10 @@ class _Forest(_Panel):
                 fig.text(
                     num_x / TEXT_W,
                     ytxt,
-                    f"{_fmt(r.est)}  [{_fmt(r.lo)}; {_fmt(r.hi)}]",
-                    fontsize=7.8,
+                    r.note if r.est is None else f"{_fmt(r.est)}  [{_fmt(r.lo)}; {_fmt(r.hi)}]",
+                    fontsize=7.2 if r.est is None else 7.8,
                     va="center",
-                    color=INK,
+                    color=MUTED if r.est is None else INK,
                 )
                 if r.n:
                     fig.text(
@@ -617,7 +675,7 @@ class _Data(_Panel):
             for i, r in enumerate(ordered):
                 g = str(r.get("group"))
                 n = _num(r, "n")
-                ticks.append(f"{label.label} = {g}" + (f"\n(n = {n:,.0f})" if n else ""))
+                ticks.append(_group_text(r, label.label) + (f"\n(n = {n:,.0f})" if n else ""))
                 q1, med, q3 = _num(r, "q25"), _num(r, "median"), _num(r, "q75")
                 if None in (q1, med, q3):
                     ax.text(
@@ -643,6 +701,8 @@ class _Data(_Panel):
             ax.set_xticks(range(len(ordered)), ticks)
             ax.set_xlim(-0.6, len(ordered) - 0.4)
             ax.tick_params(axis="x", length=0)
+            if any("group_label" in r for r in ordered):
+                ax.set_xlabel("\n".join(_wrap(label.label, 30)), fontsize=7)
             ax.set_ylabel(ylab, fontsize=7.5)
             ax.margins(y=0.08)
             ax.grid(axis="y", color=RULE, lw=0.5)
@@ -697,17 +757,31 @@ class _Data(_Panel):
                     ),
                     None,
                 )
+                row = next(
+                    (
+                        r
+                        for r in [*(self.stats.rows if self.stats else []), *self.bins.rows]
+                        if str(r.get("group")) == g
+                    ),
+                    {},
+                )
                 handles.append(
                     Patch(
                         color=color[g],
                         alpha=0.75,
                         lw=0,
-                        label=f"{label.label} = {g}" + (f" (n = {n:,.0f})" if n else ""),
+                        label=_group_text(row, label.label) + (f" (n = {n:,.0f})" if n else ""),
                     )
                 )
             ax.margins(y=0.0)
             ax.set_ylim(0, ax.get_ylim()[1] * 1.3)
-            ax.legend(handles=handles, loc="upper right")
+            named = self.stats is None and any("group_label" in r for r in self.bins.rows)
+            ax.legend(
+                handles=handles,
+                loc="upper right",
+                title="\n".join(_wrap(label.label, 34)) if named else None,
+                title_fontsize=6.8,
+            )
             ax.set_xlabel(
                 f"{self.bins.x.label}" + (f" ({self.bins.x.unit})" if self.bins.x.unit else ""),
                 fontsize=7.5,
@@ -767,37 +841,48 @@ class _Love(_Panel):
     """Standardised differences before and after adjustment, one covariate per row."""
 
     def __init__(self, figure: FigureData, w: dict[str, str]):
-        self.rows = [r for r in figure.rows if _num(r, "smd_before") is not None]
+        self.paired = any(_num(r, "smd_before") is not None for r in figure.rows)
+        self.field = "smd_before" if self.paired else "smd"
+        self.rows = [r for r in figure.rows if _num(r, self.field) is not None]
+        self.cut = figure.reference if figure.reference is not None else 0.1
         self.w, self.title = w, ""
         self.height = 0.55 + 0.24 * len(self.rows) + 0.6
 
     def draw(self, fig, top: float, total: float) -> None:
         body = 0.24 * len(self.rows)
-        ax = fig.add_axes(self.frame(top + 0.4, body, 2.45, 3.2, total))
+        ax = fig.add_axes(self.frame(top + 0.4, body, 2.75, 3.0, total))
         ax.spines["left"].set_visible(False)
         ax.set_yticks([])
         ax.set_ylim(body, 0)
-        ordered = sorted(self.rows, key=lambda r: -abs(float(r["smd_before"])))
+        ordered = sorted(self.rows, key=lambda r: -abs(float(r[self.field])))
         for i, r in enumerate(ordered):
             yc = 0.12 + 0.24 * i
-            b, a = abs(float(r["smd_before"])), _num(r, "smd_after")
+            b, a = abs(float(r[self.field])), _num(r, "smd_after")
             fig.text(
                 0.1 / TEXT_W,
                 1 - (top + 0.4 + yc) / total,
-                "\n".join(_wrap(_label(r.get("covariate")), 36)),
-                fontsize=7.8,
+                "\n".join(_wrap(_label(r.get("label") or r.get("covariate")), 44)),
+                fontsize=7.4,
                 va="center",
             )
-            if a is not None:
-                ax.hlines(yc, abs(a), b, color=GREY, lw=1)
-                ax.plot(abs(a), yc, "o", color=ORANGE, ms=4.5)
-            ax.plot(b, yc, "o", color="white", mec=INK2, mew=1.2, ms=4.5)
-        ax.axvspan(0, 0.1, color=RULE, alpha=0.6, lw=0)
+            if self.paired:
+                if a is not None:
+                    ax.hlines(yc, abs(a), b, color=GREY, lw=1)
+                    ax.plot(abs(a), yc, "o", color=ORANGE, ms=4.5)
+                ax.plot(b, yc, "o", color="white", mec=INK2, mew=1.2, ms=4.5)
+            else:
+                big = b >= self.cut
+                ax.hlines(yc, 0, b, color=ORANGE if big else GREY, lw=1.2)
+                ax.plot(b, yc, "o", color=ORANGE if big else GREY, ms=4.5)
+        ax.axvspan(0, self.cut, color=RULE, alpha=0.6, lw=0)
         ax.set_xlim(0, None)
-        ax.plot([], [], "o", color="white", mec=INK2, label=self.w["before"])
-        ax.plot([], [], "o", color=ORANGE, label=self.w["after"])
-        ax.legend(loc="lower right", ncol=1, bbox_to_anchor=(1, 1.0), fontsize=6.8)
-        ax.set_xlabel(self.w["smd"] + f"  ({self.w['balanced']})", fontsize=7.5)
+        if self.paired:
+            ax.plot([], [], "o", color="white", mec=INK2, label=self.w["before"])
+            ax.plot([], [], "o", color=ORANGE, label=self.w["after"])
+            ax.legend(loc="lower right", ncol=1, bbox_to_anchor=(1, 1.0), fontsize=6.8)
+        ax.set_xlabel(
+            "\n".join(_wrap(self.w["smd"], 46)) + f"\n({self.w['balanced']})", fontsize=7.3
+        )
 
 
 def _interval(figure: FigureData, w: dict[str, str]) -> str:
@@ -885,6 +970,175 @@ def _tree_panel(figure: FigureData, w: dict[str, str]) -> _Forest:
     )
 
 
+def _is_subgroups(figure: FigureData) -> bool:
+    return any(r.get("role") == "subgroup" for r in figure.rows)
+
+
+def _subgroup_panel(figure: FigureData, w: dict[str, str]) -> _Forest:
+    """The estimate within each level of each covariate, a header per covariate; a level with a
+    group too small to estimate has the package's note and no mark."""
+    rows: list[_Row] = [_Row(w["confirm"], color=ORANGE, header=True)]
+    for r in (x for x in figure.rows if x.get("role") == "overall"):
+        rows.append(_estimate_row(r, w, str(r.get("label", ""))))
+    covariates = list(
+        dict.fromkeys(str(r["covariate"]) for r in figure.rows if r.get("role") == "subgroup")
+    )
+    for name in covariates:
+        own = [r for r in figure.rows if r.get("covariate") == name]
+        rows.append(_Row(_label(own[0].get("covariate_label") or name), color=INK2, header=True))
+        rows += [_estimate_row(r, w, _label(r.get("level_label") or r.get("level"))) for r in own]
+    margin = next((abs(m) for r in figure.rows if (m := _num(r, "margin"))), None)
+    return _Forest(
+        rows,
+        reference=figure.reference if figure.reference is not None else 0.0,
+        margin=margin,
+        xlabel=_axis_text(figure),
+        interval=_interval(figure, w),
+        w=w,
+        first_head=w["subgroup"],
+    )
+
+
+def _estimate_row(r: dict, w: dict[str, str], label: str) -> _Row:
+    n = _num(r, "n")
+    numbers = [_num(r, k) for k in ("estimate", "ci_low", "ci_high")]
+    return _Row(
+        label,
+        *(numbers if None not in numbers else (None, None, None)),
+        color=ORANGE,
+        n=f"{n:,.0f}" if n else "",
+        lines=len(_wrap(label, 36)),
+        note="" if None not in numbers else str(r.get("note") or ""),
+    )
+
+
+class _Spec(_Panel):
+    """The estimate for every subset of the adjustment set, sorted, with the subset below it."""
+
+    def __init__(self, figure: FigureData, names: dict[str, str], w: dict[str, str], title: str):
+        self.rows = sorted(
+            (r for r in figure.rows if _num(r, "estimate") is not None), key=lambda r: r["spec"]
+        )
+        planned = next((r for r in self.rows if r.get("planned")), None)
+        first = planned or (self.rows[0] if self.rows else {})
+        self.covariates = [c for c in str(first.get("included", "")).split("|") if c]
+        self.names, self.w, self.title, self.figure = names, w, title, figure
+        self.matrix = max(0.55, 0.17 * len(self.covariates))
+        self.height = TITLE_H + 1.75 + 0.08 + self.matrix + 0.5
+
+    def draw(self, fig, top: float, total: float) -> None:
+        self.head(fig, top, total)
+        left, width = 2.6, TEXT_W - 2.6 - 0.1
+        y0 = top + TITLE_H
+        ax = fig.add_axes(self.frame(y0, 1.75, left, width, total))
+        ref = self.figure.reference
+        count = len(self.rows)
+        xs = list(range(count))
+        low, high = [r["ci_low"] for r in self.rows], [r["ci_high"] for r in self.rows]
+        excludes = [ref is not None and not (a <= ref <= b) for a, b in zip(low, high, strict=True)]
+        ax.fill_between(xs, low, high, color=GREY, alpha=0.3, lw=0, step="mid")
+        ax.fill_between(
+            xs,
+            low,
+            high,
+            where=excludes,
+            color=BLUE,
+            alpha=0.3,
+            lw=0,
+            step="mid",
+        )
+        ax.plot(xs, [r["estimate"] for r in self.rows], "-", lw=1.1, color=INK2)
+        at = next((i for i, r in enumerate(self.rows) if r.get("planned")), None)
+        if at is not None:
+            ax.plot(at, self.rows[at]["estimate"], "s", ms=5, color=ORANGE, zorder=4)
+            ax.annotate(
+                self.w["planned"],
+                (at, self.rows[at]["estimate"]),
+                xytext=(0.03, 0.96),
+                textcoords="axes fraction",
+                va="top",
+                fontsize=7,
+                color=ORANGE,
+                bbox={"fc": "white", "ec": "none", "alpha": 0.9, "pad": 1.5},
+                arrowprops={"arrowstyle": "-", "color": ORANGE, "lw": 0.7},
+            )
+        if ref is not None:
+            ax.axhline(ref, color=INK2, lw=0.7, ls=":")
+        ax.set_xlim(-0.5, count - 0.5)
+        ax.set_xticks([])
+        ax.set_ylabel("\n".join(_wrap(_axis_text(self.figure), 28)), fontsize=7.3)
+        ax.grid(axis="y", color=RULE, lw=0.5)
+        ax.set_axisbelow(True)
+        grid = fig.add_axes(self.frame(y0 + 1.83, self.matrix, left, width, total), sharex=ax)
+        matrix = [
+            [1.0 if name in str(r["included"]).split("|") else 0.0 for r in self.rows]
+            for name in self.covariates
+        ]
+        grid.imshow(matrix, aspect="auto", cmap="Greys", vmin=0, vmax=1.4, interpolation="nearest")
+        grid.set_yticks(
+            range(len(self.covariates)),
+            [_clip(self.names.get(c, c), 44) for c in self.covariates],
+            fontsize=6.6,
+        )
+        grid.tick_params(axis="y", length=0)
+        grid.set_xticks([])
+        for side in ("left", "bottom"):
+            grid.spines[side].set_visible(False)
+        grid.set_xlabel(f"{self.w['spec_axis']}  (n = {count:,})", fontsize=7.3)
+
+
+def _clip(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: width - 1].rstrip() + "…"
+
+
+class _Null(_Panel):
+    """The statistic of each permutation in bins, with the observed one as a line."""
+
+    def __init__(self, figure: FigureData, w: dict[str, str], title: str):
+        self.bins = [r for r in figure.rows if _num(r, "bin_low") is not None]
+        self.observed = next((r for r in figure.rows if r.get("role") == "observed"), {})
+        self.figure, self.w, self.title = figure, w, title
+        self.height = TITLE_H + 1.7 + 0.55
+
+    def draw(self, fig, top: float, total: float) -> None:
+        self.head(fig, top, total)
+        ax = fig.add_axes(self.frame(top + TITLE_H, 1.7, 0.7, TEXT_W - 1.0, total))
+        for r in self.bins:
+            lo, hi = float(r["bin_low"]), float(r["bin_high"])
+            ax.bar((lo + hi) / 2, float(r["count"]), width=(hi - lo) * 0.94, color=GREY, lw=0)
+        seen = _num(self.observed, "observed")
+        if seen is not None:
+            ax.axvline(seen, color=ORANGE, lw=1.6)
+            p = _num(self.observed, "p_value")
+            ax.text(
+                seen,
+                1.0,
+                f" {self.w['observed']} t = {_fmt(seen)}"
+                + (f", p = {p:.3f}" if p is not None else ""),
+                transform=ax.get_xaxis_transform(),
+                ha="left" if seen < sum(ax.get_xlim()) / 2 else "right",
+                va="top",
+                fontsize=7.2,
+                color=ORANGE,
+            )
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.22)
+        ax.set_xlabel(self.figure.x.label, fontsize=7.3)
+        ax.set_ylabel(self.figure.y.label, fontsize=7.3)
+        ax.grid(axis="y", color=RULE, lw=0.5)
+        ax.set_axisbelow(True)
+
+
+def _covariate_names(pkg: ExperimentResultPackage) -> dict[str, str]:
+    """The plain label of each covariate the package's figures carry."""
+    found: dict[str, str] = {}
+    for f in pkg.figures:
+        for r in f.rows:
+            plain = r.get("covariate_label") or (None if r.get("role") else r.get("label"))
+            if r.get("covariate") and plain:
+                found[str(r["covariate"])] = str(plain)
+    return found
+
+
 def _evalue_rows(figure: FigureData) -> list[tuple[str, float, float]]:
     out = []
     for r in figure.rows:
@@ -928,6 +1182,18 @@ def panels_of(ex: Exhibit, pkg: ExperimentResultPackage, language: str) -> list[
         return [_tree_panel(ex.lead, w)]
     if ex.layout == "balance":
         return [_Love(ex.lead, w)]
+    if ex.layout == "subgroups":
+        return [_subgroup_panel(ex.lead, w)]
+    if ex.layout == "specification":
+        titled = len(ex.panels) > 1
+        out = []
+        for f in ex.panels:
+            if f.layout == "spec_curve":
+                title = ("(a)  " if titled else "") + w["panel_spec"]
+                out.append(_Spec(f, _covariate_names(pkg), w, title))
+            else:
+                out.append(_Null(f, w, ("(b)  " if titled else "") + w["panel_null"]))
+        return out
     return []
 
 
@@ -1003,5 +1269,27 @@ def caption(ex: Exhibit, pkg: ExperimentResultPackage, language: str = "en") -> 
         if skipped:
             parts.append(c["tree_skipped"].format(k=skipped))
     elif ex.layout == "balance":
-        parts.append(c["balance"])
+        paired = any(_num(r, "smd_before") is not None for r in ex.lead.rows)
+        parts.append(c["balance"] if paired else c["balance_one"].format(n=nn))
+    elif ex.layout == "subgroups":
+        ref = ex.lead.reference if ex.lead.reference is not None else 0.0
+        parts.append(
+            c["subgroups"].format(
+                interval=interval,
+                ref=c["ref_zero"] if ref == 0 else c["ref_value"].format(value=f"{ref:g}"),
+                round=c["round_tag"].format(n=nn),
+            )
+        )
+    elif ex.layout == "specification":
+        curve = next((f for f in ex.panels if f.layout == "spec_curve"), None)
+        if curve is not None:
+            ref = curve.reference if curve.reference is not None else 0.0
+            line = c["spec"].format(
+                interval=_interval(curve, words(language)),
+                ref=c["ref_zero"] if ref == 0 else c["ref_value"].format(value=f"{ref:g}"),
+                round=c["round_tag"].format(n=nn),
+            )
+            parts.append(line if len(ex.panels) > 1 else line.replace("(a) ", ""))
+        if any(f.layout == "permutation_null" for f in ex.panels):
+            parts.append(c["null"] if curve else c["null"].replace("(b) ", ""))
     return " ".join(parts)
