@@ -264,8 +264,23 @@ def _estimand(
             "strategy": NO_EVENT,
             "note": "the table records no event after the exposure",
         },
-        "summary_measure": families.measure_words(option["effect_measure"]),
+        "summary_measure": _summary_words(ws, h["id"], option, outcome),
     }
+
+
+def _summary_words(ws: Workspace, hid: str, option: dict[str, Any], outcome: str) -> str:
+    """What the effect measure of ``hid`` means. For a family of an event it names the label that
+    counts as the event and, when the outcome has more labels, the labels it is read against, so
+    the estimand says the same as the program; otherwise the words of every family of the
+    measure."""
+    event = (ws.get(state.EVENTS) or {}).get(hid)
+    if option["family"] not in state.NEEDS_EVENT or event is None:
+        return families.measure_words(option["effect_measure"])
+    words = f"the log odds ratio that {outcome} is {event}"
+    others = [x for x in (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or [] if x != event]
+    if len(others) > 1:
+        return f"{words}, against all its other labels together ({', '.join(others)})"
+    return f"{words}, against {others[0]}" if others else words
 
 
 def _protocol(h: dict[str, Any], contrast: Any, covs: list[str]) -> dict[str, str]:

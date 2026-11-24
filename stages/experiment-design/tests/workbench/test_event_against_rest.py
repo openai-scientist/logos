@@ -30,6 +30,11 @@ def _set() -> dict:
 
 def _built(tmp_path: Path, answer):
     """A workbench run whose family call answers ``answer(menus, events)`` (None: no answer)."""
+    return _world(tmp_path, answer)[1]
+
+
+def _world(tmp_path: Path, answer):
+    """The run context and the workspace of ``_built``."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     snapshot = world.snapshot_dict()
     snapshot["split"]["fractions"] = dict(SPLIT)
@@ -48,7 +53,7 @@ def _built(tmp_path: Path, answer):
             prelude_workbench(ctx, ws)
     finally:
         families.call_blocking = saved
-    return ws
+    return ctx, ws
 
 
 def _pick_logistic(menus, events):
@@ -78,6 +83,16 @@ def test_a_three_label_outcome_reads_the_named_label_against_the_others(tmp_path
     assert not [g for g in state.stored_gaps(ws) if g["field"] == "H2" and g["kind"] == "no_family"]
     first = (ws.get("first_answers") or {})["H2"]
     assert first["metric"] == "log_odds_ratio" and first["estimate"] is not None
+    # the estimand says what the program does: the named label against the other two
+    summary = ws.get("estimands")["H2"]["summary_measure"]
+    assert summary == (
+        f"the log odds ratio that {OUTCOME} is Master, against all its other labels together "
+        "(Bachelor, Secondary)"
+    ) or summary == (
+        f"the log odds ratio that {OUTCOME} is Master, against all its other labels together "
+        "(Secondary, Bachelor)"
+    )
+    assert "higher outcome level" not in summary
 
 
 def test_with_no_answer_no_label_of_several_is_guessed(tmp_path):
@@ -126,3 +141,14 @@ def test_the_family_call_shows_what_the_hypothesis_says_of_its_outcome(tmp_path)
     assert "the outcome the hypothesis speaks of: master degree" in task
     assert "the researcher's question: Who holds a Master?" in task
     assert "read against the label you name" in task
+
+
+def test_the_margin_reads_the_share_of_the_named_label_in_the_column_it_comes_from(tmp_path):
+    from logos_experiment_design.tools import margin
+
+    ctx, ws = _world(tmp_path, _pick_logistic)
+    with bound_workspace(ws):
+        found = margin.event_share(ctx, ws, "H2")
+        lines = margin._points_lines(ws, "H2", *found)
+    assert found is not None and found[0] == "Master" and 0 < found[1] < 1
+    assert f"{OUTCOME} = Master" in lines[0]
