@@ -419,6 +419,19 @@ class BundleDiagnostics(ContractModel):
         Literal["exposure_cv_loss", "overlap_outside_share", "smd_max"],
         Literal["no_exposure", "exposure_not_binary", "no_covariate", "exposure_not_numeric"],
     ] = {}
+    # The state of each measure. Only "computed" can pass a bound and "not_applicable" is no
+    # bound; "not_computed" (could apply, was not), "failed" (not finite) and "indeterminate"
+    # (computed but cannot be judged, such as too few rows in an exposure group) never pass.
+    # Absent on results of older runners.
+    status: dict[
+        Literal["exposure_cv_loss", "overlap_outside_share", "smd_max"],
+        Literal["computed", "not_applicable", "not_computed", "failed", "indeterminate"],
+    ] = {}
+    # Why a measure is not_computed, failed or indeterminate.
+    status_reason: dict[
+        Literal["exposure_cv_loss", "overlap_outside_share", "smd_max"],
+        Literal["no_fold_scored", "exposure_levels", "non_finite", "too_few_rows"],
+    ] = {}
     converged: bool
     fold_failures: int = Field(ge=0)
     folds: int = Field(ge=2)

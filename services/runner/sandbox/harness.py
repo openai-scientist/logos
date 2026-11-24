@@ -128,13 +128,17 @@ def _smd_max(frame: pd.DataFrame, skip: list[str], exposed: np.ndarray, p: np.nd
         exposed == 1, 1 / np.clip(p, _WEIGHT_FLOOR, 1), 1 / np.clip(1 - p, _WEIGHT_FLOOR, 1)
     )
     worst = None
+    short = False
     for name in frame.columns:
         if name in skip:
             continue
         x = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float)
         ok = np.isfinite(x)
+        if not ok.any():
+            continue
         treated, control = ok & (exposed == 1), ok & (exposed == 0)
         if treated.sum() < 2 or control.sum() < 2:
+            short = True
             continue
         spread = math.sqrt((np.var(x[treated], ddof=1) + np.var(x[control], ddof=1)) / 2)
         if spread == 0:
@@ -144,7 +148,19 @@ def _smd_max(frame: pd.DataFrame, skip: list[str], exposed: np.ndarray, p: np.nd
             - np.average(x[control], weights=weight[control])
         )
         worst = max(worst or 0.0, gap / spread)
-    return worst
+    return worst, short and worst is None
+
+
+def _coded_exposure(values: pd.Series) -> np.ndarray | None:
+    """A two-level text exposure as 0/1: the level that sorts first (case-folded) is the
+    reference, 0, and the other is the exposed level, 1; a missing value stays missing. None
+    when the column does not hold exactly two levels."""
+    present = values.dropna().astype(str)
+    levels = sorted(present.unique(), key=lambda s: (s.casefold(), s))
+    if len(levels) != 2:
+        return None
+    coded = np.where(values.isna(), np.nan, (values.astype(str) == levels[1]).astype(float))
+    return coded.astype(float)
 
 
 def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
@@ -185,14 +201,19 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
     outcome_loss = float(np.mean((y[seen] - predicted[0][seen]) ** 2)) if seen.any() else None
     exposure_loss = overlap = smd = None
     not_applicable: dict[str, str] = {}
+    unresolved: dict[str, str] = {}  # a measure that could apply but has no value, and why
+    measures = ("exposure_cv_loss", "overlap_outside_share", "smd_max")
     if exposure is None:
-        not_applicable["exposure_cv_loss"] = "no_exposure"
-        not_applicable["overlap_outside_share"] = "no_exposure"
-        not_applicable["smd_max"] = "no_exposure"
-    elif not np.isfinite(a).any():  # a coded exposure ("yes"/"no") is not read as a number
-        for measure in ("exposure_cv_loss", "overlap_outside_share", "smd_max"):
-            not_applicable[measure] = "exposure_not_numeric"
-    else:
+        for measure in measures:
+            not_applicable[measure] = "no_exposure"
+    elif not np.isfinite(a).any():  # a text exposure: two levels read as 0/1, else not computed
+        a = _coded_exposure(frame[exposure])
+        if a is None:
+            for measure in measures:
+                unresolved[measure] = "exposure_levels"
+        else:
+            binary = True
+    if exposure is not None and a is not None and not unresolved:
         a_hat = predicted[1]
         seen_a = np.isfinite(a_hat) & np.isfinite(a)
         if not binary:  # a continuous exposure has a loss but no overlap and no balance
@@ -207,15 +228,52 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
             low, high = search["overlap_bounds"]
             overlap = float(np.mean((a_hat[seen_a] < low) | (a_hat[seen_a] > high)))
             covariates = frame[seen_a].reset_index(drop=True)
-            smd = _smd_max(covariates, [outcome, exposure], hit, a_hat[seen_a])
+            smd, short = _smd_max(covariates, [outcome, exposure], hit, a_hat[seen_a])
             if smd is None:
-                not_applicable["smd_max"] = "no_covariate"
+                if short:
+                    unresolved["smd_max"] = "too_few_rows"
+                else:
+                    not_applicable["smd_max"] = "no_covariate"
+        else:
+            for measure in measures if binary else measures[:1]:
+                unresolved[measure] = "no_fold_scored"
+    if exposure is not None and a is not None:
+        # a value that is not finite is a failed computation, not a number
+        values = {
+            "exposure_cv_loss": exposure_loss,
+            "overlap_outside_share": overlap,
+            "smd_max": smd,
+        }
+        for measure, value in values.items():
+            if value is not None and not math.isfinite(value):
+                values[measure] = None
+                unresolved[measure] = "non_finite"
+        exposure_loss, overlap, smd = values.values()
+    status = {}
+    for measure, value in (
+        ("exposure_cv_loss", exposure_loss),
+        ("overlap_outside_share", overlap),
+        ("smd_max", smd),
+    ):
+        if value is not None:
+            status[measure] = "computed"
+        elif measure in not_applicable:
+            status[measure] = "not_applicable"
+        elif unresolved.get(measure) == "non_finite":
+            status[measure] = "failed"
+        elif unresolved.get(measure) == "too_few_rows":
+            status[measure] = "indeterminate"
+        else:
+            status[measure] = "not_computed"
+            unresolved.setdefault(measure, "no_fold_scored")
     return {
         "outcome_cv_loss": outcome_loss,
         "exposure_cv_loss": exposure_loss,
         "overlap_outside_share": overlap,
         "smd_max": smd,
         "not_applicable": not_applicable,
+        "status": status,
+        "status_reason": unresolved,
         "converged": failures == 0 and outcome_loss is not None,
         "fold_failures": failures,
         "folds": k,
