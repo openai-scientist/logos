@@ -346,9 +346,13 @@ class Runner:
                     self.budget.ensure_open()  # no gate opens once the stage is asked to end
                 where = "in a gate after"
                 override = await self._gates(step, manifest)
-            except StageCapReached:
-                self._flush_usage()
+            except (StageCapReached, ServiceUnavailable) as exc:
                 finish_gap = store.record.finish_gap
+                if isinstance(exc, ServiceUnavailable) and finish_gap is None:
+                    raise  # an outage the run waits out: a pause, resumed by the Platform
+                # A stage asked to end has no time to wait for a service: a call that fails after
+                # the request is the end of its time, so the run ends on what it has and says so.
+                self._flush_usage()
                 self._limit(
                     finish_gap
                     if finish_gap is not None

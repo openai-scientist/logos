@@ -4,9 +4,11 @@ import asyncio
 from collections import Counter
 from dataclasses import replace
 
+import pytest
 from logos_contract import Phase
 from logos_contract.paths import ENGINE_RUN_FINISH
 
+from logos_engine.provider import ProviderUnavailable
 from logos_engine.spec import Step, StepResult
 from logos_engine.testing import EngineHarness, FakeLLMFactory, SampleHooks, sample_spec
 from logos_engine.testing.backoff import Backoff
@@ -198,12 +200,17 @@ async def test_a_run_that_keeps_killing_the_engine_ends_failed_at_the_third_rest
     assert other.valid("collect") is not None  # its finished step is kept
 
 
-async def test_finish_during_a_later_step_publishes_the_primary_with_the_gap(tmp_path):
+@pytest.mark.parametrize("provider_down", [False, True])
+async def test_finish_during_a_later_step_publishes_the_primary_with_the_gap(
+    tmp_path, provider_down
+):
     started, release = asyncio.Event(), asyncio.Event()
 
     async def review(ctx):
         started.set()
         await release.wait()
+        if provider_down:  # once asked to end, a failed call is no outage to wait out
+            raise ProviderUnavailable("model request failed")
         ctx.llm("review").complete("review the report")  # the closed budget refuses this call
         return StepResult()
 
