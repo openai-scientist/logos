@@ -17,7 +17,7 @@ from logos_experiment_design.checkpoints import DIRECTION
 from logos_experiment_design.ledger import ROLE_BAR
 from logos_experiment_design.timing import AFTER, BEFORE
 from logos_experiment_design.tools.dag import NOT_PLACED
-from logos_experiment_design.tools.lock import _SCOPE_DOES, _SCOPE_LABELS
+from logos_experiment_design.tools.lock import _SCOPE_DOES, _SCOPE_LABELS, LOCKS_FIRST
 from logos_experiment_design.tools.timing import UNKNOWN
 
 _ROLES_VI = {
@@ -209,25 +209,31 @@ _PHRASES = {
 
 _SCOPE_VI = {
     "narrow": (
-        "Chỉ câu hỏi của tôi",
+        "Khóa kế hoạch; chỉ thử câu hỏi của tôi",
         "Chỉ câu hỏi của bạn: không nhóm con, không biến thêm; ít phép kiểm nhất.",
     ),
     "wide": (
-        "Thêm nhóm con",
+        "Khóa kế hoạch; thử thêm nhóm con",
         "Câu hỏi của bạn cộng các nhóm con và biến điều biến từ các cột của kế hoạch; nhiều "
         "phép kiểm hơn, hiệu chỉnh BH chặt hơn.",
     ),
     "free": (
-        "Thử mọi hướng",
+        "Khóa kế hoạch; thử mọi hướng",
         "Mọi hướng hợp lý đến giới hạn của cây; nhiều phép kiểm nhất, hiệu chỉnh BH chặt nhất.",
     ),
 }
 _DIRECTION = {
-    DIRECTION.decides: "Đồng ý hướng sẽ thử trên các dòng khám phá.",
+    DIRECTION.decides: "Khóa kế hoạch và đồng ý hướng sẽ thử trên các dòng khám phá.",
+    LOCKS_FIRST: (
+        "Đồng ý là khóa kế hoạch: các giả thuyết, phương pháp, các cột điều chỉnh, các dòng và "
+        "cách chia, cùng các quy tắc quyết định. Điều còn mở là những hướng sẽ thử trên các "
+        "dòng khám phá, bạn chọn ở dưới. Sau khi khóa, kế hoạch chỉ đổi khi bạn mở lại khóa "
+        "hoặc khi một sai lệch được ghi nhận."
+    ),
     DIRECTION.why: "Agent chỉ thử các cách này trên các dòng khám phá; chưa có gì được xác nhận.",
     DIRECTION.if_approved: (
-        "Agent chạy các lần thử và cho bạn xem điều tìm được. Sau đó bạn chọn kết quả nào, nếu "
-        "có, để xác nhận trên các dòng niêm phong."
+        "Kế hoạch được khóa. Agent chạy các lần thử và cho bạn xem điều tìm được. Sau đó bạn "
+        "chọn kết quả nào, nếu có, để xác nhận trên các dòng niêm phong."
     ),
     DIRECTION.risk: "Một hướng bạn không muốn chỉ tốn một lượt thử, chưa phải một kết quả.",
     DIRECTION.otherwise: "Chưa có gì bắt đầu. Trả lời không và gõ điều cần đổi.",
@@ -293,7 +299,6 @@ add_words(
     },
     anchored=[*_DIRECTION_ANCHORED, *_ANCHORED],
     headers={
-        "Direction": "Hướng thử",
         "Margin": "Mức tối thiểu",
         "Comparison": "So sánh",
         "Adjustment": "Điều chỉnh",

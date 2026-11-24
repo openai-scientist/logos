@@ -281,13 +281,13 @@ CHECKPOINTS: dict[str, Checkpoint] = {
 #: The first round asks one short question: the direction to try on the exploration rows. It
 #: locks no test, so it has no idea and no long frame.
 DIRECTION = Checkpoint(
-    decides="Approve the direction to try on the exploration rows.",
+    decides="Lock the plan and approve the direction to try on the exploration rows.",
     why="The agent tries these approaches on the exploration rows only; nothing is confirmed.",
-    if_approved="The agent runs the tries and shows what it found. You choose later which "
-    "findings, if any, to confirm on the sealed rows.",
+    if_approved="The plan is locked. The agent runs the tries and shows what it found. You "
+    "choose later which findings, if any, to confirm on the sealed rows.",
     risk="A direction you did not want costs a round of tries, not a result.",
     otherwise="Nothing starts. Answer no and type what to change.",
-    header="Direction",
+    header="Lock",
 )
 
 
