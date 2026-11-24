@@ -283,6 +283,10 @@ add_words(
     "vi",
     phrases={
         **{_SCOPE_LABELS[k]: vi[0] for k, vi in _SCOPE_VI.items()},
+        **{
+            f"{_SCOPE_LABELS[k]} (recommended)": f"{vi[0]} (khuyến nghị)"
+            for k, vi in _SCOPE_VI.items()
+        },
         **{_SCOPE_DOES[k]: vi[1] for k, vi in _SCOPE_VI.items()},
         **_DIRECTION,
         **_PHRASES,

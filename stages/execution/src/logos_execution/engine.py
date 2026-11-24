@@ -43,6 +43,7 @@ from logos_execution import (
     programs,
     search,
     story,
+    words_vi,  # noqa: F401
 )
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.items import CONTRACT
