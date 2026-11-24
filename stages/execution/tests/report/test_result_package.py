@@ -551,9 +551,10 @@ def test_each_count_is_the_rows_its_computation_used_and_names_its_population(do
     status = {(i.subject, i.scope): i for i in package.provenance.data_status}
     assert {"licence", "citation", "timing"} <= {s for s, _ in status}
     assert all(i.state != "confirmed" or i.said_by != "nobody" for i in status.values())
-    assert body["quality"]["readiness"] and {
-        r["status"] for r in body["quality"]["readiness"]
-    } <= {"met", "missing"}
+    assert body["quality"]["readiness"] and {r["status"] for r in body["quality"]["readiness"]} <= {
+        "met",
+        "missing",
+    }
 
 
 def missing_items(body: dict[str, Any]) -> set[str]:

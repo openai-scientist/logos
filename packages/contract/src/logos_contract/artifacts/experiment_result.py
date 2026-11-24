@@ -854,7 +854,8 @@ class DataStatusItem(_Open):
     the researcher confirmed it, and who stands behind it. ``subject`` is ``licence``,
     ``citation``, ``doi``, ``address``, ``data_kind``, ``availability``, ``ethics`` or ``timing``;
     ``scope`` is the data source or the input group it is about. ``value`` is None when nobody
-    said it. A paper states a ``confirmed`` fact as fact and names a ``proposed`` one as proposed."""
+    said it. A paper states a ``confirmed`` fact as fact and names a ``proposed`` one as
+    proposed."""
 
     subject: str = Field(min_length=1)
     scope: str = Field(min_length=1)
