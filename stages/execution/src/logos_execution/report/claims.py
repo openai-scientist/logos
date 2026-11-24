@@ -232,6 +232,22 @@ def held_claim_of(plan: AnalysisPlan, hypothesis: dict[str, Any]) -> str:
     return held_claim(hypothesis.get("claim_type", ""), ceiling_of(plan, hypothesis["id"]))
 
 
+#: The package's claim kind of a held claim, and the objective that goes with it. A claim held
+#: at the association rank is an explanatory one: it explains a link without naming a cause.
+_CLAIM_FRAME = {
+    "descriptive": ("descriptive", "comparison"),
+    "association": ("explanatory", "comparison"),
+    "causal": ("causal", "causal_effect"),
+    "prediction": ("predictive", "prediction"),
+}
+
+
+def claim_frame(held: str) -> tuple[str, list[str]]:
+    """The ``claim_kind`` and the ``classification.objectives`` of a held claim."""
+    kind, objective = _CLAIM_FRAME.get(held, ("descriptive", "comparison"))
+    return kind, [objective]
+
+
 def ceiling_notes(claim_type: str, ceiling: str | None) -> list[str]:
     """A note on the grade when the claim type says more than its ceiling: it names the claim the
     text may state instead. The claim is already held at the ceiling, so the note bears on none."""

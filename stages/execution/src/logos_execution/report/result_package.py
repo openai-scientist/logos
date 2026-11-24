@@ -48,6 +48,7 @@ from logos_execution.report.assessment import (
 )
 from logos_execution.report.claims import (
     NOT_FILTERED,
+    claim_frame,
     data_limits,
     every_row_words,
     held_claim_of,
@@ -717,9 +718,7 @@ def _specification(
     if not question:
         missing.note("missing_title", "protocol.specification", "missing_title_action")
         question = _NOT_PROVIDED
-    claim = {"causal": "causal", "prediction": "predictive"}.get(
-        held_claim_of(plan, lead), "descriptive"
-    )
+    claim, objectives = claim_frame(held_claim_of(plan, lead))
     metrics: list[dict[str, Any]] = []
     treatments: list[dict[str, Any]] = []
     hypotheses: list[dict[str, Any]] = []
@@ -898,7 +897,7 @@ def _specification(
         ),
         "claim_kind": claim,
         "classification": {
-            "objectives": ["comparison"],
+            "objectives": objectives,
             "methods": ["observational_evaluation"],
             "strategy": labels.pop() if len(labels) == 1 else "confirmatory",
             "result_kinds": ["empirical_finding"],
@@ -1540,7 +1539,9 @@ def result_package(
                     "seed": draw_seed,
                     "method": str(split_method or _NOT_PROVIDED),
                     "hash": lock.split_digest,
-                    "n_train": 0,
+                    # the exploration rows searched before the lock, and the confirmation rows
+                    # held sealed until it; facts holds every part by name
+                    "n_train": int(parts.get("exploration") or 0),
                     "n_test": int(parts.get(_SPLIT_ID) or 0),
                     "facts": {k: v for k, v in parts.items() if isinstance(v, int | float)},
                 }
