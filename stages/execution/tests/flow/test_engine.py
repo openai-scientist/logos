@@ -56,6 +56,8 @@ def turn(*calls: tuple[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]
 # contract item -> for each repair task of that item, the tool calls of each turn
 SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
     "unseal": [[turn(("request_unseal", {}))]],
+    # the Engineer writes the reading itself, once the results are judged
+    "interpretation": [[turn(("interpret", {}))]],
 }
 
 
