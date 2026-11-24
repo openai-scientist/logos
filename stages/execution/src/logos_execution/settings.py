@@ -4,13 +4,11 @@ from pydantic import BaseModel, Field
 
 
 class ExecutionSettings(BaseModel):
-    # the agent may put a question of its own to the researcher (ask_researcher) and writes its
-    # own account at the stage review
-    outcome_tasks: bool = False
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
     # prototype: the explore round is an investigation objective (what bears on the claim, which
     # experiments carry information) instead of a tree to grow, and the findings offered are
-    # distinct inquiries; off, the round runs as before
+    # distinct inquiries; the agent may put a question of its own to the researcher
+    # (ask_researcher) and writes its own account at the stage review; off, all runs as before
     outcome_tasks: bool = False
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     # permutations of the Freedman-Lane test: at 999 the Monte Carlo error of a p near 0.05 is
