@@ -4,6 +4,9 @@ from pydantic import BaseModel, Field
 
 
 class ExecutionSettings(BaseModel):
+    # the agent may put a question of its own to the researcher (ask_researcher) and writes its
+    # own account at the stage review
+    outcome_tasks: bool = False
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     # permutations of the Freedman-Lane test: at 999 the Monte Carlo error of a p near 0.05 is

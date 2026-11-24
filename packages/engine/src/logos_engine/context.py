@@ -1021,6 +1021,7 @@ class RunContext:
         action: str = "",
         yours: bool = False,
         held: Sequence[str] | None = None,
+        as_written: bool = False,
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
@@ -1035,6 +1036,7 @@ class RunContext:
                 action=action,
                 yours=yours,
                 held=held,
+                as_written=as_written,
             )
         )
 
@@ -1075,6 +1077,7 @@ class RunContext:
         action: str = "",
         yours: bool = False,
         held: Sequence[str] | None = None,
+        as_written: bool = False,
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
         the option that asks more). The prompt shows the part of ``question`` before its
@@ -1148,6 +1151,7 @@ class RunContext:
                         data,
                         action,
                         yours,
+                        as_written,
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
@@ -1186,6 +1190,7 @@ class RunContext:
         data: dict[str, Any] | None = None,
         action: str = "",
         yours: bool = False,
+        as_written: bool = False,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -1209,8 +1214,13 @@ class RunContext:
         body, background = split_background(question)
         # the writer of the prompt reads the background and the agent's own reason; neither is
         # shown, both stay in the event and the stored question
-        shown = await self._presenter.present(
-            self, body, options, "\n".join(x for x in (background, why) if x), header
+        # words the agent wrote in the run's language go out as written: nothing rewrites them
+        shown = (
+            Shown(body, [*options, OTHER_OPTION], header)
+            if as_written
+            else await self._presenter.present(
+                self, body, options, "\n".join(x for x in (background, why) if x), header
+            )
         )
         more = self._engine_key not in NO_ASK_MORE
         reply = ""

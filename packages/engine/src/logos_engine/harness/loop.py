@@ -121,6 +121,13 @@ class HarnessTool:
     #: when it stands for none. The researcher's pick is then their approval of that call, so
     #: it is not asked a second time; code checks the new call like any other (guards, rules).
     take: Callable[[Any, str], Any | None] | None = None
+    #: Whether the run offers the tool, from its workspace; ``None`` always offers it.
+    when: Callable[[Workspace], bool] | None = None
+
+
+def offered(spec: "HarnessSpec", ws: Workspace | None) -> list[HarnessTool]:
+    """The tools of the stage this run offers its agent."""
+    return [ht for ht in spec.tools if ht.when is None or (ws is not None and ht.when(ws))]
 
 
 class Repaired(BaseModel):
@@ -259,7 +266,7 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
                     spec.contract,
                     statements=spec.statements,
                 )
-                for ht in spec.tools
+                for ht in offered(spec, ws)
             ),
             *looks,
             request_tool(pipeline.entries),
@@ -1553,7 +1560,7 @@ async def _ask_until_met(
             spec.contract,
             statements=spec.statements,
         )
-        for ht in spec.tools
+        for ht in offered(spec, ws)
     ]
     before = len(pipeline.entries())
     with bound_workspace(ws):
@@ -1615,7 +1622,7 @@ async def _repairs_once(
                     spec.contract,
                     statements=spec.statements,
                 )
-                for ht in spec.tools
+                for ht in offered(spec, ws)
             ]
 
         wrapped = wrapped_now()
@@ -1718,9 +1725,7 @@ async def _repairs_once(
             outcome = outcomes.get(key)
             # a task that states no text for this run (its setting is off) is no goal task
             goal = (
-                outcome is not None
-                and outcome.task is not None
-                and bool(outcome.task(ws).strip())
+                outcome is not None and outcome.task is not None and bool(outcome.task(ws).strip())
             )
             members = _members(spec, key)
             held = (

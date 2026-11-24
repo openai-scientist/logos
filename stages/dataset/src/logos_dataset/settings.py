@@ -6,6 +6,9 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class DatasetSettings(BaseModel):
+    # the agent may put a question of its own to the researcher (ask_researcher) and writes its
+    # own account at the stage review
+    outcome_tasks: bool = False
     min_cell: int = Field(5, ge=1)  # a category with fewer rows shows no count
     high_missing: float = Field(0.5, gt=0, le=1)  # missing share above which a column is flagged
     # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
