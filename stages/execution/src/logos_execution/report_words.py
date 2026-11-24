@@ -63,6 +63,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "nhà nghiên cứu nói rằng họ chưa thấy giá trị dữ liệu nào",
     ),
     "prior_line": ("{hid}: {said}.", "{hid}: {said}."),
+    "data_exposure": (
+        "Before the lock, the marginal distribution of every column, the outcome included, was "
+        "seen on all rows; no relation between exposure and outcome was computed on the "
+        "confirmation rows.",
+        "Trước khi khóa, phân bố riêng của mọi cột, kể cả cột kết quả, đã được xem trên mọi dòng; "
+        "không có liên hệ nào giữa yếu tố nghiên cứu và kết quả được tính trên các dòng xác nhận.",
+    ),
     "measure_composed": (
         "{family} estimate of {outcome} on {exposure}",
         "ước lượng {family} của {outcome} theo {exposure}",
