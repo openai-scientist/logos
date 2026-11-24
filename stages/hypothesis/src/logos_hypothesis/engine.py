@@ -212,7 +212,10 @@ What you must keep:
   and never their size. A hypothesis built from either says so and stays exploratory. Propose none
   when you judge none worth testing.
 - A rival the researcher asks for goes in with add_rival, with the request's id and their words
-  exactly. When the researcher rejects the set and asks to change an answer code used (their claim
+  exactly. A hypothesis they ask for ("add H2", "as a separate hypothesis", even an opposing one)
+  is proposed with propose_hypothesis and the request's id, never added as a rival; only when
+  propose_hypothesis refuses it for the columns of an earlier claim of theirs is it their rival.
+  When the researcher rejects the set and asks to change an answer code used (their claim
   or their gaps), call ask_again with that topic. A column that is in no concept has no cell: amend
   the protocol, lock it and run the review again before the selection is approved; after approval,
   propose with basis question or theory.
