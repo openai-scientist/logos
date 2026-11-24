@@ -600,6 +600,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "hypothesis_id": "H1",
             "line": "Study time is linked to a higher exam score on the exploration rows.",
         },
+        "ChosenMethod": {
+            "approach": "code",
+            "code": "import numpy as np\n\ndef analyze(frame):\n    return {}\n",
+            "code_sha256": "a" * 64,
+            "columns": ["studytime"],
+            "imports": ["numpy"],
+        },
         "TreeNode": {
             "node_id": "n3",
             "parent_id": "n1",

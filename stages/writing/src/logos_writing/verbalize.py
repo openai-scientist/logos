@@ -373,11 +373,18 @@ def methods_section(evidence: Evidence) -> list[DraftParagraph]:
                 f"Of these, the researcher chose {{{{tree.chosen}}}} to confirm; their estimates"
                 f"{where} were exploratory, computed on the rows the search used: {picks}"
             )
+            # the method that ran for each chosen direction, as the package's analyses name it
+            ran = [
+                f"{node} by {_lower(a.method)}"
+                for a in pkg.analyses()
+                for node in (a.model_extra or {}).get("node_ids") or []
+            ]
             analysis.append(
                 "The tested method was chosen out of these tries, so those estimates are not "
                 "evidence for the claim; the confirmation"
                 + (" in round {{tree.confirm_round}}" if "tree.confirm_round" in ledger else "")
                 + " tests the chosen direction on rows no try touched"
+                + (f": {_join(ran)}" if ran else "")
             )
     exploratory = [a for a in spec.analyses if a.analysis_class == "exploratory"]
     if exploratory:

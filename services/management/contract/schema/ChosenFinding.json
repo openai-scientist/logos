@@ -1,4 +1,106 @@
 {
+  "$defs": {
+    "ChosenMethod": {
+      "description": "How a chosen node computed, as it ran on the exploration rows, so the next round tests the\nsame method. ``registry``: the family, its version, the covariates and the whole program (its\ntransforms, rows and options). ``code``: the analysis code the sandbox ran, its SHA-256, the\ncolumns it read beyond the program's and the modules it imports.",
+      "properties": {
+        "approach": {
+          "enum": [
+            "registry",
+            "code"
+          ],
+          "title": "Approach",
+          "type": "string"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "code_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code Sha256"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "covariates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covariates",
+          "type": "array"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family"
+        },
+        "family_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Family Version"
+        },
+        "imports": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Imports",
+          "type": "array"
+        },
+        "program": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program"
+        }
+      },
+      "required": [
+        "approach"
+      ],
+      "title": "ChosenMethod",
+      "type": "object"
+    }
+  },
   "$id": "urn:research-contract:ChosenFinding",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A node the search chose, handed to the next round as the claim to lock and confirm.",
@@ -10,6 +112,17 @@
     "line": {
       "title": "Line",
       "type": "string"
+    },
+    "method": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ChosenMethod"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "node_id": {
       "title": "Node Id",

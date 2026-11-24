@@ -14,7 +14,7 @@ from pydantic import Field
 
 from .base import ContractModel
 
-__all__ = ["ChosenFinding", "ResearchTree", "TreeNode"]
+__all__ = ["ChosenFinding", "ChosenMethod", "ResearchTree", "TreeNode"]
 
 RESEARCH_TREE = "logos.research_tree/v1"
 
@@ -58,9 +58,29 @@ class ResearchTree(ContractModel):
     multiplicity: dict[str, Any] = Field(default_factory=dict)
 
 
+class ChosenMethod(ContractModel):
+    """How a chosen node computed, as it ran on the exploration rows, so the next round tests the
+    same method. ``registry``: the family, its version, the covariates and the whole program (its
+    transforms, rows and options). ``code``: the analysis code the sandbox ran, its SHA-256, the
+    columns it read beyond the program's and the modules it imports."""
+
+    approach: Literal["registry", "code"]
+    family: str | None = None
+    family_version: int | None = None
+    covariates: list[str] = Field(default_factory=list)
+    #: The program (``IndexedExperiment`` dump) a registry node ran.
+    program: dict[str, Any] | None = None
+    code: str | None = None
+    code_sha256: str | None = None
+    columns: list[str] = Field(default_factory=list)
+    imports: list[str] = Field(default_factory=list)
+
+
 class ChosenFinding(ContractModel):
     """A node the search chose, handed to the next round as the claim to lock and confirm."""
 
     node_id: str
     hypothesis_id: str
     line: str
+    #: How the node computed. Left out when absent, so a finding sent without it keeps its shape.
+    method: ChosenMethod | None = Field(default=None, exclude_if=lambda value: value is None)

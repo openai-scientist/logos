@@ -223,7 +223,7 @@ MAX_CHOSEN = 2
 
 def chosen_findings(request: Any) -> list[dict[str, Any]]:
     """The findings the researcher chose to confirm, as the execution stage sent them back
-    (``{node_id, hypothesis_id, line}``); empty on the first round."""
+    (``{node_id, hypothesis_id, line, method}``); empty on the first round."""
     return [f.model_dump(mode="json") for f in request.inputs.chosen_findings]
 
 
@@ -242,7 +242,8 @@ def exploring(ws: Workspace) -> bool:
 
 
 def chosen_of(ws: Workspace) -> list[dict[str, Any]]:
-    """The findings the confirmation round tests, each ``{node_id, hypothesis_id, line}``."""
+    """The findings the confirmation round tests, each
+    ``{node_id, hypothesis_id, line, method}``."""
     return list(round_of(ws).get("chosen") or [])
 
 
@@ -348,7 +349,12 @@ def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]
 def intent_ceiling(ws: Workspace, hid: str) -> str | None:
     """What the student said the analysis of ``hid`` is for, when that is less than a test
     (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
-    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered."""
+    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered.
+    A confirmation round that tests a finding the researcher chose for ``hid`` sets none either:
+    its rows are untouched and the plan is locked first; the answer stays a limit
+    (``chosen.intent_limit``)."""
+    if not exploring(ws) and any(c.get("hypothesis_id") == hid for c in chosen_of(ws)):
+        return None
     intent = (hypothesis_of(ws, hid) or {}).get("intent")
     return str(intent) if intent in ("exploratory", "descriptive") else None
 

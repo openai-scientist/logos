@@ -1,0 +1,15 @@
+{
+  "approach": "code",
+  "code": "import numpy as np\n\ndef analyze(frame):\n    return {}\n",
+  "code_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "columns": [
+    "studytime"
+  ],
+  "covariates": [],
+  "family": null,
+  "family_version": null,
+  "imports": [
+    "numpy"
+  ],
+  "program": null
+}

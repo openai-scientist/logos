@@ -35,6 +35,8 @@ from logos_experiment_design import (
     ledger,
     programs,
 )
+from logos_experiment_design.chosen import INTENT_GAP, intent_limit
+from logos_experiment_design.chosen import analyses_of as chosen_analyses_of
 from logos_experiment_design.families import metric_of
 from logos_experiment_design.pairing import unpaired
 from logos_experiment_design.report.figures import figure_slots
@@ -527,6 +529,17 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         # absent when the researcher's answers matched the agent's, so such a plan keeps its hash
         **({"answer_findings": found} if (found := answer_findings.findings_of(ws, hid)) else {}),
         "program": program.model_dump(mode="json") if program else {},
+        # the findings the researcher chose for this hypothesis, each its own confirmatory
+        # analysis with the method its node ran; absent in a plan with none, so it keeps its hash
+        **(
+            {"chosen_analyses": found}
+            if (
+                found := chosen_analyses_of(
+                    ws, hid, program.model_dump(mode="json") if program else {}
+                )
+            )
+            else {}
+        ),
         # absent when the hypothesis stage named no rival, so such a plan keeps its hash
         **(
             {"rivals": found}
@@ -707,7 +720,15 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
         not_studied=list(ws.get("not_studied") or []),
         if_then=if_then.build(limits_of(ws)),
-        open_gaps=workbench.gaps_of(ws),
+        open_gaps=[
+            *workbench.gaps_of(ws),
+            # the first-round intent a chosen finding no longer lets cap the label, kept as a limit
+            *(
+                {"kind": INTENT_GAP, "field": h["id"], "text": text}
+                for h in hypotheses_of(ws)
+                if (text := intent_limit(ws, h["id"]))
+            ),
+        ],
         # the set's records with their present status, then the design's own
         decisions=ledger.records(ws),
         ledger=research_ledger.carry(ws),
