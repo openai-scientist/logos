@@ -238,8 +238,13 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         )
 
     def lock_payload(ctx: RunContext):
+        lacks = [
+            (r.need, r.reason or "")
+            for r in c.package_of(ctx).quality.readiness
+            if r.status == "missing"
+        ]
         return (
-            gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS)),
+            gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS), lacks),
             [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS],
         )
 
