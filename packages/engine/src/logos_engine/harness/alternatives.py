@@ -49,13 +49,24 @@ def plain_words(text: str, held: Iterable[str]) -> str | None:
 
 
 def options_of(
-    pick: str, approves: str, alternatives: Sequence[tuple[str, str, str]]
+    pick: str,
+    approves: str,
+    alternatives: Sequence[tuple[str, str, str]],
+    pick_key: str = "",
 ) -> list[AskOption]:
     """The options of the decision: ``approve``, labelled ``pick`` and recommended, saying what
-    approving does, then each alternative as ``(key, label, does)``."""
-    first = AskOption(id=APPROVE, label=f"{pick}{RECOMMENDED_MARK}", description=approves)
+    approving does, then each alternative as ``(key, label, does)``. ``approve`` always means the
+    agent's own pick, so which choice it is changes with the pick; with ``pick_key`` every option
+    also carries the key of the choice it is in ``strategy``, the same whichever one is
+    recommended, so a client that answers by what a choice is never reads ``approve`` as a fixed
+    choice."""
+    first = AskOption(
+        id=APPROVE, label=f"{pick}{RECOMMENDED_MARK}", description=approves, strategy=pick_key
+    )
     rest = [
-        AskOption(id=f"{_PREFIX}{key}", label=label, description=does)
+        AskOption(
+            id=f"{_PREFIX}{key}", label=label, description=does, strategy=key if pick_key else ""
+        )
         for key, label, does in alternatives[:ALTERNATIVES_MAX]
     ]
     return [first, *rest]
