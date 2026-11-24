@@ -7,6 +7,8 @@ from logos_contract import JobState
 from pydantic import SecretStr
 
 from management.datasets.models import DatasetVersion
+from management.runners.models import CloudWorkerSeen
+from management.runners.service import CLOUD_WORKER, mark_cloud_worker_seen
 from tests.helpers.research import open_pipeline
 from tests.helpers.runners import (
     CLAIM,
@@ -121,5 +123,22 @@ async def test_a_queued_local_job_waits_while_its_runner_is_offline_or_revoked(l
         assert (await _state(local, client, job_id)).waiting is None
 
         local.runner.revoked_at = datetime.now(UTC)
+        await local.db.commit()
+        assert (await _state(local, client, job_id)).waiting == "runner_offline"
+
+        # a stored file waits on the cloud worker: never called is offline, a recent call is not
+        # (control), and a call longer ago than the window is offline again
+        version = await local.db.get(DatasetVersion, local.version_id)
+        version.storage, version.runner_id, version.storage_key = "platform", None, "k/o.csv"
+        version.disclosure = "standard"
+        await local.db.commit()
+        assert (await _state(local, client, job_id)).waiting == "runner_offline"
+
+        await mark_cloud_worker_seen(local.db)
+        await local.db.commit()
+        assert (await _state(local, client, job_id)).waiting is None
+
+        seen = await local.db.get(CloudWorkerSeen, CLOUD_WORKER)
+        seen.last_seen_at = datetime.now(UTC) - timedelta(hours=1)
         await local.db.commit()
         assert (await _state(local, client, job_id)).waiting == "runner_offline"
