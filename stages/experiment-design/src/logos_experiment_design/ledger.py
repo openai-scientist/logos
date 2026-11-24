@@ -258,13 +258,14 @@ def settle_objection(ws: Workspace, kind: str, subject: str) -> None:
             ws.put(OBJECTIONS, kept, Actor.code)
 
 
-def statement_frame(ws: Workspace) -> statements.Frame | None:
+def statement_frame(ws: Workspace) -> statements.Frame:
     """What the researcher's own words may settle at a question of this stage: the order of a
     column, the role of a third column, a cause of both that no column measures and a margin, on
-    the columns of the table and the selected hypotheses."""
+    the columns of the table and the selected hypotheses. With no hypothesis the words are read
+    only for what the researcher says they have already seen."""
     hypotheses = hypotheses_of(ws)
     if not hypotheses:
-        return None
+        return statements.declarations_frame(STAGE)
     pairs = list(
         dict.fromkeys((e, o) for h in hypotheses for e in h["exposure"] for o in h["outcome"])
     )

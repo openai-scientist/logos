@@ -63,6 +63,7 @@ logger = logging.getLogger("logos_engine.statements")
 __all__ = [
     "KINDS",
     "against",
+    "declarations_frame",
     "Frame",
     "Reading",
     "Statement",
@@ -157,6 +158,16 @@ class Frame:
     took: Callable[[Workspace, str], str] | None = None
 
 
+def declarations_frame(
+    stage: str, upstream: Callable[[Workspace], Sequence[Any]] = lambda ws: ()
+) -> Frame:
+    """The frame of a stage that holds no column or hypothesis to speak of yet (or none to read
+    words against): the researcher's words are read only for what they say they have already
+    seen (``prior_look``), which needs neither. Words of any other kind are left to the stage's
+    agent as they were typed and are not asked about."""
+    return Frame(stage=stage, columns={}, pairs=[], kinds=(PRIOR_LOOK,), upstream=upstream)
+
+
 @dataclass(frozen=True)
 class Statement:
     """One candidate decision: the record it would write and the line the researcher reads."""
@@ -203,7 +214,8 @@ of the table measures; the value is its name in a few words, one item per cause.
 draw, a coin flip, randomised); the hypothesis is the id it is about. Words that say people or \
 staff chose, or that say nothing of how it was assigned, are no assignment item.
 - prior_look: the words say the researcher has already seen data or results of this file: an \
-earlier run or analysis on it and what it found, a table, a chart or an average of its rows. \
+earlier run or analysis on it (also one named only by an id) and what it found or showed, a \
+table, a chart or an average of its rows. Quote the words that say what was seen. \
 Words that say they have seen nothing of it are no prior_look item.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
@@ -681,10 +693,14 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
     What it returns joins what the stage's agent reads: the lines recorded as the researcher's,
     the words not placed, the columns left open and the requests, as the last question showed
     them."""
+    reading = _left(ws, frame, read(ctx, text, frame))
+    if frame.kinds == (PRIOR_LOOK,):
+        # a frame that reads one kind has no part to ask about for the rest
+        reading = replace(reading, unplaced=(), requests=(), open=())
     confirmed, shown = confirm(
         ctx,
         key,
-        _left(ws, frame, read(ctx, text, frame)),
+        reading,
         frame,
         of_workspace(ws, frame.upstream(ws)),
     )

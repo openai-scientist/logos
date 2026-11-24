@@ -63,6 +63,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "nhà nghiên cứu nói rằng họ chưa thấy giá trị dữ liệu nào",
     ),
     "prior_line": ("{hid}: {said}.", "{hid}: {said}."),
+    "prior_declared": (
+        '{hid}: {said}: "{quote}" (the researcher\'s declaration at the {stage} stage; no system '
+        "record checks it).",
+        '{hid}: {said}: "{quote}" (lời khai của nhà nghiên cứu ở bước {stage}; không có bản '
+        "ghi hệ thống nào kiểm chứng).",
+    ),
+    "prior_stage_unknown": ("an earlier", "trước đó"),
     "data_exposure": (
         "Before the lock, the marginal distribution of every column, the outcome included, was "
         "seen on all rows; no relation between exposure and outcome was computed on the "
@@ -437,14 +444,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "missing_title": ("title and question", "tiêu đề và câu hỏi"),
     "missing_title_action": ("send the research case", "gửi hồ sơ nghiên cứu"),
-    "missing_prior_wording": (
-        "English wording of what the researcher had seen before {hid}",
-        "lời diễn đạt bằng tiếng Anh về những gì nhà nghiên cứu đã thấy trước {hid}",
-    ),
-    "missing_prior_action": (
-        "record the researcher's reply in English",
-        "ghi lại câu trả lời của nhà nghiên cứu bằng tiếng Anh",
-    ),
     "missing_plan_as_written": ("the plan as written", "kế hoạch như đã viết"),
     "missing_plan_action": (
         "attach the plan as a document",

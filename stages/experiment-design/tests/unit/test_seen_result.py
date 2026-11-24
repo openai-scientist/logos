@@ -58,7 +58,14 @@ def test_a_look_the_researcher_stated_at_an_earlier_stage_holds_the_claim_back(t
     _, ws, entry = _diagnosed(tmp_path, hypothesis_set=held)
     assert label_for(ws, "H1", entry) == "exploratory"
     h1 = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
-    assert h1["prior_knowledge"] == {"status": "recorded", "text": said.reason, "reason": ""}
+    assert h1["prior_knowledge"] == {
+        "status": "recorded",
+        "text": said.reason,
+        "reason": "",
+        "declared_by": "researcher",
+        "declared_at_stage": "hypothesis",
+        "verified": False,
+    }
     assert weak_confirmation(h1) is not None
 
 

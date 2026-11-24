@@ -454,6 +454,7 @@ def harness_spec() -> HarnessSpec:
         # each confirmed finding is a challenge on the record it names; the agent answers it
         # before the question that accepts the verdict
         review_records=ledger.held,
+        statements=ledger.statement_frame,
         reviewed_actions={ACCEPT_FITNESS: FITNESS_OBJECT},
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS, close_requests=True),
         split_note=True,

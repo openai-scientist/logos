@@ -314,6 +314,52 @@ def test_only_a_request_the_model_found_is_kept_and_a_reading_of_requests_counts
     assert statements.Reading(requests=(NOTE,))
 
 
+@pytest.mark.parametrize(
+    ("kind", "recorded"),
+    [
+        # no column and no hypothesis exists yet: what they say they saw is still their record
+        ("prior_look", True),
+        # control: words of another kind are not recorded by a frame that reads only this one
+        ("request", False),
+    ],
+)
+def test_a_declaration_of_a_prior_look_is_recorded_where_no_hypothesis_exists(
+    ws, monkeypatch, kind, recorded
+):
+    from types import SimpleNamespace
+
+    from logos_contract.handoff_decisions import PRIOR_LOOK, PRIOR_LOOK_SUBJECT, in_force
+
+    from logos_engine import decisions, statements
+
+    said = "An earlier run on this file already gave the opposite of my prediction."
+    asked: list[object] = []
+
+    def ask(*args):
+        asked.append(args)
+        return SimpleNamespace(option_id="record", label="", text="", by="researcher")
+
+    monkeypatch.setattr(statements, "_ask", ask)
+    monkeypatch.setattr(
+        statements,
+        "run_call_blocking",
+        lambda *_a, **_k: SimpleNamespace(
+            output=statements._Read(items=[statements._Item(kind=kind, quote=said)])
+        ),
+    )
+    statements.take(None, ws, said, statements.declarations_frame("toy"), "k")
+    found = in_force(decisions.of_workspace(ws), PRIOR_LOOK, PRIOR_LOOK_SUBJECT)
+    assert (found is not None) is recorded
+    assert bool(asked) is recorded
+    if found is not None:
+        assert (found.by, found.reason, found.stage, found.status) == (
+            "researcher",
+            said,
+            "toy",
+            "confirmed",
+        )
+
+
 #: A student's note of four numbered parts, as typed in a recorded run; the model quoted a fragment
 #: inside each part.
 RUN_NOTE = (

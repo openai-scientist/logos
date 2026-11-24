@@ -11,7 +11,7 @@ from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundl
 
 from logos_execution.data.missingness import SHIFTED_WHO
 from logos_execution.data.screen import order_words
-from logos_execution.report.claims import held_claim
+from logos_execution.report.claims import declared_prior, held_claim
 from logos_execution.report.finding_md import _tree_section
 from logos_execution.report.flags import words_of
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
@@ -916,9 +916,11 @@ def _method_lines(bundle: EvidenceBundle) -> list[str]:
     return ["## Standard errors", "", *lines, ""] if lines else []
 
 
-def _prior_knowledge_step(plan: AnalysisPlan, lang: str = "en") -> str:
-    """The recorded answer to what the researcher had already seen of the data, in one line."""
+def _prior_knowledge_step(plan: AnalysisPlan, records: Any = (), lang: str = "en") -> str:
+    """The recorded answer to what the researcher had already seen of the data, in one line; a
+    declaration made after the lock counts."""
     prior = (plan.hypotheses[0].get("prior_knowledge") if plan.hypotheses else None) or {}
+    prior = declared_prior(prior, records)
     status = prior.get("status")
     if status == "recorded":
         what = say("r_prior_recorded", lang)
@@ -976,7 +978,7 @@ def _road_lines(
     lines = [say("r_road_head", lang), ""]
     if "analysis-lock" in bundle.pinned:
         lines.append(say("r_road_locked", lang))
-    lines.append(_prior_knowledge_step(plan, lang))
+    lines.append(_prior_knowledge_step(plan, bundle.decisions, lang))
     if bundle.ended_blind:
         # nothing was computed, so no line may say a result was computed or a hypothesis tested
         lines.append(say("r_road_blind_end", lang))

@@ -50,6 +50,7 @@ from logos_execution.report.claims import (
     NOT_FILTERED,
     claim_frame,
     data_limits,
+    declared_prior,
     every_row_words,
     held_claim_of,
 )
@@ -366,9 +367,18 @@ _PRIOR_WORDS = {
 
 
 def _prior_words(hid: str, prior: Mapping[str, Any], lang: str = "en") -> str:
-    """The prior-knowledge status of ``hid``; the researcher's own words are not carried, because
-    no wording of them is recorded for the package."""
+    """The prior-knowledge status of ``hid``; a declaration carries the researcher's own words
+    (their quote), the stage they said it at, and that no system record checks it."""
     said = say(_PRIOR_WORDS.get(str(prior.get("status")), "prior_not_recorded"), lang)
+    if prior.get("status") == "recorded" and prior.get("text"):
+        return say(
+            "prior_declared",
+            lang,
+            hid=hid,
+            said=said,
+            quote=" ".join(str(prior["text"]).split()),
+            stage=prior.get("declared_at_stage") or say("prior_stage_unknown", lang),
+        )
     return say("prior_line", lang, hid=hid, said=said)
 
 
@@ -750,6 +760,7 @@ def _specification(
     warnings: list[str],
     cards: Mapping[str, DataCard] | None = None,
     searched: Sequence[Mapping[str, Any]] = (),
+    records: Sequence[Decision] = (),
 ) -> dict[str, Any]:
     lang = missing.language
     planned = plan.hypotheses
@@ -887,15 +898,8 @@ def _specification(
             + _margin_source(plan.decisions, hid, lang)
         )
         exclusions.append(_exclusion_rule(hid, program, lang))
-        prior_of = h.get("prior_knowledge") or {}
-        prior.append(_prior_words(hid, prior_of, lang))
-        if prior_of.get("text"):
-            missing.note(
-                "missing_prior_wording",
-                "protocol.specification.prior_knowledge",
-                "missing_prior_action",
-                hid=hid,
-            )
+        known = declared_prior(h.get("prior_knowledge") or {}, records)
+        prior.append(_prior_words(hid, known, lang))
     if (snapshot.split.get("parts") or {}).get("confirmation"):
         # the dataset stage describes every column alone on every row; a relation of an outcome
         # with another column is refused on the rows that confirm until the unseal
@@ -1519,7 +1523,15 @@ def result_package(
     missing, warnings = _Missing(lang), []
     record = dict(run_record or {})
     spec = _specification(
-        plan, lock, snapshot, question, missing, warnings, cards, searched=bundle.search
+        plan,
+        lock,
+        snapshot,
+        question,
+        missing,
+        warnings,
+        cards,
+        searched=bundle.search,
+        records=bundle.decisions,
     )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import Tool, statements
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -23,7 +23,7 @@ from logos_engine.harness import (
 from logos_engine.harness.tool_rules import ToolRule, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_execution import handoff
+from logos_execution import handoff, names
 from logos_execution.report_words import TEMPLATES, say
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
@@ -245,7 +245,17 @@ def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
         "at": now(),
     }
     put(ws, KEY, [*listing(ws, KEY), entry], Actor.user)
-    return {"ok": True, **entry, "still_open": open_hypotheses(ws)}
+    # a sentence that says they had already seen data or results is their declaration, recorded
+    # with their words after the lock; the locked plan, the verdict and the assessment stay as
+    # they were
+    told = statements.take(
+        ctx,
+        ws,
+        sentence,
+        statements.declarations_frame(names.ENGINE_KEY, lambda w: plan_of(w).decisions),
+        f"teach_back:{args.hypothesis_id}",
+    )
+    return {"ok": True, **entry, "still_open": open_hypotheses(ws), **told}
 
 
 def acceptance_tools() -> list[HarnessTool]:
