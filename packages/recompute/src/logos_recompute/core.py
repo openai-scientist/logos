@@ -122,8 +122,29 @@ def read_table(path: Path) -> pd.DataFrame:
         encoding = "cp1252"
     head = (raw[:65536].decode(encoding, errors="ignore").splitlines() or [""])[0]
     delimiter = max(",;\t|", key=head.count)
-    frame = pd.read_csv(path, dtype=str, keep_default_na=False, encoding=encoding, sep=delimiter)
+    frame = pd.read_csv(
+        path, dtype=str, keep_default_na=False, encoding=encoding, sep=delimiter, header=None
+    )
+    frame, frame.columns = frame.iloc[1:].reset_index(drop=True), header_names(frame.iloc[0])
     return frame.mask(frame.isin(["", *MISSING_TOKENS]))
+
+
+def header_names(row: Sequence[Any]) -> list[str]:
+    """The column names the plan uses for a header row, as the Platform names them on upload: each
+    name trimmed of the spaces and tabs at its edges, an empty one called ``column_<position>``,
+    a repeated one ``name__2``, ``name__3`` in order."""
+    used: set[str] = set()
+    counter: dict[str, int] = {}
+    names = []
+    for position, raw in enumerate(row):
+        name = str(raw).strip() or f"column_{position}"
+        candidate = name
+        while candidate in used:
+            counter[name] = counter.get(name, 1) + 1
+            candidate = f"{name}__{counter[name]}"
+        used.add(candidate)
+        names.append(candidate)
+    return names
 
 
 def _plain(text: str) -> str:
