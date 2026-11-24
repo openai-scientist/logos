@@ -299,8 +299,9 @@ def check_search_log(ws: Workspace) -> CheckResult:
         )
         return CheckResult(
             False,
-            f"a source did not answer ({named}), so its zero hits are not a finding; run the "
-            "queries again, or call cannot_repair to keep the failure as a gap of the review",
+            f"a source did not answer ({named}), so its zero hits are not a finding; send the "
+            "queries again with review_round, or call cannot_repair to keep the failure as a gap "
+            "of the review",
         )
     return CheckResult(True)
 
@@ -349,7 +350,7 @@ def check_stopping(
         return CheckResult(
             False,
             "no source answered in any round, so the search found nothing yet"
-            + (limit if capped else "; run the search again with a string that has not run"),
+            + (limit if capped else "; call review_round with a string that has not run"),
         )
     last = answered[-1]
     screened = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
@@ -362,13 +363,16 @@ def check_stopping(
         if r["found_in_round"] == last and r["record_id"] not in left_out
     ]
     if any(record_id not in screened for record_id in added):
-        return CheckResult(False, f"screen the records of round {last} first")
+        return CheckResult(
+            False,
+            f"the records of round {last} are not screened; call review_round with no queries",
+        )
     if not any(screened.values()):
         return CheckResult(
             False,
             "no record is eligible yet, so the search has not found the evidence; amend the "
-            "protocol (more terms for the concepts, or broader criteria), lock it, search and "
-            "screen again",
+            "protocol (more terms for the concepts, or broader criteria), lock it, then call "
+            "review_round",
         )
     read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
     if read < min_screened:
@@ -380,7 +384,7 @@ def check_stopping(
                 limit
                 if capped
                 else "; amend the protocol with new terms for a concept or new sources, lock it, "
-                "search and screen"
+                "then call review_round"
             ),
         )
     if len(answered) < 2:
@@ -391,8 +395,8 @@ def check_stopping(
                 limit
                 if capped
                 else "; a second round needs a search string that has not run: amend the "
-                "protocol with a new term for a concept, lock it, search with it and screen the "
-                "new records"
+                "protocol with a new term for a concept, lock it, then call review_round with "
+                "the new strings"
             ),
         )
     eligible = sum(1 for record_id in added if screened[record_id])
@@ -412,7 +416,7 @@ def check_stopping(
         False,
         f"the last round added {eligible} eligible papers and the round limit is not reached"
         f"{left}; a round needs a search string that has not run: amend the protocol with a new "
-        "term for a concept, lock it, search with it and screen the new records",
+        "term for a concept, lock it, then call review_round with the new strings",
     )
 
 
@@ -429,7 +433,9 @@ def check_one_round(ws: Workspace) -> CheckResult:
     done = {s["record_id"] for s in ws.get("screening") or []}
     done |= {n["record_id"] for n in ws.get("not_screened") or []}
     if any(r["record_id"] not in done for r in ws.get("records") or []):
-        return CheckResult(False, "screen the records of the round first")
+        return CheckResult(
+            False, "the records of the round are not screened; call review_round with no queries"
+        )
     return CheckResult(True)
 
 

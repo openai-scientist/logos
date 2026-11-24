@@ -217,9 +217,8 @@ OUTCOME_SIDES = [{"outcome": "satisfaction", "good": "up"}, {"outcome": "pay", "
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "protocol": [[("write_protocol", PROTOCOL)], [("lock_protocol", {})]],
-    "search_log": [[("run_search", {"queries": [ROUND_1]})]],
+    "search_log": [[("review_round", {"queries": [ROUND_1], "reason": "the first round"})]],
     "stopping": [
-        [("screen", {})],
         [
             (
                 "write_protocol",
@@ -231,12 +230,8 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
             )
         ],
         [("lock_protocol", {})],
-        [("run_search", {"queries": [ROUND_3]})],
-        [("screen", {})],
+        [("review_round", {"queries": [ROUND_3], "reason": REASON})],
     ],
-    "screening": [[("screen", {})]],
-    "cards": [[("extract_cards", {})]],
-    "appraisal": [[("appraise", {})]],
     "evidence_map": [[("build_map", {"outcome_sides": OUTCOME_SIDES})]],
     "selected_gaps": [[("record_gap_choice", {"ids": ["G1"], "reason": "It is the top gap."})]],
     "hypotheses": [

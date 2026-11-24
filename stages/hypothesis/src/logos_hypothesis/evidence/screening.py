@@ -125,11 +125,11 @@ def unscreened_lines(reasons: list[NotScreenedReason]) -> list[str]:
 
 
 def backlog_hint(left_over: int, cap: int) -> str:
-    """What the screen tool tells the agent when the round cap left records unscreened."""
+    """What the review round tells the agent when the round cap left records unscreened."""
     return (
-        f"{left_over} records are left over by the round cap of {cap}. Call screen with backlog "
-        "true to screen up to one more cap of them, and again while some remain and the review "
-        "can still use them; those left at the end are published as a limit of the review."
+        f"{left_over} records are left over by the round cap of {cap}. Call review_round with "
+        "backlog true to screen up to one more cap of them, and again while some remain and the "
+        "review can still use them; those left at the end are published as a limit of the review."
     )
 
 
@@ -595,7 +595,7 @@ async def _screen(
     def ended(reason: str) -> dict[str, Any]:
         return {
             "error": f"{reason}. {len(added)} of {len(todo)} records are screened and stored; "
-            f"{len(todo) - len(added)} are left: call screen again to screen them.",
+            f"{len(todo) - len(added)} are left: call review_round with no queries to go on.",
             "screened": len(added),
             "left": len(todo) - len(added),
         }
@@ -783,6 +783,21 @@ def screening_tools(literature: Callable[[Any], LiteraturePort]) -> list[Harness
     return [HarnessTool(screen, SCREEN.name)]
 
 
+def screening_pending(ws: Workspace) -> bool:
+    """Whether a record is not yet screened against the criteria of the locked protocol (or left
+    out of the screening by code)."""
+    raw = ws.get("protocol")
+    if raw is None:
+        return False
+    protocol = Protocol.model_validate(raw)
+    if not protocol.locked:
+        return False
+    valid = valid_versions(ws, protocol)
+    done = {s["record_id"] for s in ws.get("screening") or [] if s["protocol_version"] in valid}
+    done |= set(_left_out(ws))
+    return any(r["record_id"] not in done for r in ws.get("records") or [])
+
+
 def check_screening(ws: Workspace) -> CheckResult:
     records = [Record.model_validate(r) for r in ws.get("records") or []]
     screenings = [Screening.model_validate(s) for s in ws.get("screening") or []]
@@ -791,19 +806,24 @@ def check_screening(ws: Workspace) -> CheckResult:
     covered = {*by_id, *_left_out(ws)}
     missing = [r.record_id for r in records if r.record_id not in covered]
     if missing:
-        return CheckResult(False, f"these records have no screening: {', '.join(missing)}")
+        return CheckResult(
+            False,
+            f"these records have no screening: {', '.join(missing)}; review_round with no "
+            "queries screens them",
+        )
     raw = ws.get("protocol")
     if raw is not None:
         protocol = Protocol.model_validate(raw)
         if not protocol.locked:
-            return CheckResult(False, "the protocol was amended; lock it and screen again")
+            return CheckResult(False, "the protocol was amended; lock it, then call review_round")
         valid = valid_versions(ws, protocol)
         old = [s.record_id for s in screenings if s.protocol_version not in valid]
         if old:
             return CheckResult(
                 False,
-                f"{len(old)} records were screened against older eligibility criteria; screen "
-                f"them again against version {protocol.version}",
+                f"{len(old)} records were screened against older eligibility criteria; "
+                "review_round with no queries screens them again against version "
+                f"{protocol.version}",
             )
     unreasoned = [s.record_id for s in screenings if not s.include and s.reason is None]
     if unreasoned:

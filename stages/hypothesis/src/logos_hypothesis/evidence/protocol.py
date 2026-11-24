@@ -366,8 +366,8 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
             "cards wait for that screening; leave these fields out to keep the criteria and the "
             "screening"
             if changed
-            else "an amendment that keeps the eligibility criteria: lock it, then screen the new "
-            "records; the records screened so far stay screened"
+            else "an amendment that keeps the eligibility criteria: lock it, then call "
+            "review_round; the records screened so far stay screened"
         )
     return result
 
@@ -420,7 +420,7 @@ def protocol_tools() -> list[HarnessTool]:
     )
     lock = Tool(
         "lock_protocol",
-        "Lock the latest protocol version. Search and screening start only on a locked protocol.",
+        "Lock the latest protocol version. A review round starts only on a locked protocol.",
         NoArgs,
         _lock_protocol,
         mutates=True,

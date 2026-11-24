@@ -11,12 +11,10 @@ from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
 import httpx
-from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Finish, Tool, run_call
+from logos_engine import Finish, run_call
 from logos_engine.harness import (
     Actor,
     CheckResult,
-    HarnessTool,
     Workspace,
     current_workspace,
 )
@@ -33,7 +31,6 @@ from .findings import source_of
 from .models import Card, ConceptMatch, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
 from .support import check_card, store_support
 
-EXTRACT = ActionType(name="hypothesis.extract_cards", group=ActionGroup.object_drafting)
 #: The activity event of the extraction's progress: one each time the calls of a card end.
 CARD_PROGRESS = f"{ENGINE_KEY}.cards_progress"
 add_sentences(
@@ -545,15 +542,15 @@ async def _each(
     return ended, None
 
 
-def card_tools() -> list[HarnessTool]:
-    tool = Tool(
-        "extract_cards",
-        "Fill an evidence card from the abstract of each finally included record. With no "
-        "record_ids it covers every included record that has no card yet.",
-        ExtractArgs,
-        _extract,
-    )
-    return [HarnessTool(tool, EXTRACT.name)]
+def cards_pending(ws: Workspace) -> bool:
+    """Whether the cards lack or hold a record: an included record has no card, a card's record is
+    no longer included, or no cards are stored although the protocol exists (stored empty once no
+    record is included, so the map can show that no study fills a cell)."""
+    if ws.get("protocol") is None:
+        return False
+    have = {c["record_id"] for c in ws.get("cards") or []}
+    included = set(_included_ids(ws))
+    return ws.get("cards") is None or have != included
 
 
 def check_cards(ws: Workspace) -> CheckResult:
