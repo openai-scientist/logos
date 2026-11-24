@@ -42,7 +42,8 @@ class DatasetSettings(BaseModel):
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse
     ordinal_max_levels: int = Field(11, ge=2)  # integer columns up to this many levels are ordinal
-    exploration_fraction: float = Field(0.3, gt=0, lt=1)  # rows kept for exploration
+    # rows kept for exploration; the experiment tree grows only on them, so half of the rows
+    exploration_fraction: float = Field(0.5, gt=0, lt=1)
     # a run with its own question also keeps exploration rows, when the confirmation part stays
     # large enough; off, only a run that looks for its question in the data has them
     split_keeps_exploration: bool = True
@@ -61,9 +62,10 @@ class DatasetSettings(BaseModel):
     split_effect_size: float = Field(0.2, gt=0)  # standardised effect the confirmation part detects
     # the exploration share is lowered when the confirmation part would detect less than this
     # standardised effect (a medium one: no smallest effect of interest exists at this stage), but
-    # never under ``split_min_exploration``
+    # never under ``split_min_exploration``; at the default it equals ``exploration_fraction``, so
+    # the share is not lowered; set it lower to let a weak confirmation part take rows back
     split_target_effect: float = Field(0.5, gt=0)
-    split_min_exploration: float = Field(0.2, gt=0, lt=1)
+    split_min_exploration: float = Field(0.5, gt=0, lt=1)
     split_alpha: float = Field(0.05, gt=0, lt=1)  # two-sided level of that power calculation
     split_power: float = Field(0.8, gt=0, lt=1)  # power of that calculation
     # screening of the primary table; every value below is a starting value, not yet calibrated
