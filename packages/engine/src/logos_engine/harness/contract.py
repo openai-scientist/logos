@@ -289,6 +289,17 @@ class ContractOutcome:
     key: str
     #: The goal in plain words, one sentence with no final full stop.
     goal: str
+    #: The opening of the task, written by the stage from the workspace: one goal for the agent to
+    #: reach in its own order, in place of "reach this outcome". Its items are feedback rows, not
+    #: separate tasks: the agent finishes when it judges the work done, and an item without a
+    #: boundary that is still red then stays a stated limit, with the check's reason. An item with
+    #: a boundary must still be met. ``None``: the outcome is met when every item of it is.
+    task: Callable[[Workspace], str] | None = None
+    #: The share of the stage budget the task of this outcome may spend, in place of the setting
+    #: ``outcome_budget_share``. ``None``: the setting.
+    budget_share: float | None = None
+    #: The most turns of one task of this outcome. ``None``: the setting ``outcome_max_turns``.
+    turns: int | None = None
 
 
 class ItemStatus(BaseModel):
