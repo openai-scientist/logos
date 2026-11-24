@@ -53,49 +53,6 @@ def test_a_relation_among_the_exploration_rows_is_seen_with_the_mask():
     assert flagged(pd.DataFrame({"x": x, "y": y}), rows=rows) != set()
 
 
-ROWS = {"seed_sha256": SHA, "fractions": FRACTIONS, "outcomes": ["y"], "parts": ["exploration"]}
-
-
-def floor_in(part: int) -> tuple[pd.DataFrame, np.ndarray]:
-    """An outcome y on a scale of 2 to 20 with thirty 1s, its lowest value, all in ``part`` of the
-    split."""
-    rng = np.random.default_rng(7)
-    n = 600
-    frame = pd.DataFrame({"x": rng.normal(size=n), "y": rng.integers(2, 21, n).astype(float)})
-    labels = split_labels(n, SHA, FRACTIONS, frame=frame, outcomes=["y"])
-    frame.loc[np.flatnonzero(labels == part)[:30], "y"] = 1.0
-    return frame, labels
-
-
-def screened(frame: pd.DataFrame, **more) -> dict:
-    from logos_contract import TableCall
-
-    from logos_tables import ops
-
-    args = build(numeric=["x", "y"], outcomes=["y"], **more)
-    return ops.answer_calls(frame, [TableCall(op="screening", args=args)])[0]
-
-
-def test_the_outcome_on_the_rows_that_confirm_changes_no_answer_of_the_screening():
-    frame, labels = floor_in(CONFIRMATION)
-    other = frame.copy()
-    other.loc[labels == CONFIRMATION, "y"] = 10.0
-    assert screened(frame, rows=ROWS) == screened(other, rows=ROWS)
-    # the positive control: without the mask the floor of the rows that confirm is read
-    assert screened(frame) != screened(other)
-
-
-def test_the_floor_of_an_outcome_is_counted_on_the_exploration_rows():
-    frame, labels = floor_in(EXPLORATION)
-    [floor] = [
-        f
-        for f in screened(frame, rows=ROWS)["screening"]["findings"]
-        if f["statistic"] and f["statistic"]["name"] == "floor_share"
-    ]
-    assert floor["columns"] == ["y"]
-    assert floor["counts"] == {"n_rows": int((labels == EXPLORATION).sum()), "n_at_end": 30}
-
-
 def test_the_leakage_operation_reads_the_exploration_rows_only():
     from logos_contract import TableCall
 

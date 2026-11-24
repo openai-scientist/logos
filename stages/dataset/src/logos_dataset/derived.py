@@ -130,15 +130,13 @@ def _runnable(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def reads_outcome(ws: Workspace, entry: dict[str, Any]) -> bool:
-    """Whether the check ``entry`` reads an outcome of the question, alone or with another column:
-    its count over every row less its count over the exploration rows is a count over the rows
-    that confirm."""
-    return bool(set(entry["columns"]) & set(tables.roles_of_question(ws)[0]))
+    """Whether the check ``entry`` reads an outcome of the question with another column."""
+    return tables.reads_outcome(ws, tables.call("checks", checks=[{"columns": entry["columns"]}]))
 
 
 def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
-    """The runs of ``checks``, by id. A check that reads an outcome counts the exploration rows
-    only, and none while no split is drawn."""
+    """The runs of ``checks``, by id. A check that reads an outcome with another column counts the
+    exploration rows only, and none while no split is drawn."""
     recipe = kept_words_only((ws.get("cleaning_recipe") or {}).get("steps", []))
     joint = [c for c in checks if reads_outcome(ws, c)]
     runs: dict[str, Any] = {}
@@ -197,7 +195,7 @@ def run_checks(
     for entry in entries:
         prior = (before.get("runs") or {}).get(entry["id"])
         changed = set(entry["columns"]) & set(columns_changed)
-        # a run of a check that reads an outcome stands for the rows of the
+        # a run of a check that reads an outcome with another column stands for the rows of the
         # split of the day, so it is counted again
         if (
             prior is not None
@@ -1100,7 +1098,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         )
         ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws), arm_name))
     if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
-        run_checks(ctx, ws)  # a check that reads an outcome follows the split
+        run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
     table_profile.refresh(
         ctx,
         ws,
