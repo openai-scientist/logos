@@ -75,7 +75,9 @@ def test_the_package_passes_the_contract_check_and_keeps_the_schema_name(done):
     assert [g.gate_id for g in package.quality.gates] == [f"QG{i:02d}" for i in range(1, 11)]
     # what the paper's editor needs of the protocol: the tuning and the preprocessing
     spec = body["protocol"]["specification"]
-    assert spec["tuning"] == "none" and spec["preprocessing"] == []
+    # the filters the programs ran are listed; none of them, and no transform, learns from rows
+    assert spec["tuning"] == "none"
+    assert {s["fitted_on"] for s in spec["preprocessing"]} <= {"no value is learned from the rows"}
 
 
 @pytest.mark.parametrize("meaning", [None, "Final exam score on a 0-20 scale."])
@@ -502,6 +504,39 @@ def test_the_package_agrees_with_the_bundle_on_the_flow_figure_and_the_control(d
     held = built(ws, bundle=bundle.model_copy(update={"robustness": attempted}))
     gate = next(g for g in held.quality.gates if g.gate_id == "QG04")
     assert gate.status == "pending" and "attempted" in gate.rationale
+
+
+def test_each_count_is_the_rows_its_computation_used_and_names_its_population(done):
+    _, ws = done
+    body = build_package(ws)
+    package = ExperimentResultPackage.model_validate(body)
+    plan, lock, snapshot, bundle, record = parts(ws)
+    used = {r["experiment_id"]: r["estimate"]["n_used"] for r in bundle.confirmatory_results}
+    primary = [c for c in package.results.comparisons if c.role == "primary"]
+    assert primary
+    for c in primary:
+        # the rows the estimate used, as its computation counted them
+        assert c.n_used == used[c.comparison_id]
+        assert c.n_population
+        if c.n_by_group:
+            assert sum(g.n for g in c.n_by_group) == c.n_used
+    # the table total is its own count, never the count of an analysis
+    wide = snapshot.model_copy(
+        update={
+            "sources": [{**s, "rows": 10_000} for s in snapshot.sources],
+            "split": {**snapshot.split, "parts": {"exploration": 4_000, "confirmation": 6_000}},
+        }
+    )
+    counts = {r.population: r.n for r in built(ws, snapshot=wide).results.row_counts}
+    assert counts == {"table": 10_000, "exploration": 4_000, "confirmation": 6_000}
+    assert all(c.n_used != counts["table"] for c in primary)
+    # the status of each fact about the data is on the wire, with who stands behind it
+    status = {(i.subject, i.scope): i for i in package.provenance.data_status}
+    assert {"licence", "citation", "timing"} <= {s for s, _ in status}
+    assert all(i.state != "confirmed" or i.said_by != "nobody" for i in status.values())
+    assert body["quality"]["readiness"] and {
+        r["status"] for r in body["quality"]["readiness"]
+    } <= {"met", "missing"}
 
 
 def missing_items(body: dict[str, Any]) -> set[str]:

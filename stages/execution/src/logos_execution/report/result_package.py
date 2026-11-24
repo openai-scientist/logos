@@ -61,6 +61,16 @@ from logos_execution.report.figure_rows import (
 )
 from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
 from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
+from logos_execution.report.paper_facts import (
+    comparison_rows,
+    data_status,
+    filter_steps,
+    flows_and_groups,
+    readiness,
+    row_counts,
+    timing_item,
+    timing_words,
+)
 from logos_execution.report.references import METHODS, methods_used
 from logos_execution.report.replication_code import independence_words, replication_code
 from logos_execution.report.sensitivity import confounding_sensitivity
@@ -521,17 +531,19 @@ def _input_groups(
                 hid=hid,
                 suffix=suffix,
             )
-        found.append(
-            {
-                "group_id": f"{hid}-{suffix}",
-                "name": say("group_name", lang, name=say(name, lang), names=", ".join(names)),
-                "columns": len(names),
-                "column_names": names,
-                "known_at": known,
-                "used": True,
-                "note": None,
-            }
-        )
+        group = {
+            "group_id": f"{hid}-{suffix}",
+            "name": say("group_name", lang, name=say(name, lang), names=", ".join(names)),
+            "columns": len(names),
+            "column_names": names,
+            "known_at": known,
+            "used": True,
+            "note": None,
+        }
+        if known is None:
+            timeline = snapshot.timeline.model_dump(mode="json") if snapshot.timeline else None
+            group["note"] = timing_words(timing_item(group, timeline))
+        found.append(group)
     return found
 
 
@@ -691,6 +703,37 @@ def _outcome_end_descriptives(
                     "n": f.counts.get("n_rows"),
                     "unit": "share",
                     "run_ids": [run_of[h["id"]]] if h["id"] in run_of else [],
+                }
+            )
+    return found
+
+
+def _analysed(comparisons: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The rows each primary estimate used, as a fact of the data: ``analysed`` for the only
+    primary estimate, else ``analysed_<analysis>`` for each."""
+    used = {
+        c["analysis_id"]: c["n_used"]
+        for c in comparisons
+        if c["role"] == "primary" and c.get("n_used") is not None
+    }
+    if len(used) == 1:
+        return {"analysed": next(iter(used.values()))}
+    return {f"analysed_{analysis}": n for analysis, n in used.items()}
+
+
+def _factors(hypotheses: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The exposure of each hypothesis as a factor with the levels its estimand contrasts; a
+    hypothesis whose estimand names no levels has no factor."""
+    found: list[dict[str, Any]] = []
+    for h in hypotheses:
+        contrast = ((h.get("estimand") or {}).get("exposure") or {}).get("contrast")
+        if isinstance(contrast, list) and contrast:
+            found.append(
+                {
+                    "factor_id": f"{h['id']}-exposure",
+                    "name": _text(h["program"]["exposure"]),
+                    "role": "treatment",
+                    "levels": [str(c) for c in contrast],
                 }
             )
     return found
@@ -906,7 +949,7 @@ def _specification(
         },
         "assurance_target": None,  # set from the bundle once the results are read
         "units": [],
-        "factors": [],
+        "factors": _factors(planned),
         "inputs": inputs,
         "treatments": treatments,
         "metrics": metrics,
@@ -1449,6 +1492,10 @@ def result_package(
         plan, lock, snapshot, question, missing, warnings, cards, searched=bundle.search
     )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
+    flows, groups = flows_and_groups(bundle.tables_and_figures)
+    spec["preprocessing"] += filter_steps(
+        [s.entry_id for s in slots(plan) if s.kind == MAIN], flows
+    )
     labels = {h["id"]: _label(h) for h in plan.hypotheses}
     seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}
     receipts = bundle.replication_package.get("envelope_result_sha256") or {}
@@ -1590,6 +1637,7 @@ def result_package(
                 "method": f"{estimate.get('metric')} ({method or say('se_not_recorded', lang)})",
                 "per_seed": None,
                 "note": note,
+                **comparison_rows(entry_id, estimate, role == "primary", flows, groups),
             }
         )
 
@@ -1906,6 +1954,11 @@ def result_package(
                 "states": {
                     package_key: states.get(key) or "unknown"
                     for key, package_key in _PACKAGE_FIELDS.items()
+                }
+                | {
+                    key: states.get(key) or "unknown"
+                    for key in ("availability", "ethics")
+                    if kind in ("own_unpublished", "third_party_unpublished")
                 },
                 "availability": _or_none(source.get("availability")),
                 "ethics": _or_none(source.get("ethics")),
@@ -1914,9 +1967,12 @@ def result_package(
                 "columns": int(source.get("columns") or 0),
                 "classes": {},
                 "facts": {
-                    k: v
-                    for k, v in parts.items()
-                    if isinstance(v, int) and source.get("role") == "primary"
+                    **{
+                        k: v
+                        for k, v in parts.items()
+                        if isinstance(v, int) and source.get("role") == "primary"
+                    },
+                    **(_analysed(comparisons) if source.get("role") == "primary" else {}),
                 },
                 **(
                     {"ida_summary": snapshot.ida_summary}
@@ -2034,6 +2090,9 @@ def result_package(
             "next_study": next_study(plan, snapshot, bundle),
             "findings": [f.model_dump(mode="json") for f in bundle.findings],
             "claim_acceptances": [a.model_dump(mode="json") for a in bundle.claim_acceptances],
+            "row_counts": row_counts(
+                int(main_source.get("rows") or 0) if main_source else None, parts
+            ),
         },
         "artifacts": [dict(a) for a in artifacts],
         "figures": _figures(
@@ -2053,6 +2112,12 @@ def result_package(
             "code": code,
             "environments": environments,
             "models": [m.model_dump(mode="json") for m in models],
+            "data_status": data_status(
+                data,
+                spec["inputs"],
+                snapshot.timeline.model_dump(mode="json") if snapshot.timeline else None,
+                NOT_ESTABLISHED,
+            ),
         },
     }
     if not artifacts:
@@ -2429,6 +2494,63 @@ def _with_search(ws: Workspace, built: ExperimentResultPackage) -> ExperimentRes
     return with_search
 
 
+def tree_analyses(
+    tree: Mapping[str, Any], analyses: Sequence[Mapping[str, Any]], now: datetime
+) -> list[dict[str, Any]]:
+    """One exploratory analysis for each node of the round-1 tree that ran (computed an estimate
+    or failed), outside the plan: the tries that chose what the confirmation tests. Estimand,
+    comparison, interval and unit are those of the hypothesis's planned analysis; the words carry
+    no number. A node that never ran is not an analysis."""
+    planned = {a["analysis_id"]: a for a in analyses}
+    tests = (tree.get("multiplicity") or {}).get("tests")
+    found: list[dict[str, Any]] = []
+    for node in tree.get("nodes") or []:
+        main = planned.get(f"{node.get('hypothesis_id')}-analysis")
+        if main is None or not (node.get("estimate") or node.get("status") == "buggy"):
+            continue
+        ran = "computed an estimate" if node.get("estimate") else "failed before it computed"
+        found.append(
+            {
+                "analysis_id": f"tree-{node['node_id']}",
+                "analysis_class": "exploratory",
+                "hypothesis_ids": [node["hypothesis_id"]],
+                "metric_id": main["metric_id"],
+                "estimand": main["estimand"],
+                "comparison": main["comparison"],
+                "method": f"a try of the search ({node['stage']}, {node['kind']}); its program "
+                "is kept with the round-1 evidence",
+                "interval": main["interval"],
+                "unit_of_analysis": main["unit_of_analysis"],
+                "multiplicity": (
+                    f"{tree['multiplicity'].get('method')} over the tests of the exploration round"
+                    if tests
+                    else None
+                ),
+                "failure_policy": main["failure_policy"],
+                "decision": None,
+                "added_at": now.isoformat(),
+                "reason": f"a direction the search tried on the exploration rows: it {ran} and "
+                f"its status is {node['status']}",
+            }
+        )
+    return found
+
+
+def _with_tree(built: ExperimentResultPackage, tree: Mapping[str, Any]) -> ExperimentResultPackage:
+    """The package with the tries of the round-1 tree as exploratory analyses; the package
+    without them when it fails its own check with them."""
+    rows = tree_analyses(tree, [a.model_dump() for a in built.analyses()], datetime.now(UTC))
+    if not rows:
+        return built
+    try:
+        added = [*built.results.added_analyses, *(AddedAnalysis.model_validate(r) for r in rows)]
+        results = built.results.model_copy(update={"added_analyses": added})
+        with_tree = built.model_copy(update={"results": results})
+        return with_tree if not check_result_package(with_tree) else built
+    except ValueError:
+        return built
+
+
 def build_package(ws: Workspace) -> dict[str, Any] | None:
     """The package of the run as the engine publishes it, or None when the plan has nothing to
     state results for. A package that fails its own shape is not published and is recorded as a
@@ -2455,6 +2577,8 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
             built = built.model_copy(update={"results": results})
         if built is not None:
             built = _with_search(ws, built)
+        if built is not None and bundle.research_tree is not None:
+            built = _with_tree(built, bundle.research_tree.model_dump(mode="json", by_alias=True))
     except (KeyError, TypeError, ValueError) as exc:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)
@@ -2465,6 +2589,9 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
     if bundle.research_tree is not None:
         # the writing stage reads the tree's counts from the package, not from the bundle
         package["research_tree"] = bundle.research_tree.model_dump(mode="json", by_alias=True)
+    package["quality"]["readiness"] = readiness(
+        package, snapshot_of(ws).dictionary, say("se_not_recorded", ws.ctx.language)
+    )
     return package
 
 
