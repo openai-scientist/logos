@@ -333,6 +333,44 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             c.ci_high,
             c.ci_level,
         )
+        # the rows this estimate used, as its computation counted them, and the rows of each group:
+        # the count to write for an analysis, never the rows of the whole file
+        if c.n_used is not None:
+            _add(
+                ledger,
+                Entry(
+                    f"{c.comparison_id}.n_used",
+                    c.n_used,
+                    "count",
+                    f"rows used by {c.label}: {c.n_population or 'rows after its filters'}",
+                    c.comparison_id,
+                    noun="rows analysed",
+                ),
+            )
+        for i, g in enumerate(c.n_by_group):
+            _add(
+                ledger,
+                Entry(
+                    f"{c.comparison_id}.n.g{i}",
+                    g.n,
+                    "count",
+                    f"rows of group {g.label} among the rows used by {c.label}",
+                    c.comparison_id,
+                    noun=f"rows with {g.label}",
+                ),
+            )
+    for r in res.row_counts:
+        _add(
+            ledger,
+            Entry(
+                f"rows.{r.population}",
+                r.n,
+                "count",
+                r.meaning,
+                "row_counts",
+                noun=f"{r.population} rows",
+            ),
+        )
     # A ceiling a run contradicts is never stated: the experiment must say which is right.
     contradicted = {"ceiling"} if source_conflicts(pkg) else set()
     for d in res.descriptives:
@@ -397,7 +435,12 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             ("rows", d.rows, f"rows of the whole file {d.name}, before exclusions", "rows"),
             ("columns", d.columns, f"columns of {d.name}", "columns"),
         ]
-        facts += [(k, v, f"{k} of {d.name}", noun_of_name(k)) for k, v in d.facts.items()]
+        facts += [
+            (k, v, "rows of a primary analysis, after its filters", "rows analysed")
+            if k.startswith("analysed")
+            else (k, v, f"{k} of {d.name}", noun_of_name(k))
+            for k, v in d.facts.items()
+        ]
         facts += [
             (
                 f"classes.{k}",
@@ -749,7 +792,27 @@ def build_obligations(
         if any(re.search(rf"\b{re.escape(d)}\b", condition) for d in deviations):
             continue  # a condition about a deviation is reported with the deviation itself
         out.append(Obligation(f"condition-{i}", "condition", condition, "limitations"))
+    # what the dataset and design stages recorded of the data, with its state: a fact the
+    # researcher confirmed is stated as fact, one only proposed or never said is a limit
+    stated = pkg.provenance.data_status
+    for i, s in enumerate(stated, start=1):
+        if s.state in ("proposed", "unknown"):
+            who = (
+                f"proposed by the {s.said_by}" if s.state == "proposed" else "not stated by anyone"
+            )
+            value = f" ({s.value})" if s.value else ""
+            out.append(
+                Obligation(
+                    f"data-status-{i}",
+                    "missing_item",
+                    f"Data status: the {s.subject} of {s.scope}{value} is {who}, not confirmed "
+                    "by the researcher",
+                    "limitations",
+                )
+            )
     for i, item in enumerate(pkg.quality.validation.missing_items, start=1):
+        if stated and item.required_by == "provenance.data":
+            continue  # the data status above says it, with its state
         out.append(
             Obligation(
                 f"missing-{i}",
