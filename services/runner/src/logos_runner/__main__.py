@@ -1,5 +1,6 @@
 """Start the runner: ``logos-runner run`` (also with no sub-command) or ``python -m logos_runner``;
-``logos-runner add PATH --name NAME`` registers a file on this machine."""
+``logos-runner add PATH --name NAME`` registers a file on this machine (local mode only).
+``RUNNER_MODE=cloud`` runs the jobs of Platform-stored files with the Platform's service key."""
 
 from __future__ import annotations
 
@@ -41,7 +42,11 @@ def _run(settings: Settings) -> int:
                 sandbox = DockerSandbox(
                     image=settings.sandbox_image, runtime=settings.sandbox_runtime
                 )
-            Worker(client, DatasetList(settings.home), sandbox).run_forever()
+            cloud = settings.mode == "cloud"
+            worker = Worker(
+                client, None if cloud else DatasetList(settings.home), sandbox, cloud=cloud
+            )
+            worker.run_concurrently(settings.concurrency)
         except KeyboardInterrupt:
             return 0
     return 0
@@ -77,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 2
     if args.command == "add":
+        if settings.mode == "cloud":
+            print("only a local runner registers a file", file=sys.stderr)
+            return 2
         return _add(settings, args)
     return _run(settings)
 

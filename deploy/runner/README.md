@@ -13,9 +13,13 @@ one sandbox container per analysis bundle.
   from disk, so `SANDBOXD_MEMORY` (default `1g`, no swap) must cover the asked columns of the
   exploration rows several times over, plus what the bundle builds from them. A bundle that runs
   out of memory ends as a failed run, not as a finding.
-- sandboxd runs one bundle at a time and answers 429 while busy. The runner asks again with a
+- sandboxd runs up to `SANDBOXD_SLOTS` bundles at once (default 4). A run past that waits for a
+  slot, up to `SANDBOXD_QUEUE_SECONDS` (default 300), then gets 429. The runner asks again with a
   growing pause, three tries in all, then reports `sandbox_unavailable`, never an analysis
-  failure.
+  failure. Each running container holds `SANDBOXD_MEMORY`, so slots x memory must fit the host.
+- The runner computes `RUNNER_CONCURRENCY` jobs at once (default 4). `RUNNER_MODE=cloud` with
+  `RUNNER_SERVICE_KEY` (the Platform's `RUNNER_SERVICE_KEY`) serves the jobs of Platform-stored
+  files instead of a registered local file, reading each file from the Platform for its job.
 - Each bundle runs with no network, a read-only root, user 65534, no capabilities, no new
   privileges, capped memory (no swap), processes, open files and `/tmp`, and a wall-clock limit.
   No host folder is mounted: the inputs go in on stdin and the result comes back on stdout.

@@ -1,6 +1,8 @@
 # Dev stack: Platform (management) + Postgres + the engines + oversight, built from the monorepo root.
 # Keys below are local-only service keys. Model keys are set in the Platform (admin models), never here.
 # Start: docker compose --env-file .env.local -f deploy/docker-compose.dev.yml up -d --build
+# Own-code nodes of the experiment tree need the runner and sandboxd below, and the sandbox image
+# they start, which only a docker build makes (docker compose ... --profile images build sandbox-image).
 # The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
 # STORAGE_BACKEND). Without it they fall back to their defaults and the connection routes answer 503.
 name: logos-dev
@@ -221,6 +223,64 @@ services:
       interval: 10s
       timeout: 3s
       retries: 20
+
+  # The cloud runner: claims the jobs of Platform-stored files (every upload) with the Platform's
+  # service key, reads each file from the Platform for the length of its job, and runs
+  # RUNNER_CONCURRENCY jobs at once. It holds no docker socket: bundles go to sandboxd.
+  runner:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/runner/Dockerfile
+    environment:
+      RUNNER_PLATFORM_URL: http://management:8080
+      RUNNER_MODE: cloud
+      RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
+      RUNNER_CONCURRENCY: ${RUNNER_CONCURRENCY:-2}
+      RUNNER_SANDBOX_URL: http://sandboxd:8080
+      RUNNER_SANDBOX_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
+    depends_on:
+      management:
+        condition: service_healthy
+      sandboxd:
+        condition: service_started
+    networks:
+      - default
+      - sandbox
+
+  # sandboxd holds the docker socket and starts one sandbox container per bundle, SANDBOXD_SLOTS at
+  # a time (each holds SANDBOXD_MEMORY: slots x memory must fit the host). Dev only: it runs as
+  # root so that it can use the socket of Docker Desktop, and it sits on the internal network.
+  sandboxd:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/runner/sandboxd/Dockerfile
+    user: "0:0"
+    environment:
+      SANDBOXD_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
+      SANDBOXD_IMAGE: logos-sandbox:dev
+      SANDBOXD_MEMORY: ${SANDBOXD_MEMORY:-512m}
+      SANDBOXD_SLOTS: ${SANDBOXD_SLOTS:-2}
+      SANDBOXD_QUEUE_SECONDS: ${SANDBOXD_QUEUE_SECONDS:-300}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - sandbox
+
+  # Builds the image of a sandbox container (docker compose ... --profile images build sandbox-image);
+  # it is never started.
+  sandbox-image:
+    profiles: ["images"]
+    image: logos-sandbox:dev
+    build:
+      context: ..
+      dockerfile: services/runner/sandbox/Dockerfile
+
+networks:
+  # No route out: sandboxd and the runner reach each other, nothing else.
+  sandbox:
+    internal: true
 
 volumes:
   logos_db_data:
