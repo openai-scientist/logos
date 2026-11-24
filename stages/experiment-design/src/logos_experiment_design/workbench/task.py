@@ -133,9 +133,10 @@ exposure and what each column is. A column they placed before the exposure is a 
 adjuster even when its timing is not confirmed; say why you adjust for it or leave it out. For \
 each open rival, say which design choice answers it, or that none can, and what that leaves \
 unsettled. Answer each review challenge with a change to the design or a reasoned keep \
-(keep_design records a keep). The researcher locks: lock_plan only asks them. Finish by saying \
-what you decided and why. If your tools cannot finish, call cannot_repair with the reason, then \
-finish."""
+(keep_design records a keep). When a choice is the researcher's and no tool of yours asks it, put \
+your own question with ask_researcher. The researcher locks: lock_plan only asks them. Finish by \
+saying what you decided and why. If your tools cannot finish, call cannot_repair with the reason, \
+then finish."""
 
 
 def lock_task(ws: Workspace) -> str:

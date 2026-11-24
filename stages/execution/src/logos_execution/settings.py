@@ -4,6 +4,9 @@ from pydantic import BaseModel, Field
 
 
 class ExecutionSettings(BaseModel):
+    # the agent may put a question of its own to the researcher (ask_researcher) and writes its
+    # own account at the stage review
+    outcome_tasks: bool = False
     min_cell: int = Field(5, ge=1)  # a count below it is never shown
     # prototype: the explore round is an investigation objective (what bears on the claim, which
     # experiments carry information) instead of a tree to grow, and the findings offered are

@@ -27,7 +27,10 @@ from ..budget import StageCapReached
 from ..context import AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from . import requests
+from .account import writer as account_writer
 from .actions import NOT_APPROVED, ActionPipeline, DecisionEntry, Guard, Outcome, answer_logger
+from .agent_question import COMMITMENTS, question_tool
+from .agent_question import TOOL as AGENT_QUESTION_TOOL
 from .calls import Budgets, CallSpec
 from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
@@ -382,6 +385,23 @@ class HarnessSpec:
     #: on ``next_stage_input`` that says why, which the Platform reads at the completion. A
     #: send-back of such a run (a revision) goes on from the workspace it left.
     handoff_items: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Add the agent's own question (``agent_question``) to a stage with no tool of that
+        name; a run offers it only with ``outcome_tasks`` on."""
+        if any(ht.tool.name == AGENT_QUESTION_TOOL for ht in self.tools):
+            return
+        action = ActionType(
+            name=f"{self.engine_key}.{AGENT_QUESTION_TOOL}", group=ActionGroup.read_compute
+        )
+        found = {
+            ht.tool.name: self.actions.get(ht.action) or CATALOGUE.get(ht.action)
+            for ht in self.tools
+        }
+        committing = {n for n, a in found.items() if a is not None and a.group in COMMITMENTS}
+        tool = question_tool(list(found), self.actions, action.name, self.hidden, committing)
+        object.__setattr__(self, "tools", [*self.tools, tool])
+        object.__setattr__(self, "actions", {**self.actions, action.name: action})
 
 
 _SENTENCE_END = re.compile(r"[.!?](\s|$)")
@@ -772,7 +792,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         own = {
             ht.tool.name
             for ht in h.tools
-            if h.answer_with_tools and action_of(h, ht.action).group is not PINNED
+            if h.answer_with_tools
+            and action_of(h, ht.action).group is not PINNED
+            and ht.tool.name != AGENT_QUESTION_TOOL
         }
         system = h.system_prompt_for(ws) if h.system_prompt_for else h.system_prompt
         try:
@@ -1091,6 +1113,16 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     split_note=h.split_note,
                     on_approved=h.on_stage_approved,
                     owes=h.stage_review_owes,
+                    account=(
+                        account_writer(
+                            ctx,
+                            ws,
+                            h.system_prompt_for(ws) if h.system_prompt_for else h.system_prompt,
+                            h.engine_key,
+                        )
+                        if getattr(ctx.settings, "outcome_tasks", False)
+                        else None
+                    ),
                 )
             if h.on_stage_approved is not None:
                 # a set the researcher approved now holds: the items it met are met

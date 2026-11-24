@@ -83,6 +83,10 @@ class Ask:
     #: The researcher is not shown the suggestion, so the answer does not lean on it: the option
     #: that is applied when no one answers still has to be one of the options.
     sealed: bool = False
+    #: An open question: it may offer one option of its own, the typed answer being the main one.
+    open: bool = False
+    #: The agent wrote the words in the run's language: no model rewrites them for the gate.
+    as_written: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,7 +126,7 @@ def _header(ask: Ask) -> str | None:
 
 def _count(ask: Ask) -> str | None:
     n = len(ask.options)
-    if OPTIONS_MIN <= n <= OPTIONS_MAX:
+    if (1 if ask.open else OPTIONS_MIN) <= n <= OPTIONS_MAX:
         return None
     return f"the question has {n} options of its own, not {OPTIONS_MIN} to {OPTIONS_MAX}"
 
@@ -416,6 +420,7 @@ class Questions:
             counted=question.counted,
             header=shown.header,
             **({"sealed": True} if shown.sealed else {}),
+            **({"as_written": True} if shown.as_written else {}),
         )
         token = current_unit.set(f"question:{question.key}")
         try:
@@ -572,6 +577,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
         counted=question.counted,
         header=ask.header,
         **({"sealed": True} if ask.sealed else {}),
+        **({"as_written": True} if ask.as_written else {}),
     )
     question.on_answer(ws, answer)
     return answer
@@ -598,7 +604,7 @@ def decided_line(ask: Ask, why: str) -> str:
     """One plain sentence for a stage review, built from its parts: what the agent took, why it
     matters for the conclusion, and how to change it. No id or code is shown."""
     taken = next((o for o in ask.options if o.id == ask.recommended), ask.options[0])
-    what = f"{DECIDED_TOPIC}{ask.header or 'this step'}{DECIDED_TOOK}{taken.label}\""
+    what = f'{DECIDED_TOPIC}{ask.header or "this step"}{DECIDED_TOOK}{taken.label}"'
     if taken.description:
         what += f" ({taken.description})"
     reason = why.strip() if why.strip().endswith((".", "!", "?")) else f"{why.strip()}."
