@@ -853,6 +853,11 @@ def _specification(
                 "missing_prior_action",
                 hid=hid,
             )
+    if (snapshot.split.get("parts") or {}).get("confirmation"):
+        # the dataset stage describes every column alone on every row; a relation of an outcome
+        # with another column is refused on the rows that confirm until the unseal
+        # (``logos_tables.tiers``)
+        prior.append(say("data_exposure", lang))
     for entry in plan.set_aside:
         hypotheses.append(
             {
