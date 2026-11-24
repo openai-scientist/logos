@@ -80,6 +80,8 @@ __all__ = [
     "MARGIN",
     "MECHANISM",
     "ORIGIN_PART",
+    "PRIOR_LOOK",
+    "PRIOR_LOOK_SUBJECT",
     "QUESTION_COLUMN",
     "QUESTION_KIND",
     "QUESTION_KINDS",
@@ -172,6 +174,11 @@ MARGIN = "margin"
 #: The probability the student gave, before the lock, that the verdict of a hypothesis will be
 #: ``supported``; the subject is its id. Only the researcher writes it.
 STUDENT_FORECAST = "student_forecast"
+#: That the researcher has already seen data or results of this file before the lock (an earlier
+#: run's result, a table, a chart); the subject is ``PRIOR_LOOK_SUBJECT``, the value ``seen`` and
+#: the reason their words. Only the researcher writes it.
+PRIOR_LOOK = "prior_look"
+PRIOR_LOOK_SUBJECT = "data"
 # The kinds the design and execution stages write; the subject is a hypothesis id.
 #: The columns the main program adjusts for, a sorted list.
 ADJUSTMENT_SET = "adjustment_set"

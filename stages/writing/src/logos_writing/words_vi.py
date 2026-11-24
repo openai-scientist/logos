@@ -21,6 +21,7 @@ add_words(
         w.LOCK_REFUSE: (
             "Để gửi trả, hãy viết một bình luận: giai đoạn quay lại bước axis cùng bình luận đó."
         ),
+        w.READINESS_HEAD: "Gói kết quả còn thiếu những gì để viết bài:",
         w.CLAIMS_HEAD: "Các kết luận sẽ khóa:",
         w.UNWRITTEN_HEAD: "Không viết trong bài:",
         "dropped by the researcher at the lock": "bị nhà nghiên cứu bỏ ra khi khóa",

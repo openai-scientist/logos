@@ -47,8 +47,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "contradicted when the interval lies wholly on the other side of zero; otherwise it is "
         "not shown.",
         "{hid} ({label}): hiệu ứng được dự đoán {direction}; alpha {alpha}. Giả thuyết được ủng "
-        "hộ khi khoảng tin cậy {level} nằm hoàn toàn {direction}{margin}; bị bác bỏ khi khoảng "
-        "nằm hoàn toàn ở phía bên kia của không; nếu không thì không được chứng minh.",
+        "hộ khi khoảng tin cậy {level} nằm hoàn toàn {direction}{margin}; đi ngược dự đoán khi "
+        "khoảng nằm hoàn toàn ở phía bên kia của không; nếu không thì không được chứng minh.",
     ),
     "prior_not_recorded": (
         "no statement of what the researcher had already seen of the data was recorded",
@@ -63,6 +63,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "nhà nghiên cứu nói rằng họ chưa thấy giá trị dữ liệu nào",
     ),
     "prior_line": ("{hid}: {said}.", "{hid}: {said}."),
+    "data_exposure": (
+        "Before the lock, the marginal distribution of every column, the outcome included, was "
+        "seen on all rows; no relation between exposure and outcome was computed on the "
+        "confirmation rows.",
+        "Trước khi khóa, phân bố riêng của mọi cột, kể cả cột kết quả, đã được xem trên mọi dòng; "
+        "không có liên hệ nào giữa yếu tố nghiên cứu và kết quả được tính trên các dòng xác nhận.",
+    ),
     "measure_composed": (
         "{family} estimate of {outcome} on {exposure}",
         "ước lượng {family} của {outcome} theo {exposure}",
@@ -304,6 +311,26 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "figure_step": ("Step", "Bước"),
     "figure_rows": ("Rows", "Số dòng"),
     "figure_primary": ("Planned analysis", "Phân tích theo kế hoạch"),
+    "figure_yes": ("Yes", "Có"),
+    "figure_no": ("No", "Không"),
+    "figure_fork_no_adjustment": ("Unadjusted", "Không hiệu chỉnh"),
+    "figure_fork_wide_adjustment": ("Broader adjustment", "Hiệu chỉnh rộng hơn"),
+    "figure_smd": (
+        "Absolute standardised difference between the groups",
+        "Chênh lệch chuẩn hóa tuyệt đối giữa các nhóm",
+    ),
+    "figure_null_x": (
+        "t statistic of the exposure under permutation",
+        "Thống kê t của phơi nhiễm khi hoán vị",
+    ),
+    "figure_null_y": ("Permutations", "Số hoán vị"),
+    "figure_spec_x": ("Covariate subset", "Tập biến hiệu chỉnh"),
+    "figure_estimate": ("Estimate", "Ước lượng"),
+    "figure_analysis": ("Analysis", "Phân tích"),
+    "figure_direction": ("Direction", "Hướng"),
+    "figure_subgroup": ("Subgroup", "Nhóm con"),
+    "figure_overall": ("All rows analysed", "Tất cả các dòng được phân tích"),
+    "figure_too_few": ("too few rows in a group", "một nhóm có quá ít dòng"),
     # gates
     "gate_QG01": ("Objective and metric", "Mục tiêu và thước đo"),
     "gate_QG02": ("Data and environment provenance", "Nguồn gốc dữ liệu và môi trường"),
@@ -654,12 +681,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_all_confirmation_rows": (
         "all rows of the confirmation part",
         "mọi dòng của phần xác nhận",
-    ),
-    "f_zero_left_out": (
-        "the table keeps them, so the main result about {outcome} leaves those rows out, as the "
-        "plan states, and a second analysis reads them back in ({added} added).",
-        "bảng vẫn giữ chúng, nhưng kết quả chính về {outcome} bỏ những dòng đó ra theo kế hoạch, "
-        "và một phân tích thứ hai đọc chúng trở lại ({added} dòng được thêm).",
     ),
     "f_requirement": (
         'the question asks about "{requirement}" ({column}): {why}',
@@ -1090,17 +1111,19 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Nút tốt nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ lại trong số "
         "các nút đã tính được độ khớp.",
     ),
-    "choose_best_planned_analysis": (
-        "Best node of {hid}: {node}, the planned analysis, because no other node has a computed "
-        "held-out fit.",
-        "Nút tốt nhất của {hid}: {node}, phân tích theo kế hoạch, vì không nút nào khác tính "
-        "được độ khớp trên các hàng giữ lại.",
+    "choose_best_lowest_error": (
+        "Lowest prediction error of {hid}: {node}, the node with the lowest held-out loss among "
+        "the nodes whose held-out fit was computed. This ranks prediction only, not the estimate "
+        "the question asks about, so every kept node above stays a candidate.",
+        "Sai số dự đoán thấp nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ "
+        "lại trong số các nút đã tính được độ khớp. Thứ hạng này chỉ nói về dự đoán, không nói "
+        "về ước lượng mà câu hỏi cần, nên mọi nút được giữ ở trên vẫn là ứng viên.",
     ),
-    "choose_best_partial_fit": (
-        "Best node of {hid}: {node}, the earliest node whose held-out folds did not all fail; "
-        "the planned analysis did not run and no node has a complete held-out fit.",
-        "Nút tốt nhất của {hid}: {node}, nút sớm nhất có các nhóm giữ lại không lỗi hết; phân "
-        "tích theo kế hoạch không chạy được và không nút nào có độ khớp đầy đủ.",
+    "choose_best_no_held_out_fit": (
+        "No node of {hid} has a held-out fit computed inside the locked bounds, so no try is "
+        "ranked above the others.",
+        "Không nút nào của {hid} tính được độ khớp trên các hàng giữ lại trong giới hạn đã "
+        "khóa, nên không hướng thử nào được xếp trên các hướng còn lại.",
     ),
     "choose_type_hint": (
         "To choose, pick an option or type the numbers, for example 1 or 1,2.",

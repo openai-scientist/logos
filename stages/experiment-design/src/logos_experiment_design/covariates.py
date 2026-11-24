@@ -33,6 +33,7 @@ from logos_experiment_design import adjustment, ledger, programs, releases
 from logos_experiment_design.families import MANY_LEVEL_EXPOSURE
 from logos_experiment_design.workbench.state import ADJUSTMENT as ADJUSTMENT_CHOICES
 from logos_experiment_design.workspace import (
+    dataset_timeline,
     dated_before,
     hypothesis_of,
     limits_of,
@@ -454,6 +455,32 @@ def named_confounders_in_plan(ws: Workspace, hid: str) -> list[str]:
     return [name for name in held if name not in told]
 
 
+def _placed_by_researcher_only(ws: Workspace, chosen: list[str], exposure: list[str]) -> list[str]:
+    """One line for the chosen columns whose place before the exposure rests on the researcher's
+    answer alone: the timeline the data stage published does not confirm it, and says what it
+    holds for the column instead."""
+    published, placed = dataset_timeline(ws), timeline_of(ws)
+    held = {}
+    for name in chosen:
+        # a common cause the researcher named is not placed by an order: it is said as such above
+        if dated_before(published, name, exposure) or not dated_before(placed, name, exposure):
+            continue
+        claim = published.columns.get(name)
+        held[name] = (
+            "no tier"
+            if claim is None or claim.value is None
+            else f"{claim.value}, {claim.status} by {claim.source}"
+        )
+    if not held:
+        return []
+    return [
+        "The data timeline does not confirm that "
+        + "; ".join(f"{name} ({said})" for name, said in held.items())
+        + f" {'was' if len(held) == 1 else 'were'} fixed before {', '.join(exposure)}: the "
+        "researcher's answer places " + ("it" if len(held) == 1 else "them") + " there."
+    ]
+
+
 def limitation_texts(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the covariates of ``hid``, written by code: the columns code chose and
     why, the candidates left out and why, what an agent named that was ignored, and what the
@@ -464,7 +491,6 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         return []
     exposure = record.get("exposure") or "the exposure"
     chosen = record.get("chosen") or []
-    labelled = "confirmed by the timeline"
     lines = []
     if record.get("failed"):
         lines.append(
@@ -473,14 +499,16 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
         )
     elif chosen:
         lines.append(
-            f"Code chose the covariates {', '.join(chosen)}: each is {labelled} as measured before "
-            f"{exposure} and is not a key or a near copy of the outcome. Neither the relation with "
-            f"{exposure} nor the relation with the outcome picked a column."
+            f"Code chose the covariates {', '.join(chosen)}: each is placed before {exposure} (or "
+            "is called a common cause by the researcher) and is not a key or a near copy of the "
+            f"outcome. Neither the relation with {exposure} nor the relation with the outcome "
+            "picked a column."
         )
+        lines += _placed_by_researcher_only(ws, chosen, hypothesis["exposure"])
     else:
         lines.append(
-            f"Code found no column {labelled} as measured before {exposure} that the table can "
-            "use, so the plan has no default covariates."
+            f"Code found no column placed before {exposure} that the table can use, so the plan "
+            "has no default covariates."
         )
     if unadjusted := unadjusted_many_level(ws, hid):
         lines.append(

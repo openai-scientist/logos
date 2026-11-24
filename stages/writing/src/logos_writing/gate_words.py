@@ -47,11 +47,19 @@ KEEP_FAILING = (
 )
 
 
-def lock_prompt(labels: dict[str, Any]) -> str:
+READINESS_HEAD = "What the package still lacks for a paper:"
+READINESS_LINE = "- {need}: {reason}"
+
+
+def lock_prompt(labels: dict[str, Any], lacks: list[tuple[str, str]] | None = None) -> str:
     """The lock gate's question: what freezing does, how to send it back, the claim ceiling and
-    the claims with the most each may say, so the researcher reads them without opening a file."""
+    the claims with the most each may say, so the researcher reads them without opening a file.
+    ``lacks``: what the experiment package still lacks for a paper, each a need and its reason."""
     rows = labels.get("labels", [])
     lines = [LOCK_ASK, LOCK_REFUSE]
+    if lacks:
+        lines.append(READINESS_HEAD)
+        lines += [READINESS_LINE.format(need=need, reason=reason) for need, reason in lacks]
     ceiling = (labels.get("ceiling") or {}).get("strength")
     if ceiling:
         lines.append(CEILING.format(strength=ceiling))

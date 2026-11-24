@@ -353,6 +353,17 @@ def no_unreferenced_digits(text: str, allowed: Callable[[str], bool]) -> CheckRe
     return CheckResult(True)
 
 
+def prose_numbers(text: str, names: Iterable[str] = (), typed: Iterable[str] = ()) -> CheckResult:
+    """Fail on a research number an agent wrote in prose. A number inside a name that identifies
+    an object (``names``: a column such as G3, a hypothesis such as H1, a node such as n01) names
+    it and is not a result, and a number the researcher typed themselves (``typed``) is theirs.
+    Every other number outside a ``{{ref:...}}`` fails."""
+    for name in sorted({n for n in names if any(c.isdigit() for c in n)}, key=len, reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", text)
+    theirs = {number for words in typed for number in _NUMBER.findall(words)}
+    return no_unreferenced_digits(text, lambda number: number in theirs)
+
+
 def references_resolve(refs: Iterable[str], known: set[str]) -> CheckResult:
     missing = sorted(set(refs) - known)
     if missing:

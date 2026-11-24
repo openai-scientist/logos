@@ -14,7 +14,10 @@ Two pieces, split by what they need:
   (2020) from ``logos_analysis.confounding``.
 
 The robustness value is a statement about the classical OLS fit (the t statistic of the usual
-standard error), as in ``sensemakr``; the estimate of the program uses HC3 or CR1 standard errors.
+standard error), as in ``sensemakr``: it is derived from the partial R2 of that t, so another
+standard error in its formula would be a method of no source. The estimate of the program uses HC3
+or CR1 standard errors, which answer another question (does the interval hold zero when the
+variance is unequal), so the two can disagree; ``report.grade.identification`` says so.
 The formulas were compared with PySensemakr (nlapier2/PySensemakr) and are tested against
 ``sensemakr`` 0.1.6 and ``tipr`` 1.0.2 of R.
 """

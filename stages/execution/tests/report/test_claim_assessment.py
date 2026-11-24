@@ -67,23 +67,41 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/10")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/11")
 
 
 @pytest.mark.parametrize(
-    ("verdict", "all_rows", "value"),
+    ("verdict", "all_rows", "value", "coded"),
     [
-        ("supported", True, "exploratory"),
-        ("supported", False, "supported"),  # control: a split run keeps its verdict
-        ("contradicted", True, "unsupported"),  # control: only a supported verdict changes
+        ("supported", True, "exploratory", True),
+        ("supported", False, "supported", False),  # control: a split run keeps its verdict
+        # the ceiling holds both ways: a negative verdict on every row keeps its value and carries
+        # the code and the words, never a refutation that nobody tested
+        ("contradicted", True, "unsupported", True),
+        ("contradicted", False, "unsupported", False),
     ],
 )
-def test_a_supported_verdict_on_every_row_is_an_exploratory_claim_and_never_supported(
-    verdict, all_rows, value
+def test_a_verdict_on_every_row_is_an_exploratory_claim_and_never_a_confirmed_one(
+    verdict, all_rows, value, coded
 ):
     found = assess(COMPUTED, verdict, all_rows=all_rows)
     assert found["value"] == value
-    assert ("exploratory_all" in found["codes"]) is (value == "exploratory")
+    assert ("exploratory_all" in found["codes"]) is coded
+    assert ("not a confirmed refutation" in found["reason"]) is (coded and verdict != "supported")
+
+
+@pytest.mark.parametrize(
+    ("given", "code"),
+    [
+        ({"weak": "The researcher looked at this data before the lock"}, "weak_confirmation"),
+        ({"not_fresh": True}, "not_fresh"),
+        ({"claim": {"margin": False}}, "no_margin"),
+    ],
+)
+def test_a_negative_verdict_under_any_ceiling_of_a_supported_one_carries_its_code(given, code):
+    found = assess(COMPUTED, "contradicted", **given)
+    assert (found["value"], found["codes"]) == ("unsupported", [code])
+    assert assess(COMPUTED, "contradicted")["codes"] == []  # control: no ceiling, no code
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
 
 from logos_writing import figures as pf
-from logos_writing.evidence import VERDICT_WORDS, Evidence
+from logos_writing.evidence import VERDICT_WORDS, Evidence, part_words
 from logos_writing.tokens import MINUS
 
 
@@ -126,7 +126,8 @@ def caption_conditions(pkg, metric, level: float | None) -> str:
     splits = pkg.design.randomization.splits
     methods = {a.interval for a in pkg.analyses() if a.interval}
     over = (
-        f" Each value is taken over {len(splits)} splits of {splits[0].n_test} test records."
+        f" Each value is taken over {len(splits)} splits of {splits[0].n_test} "
+        f"{part_words(splits[0])[1]} records."
         if splits and len({s.n_test for s in splits}) == 1
         else ""
     )

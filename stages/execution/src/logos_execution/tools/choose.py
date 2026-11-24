@@ -85,6 +85,16 @@ def node_line(i: int, node: dict[str, Any], lang: str) -> str:
     )
 
 
+def _fit_line(ws: Workspace, best: dict[str, Any], lang: str) -> str:
+    """The sentence on the node with the lowest held-out loss of a hypothesis. It is the best node
+    only for a prediction; for any other claim the loss ranks prediction, not the estimand."""
+    hypothesis = hypothesis_of(plan_of(ws), best["hypothesis_id"]) or {}
+    key = best["rule"]
+    if key == tree.HELD_OUT_FIT and hypothesis.get("claim_type") != "prediction":
+        key = "lowest_error"
+    return say(f"choose_best_{key}", lang, hid=best["hypothesis_id"], node=best["node_id"])
+
+
 def _text(
     ws: Workspace, nodes: list[dict[str, Any]], proposed: list[int], reasons: str, retry: bool
 ) -> str:
@@ -96,10 +106,7 @@ def _text(
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
-    lines += [
-        say(f"choose_best_{b['rule']}", lang, hid=b["hypothesis_id"], node=b["node_id"])
-        for b in tree.best_nodes(ws)
-    ]
+    lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
     lines.append(
         say(
             "choose_proposal" if proposed else "choose_proposal_none",

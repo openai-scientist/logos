@@ -75,7 +75,26 @@ def test_the_package_passes_the_contract_check_and_keeps_the_schema_name(done):
     assert [g.gate_id for g in package.quality.gates] == [f"QG{i:02d}" for i in range(1, 11)]
     # what the paper's editor needs of the protocol: the tuning and the preprocessing
     spec = body["protocol"]["specification"]
-    assert spec["tuning"] == "none" and spec["preprocessing"] == []
+    # the filters the programs ran are listed; none of them, and no transform, learns from rows
+    assert spec["tuning"] == "none"
+    assert {s["fitted_on"] for s in spec["preprocessing"]} <= {"no value is learned from the rows"}
+    # the split counts agree with its parts: exploration rows first, confirmation rows after
+    snapshot = parts(ws)[2]
+    counted = {"exploration": 328, "confirmation": 321, "reserve": 0}
+    split_of = {**snapshot.split, "parts": counted}
+    drawn = built(ws, snapshot=snapshot.model_copy(update={"split": split_of}))
+    split = drawn.design.randomization.splits[0]
+    assert (split.n_train, split.n_test, split.facts) == (328, 321, counted)
+    # the objectives follow the claim kind the plan holds
+    assert (spec["claim_kind"], spec["classification"]["objectives"]) == (
+        "causal",
+        ["causal_effect"],
+    )
+    plan = parts(ws)[0]
+    associated = [{**h, "claim_type": "association"} for h in plan.hypotheses]
+    kept = built(ws, plan=plan.model_copy(update={"hypotheses": associated}))
+    spec = kept.protocol.specification
+    assert (spec.claim_kind, spec.classification.objectives) == ("association", ["comparison"])
 
 
 @pytest.mark.parametrize("meaning", [None, "Final exam score on a 0-20 scale."])
@@ -504,6 +523,40 @@ def test_the_package_agrees_with_the_bundle_on_the_flow_figure_and_the_control(d
     assert gate.status == "pending" and "attempted" in gate.rationale
 
 
+def test_each_count_is_the_rows_its_computation_used_and_names_its_population(done):
+    _, ws = done
+    body = build_package(ws)
+    package = ExperimentResultPackage.model_validate(body)
+    plan, lock, snapshot, bundle, record = parts(ws)
+    used = {r["experiment_id"]: r["estimate"]["n_used"] for r in bundle.confirmatory_results}
+    primary = [c for c in package.results.comparisons if c.role == "primary"]
+    assert primary
+    for c in primary:
+        # the rows the estimate used, as its computation counted them
+        assert c.n_used == used[c.comparison_id]
+        assert c.n_population
+        if c.n_by_group:
+            assert sum(g.n for g in c.n_by_group) == c.n_used
+    # the table total is its own count, never the count of an analysis
+    wide = snapshot.model_copy(
+        update={
+            "sources": [{**s, "rows": 10_000} for s in snapshot.sources],
+            "split": {**snapshot.split, "parts": {"exploration": 4_000, "confirmation": 6_000}},
+        }
+    )
+    counts = {r.population: r.n for r in built(ws, snapshot=wide).results.row_counts}
+    assert counts == {"table": 10_000, "exploration": 4_000, "confirmation": 6_000}
+    assert all(c.n_used != counts["table"] for c in primary)
+    # the status of each fact about the data is on the wire, with who stands behind it
+    status = {(i.subject, i.scope): i for i in package.provenance.data_status}
+    assert {"licence", "citation", "timing"} <= {s for s, _ in status}
+    assert all(i.state != "confirmed" or i.said_by != "nobody" for i in status.values())
+    assert body["quality"]["readiness"] and {r["status"] for r in body["quality"]["readiness"]} <= {
+        "met",
+        "missing",
+    }
+
+
 def missing_items(body: dict[str, Any]) -> set[str]:
     return {m["item"] for m in body["quality"]["validation"]["missing_items"]}
 
@@ -524,7 +577,15 @@ def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
     body = build_package(ws)
     cited = {d["descriptive_id"]: d["value"] for d in body["results"]["descriptives"]}
     cited |= {c["comparison_id"]: c["estimate"] for c in body["results"]["comparisons"]}
-    drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval")]
+    # a figure of the richer sets is computed series of its own, so it names the hypothesis it
+    # describes and repeats no other record
+    named = {h["hypothesis_id"] for h in body["protocol"]["specification"]["hypotheses"]}
+    sets = [f for f in body["figures"] if set(f["source_ids"]) <= named]
+    assert {(f["kind"], f.get("layout")) for f in sets} >= {
+        ("balance", None),
+        ("sensitivity", "spec_curve"),
+    }
+    drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval") and f not in sets]
     intervals = [f for f in drawn if f["chart"] == "interval"]
     assert intervals and [f for f in drawn if f["chart"] == "bar"]
     for figure in drawn:
@@ -639,3 +700,23 @@ def test_the_students_forecast_is_scored_with_or_without_the_models(model, older
     found = forecast_scores(plan, lock, bundle)
     assert [(e["forecaster"], e["probability"]) for e in found] == scored
     assert all(e["brier"] == pytest.approx((1 - e["probability"]) ** 2) for e in found)
+
+
+def test_a_chosen_finding_never_lifts_an_exploratory_plan_to_a_confirmatory_analysis(done):
+    _, ws = done
+    plan = parts(ws)[0]
+
+    def classes(label: str, chosen: bool) -> tuple[set[str], set[str]]:
+        found = [{"analysis_id": "H-main", "approach": "registry", "node_id": "n01", "differs": []}]
+        held = [
+            {**h, "label": label, **({"chosen_analyses": found} if chosen else {})}
+            for h in plan.hypotheses
+        ]
+        spec = built(ws, plan=plan.model_copy(update={"hypotheses": held})).protocol.specification
+        return {a.analysis_class for a in spec.analyses}, {h.priority for h in spec.hypotheses}
+
+    # positive control: a confirmatory plan keeps its label, with or without a chosen finding
+    assert classes("confirmatory", False)[0] == {"confirmatory"}
+    assert classes("confirmatory", True)[0] == {"confirmatory"}
+    # the plan said exploratory: the package says so too, and no hypothesis is primary
+    assert classes("exploratory", True) == ({"exploratory"}, {"secondary"})

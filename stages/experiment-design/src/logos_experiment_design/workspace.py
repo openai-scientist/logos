@@ -17,9 +17,14 @@ from typing import Any
 
 from logos_contract import Inputs, PriorUnseal, SplitKind
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
-from logos_contract.handoff_decisions import settled_order
+from logos_contract.handoff_decisions import (
+    PRIOR_LOOK,
+    PRIOR_LOOK_SUBJECT,
+    in_force,
+    settled_order,
+)
 from logos_engine.decisions import of_workspace
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, CheckResult, Workspace, prose_numbers
 
 from logos_experiment_design.settings import ExperimentDesignSettings
 
@@ -117,6 +122,13 @@ def diagnosis_alpha(ws: Workspace, hid: str) -> float:
 def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:
     """The dictionary rows of the snapshot by column name."""
     return {row["column"]: row for row in ws.get("variables") or []}
+
+
+def number_free(ws: Workspace, text: str) -> CheckResult:
+    """Whether the agent's words hold no research number: a number inside a column name or a
+    hypothesis id names an object, and a number the researcher typed is theirs."""
+    names = [*variables_of(ws), *(h["id"] for h in hypotheses_of(ws))]
+    return prose_numbers(text, names, ws.researcher_words(with_approved=True))
 
 
 def findings_of(ws: Workspace) -> list[Finding]:
@@ -292,8 +304,13 @@ NOT_ASKED = "the researcher was not asked, or did not reply"
 
 def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
     """The researcher's reply about the data they have already seen. Without a reply the plan
-    says the knowledge is not recorded; an agent's text is never a reply."""
+    says the knowledge is not recorded; an agent's text is never a reply. A statement of theirs,
+    at any question of this stage or an earlier one, that they have seen data or results of the
+    file (a ``prior_look`` record) is recorded with their words whatever the reply here."""
     stored = ws.get("prior_knowledge")
+    said = in_force(of_workspace(ws), PRIOR_LOOK, PRIOR_LOOK_SUBJECT)
+    if said is not None and said.by == "researcher" and (stored or {}).get("status") != "recorded":
+        return {"status": "recorded", "text": said.reason, "reason": ""}
     if stored is None:
         return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
     return dict(stored)

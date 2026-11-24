@@ -36,10 +36,10 @@ class Direction(BaseModel):
 class GrowArgs(BaseModel):
     stage: Literal["initial", "tune", "explore", "robust", "end"] = Field(
         description="The stage to grow. A stage opens when the one before it is finished: "
-        "initial drafts approaches for each hypothesis, tune improves the best of them, explore "
-        "follows directions (a subgroup, a modifier, another outcome), robust forks the best "
-        "nodes for sensitivity. 'end' ends the tree now; a stage left unfinished is a limit "
-        "the package states."
+        "initial drafts approaches for each hypothesis, tune improves the one with the lowest "
+        "held-out error, explore follows directions (a subgroup, a modifier, another outcome), "
+        "robust forks the planned analysis for sensitivity. 'end' ends the tree now; a stage "
+        "left unfinished is a limit the package states."
     )
     nodes: int | None = Field(
         None,
@@ -124,8 +124,9 @@ def grow_tools() -> list[HarnessTool]:
                 "at a time, and steer it: pick the stage, give your own directions for the "
                 "explore stage, read the object tree between calls, and end the tree when "
                 "more nodes would not help. Code writes and runs each node, counts every test and "
-                "adjusts p over the whole tree; the best node of a hypothesis is the one with the "
-                "best held-out fit, so do not steer toward a larger effect or a smaller p. Each "
+                "adjusts p over the whole tree; code ranks a hypothesis's nodes by held-out "
+                "prediction error, which says nothing about the estimate, so do not steer toward "
+                "a larger effect or a smaller p. Each "
                 "stage has a node cap. When the last stage finishes, or you end the tree, "
                 "propose the findings to confirm with choose_findings.",
                 GrowArgs,

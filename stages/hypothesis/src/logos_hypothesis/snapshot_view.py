@@ -9,7 +9,16 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from logos_contract.handoff_dataset import DESCRIPTIVE, LEAKAGE_FLAG, NEAR_COPY, Timeline
+from logos_contract.handoff_dataset import (
+    DESCRIPTIVE,
+    LEAKAGE_FLAG,
+    NEAR_COPY,
+    TIME_TIERS,
+    Claim,
+    Timeline,
+)
+from logos_contract.handoff_decisions import COLUMN_TIME
+from logos_engine import decisions
 from logos_engine.harness import Workspace
 
 from logos_hypothesis.time_order import column_fields
@@ -55,23 +64,44 @@ def near_copies(snapshot: dict[str, Any], outcomes: Collection[str]) -> dict[str
     return found
 
 
-def dictionary_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each column as a model reads it, with the fields that have a value."""
+def current_timeline(ws: Workspace | None, snapshot: dict[str, Any]) -> Timeline:
+    """The timeline as it stands now: the snapshot's, with the tier of each column the researcher
+    confirmed since (the ledger holds it, the snapshot is the stage's start). A model that reads
+    the snapshot's tier alone is told a column is unplaced after the researcher placed it."""
     timeline = Timeline.of_snapshot(snapshot)
+    if ws is None:
+        return timeline
+    records = decisions.of_workspace(ws, snapshot.get("decisions") or [])
+    columns = dict(timeline.columns)
+    for column in dict.fromkeys(r.subject for r in records if r.kind == COLUMN_TIME):
+        said = decisions.researcher_answer(records, COLUMN_TIME, column)
+        if said is not None and said.value in TIME_TIERS and said.value in timeline.tiers:
+            columns[column] = Claim(value=said.value, source="researcher", status="confirmed")
+    return timeline.model_copy(update={"columns": columns})
+
+
+def dictionary_rows(
+    snapshot: dict[str, Any], timeline: Timeline | None = None
+) -> list[dict[str, Any]]:
+    """Each column as a model reads it, with the fields that have a value."""
+    timeline = timeline or Timeline.of_snapshot(snapshot)
     return [
         {k: v for k, v in column_fields(row, timeline).items() if v is not None}
         for row in dictionary(snapshot).values()
     ]
 
 
-ANSWERABLE, PARTIAL, UNKNOWN, NOT_ANSWERABLE = (
+ANSWERABLE, PARTIAL, UNKNOWN, DESCRIBABLE, NOT_ANSWERABLE = (
     "answerable",
     "partial",
     "unknown",
+    "describable",
     "not_answerable",
 )
-#: The feasibility of a pair, from what the table can answer best to what it cannot.
-FEASIBILITY_ORDER = (ANSWERABLE, PARTIAL, UNKNOWN, NOT_ANSWERABLE)
+#: The feasibility of a pair, from what the table can answer best to what it cannot. A pair at
+#: the ``descriptive`` ceiling is describable: the table gives an estimate with its interval, not
+#: a test of an association, so the direction stays a gap that ranks after those it can test.
+FEASIBILITY_ORDER = (ANSWERABLE, PARTIAL, UNKNOWN, DESCRIBABLE, NOT_ANSWERABLE)
 #: The sides of a pair that limit what the table can answer when the dataset stage limits them.
 _LIMITING_SIDES = ("measurement", "missing", "positivity", "cluster")
 
@@ -87,17 +117,17 @@ def feasibility(snapshot: dict[str, Any], exposure: str, outcome: str) -> tuple[
         ),
         None,
     )
-    if row is not None and row.get("claim_ceiling") == DESCRIPTIVE:
-        return (
-            NOT_ANSWERABLE,
-            f"the dataset stage says {exposure} and {outcome} can only be described",
-        )
     if near_copies(snapshot, [outcome]).get(exposure) == outcome:
         return NOT_ANSWERABLE, f"{exposure} is a near copy of {outcome}"
     if exposure in leaking(snapshot):
         return NOT_ANSWERABLE, f"a data check says {exposure} may carry the outcome"
     if Timeline.of_snapshot(snapshot).precedes(outcome, exposure):
         return NOT_ANSWERABLE, f"{outcome} is confirmed to come before {exposure}"
+    if row is not None and row.get("claim_ceiling") == DESCRIPTIVE:
+        return (
+            DESCRIBABLE,
+            f"the dataset stage says {exposure} and {outcome} can only be described or estimated",
+        )
     held = [s for s in _LIMITING_SIDES if row is not None and row[s]["status"] == "limited"]
     if row is not None and row["sample_strength"]["status"] != "ok":
         held.append("sample strength")
@@ -129,7 +159,7 @@ def _question_row(row: dict[str, Any]) -> dict[str, Any]:
 def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
     """The snapshot as a model reads it. It holds no value and no statistic of a column."""
     return {
-        "dictionary": dictionary_rows(snapshot),
+        "dictionary": dictionary_rows(snapshot, current_timeline(ws, snapshot)),
         "question_map": [_question_row(row) for row in snapshot.get("question_map") or []],
         "table_limits": list(snapshot.get("table_limits") or []),
     }

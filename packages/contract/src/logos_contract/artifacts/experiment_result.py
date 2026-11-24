@@ -34,12 +34,14 @@ __all__ = [
     "ArtifactRecord",
     "Comparison",
     "ConfoundingSensitivity",
+    "DataStatusItem",
     "Descriptive",
     "DecisionRule",
     "Deviation",
     "ExperimentResultPackage",
     "FigureData",
     "ForecastScore",
+    "GroupRows",
     "HypothesisPlan",
     "HypothesisVerdict",
     "Identification",
@@ -49,6 +51,8 @@ __all__ = [
     "NextStudy",
     "NextStudyPower",
     "Observation",
+    "ReadinessItem",
+    "RowCount",
     "Specification",
     "StrobeCoverage",
     "TrustBlock",
@@ -198,7 +202,7 @@ class Specification(_Open):
     question: str
     objective: str
     population: str
-    claim_kind: Literal["predictive", "descriptive", "explanatory", "causal"]
+    claim_kind: Literal["predictive", "descriptive", "explanatory", "association", "causal"]
     classification: Classification
     assurance_target: AssuranceLevel | None = None  # None: no level was defined for the plan
     units: list[ExperimentalUnit]
@@ -390,6 +394,23 @@ class MarginalEffect(_Open):
     n_used: int
 
 
+class GroupRows(_Open):
+    """The rows of one group of a comparison, counted by the computation."""
+
+    label: str = Field(min_length=1)
+    n: int = Field(ge=0)
+
+
+class RowCount(_Open):
+    """One count of rows and which population it counts: ``table`` is the whole table before any
+    split or filter, ``exploration``, ``confirmation`` and ``reserve`` the parts the split drew.
+    The rows an analysis used after its filters are ``Comparison.n_used``, never one of these."""
+
+    population: Literal["table", "exploration", "confirmation", "reserve"]
+    n: int = Field(ge=0)
+    meaning: str = Field(min_length=1)
+
+
 class Comparison(_Open):
     """One estimate of an analysis, traceable to the runs behind it.
 
@@ -417,6 +438,14 @@ class Comparison(_Open):
     marginal_effect: MarginalEffect | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: The rows this estimate used, after the filters of its program, counted by the computation.
+    #: Left out when the producer has no count.
+    n_used: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The rows of each group of the comparison, among those ``n_used`` counts. Left out when the
+    #: producer has none.
+    n_by_group: list[GroupRows] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The population ``n_used`` counts, in words: the part of the table, then each filter.
+    n_population: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Check(_Open):
@@ -707,6 +736,9 @@ class Results(_Open):
     claim_acceptances: list[ClaimAcceptance] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The rows of the table and of each part of the split, each with the population it counts, so
+    #: a count in a paper is never the wrong population. Left out when empty.
+    row_counts: list[RowCount] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 # ---------- artifacts, figures, provenance ----------
@@ -748,7 +780,8 @@ class FigureData(_Open):
     #: estimate, ci_low, ci_high), ``distribution`` (group, n, q25, median, q75, mean, sd; q05 and
     #: q95 when the group is large enough to release them), ``proportion`` (group, level, n, p,
     #: ci_low, ci_high), ``flow`` (step, rows), ``tree`` (node_id, round, kind, status, estimate,
-    #: ci_low, ci_high), ``balance`` (covariate, smd_before, smd_after) or ``sensitivity`` (rows of
+    #: ci_low, ci_high), ``balance`` (covariate, smd; smd_before and smd_after when a figure
+    #: shows an adjustment) or ``sensitivity`` (rows of
     #: one of: forks as estimates, a binned permutation null, an E-value point and bound). A row
     #: holds computed values only. ``chart`` stays for readers that do not know ``kind``.
     #: Left out when absent, so a package of an older engine reads and dumps as it did.
@@ -758,6 +791,15 @@ class FigureData(_Open):
     ) = Field(default=None, exclude_if=lambda value: value is None)
     #: The null or margin line the rows are read against.
     reference: Number | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: How the rows of a ``sensitivity`` figure are laid out, so the paper draws the right one:
+    #: ``spec_curve`` (spec, estimate, ci_low, ci_high, n_covariates, planned, and ``included``,
+    #: the covariates of that subset joined by ``|``), ``permutation_null`` (bin_low, bin_high,
+    #: count for each bin of the permuted statistic, then a row of ``observed`` and ``p_value``)
+    #: or ``evalue`` (comparison_id, label, evalue_point, evalue_limit). A ``balance`` row holds
+    #: covariate, label, round and smd, read against ``reference``; an ``estimates`` row of role
+    #: ``subgroup`` holds covariate, level, label, n and the estimate, or a ``note`` and no number
+    #: for a level a group of which was too small to estimate. Left out when absent.
+    layout: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: What ci_low and ci_high are, for example "95% CI".
     interval: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -807,11 +849,30 @@ class Environment(_Open):
     os: str | None
 
 
+class DataStatusItem(_Open):
+    """One fact about the data as the dataset and design stages recorded it: what it says, whether
+    the researcher confirmed it, and who stands behind it. ``subject`` is ``licence``,
+    ``citation``, ``doi``, ``address``, ``data_kind``, ``availability``, ``ethics`` or ``timing``;
+    ``scope`` is the data source or the input group it is about. ``value`` is None when nobody
+    said it. A paper states a ``confirmed`` fact as fact and names a ``proposed`` one as
+    proposed."""
+
+    subject: str = Field(min_length=1)
+    scope: str = Field(min_length=1)
+    value: str | None = None
+    state: Literal["confirmed", "proposed", "none_by_nature", "unknown"]
+    said_by: Literal["researcher", "agent", "document", "nobody"]
+
+
 class Provenance(_Open):
     data: list[DataProvenance]
     code: list[CodeProvenance]
     environments: list[Environment]
     models: list[StageModelUse] = Field(default_factory=list)
+    #: Left out when the producer built none.
+    data_status: list[DataStatusItem] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 # ---------- quality ----------
@@ -884,6 +945,16 @@ class TrustBlock(_Open):
     failed_checks: list[str] = Field(default_factory=list)
 
 
+class ReadinessItem(_Open):
+    """One thing a paper needs from the package and whether the package holds it. ``reason`` says
+    in plain words what is missing; it is None when ``status`` is ``met``. A warning, never a
+    gate."""
+
+    need: str = Field(min_length=1)
+    status: Literal["met", "missing"]
+    reason: str | None = None
+
+
 class Quality(_Open):
     gates: list[GateResult]
     assurance: Assurance
@@ -892,6 +963,9 @@ class Quality(_Open):
     strobe: StrobeCoverage | None = None
     #: One block per hypothesis. Left out when the producer built none.
     trust: dict[str, TrustBlock] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    #: What a paper needs and whether the package holds it, written at the end of the execution
+    #: stage. Left out when the producer did not check.
+    readiness: list[ReadinessItem] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Conventions(_Open):

@@ -115,10 +115,10 @@ _ZERO_READINGS: Templates = [
         "Bạn đọc chúng là điểm thật: kết quả về {o} tính cả những dòng đó.",
     ),
     (
-        "You read them as missing: the table keeps them, so the main result about {o} still "
-        "counts those rows and a second analysis leaves them out.",
-        "Bạn đọc chúng là giá trị thiếu: bảng vẫn giữ chúng, nên kết quả chính về {o} vẫn tính "
-        "những dòng đó và một phân tích thứ hai bỏ chúng ra.",
+        "You read them as missing: the table keeps them, but the main analysis of {o} leaves "
+        "those rows out and a second analysis reads them back in.",
+        "Bạn đọc chúng là giá trị thiếu: bảng vẫn giữ chúng, nhưng phân tích chính của {o} bỏ "
+        "những dòng đó ra và một phân tích thứ hai đọc chúng trở lại.",
     ),
     (
         "Nothing is recoded: until you say, a result about {o} counts those rows as real zeros.",
@@ -583,12 +583,10 @@ _LIMITS: Templates = [
         "các cột của câu hỏi cần một yêu cầu của kế hoạch: {c}",
     ),
     (
-        "{where}, and you read those 0s as missing: the table keeps them, because an outcome "
-        "keeps its values, so the main analysis of {o} still counts them and a second analysis "
-        "leaves them out",
-        "{where}, và bạn đọc những số 0 đó là giá trị thiếu: bảng vẫn giữ chúng, vì một kết quả "
-        "giữ nguyên giá trị của nó, nên phân tích chính của {o} vẫn tính chúng và một phân tích "
-        "thứ hai bỏ chúng ra",
+        "{where}, and you read those 0s as missing: the table keeps them, but the main analysis "
+        "of {o} leaves those rows out and a second analysis reads them back in",
+        "{where}, và bạn đọc những số 0 đó là giá trị thiếu: bảng vẫn giữ chúng, nhưng phân tích "
+        "chính của {o} bỏ những dòng đó ra và một phân tích thứ hai đọc chúng trở lại",
     ),
     (
         "{where}; nobody has said whether those 0s are real scores, so they stay as real 0s and "

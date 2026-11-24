@@ -1707,8 +1707,9 @@ def requests_open(ws: Workspace) -> str | None:
         return None
     return (
         f"the set is not offered: {len(waiting)} request(s) of the researcher are open "
-        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request: a rival or "
-        "hypothesis they asked for is stored as theirs with add_rival and the request's id, "
+        f"({', '.join(r['id'] for r in waiting)}). Close each with answer_request: a hypothesis "
+        "they asked for is stored as theirs with propose_hypothesis and the request's id, a rival "
+        "they asked for with add_rival and the request's id, "
         "anything else is done by a tool that changed the work, or declined with a reason they "
         "read. Then call select_set again"
     )
@@ -1849,10 +1850,11 @@ class _NoArgs(BaseModel):
 
 def _dictionary_columns(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     """Every dictionary column in one answer: its name, type, time and role, never a value."""
-    snapshot = current_workspace().get("snapshot")
+    ws = current_workspace()
+    snapshot = ws.get("snapshot")
     if snapshot is None:
         return {"error": "the run has no dataset, so there is no dictionary"}
-    rows = snapshot_view.dictionary_rows(snapshot)
+    rows = snapshot_view.dictionary_rows(snapshot, snapshot_view.current_timeline(ws, snapshot))
     return {"columns": rows, "count": len(rows)}
 
 

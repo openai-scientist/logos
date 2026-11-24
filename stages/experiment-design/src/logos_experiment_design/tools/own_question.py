@@ -37,7 +37,7 @@ from logos_engine.spec import EngineBaseSettings
 from pydantic import BaseModel, Field
 
 from logos_experiment_design.tools.common import ask_researcher, refuse, unknown_hypothesis
-from logos_experiment_design.workspace import put, shown_levels
+from logos_experiment_design.workspace import number_free, put, shown_levels
 
 #: The questions the agent put in its own words, each with the answer: a list of dicts.
 OWN_QUESTIONS = "own_questions"
@@ -96,7 +96,7 @@ def _words(args: OwnQuestionArgs) -> list[str]:
 
 
 def _no_digit(subject: _Asked) -> str | None:
-    if any(c.isdigit() for text in _words(subject.args) for c in text):
+    if not number_free(subject.ws, " ".join(_words(subject.args))).ok:
         return "your words hold a digit"
     return None
 
@@ -248,8 +248,8 @@ class _Kept:
 
 
 def _kept_digit(subject: _Kept) -> str | None:
-    text = subject.args.considered + subject.args.reason
-    return "your words hold a digit" if any(c.isdigit() for c in text) else None
+    text = f"{subject.args.considered} {subject.args.reason}"
+    return None if number_free(subject.ws, text).ok else "your words hold a digit"
 
 
 KEEP_RULES = [

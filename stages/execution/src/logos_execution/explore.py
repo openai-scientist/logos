@@ -7,17 +7,19 @@ test and keeps the caps, so what a node reads is still the exploration rows only
 Four stages, each with a hard node cap (settings ``tree_*_max_nodes``) that beats every other
 check, so each stage ends. ``initial`` drafts approaches for each hypothesis (the plan's program
 through the registry first, then analysis code a model writes) until a hypothesis has a node that
-ran; ``tune`` improves the best node of each hypothesis; ``explore`` follows directions (a
-modifier, a subgroup, another outcome); ``robust`` forks the best nodes for sensitivity.
+ran; ``tune`` improves the node of each hypothesis with the lowest held-out error; ``explore``
+follows directions (a modifier, a subgroup, another outcome); ``robust`` forks the planned
+analysis of each hypothesis for sensitivity (the node with the lowest held-out error when the plan
+did not run).
 
 A node that crashes, times out, is refused or has no estimate is a buggy node that keeps its error
 type and phase. A step debugs a buggy leaf with the chance ``tree_debug_probability`` up to
 ``tree_max_debug_depth`` tries in a row, with the parent code and the error in the prompt; a
 hypothesis with no node that ran gets another draft. Every model step has a fixed fallback: a
 standard linear model for a draft, a sensitivity variant or a subgroup direction, a buggy node
-when no code comes back for a repair or an improvement. The best node of a hypothesis is the one
-with the best held-out fit (``tree.fit_key``); the model never picks it and never sees an estimate
-or a p-value.
+when no code comes back for a repair or an improvement. The node with the lowest held-out error
+(``tree.best_choice``) is where a tune step builds; the model never picks it and never sees an
+estimate or a p-value.
 
 Every estimate is the runner's (analysis code) or the registry's (the plan's program). A p-value
 the runner does not return is derived by code from the 95% interval. Every test is counted and the
@@ -120,9 +122,13 @@ program's own that the code reads; empty when it reads none).
 The task says what to write: a new approach (differ in kind from the approaches tried: the model
 class of the outcome or exposure model, the handling of the covariates), a repair of code that
 failed (the task gives the code and the error type and phase), an improvement of code that ran (the
-task gives held-out diagnostics only: improve the fit, never chase an effect), a direction (a
-modifier, a subgroup or another outcome) or a sensitivity variant (change one assumption). For a
-direction or a variant only analyze(frame) is required."""
+task gives held-out diagnostics only and the claim type of the hypothesis; never chase an effect:
+for a prediction claim improve the held-out fit; for any other claim keep the estimand and the
+adjustment set of the plan and write a better test of it: identification, stability across
+specifications, and the diagnostics of the parent such as convergence, failed folds, overlap and
+balance, not a lower held-out error), a direction (a modifier, a subgroup or another outcome) or a
+sensitivity variant (change one assumption). For a direction or a variant only analyze(frame) is
+required."""
 DIRECTION_PROSE = """\
 You choose directions to explore for the hypotheses of a research plan: a subgroup (the effect
 within one level or range of a column), a modifier (whether a column changes the effect) or an
@@ -554,6 +560,7 @@ def _task(
     task: dict[str, Any] = {
         "task": op,
         "hypothesis": _program_view(_hypothesis(ws, hid)),
+        "claim_type": _hypothesis(ws, hid).get("claim_type"),
         "tried": _tried(found, hid),
         "approach_number": number,
     }
@@ -770,7 +777,7 @@ def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
         if waiting is None:
             return None
         return {"op": DIRECTION, "hid": waiting["hypothesis_id"], "node_id": waiting["node_id"]}
-    targets = [b for h in hypotheses if (b := tree.best_of(found, h, settings)) is not None]
+    targets = [b for h in hypotheses if (b := tree.robust_anchor(found, h, settings)) is not None]
     if not targets:
         return None
     if step := repair():

@@ -413,11 +413,11 @@ class BundleDiagnostics(ContractModel):
     overlap_outside_share: float | None = Field(default=None, ge=0, le=1)
     smd_max: float | None = Field(default=None, ge=0)
     # Why a measure above is none because it does not apply, never because it is zero: a
-    # continuous exposure has no overlap or balance, and a search with no exposure has no
-    # exposure loss.
+    # continuous exposure has no overlap or balance, a coded exposure ("yes"/"no") is not read as
+    # a number, and a search with no exposure has no exposure loss.
     not_applicable: dict[
         Literal["exposure_cv_loss", "overlap_outside_share", "smd_max"],
-        Literal["no_exposure", "exposure_not_binary", "no_covariate"],
+        Literal["no_exposure", "exposure_not_binary", "no_covariate", "exposure_not_numeric"],
     ] = {}
     converged: bool
     fold_failures: int = Field(ge=0)

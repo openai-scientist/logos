@@ -189,6 +189,9 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
         not_applicable["exposure_cv_loss"] = "no_exposure"
         not_applicable["overlap_outside_share"] = "no_exposure"
         not_applicable["smd_max"] = "no_exposure"
+    elif not np.isfinite(a).any():  # a coded exposure ("yes"/"no") is not read as a number
+        for measure in ("exposure_cv_loss", "overlap_outside_share", "smd_max"):
+            not_applicable[measure] = "exposure_not_numeric"
     else:
         a_hat = predicted[1]
         seen_a = np.isfinite(a_hat) & np.isfinite(a)

@@ -7,7 +7,8 @@ The one path, in three parts:
    allows: when a column was fixed relative to the exposure (``column_time``), what a column is
    to the pair (``covariate_role``), a cause of both that no column measures
    (``unmeasured_cause``), the smallest difference that matters (``margin``) and that the
-   exposure was assigned at random (``assignment``). Each candidate
+   exposure was assigned at random (``assignment``), and that the researcher has already seen
+   data or results of the file (``prior_look``). Each candidate
    carries the words of the reply that say it. Code keeps a candidate only when that quote is the
    researcher's own text, its subject is one the frame names and its value one the kind allows.
    What it cannot place is kept as a part to ask about, never guessed; an ask for a change of the
@@ -36,6 +37,8 @@ from logos_contract.handoff_decisions import (
     COLUMN_TIME,
     COVARIATE_ROLE,
     MARGIN,
+    PRIOR_LOOK,
+    PRIOR_LOOK_SUBJECT,
     UNMEASURED_CAUSE,
     Decision,
     ground_words,
@@ -72,7 +75,9 @@ __all__ = [
 ]
 
 #: The kinds of record a researcher's words may settle.
-KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN, ASSIGNMENT)
+KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN, ASSIGNMENT, PRIOR_LOOK)
+#: The line of a statement that the researcher has already seen data or results of the file.
+PRIOR_LOOK_LINE = "you have already seen data or results of this file before the plan"
 #: The orders a statement gives a column, relative to the exposure.
 ORDERS = ("before", "after")
 #: How a line says the order of a column (``{column} {when} {exposure}``).
@@ -197,6 +202,9 @@ of the table measures; the value is its name in a few words, one item per cause.
 - assignment: the words say that who got the exposure was decided at random (a lottery, a random \
 draw, a coin flip, randomised); the hypothesis is the id it is about. Words that say people or \
 staff chose, or that say nothing of how it was assigned, are no assignment item.
+- prior_look: the words say the researcher has already seen data or results of this file: an \
+earlier run or analysis on it and what it found, a table, a chart or an average of its rows. \
+Words that say they have seen nothing of it are no prior_look item.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
 no unclear item.
@@ -225,7 +233,15 @@ that state nothing."""
 
 class _Item(BaseModel):
     kind: Literal[
-        "order", "role", "unmeasured_cause", "margin", "assignment", "open", "request", "unclear"
+        "order",
+        "role",
+        "unmeasured_cause",
+        "margin",
+        "assignment",
+        "prior_look",
+        "open",
+        "request",
+        "unclear",
     ]
     column: str = ""
     exposure: str = ""
@@ -245,6 +261,7 @@ _KIND_OF_ITEM = {
     "unmeasured_cause": UNMEASURED_CAUSE,
     "margin": MARGIN,
     "assignment": ASSIGNMENT,
+    "prior_look": PRIOR_LOOK,
 }
 
 
@@ -292,6 +309,8 @@ def _placed(frame: Frame, item: _Item) -> Statement | None:
             return None
         line = f"{name} changes both {pair[0]} and {pair[1]}, and no column measures it"
         return Statement(kind, role_subject(*pair, name.casefold()), name, quote, line)
+    if kind == PRIOR_LOOK:
+        return Statement(kind, PRIOR_LOOK_SUBJECT, "seen", quote, PRIOR_LOOK_LINE)
     if item.hypothesis not in frame.hypotheses:
         return None
     if kind == ASSIGNMENT:
@@ -759,6 +778,7 @@ add_words(
         RECORD_OPTION[1]: (
             "Mỗi dòng được ghi lại thành quyết định của bạn, kèm theo nguyên văn lời bạn đã viết."
         ),
+        PRIOR_LOOK_LINE: "bạn đã xem dữ liệu hoặc kết quả của tệp này trước kế hoạch",
         AGAIN_OPTION[0]: "Tôi sẽ gõ lại",
         AGAIN_OPTION[1]: "Gõ những lời đó kèm cột mà chúng nói tới.",
         TIER_WORDS["before"]: "có trước yếu tố nghiên cứu",

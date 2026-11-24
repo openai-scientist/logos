@@ -441,6 +441,14 @@ def strongest_limit(
         return "conditional", f"The answer is conditional: {assessment.get('reason')}."
     if assessment.get("value") == "exploratory":
         return "exploratory", f"Exploratory, not confirmed: {assessment.get('reason')}."
+    if assessment.get("value") == "unsupported" and (
+        held := [c for c in codes if c in ("exploratory_all", "weak_confirmation", "no_margin")]
+    ):
+        return (
+            "exploratory",
+            f"Exploratory, not a confirmed refutation ({', '.join(held)}): "
+            f"{assessment.get('reason')}.",
+        )
     if moved := _margin_moves(verdict):
         return (
             "margin_sensitive",

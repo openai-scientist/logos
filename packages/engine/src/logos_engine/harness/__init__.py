@@ -23,6 +23,7 @@ from .contract import (
     Workspace,
     evaluate,
     no_unreferenced_digits,
+    prose_numbers,
     references_resolve,
 )
 from .guard import agent_fix, flatten, no_fix, object_guard
@@ -123,6 +124,7 @@ __all__ = [
     "open_signals",
     "policy_for",
     "project_tools",
+    "prose_numbers",
     "references_resolve",
     "review_loop",
     "short_text",
