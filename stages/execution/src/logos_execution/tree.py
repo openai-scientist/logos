@@ -54,6 +54,7 @@ _WORDS = {
         "failed": "failed: {error}",
         "idea": "idea not run (the node cap was reached)",
         "outranked": "outranked by {by}",
+        "no_fit": "no held-out fit was computed for it",
         "above": "does not pass the false discovery level",
         "status": {
             GOOD: "kept",
@@ -84,6 +85,7 @@ _WORDS = {
         "failed": "lỗi: {error}",
         "idea": "ý tưởng chưa chạy (đã hết số nút cho phép)",
         "outranked": "kém hơn {by}",
+        "no_fit": "chưa tính được độ khớp trên hàng giữ lại cho nút này",
         "above": "không qua mức kiểm soát khám phá sai",
         "status": {
             GOOD: "giữ",
@@ -238,33 +240,71 @@ def bh_adjust(p_values: list[float]) -> list[float]:
     return adjusted
 
 
-def fit_key(node: dict[str, Any], settings: Any) -> tuple[Any, ...]:
-    """The order of a node among the nodes of its hypothesis, from the held-out fit alone: a node
-    inside the locked bounds that has a held-out outcome loss comes first (lowest loss), then a
-    node of the registry (fewest flagged diagnostics), then any other. It reads no estimate and
-    no p-value."""
+#: The rule that chose the best node of a hypothesis: the lowest held-out loss among the nodes
+#: whose held-out fit was computed inside the locked bounds; else the planned analysis; else the
+#: earliest node whose held-out folds did not all fail.
+HELD_OUT_FIT, PLANNED_ANALYSIS, PARTIAL_FIT = "held_out_fit", "planned_analysis", "partial_fit"
+NO_FIT = "no_held_out_fit"
+
+
+def _fit_diagnostics(node: dict[str, Any]) -> dict[str, Any]:
+    return (node.get("fit") or {}).get("diagnostics") or {}
+
+
+def has_fit(node: dict[str, Any], settings: Any) -> bool:
+    """Whether the node has a held-out fit inside the locked bounds: it scored, every fold fitted
+    and the outcome loss is a number."""
     fit = node.get("fit") or {}
-    if search.eligible(
+    return search.eligible(
         {"status": fit.get("status"), "diagnostics": fit.get("diagnostics")}, settings
-    ):
-        return (0, fit["diagnostics"]["outcome_cv_loss"], node["index"])
-    if node["approach"] == REGISTRY:
-        return (1, node["diagnostics"].get("flagged", 0), node["index"])
-    return (2, 0, node["index"])
+    )
 
 
-def best_of(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | None:
-    """The best node of a hypothesis among the first approaches and their improvements. The
-    planned program (the baseline) never competes: code nodes rank among themselves by held-out
-    fit, and the baseline stands in only when no code node ran."""
+def _folds_all_failed(node: dict[str, Any]) -> bool:
+    """Whether every held-out fold of the node failed, so its fit says nothing."""
+    diag = _fit_diagnostics(node)
+    return bool(diag.get("folds")) and diag.get("fold_failures") == diag.get("folds")
+
+
+def best_choice(
+    found: dict[str, Any], hid: str, settings: Any
+) -> tuple[dict[str, Any], str] | None:
+    """The best node of a hypothesis among the first approaches and their improvements, with the
+    rule that chose it. One rule, read from the held-out fit alone (no estimate, no p-value):
+    among the nodes whose held-out fit was computed inside the locked bounds, the lowest outcome
+    loss (``held_out_fit``); when none has one, the planned analysis if it ran
+    (``planned_analysis``); else the earliest node whose folds did not all fail
+    (``partial_fit``). A node whose folds all failed is never the best."""
     pool = [
         n
         for n in found["nodes"]
         if n["hypothesis_id"] == hid and n["ok"] and n["stage"] in (INITIAL, TUNE)
     ]
-    code = [n for n in pool if n["approach"] != REGISTRY]
-    pool = code or pool
-    return min(pool, key=lambda n: fit_key(n, settings)) if pool else None
+    if fitted := [n for n in pool if has_fit(n, settings)]:
+        top = min(fitted, key=lambda n: (_fit_diagnostics(n)["outcome_cv_loss"], n["index"]))
+        return top, HELD_OUT_FIT
+    if planned := [n for n in pool if n["approach"] == REGISTRY]:
+        return min(planned, key=lambda n: n["index"]), PLANNED_ANALYSIS
+    if rest := [n for n in pool if not _folds_all_failed(n)]:
+        return min(rest, key=lambda n: n["index"]), PARTIAL_FIT
+    return None
+
+
+def best_of(found: dict[str, Any], hid: str, settings: Any) -> dict[str, Any] | None:
+    """The best node of a hypothesis (see ``best_choice``), or None when none qualifies."""
+    chosen = best_choice(found, hid, settings)
+    return chosen[0] if chosen else None
+
+
+def best_nodes(ws: Workspace) -> list[dict[str, Any]]:
+    """The best node of each hypothesis of the tree and the rule that chose it, in hypothesis
+    order: ``{hypothesis_id, node_id, rule}``."""
+    found, settings = state(ws), limits_of(ws)
+    out = []
+    for hid in sorted({n["hypothesis_id"] for n in found["nodes"] if n["hypothesis_id"]}):
+        if chosen := best_choice(found, hid, settings):
+            out.append({"hypothesis_id": hid, "node_id": chosen[0]["node_id"], "rule": chosen[1]})
+    return out
 
 
 def _debug_children(found: dict[str, Any], node: dict[str, Any]) -> list[dict[str, Any]]:
@@ -294,9 +334,9 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
         )
     )
     best = {
-        hid: b["node_id"]
+        hid: (b[0]["node_id"], b[1])
         for hid in {n["hypothesis_id"] for n in nodes if n["hypothesis_id"]}
-        if (b := best_of(found, hid, settings)) is not None
+        if (b := best_choice(found, hid, settings)) is not None
     }
     out = []
     for node in nodes:
@@ -310,12 +350,18 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
         else:
             status, reason = GOOD, None
             p_bh = adjusted.get(node["node_id"])
-            if node["approach"] == REGISTRY:
-                reason = "baseline"
-            elif node["stage"] in (INITIAL, TUNE):
+            if node["stage"] in (INITIAL, TUNE):
                 top = best.get(node["hypothesis_id"])
-                if top is not None and top != node["node_id"]:
-                    status, reason = DROPPED, f"outranked:{top}"
+                if top is not None and top[0] == node["node_id"]:
+                    reason = f"best:{top[1]}"
+                elif node["approach"] == REGISTRY:
+                    reason = "baseline"
+                elif top is not None and top[1] == HELD_OUT_FIT:
+                    status, reason = DROPPED, f"outranked:{top[0]}"
+                else:  # no node has a held-out fit to rank by: the nodes stay, and say so
+                    reason = NO_FIT
+            elif node["approach"] == REGISTRY:
+                reason = "baseline"
             elif node["stage"] == EXPLORE:
                 if p_bh is None or p_bh > settings.tree_keep_fdr:
                     status, reason = DROPPED, "above_fdr"
@@ -377,6 +423,8 @@ def line_of(public: dict[str, Any], node: dict[str, Any], language: str) -> str:
         text += f"; {w['outranked'].format(by=reason.split(':', 1)[1])}"
     elif reason == "above_fdr":
         text += f"; {w['above']}"
+    elif reason == NO_FIT:
+        text += f"; {w['no_fit']}"
     note = (node.get("note") or "").strip()
     if note and not any(c.isdigit() for c in note):
         text += f" ({note[:120]})"
@@ -498,7 +546,8 @@ def explored_tree(ws: Workspace) -> dict[str, Any] | None:
 
 def tree_summary(ws: Workspace) -> dict[str, Any]:
     """What the end-of-tree gate reads: the kept candidate nodes (kept, with an estimate, not a
-    sensitivity check), the counts, the number of tests and the header sentence."""
+    sensitivity check), the best node of each hypothesis with the rule that chose it, the counts,
+    the number of tests and the header sentence."""
     tree = research_tree(ws)
     language = state(ws)["language"]
     baseline = {n["node_id"] for n in state(ws)["nodes"] if n["approach"] == REGISTRY}
@@ -510,6 +559,7 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
     kept.sort(key=lambda n: n["node_id"] not in baseline)  # the baselines first, tree order kept
     return {
         "kept": kept,
+        "best": best_nodes(ws),
         "counts": tree["counts"],
         "tests": tree["multiplicity"]["tests"],
         "rows": tree["rows"],

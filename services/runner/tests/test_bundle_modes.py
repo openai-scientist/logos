@@ -5,6 +5,7 @@ stand-in that records the rows it was handed, so these rows need no container.""
 from __future__ import annotations
 
 import hashlib
+import tarfile
 from io import BytesIO
 
 import pandas as pd
@@ -14,9 +15,10 @@ from logos_contract import JobLimits, JobRequest
 from logos_contract.jobs import BundleAsk, BundleSplit
 from logos_tables.split import CONFIRMATION, EXPLORATION, split_labels
 
-from logos_runner.bundle import bundle
-from logos_runner.firewall import check
+from logos_runner.bundle import _result, bundle
+from logos_runner.firewall import FirewallError, check
 from tests.test_bundle import FRACTIONS, read, run_digest
+from tests.test_harness_diagnostics import harness
 from tests.test_worker import VERSION
 
 CODE = "def analyze(frame):\n    return {}\n"
@@ -120,3 +122,55 @@ def test_a_search_bundle_returns_diagnostics_and_no_estimate(dataset):
     # positive control: an explore bundle given the same written result returns the estimate
     explored = bundle(ask_for(path, sha256), path, Recording(written))
     assert explored.bundle.estimate is not None and explored.bundle.diagnostics is None
+
+
+def run_in_harness(code: str, tmp_path) -> dict:
+    """What the sandbox image's harness returns for ``code``, run in process as it runs there."""
+    inputs = {
+        "bundle.py": code.encode(),
+        "input.parquet": pd.DataFrame({"age": [1.0, 2.0]}).to_parquet(),
+        "params.json": b"{}",
+    }
+    packed = BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as tar:
+        for name, content in inputs.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            tar.addfile(member, BytesIO(content))
+    return harness.run(packed.getvalue(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("code", "module"),
+    [
+        ("import torch_absent_from_the_image\n", None),
+        ("import torch\n", "torch"),
+        ('__import__("cell_" + "Female")\n', None),
+        ("raise ValueError('x')\n", None),
+    ],
+    ids=["unlisted_name", "listed_name", "name_built_from_a_cell", "not_an_import"],
+)
+def test_a_failed_import_names_its_module_only_from_the_closed_list(
+    dataset, tmp_path, code, module
+):
+    path, sha256, _ = dataset
+    found = _result(run_in_harness(code, tmp_path), 2)
+    assert found.bundle.error.module == module
+    check(found, ask_for(path, sha256))  # what leaves is inside the firewall
+    if code.startswith("import torch\n"):
+        assert found.bundle.error.type == "ModuleNotFoundError"
+        assert found.bundle.error.phase == "import"
+    # the firewall is the last check: a module off the list never leaves, even if set by hand
+    forged = found.model_copy(
+        update={
+            "bundle": found.bundle.model_copy(
+                update={
+                    "error": found.bundle.error.model_copy(
+                        update={"type": "ModuleNotFoundError", "module": "cell_Female"}
+                    )
+                }
+            )
+        }
+    )
+    with pytest.raises(FirewallError):
+        check(forged, ask_for(path, sha256))

@@ -35,6 +35,7 @@ from pydantic import ValidationError
 
 from logos_runner import __version__
 from logos_runner.datasets import file_sha256
+from logos_runner.firewall import known_module
 
 _ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
 #: The harness's word for a key that is not a column of the frame.
@@ -143,7 +144,8 @@ def _result(found: dict | SandboxError, n_rows: int, purpose: str = "explore") -
 
 
 def _failure(error: Any) -> dict[str, Any] | None:
-    """The type, line and phase of a failure the container reported; None when it is not one."""
+    """The type, line and phase of a failure the container reported, and the module of a failed
+    import when the closed list holds it; None when it is not a failure."""
     if not isinstance(error, dict):
         return None
     kind = error.get("type")
@@ -153,4 +155,8 @@ def _failure(error: Any) -> dict[str, Any] | None:
     phase = error.get("phase")
     if phase not in ("load", "import", "analyze", "control"):
         return None
-    return {"type": kind if kind in _ERROR_TYPES else "Error", "line": line, "phase": phase}
+    kind = kind if kind in _ERROR_TYPES else "Error"
+    failure = {"type": kind, "line": line, "phase": phase}
+    if kind in ("ImportError", "ModuleNotFoundError") and isinstance(error.get("module"), str):
+        failure["module"] = known_module(error["module"])
+    return failure

@@ -7,6 +7,7 @@ answer are ``logos_tables.firewall``, which the engine applies too."""
 from __future__ import annotations
 
 import re
+import sys
 
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
@@ -25,6 +26,25 @@ from logos_runner.environment import runtime
 __all__ = ["TABLE_WORDS", "FirewallError", "TableNames", "check"]
 
 _ERROR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60} in [a-z_]{1,30}$")
+
+#: The module names a failed import may name: the standard library and the packages that code
+#: written for a data analysis plausibly reaches for. The list is closed, so a bundle that imports
+#: a name built from a cell of the data cannot carry the cell out as the module of its failure.
+KNOWN_MODULES = frozenset(sys.stdlib_module_names) | frozenset(
+    """arviz attr bayes_opt boto3 bottleneck bs4 catboost causalinference causalml cv2 cvxpy dask
+    dowhy duckdb econml flask formulaic gensim h5py hyperopt imblearn jax joblib keras lifelines
+    lightgbm linearmodels lxml matplotlib mlflow mlxtend nbformat networkx nltk numba numexpr numpy
+    ngboost openpyxl optuna ortools pandas patsy pingouin plotly pmdarima polars prophet psmpy
+    pyarrow pydantic pygam pyglmnet pymc pyreadstat pytest requests rpy2 scikit_posthocs scipy
+    seaborn shap skimage skopt sklearn sktime spacy sqlalchemy statsmodels sympy tabulate
+    tensorflow threadpoolctl torch torchvision tqdm transformers wandb xgboost xlrd yaml
+    """.split()  # noqa: SIM905  # a list of names, one place to read and extend
+)
+
+
+def known_module(name: str | None) -> str | None:
+    """``name`` when it is on the closed list of module names, else None."""
+    return name if name in KNOWN_MODULES else None
 
 
 def check(result: JobResult, request: JobRequest, names: TableNames | None = None) -> JobResult:
@@ -89,7 +109,8 @@ def _check_values(v: Variable, min_cell: int) -> None:
 def _check_bundle(result: JobResult, request: JobRequest) -> None:
     """A bundle result holds the typed fields of ``BundleResult`` and nothing else: an estimate
     only when the job is done, no more rows used than it was given, and a failure line that is a
-    line of the bundle. The contract already holds the exception type to a fixed list."""
+    line of the bundle. The contract already holds the exception type to a fixed list, and a
+    module named by a failed import must be on ``KNOWN_MODULES``."""
     if result.profile is not None or result.recomputed is not None or result.table is not None:
         raise FirewallError("a bundle result holds the fields of another job")
     found = result.bundle
@@ -116,6 +137,11 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
     lines = request.bundle.code.count("\n") + 1
     if found.error is not None and found.error.line is not None and found.error.line > lines:
         raise FirewallError("a bundle failure names a line the bundle does not have")
+    if found.error is not None and found.error.module is not None:
+        if found.error.type not in ("ImportError", "ModuleNotFoundError"):
+            raise FirewallError("a bundle failure names a module but is not an import failure")
+        if known_module(found.error.module) is None:
+            raise FirewallError("a bundle failure names a module that is not on the closed list")
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:

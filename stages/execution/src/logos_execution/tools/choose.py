@@ -94,6 +94,10 @@ def _text(
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
+    lines += [
+        say(f"choose_best_{b['rule']}", lang, hid=b["hypothesis_id"], node=b["node_id"])
+        for b in tree.best_nodes(ws)
+    ]
     lines.append(
         say(
             "choose_proposal" if proposed else "choose_proposal_none",
