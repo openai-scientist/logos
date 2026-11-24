@@ -216,7 +216,8 @@ def researcher_approaches(ws: Workspace) -> list[dict[str, Any]]:
 def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
     """Whether the locked bounds let the approach be committed: it scored, every fold fitted, the
     held-out exposure odds stay inside the overlap bounds and the weighted imbalance is small. A
-    measure that does not apply (a continuous exposure) is no bound."""
+    measure that does not apply (a continuous exposure) is no bound; one that was not computed,
+    failed or cannot be judged never passes, and its approach stays listed with that state."""
     diag = node.get("diagnostics")
     if node["status"] != SCORED or not diag:
         return False
@@ -226,10 +227,37 @@ def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
         or diag.get("outcome_cv_loss") is None
     ):
         return False
-    overlap, smd = diag.get("overlap_outside_share"), diag.get("smd_max")
-    if overlap is not None and overlap > settings.search_max_overlap_outside:
-        return False
-    return smd is None or smd <= settings.search_max_smd
+    for measure, limit in (
+        ("overlap_outside_share", settings.search_max_overlap_outside),
+        ("smd_max", settings.search_max_smd),
+    ):
+        state_of = _measure_state(diag, measure)
+        if state_of == "not_applicable":
+            continue
+        value = diag.get(measure)
+        if state_of != "computed" or value is None or value > limit:
+            return False
+    return True
+
+
+def _measure_state(diag: dict[str, Any], measure: str) -> str:
+    """The state of a measure: the harness's word, or for a result without one the state its value
+    and its not-applicable reason give; a missing value with no reason was not computed."""
+    given = (diag.get("status") or {}).get(measure)
+    if given:
+        return str(given)
+    if diag.get(measure) is not None:
+        return "computed"
+    return "not_applicable" if measure in (diag.get("not_applicable") or {}) else "not_computed"
+
+
+def first_within_tolerance(
+    pool: list[dict[str, Any]], loss: Any, settings: ExecutionSettings
+) -> dict[str, Any]:
+    """The earliest node whose loss is within the tolerance of the lowest: the one rule that names
+    the best approach, for the search and for the tree."""
+    ceiling = min(loss(n) for n in pool) * (1 + settings.search_loss_tolerance)
+    return min((n for n in pool if loss(n) <= ceiling), key=lambda n: n["index"])
 
 
 def ranking(
@@ -242,10 +270,7 @@ def ranking(
     pool = [n for n in nodes_of(ws, hid) if eligible(n, settings) and n["node_id"] not in leave]
     if not pool:
         return []
-    best = min(n["diagnostics"]["outcome_cv_loss"] for n in pool)
-    ceiling = best * (1 + settings.search_loss_tolerance)
-    tied = [n for n in pool if n["diagnostics"]["outcome_cv_loss"] <= ceiling]
-    first = min(tied, key=lambda n: n["index"])
+    first = first_within_tolerance(pool, lambda n: n["diagnostics"]["outcome_cv_loss"], settings)
     rest = sorted(
         (n for n in pool if n is not first),
         key=lambda n: (n["diagnostics"]["outcome_cv_loss"], n["index"]),

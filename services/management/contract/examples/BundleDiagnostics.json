@@ -6,5 +6,7 @@
   "not_applicable": {},
   "outcome_cv_loss": 2.0,
   "overlap_outside_share": 0.0,
-  "smd_max": 0.05
+  "smd_max": 0.05,
+  "status": {},
+  "status_reason": {}
 }

@@ -90,6 +90,49 @@
           ],
           "default": null,
           "title": "Smd Max"
+        },
+        "status": {
+          "additionalProperties": {
+            "enum": [
+              "computed",
+              "not_applicable",
+              "not_computed",
+              "failed",
+              "indeterminate"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "exposure_cv_loss",
+              "overlap_outside_share",
+              "smd_max"
+            ]
+          },
+          "title": "Status",
+          "type": "object"
+        },
+        "status_reason": {
+          "additionalProperties": {
+            "enum": [
+              "no_fold_scored",
+              "exposure_levels",
+              "non_finite",
+              "too_few_rows"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "exposure_cv_loss",
+              "overlap_outside_share",
+              "smd_max"
+            ]
+          },
+          "title": "Status Reason",
+          "type": "object"
         }
       },
       "required": [
