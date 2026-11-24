@@ -12,7 +12,6 @@ import re
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
-from logos_contract.handoff_dataset import Timeline
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.context import AskOption, RunContext
@@ -354,7 +353,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
         *(c for c in protocol.outcomes if c.key == gap["outcome"]),
     ]
     dictionary = snapshot_view.dictionary(ws.get("snapshot") or {})
-    timeline = Timeline.of_snapshot(ws.get("snapshot") or {})
+    timeline = snapshot_view.current_timeline(ws, ws.get("snapshot") or {})
     of_gap = {gap[k] for k in _COLUMN_KEYS if k in gap}
     return {
         "gap": {

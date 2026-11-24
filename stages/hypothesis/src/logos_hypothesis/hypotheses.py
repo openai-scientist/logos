@@ -1850,10 +1850,11 @@ class _NoArgs(BaseModel):
 
 def _dictionary_columns(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     """Every dictionary column in one answer: its name, type, time and role, never a value."""
-    snapshot = current_workspace().get("snapshot")
+    ws = current_workspace()
+    snapshot = ws.get("snapshot")
     if snapshot is None:
         return {"error": "the run has no dataset, so there is no dictionary"}
-    rows = snapshot_view.dictionary_rows(snapshot)
+    rows = snapshot_view.dictionary_rows(snapshot, snapshot_view.current_timeline(ws, snapshot))
     return {"columns": rows, "count": len(rows)}
 
 

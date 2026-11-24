@@ -115,7 +115,7 @@ def _third_cards(ws: Workspace, h: dict[str, Any]) -> dict[str, list[str]]:
 
 def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, Any]:
     snapshot = ws.get("snapshot") or {}
-    timeline = Timeline.of_snapshot(snapshot)
+    timeline = snapshot_view.current_timeline(ws, snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
     held = ledger.held(ws)
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
