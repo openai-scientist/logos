@@ -18,6 +18,7 @@ from logos_analysis.verdict import direction_of
 from logos_contract.artifacts import AnalysisFamily, program_claim_key
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
 from logos_execution import branches, handoff, names, programs, rivals, search
@@ -39,6 +40,7 @@ from logos_execution.report.claims import (
     ceiling_of,
     data_limits,
     failed_musts,
+    with_declared_prior,
 )
 from logos_execution.report.evalue import COMMON_OUTCOME, Contrast, confounding_evalue
 from logos_execution.report.grade import (
@@ -356,8 +358,11 @@ def judge_results(
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
     limits = data_limits(snapshot, plan)
+    declared_plan = with_declared_prior(plan, of_workspace(ws, plan.decisions))
     unmet = {
-        v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
+        v["hypothesis_id"]: failed_musts(
+            snapshot, hypothesis_of(declared_plan, v["hypothesis_id"]) or {}
+        )
         for v in verdicts
     }
     raised: dict[str, list[str]] = {}

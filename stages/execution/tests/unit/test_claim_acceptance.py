@@ -110,3 +110,46 @@ async def test_an_absent_researcher_leaves_the_claim_open_and_the_run_with_the_g
     assert ws.get(KEY) is None  # no acceptance of anyone is stored
     state = SimpleNamespace(status={}, entries=pipeline.entries(), review=None, stage_review=None)
     assert "ready_to_accept_claim" in _gaps(state)
+
+
+def test_a_prior_look_declared_after_the_lock_limits_the_claim_and_keeps_the_plan(opened):
+    from logos_analysis.verdict import weak_confirmation
+    from logos_contract.handoff_decisions import PRIOR_LOOK, PRIOR_LOOK_SUBJECT
+    from logos_engine import decisions
+
+    from logos_execution.report.claims import failed_musts, with_declared_prior
+    from logos_execution.workspace import plan_of, snapshot_of
+
+    _, ws = opened
+    base = plan_of(ws)
+    plan = base.model_copy(
+        update={
+            "hypotheses": [
+                {**h, "workbench": False, "prior_knowledge": {"status": "not_recorded"}}
+                for h in base.hypotheses
+            ]
+        }
+    )
+
+    def judged():
+        now = with_declared_prior(plan, decisions.of_workspace(ws, plan.decisions))
+        h = next(h for h in now.hypotheses if h["id"] == "H1")
+        kinds = {m.kind for m in failed_musts(snapshot_of(ws), h)}
+        return weak_confirmation(h), "prior_knowledge_not_recorded" in kinds, now
+
+    before = judged()
+    assert before[0] is None and before[1] is True  # control: no declaration, nothing changes
+    decisions.note(
+        ws,
+        plan.decisions,
+        stage="execution",
+        kind=PRIOR_LOOK,
+        subject=PRIOR_LOOK_SUBJECT,
+        value="seen",
+        by="researcher",
+        reason="An earlier run already showed the result.",
+    )
+    weak, unrecorded, _now = judged()
+    assert weak is not None and unrecorded is False
+    # the locked plan is never rewritten
+    assert {h["prior_knowledge"]["status"] for h in plan.hypotheses} == {"not_recorded"}

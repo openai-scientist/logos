@@ -66,14 +66,15 @@ def note(ws: Workspace, **fields: Any) -> str | None:
     return None
 
 
-def statement_frame(ws: Workspace) -> statements.Frame | None:
+def statement_frame(ws: Workspace) -> statements.Frame:
     """What the researcher's own words may settle at a question of this stage: the order of a
     column, the role of a third column for a hypothesis's pair, a cause of both that no column
-    measures and a margin, on the columns of the snapshot and the hypotheses so far. None before
-    there is a hypothesis: no pair to speak of yet."""
+    measures and a margin, on the columns of the snapshot and the hypotheses so far. Before there
+    is a hypothesis there is no pair to speak of, and the words are read only for what the
+    researcher says they have already seen."""
     hypotheses = [h for h in ws.get("hypotheses") or [] if h.get("variables")]
     if not hypotheses:
-        return None
+        return statements.declarations_frame(STAGE, upstream)
     rows = (ws.get("snapshot") or {}).get("dictionary") or []
     pairs = list(
         dict.fromkeys(

@@ -2,8 +2,10 @@
 found: each claim with its verdict, estimate, interval, headline and next step. Runs of other
 owners, runs never unsealed and runs on other data are never told here."""
 
+import json
 from uuid import uuid4
 
+from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.handoff import HANDOFF_SCHEMAS, EvidenceBundle
 from sqlalchemy import select
 
@@ -18,6 +20,7 @@ from tests.integration.jobs.test_prior_unseals import (
     unsealed_run,
 )
 from tests.integration.jobs.test_prior_unseals import world as world  # noqa: F401
+from tests.integration.research.test_seal import CARD_JSON
 
 SPLIT = "5" * 64
 
@@ -134,3 +137,58 @@ async def test_runs_of_other_owners_sealed_runs_and_other_data_are_never_told(wo
     # positive control: the owner's own unsealed run on the same file is told
     assert str(mine.id) in told
     assert not told & {str(theirs.id), str(elsewhere.id), str(sealed.id)}
+
+
+async def give_card(harness, db, run, mask: str) -> None:
+    """Give a run an accepted data card whose split holds ``mask``, and bind its case to it."""
+    stage = StageRun(
+        research_run_id=run.id, stage_key="dataset", engine_key="dataset", status="ACCEPTED"
+    )
+    db.add(stage)
+    await db.flush()
+    card = CARD_JSON | {"split": CARD_JSON["split"] | {"mask_sha256": mask}}
+    key = f"runs/{run.id}/{uuid4()}.json"
+    stored = await put_json(harness.app.state.file_store, key, card)
+    db.add(
+        RunArtifact(
+            run_id=run.id,
+            stage_run_id=stage.id,
+            schema_id=DATASET_DATA_CARD,
+            version=1,
+            kind="other",
+            filename="card.json",
+            content_type="application/json",
+            storage_key=key,
+            size_bytes=stored.size_bytes,
+            sha256=stored.sha256,
+        )
+    )
+    run.research_case = {
+        **run.research_case,
+        "dataset": {
+            "dataset_version_id": str(run.dataset_version_id),
+            "snapshot_sha256": "a" * 64,
+            "card_sha256": stored.sha256,
+            "storage": "platform",
+        },
+    }
+    await db.flush()
+
+
+async def test_a_rerun_on_the_same_split_is_told_its_confirmation_rows_were_seen(world):
+    harness, db, first, second, _ = world
+    same = await unsealed_run(harness, db, first, plan=program_plan("e|h|>0", "Education"))
+    other = await unsealed_run(harness, db, first, plan=program_plan("m|n|>0", "Other"))
+    await give_bundle(harness, db, same)
+    await give_bundle(harness, db, other)
+    await give_card(harness, db, same, SPLIT)
+    await give_card(harness, db, other, "6" * 64)
+    await give_card(harness, db, second, SPLIT)
+
+    told = {r.run_id: r.same_rows for r in await earlier_results(db, harness.app.state, second)}
+
+    # no seal exists yet at the hypothesis stage: the data card's split decides. Control: a run
+    # whose split differs is told so, and a run with no card is unknown, never "same"
+    assert told[str(same.id)] is True
+    assert told[str(other.id)] is False
+    assert json.dumps(told).count("true") == 1

@@ -4,6 +4,7 @@ and the item of the plan. Each failed requirement lowers the claim of the hypoth
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,12 @@ from logos_contract.handoff_dataset import (
     SCALE_SHIFT,
     UNIT_BREAK,
     PairFitness,
+)
+from logos_contract.handoff_decisions import (
+    PRIOR_LOOK,
+    PRIOR_LOOK_SUBJECT,
+    Decision,
+    in_force,
 )
 
 from logos_execution.data.tables import column_facts
@@ -322,6 +329,41 @@ def assumption_notes(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> l
         and not _reads(a, columns)
     ]
     return [*_named_anomalies(snapshot, hypothesis, _ASSUMED_ANOMALIES), *one_read]
+
+
+def declared_prior(
+    prior: Mapping[str, Any], records: Sequence[Decision]
+) -> Mapping[str, Any]:
+    """The prior knowledge of a hypothesis: the locked plan's, or, when the plan holds no
+    declaration, the researcher's ``prior_look`` record in force, made after the lock. The locked
+    plan is never changed; the declaration is the researcher's word and no system record
+    corroborates it."""
+    if prior.get("status") == "recorded":
+        return prior
+    said = in_force(records, PRIOR_LOOK, PRIOR_LOOK_SUBJECT)
+    if said is None or said.by != "researcher":
+        return prior
+    return {
+        "status": "recorded",
+        "text": said.reason,
+        "declared_by": said.by,
+        "declared_at_stage": said.stage,
+        "verified": False,
+    }
+
+
+def with_declared_prior(plan: AnalysisPlan, records: Sequence[Decision]) -> AnalysisPlan:
+    """``plan`` as the claim is judged now: a hypothesis whose locked plan holds no prior-knowledge
+    declaration takes the researcher's ``prior_look`` record in force (made after the lock), so the
+    claim assessment states the limit. The locked plan, its hash and the verdict are untouched."""
+    changed = False
+    hypotheses = []
+    for h in plan.hypotheses:
+        prior = h.get("prior_knowledge") or {}
+        found = declared_prior(prior, records)
+        changed = changed or found is not prior
+        hypotheses.append({**h, "prior_knowledge": found} if found is not prior else h)
+    return plan.model_copy(update={"hypotheses": hypotheses}) if changed else plan
 
 
 def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[FailedMust]:

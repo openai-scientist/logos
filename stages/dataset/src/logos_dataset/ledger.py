@@ -40,7 +40,7 @@ from logos_contract.handoff_decisions import (
     Decision,
     TimeReading,
 )
-from logos_engine import decisions
+from logos_engine import decisions, statements
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset.record import NOT_STATED, STATE_PREFIX
@@ -65,6 +65,13 @@ _PASSAGE = "passage"
 
 def held(ws: Workspace) -> list[Decision]:
     return decisions.of_workspace(ws)
+
+
+def statement_frame(ws: Workspace) -> statements.Frame:
+    """What the researcher's own words may settle at a question of this stage: that they have
+    already seen data or results of this file. The snapshot carries the record to every later
+    stage."""
+    return statements.declarations_frame(STAGE)
 
 
 def _note(ws: Workspace, **fields: Any) -> None:
