@@ -217,7 +217,8 @@ OUTCOME_SIDES = [{"outcome": "satisfaction", "good": "up"}, {"outcome": "pay", "
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "protocol": [[("write_protocol", PROTOCOL)], [("lock_protocol", {})]],
-    "search_log": [[("review_round", {"queries": [ROUND_1], "reason": "the first round"})]],
+    # no queries: the first round searches the strings the locked protocol holds
+    "search_log": [[("review_round", {"reason": "the first round"})]],
     "stopping": [
         [
             (
@@ -238,6 +239,8 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
         [("propose_hypothesis", H1)],
         [("propose_hypothesis", H2)],
         [("check_prior_art", {"hypothesis_id": "H1"})],
+        [("write_rivals", {})],
+        [("confirm_covariate_roles", {})],
     ],
     "selected_set": [
         [("write_rivals", {})],
@@ -526,7 +529,9 @@ async def gap_gate(h: EngineHarness, run: str) -> dict[str, Any]:
     assert skipped.status_code == 200, skipped.text
     gate = await next_gate(h, run, first)
     assert GAP_QUESTION in gate["prompt"]
-    assert [o["option_id"] for o in gate["options"]][:2] == ["choose", "top"]
+    # the agent proposed G1, so its proposal is the first option and the recommended one
+    assert [o["option_id"] for o in gate["options"]][:2] == ["proposal", "choose"]
+    assert gate["default_option_id"] == "proposal"
     return gate
 
 
