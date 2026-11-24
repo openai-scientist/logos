@@ -1,0 +1,149 @@
+{
+  "release": "2026.11.8",
+  "date": "2026-11-22T11:44:19Z",
+  "notes": "Library for logos: techniques, exhibit types, style norms, phrase functions, strength and evidence levels, evidence modifiers.",
+  "includesDrafts": true,
+  "contentHash": "a5487c646d3db96bd08ad866e2e9e86b0f41b9f3dbcd2209ed5bb0910d24c7dc",
+  "items": [
+    {
+      "name": "argument-elements",
+      "entries": 6
+    },
+    {
+      "name": "article-types",
+      "entries": 7
+    },
+    {
+      "name": "benchmarks",
+      "entries": 8
+    },
+    {
+      "name": "claim-types",
+      "entries": 12
+    },
+    {
+      "name": "declaration-types",
+      "entries": 6
+    },
+    {
+      "name": "designs",
+      "entries": 27
+    },
+    {
+      "name": "evidence-levels",
+      "entries": 6
+    },
+    {
+      "name": "evidence-modifiers",
+      "entries": 13
+    },
+    {
+      "name": "evidence-types",
+      "entries": 21
+    },
+    {
+      "name": "examples",
+      "entries": 6
+    },
+    {
+      "name": "exhibit-types",
+      "entries": 18
+    },
+    {
+      "name": "framing-types",
+      "entries": 45
+    },
+    {
+      "name": "journals",
+      "entries": 6
+    },
+    {
+      "name": "lexical-sets",
+      "entries": 72
+    },
+    {
+      "name": "macro-structures",
+      "entries": 5
+    },
+    {
+      "name": "metrics",
+      "entries": 83
+    },
+    {
+      "name": "moves",
+      "entries": 27
+    },
+    {
+      "name": "overclaims",
+      "entries": 26
+    },
+    {
+      "name": "paper-templates",
+      "entries": 14
+    },
+    {
+      "name": "paragraph-types",
+      "entries": 22
+    },
+    {
+      "name": "phrase-frames",
+      "entries": 3467
+    },
+    {
+      "name": "phrase-functions",
+      "entries": 16
+    },
+    {
+      "name": "protocols",
+      "entries": 14
+    },
+    {
+      "name": "research-contributions",
+      "entries": 8
+    },
+    {
+      "name": "rules",
+      "entries": 260
+    },
+    {
+      "name": "section-types",
+      "entries": 14
+    },
+    {
+      "name": "standards",
+      "entries": 29
+    },
+    {
+      "name": "strength-levels",
+      "entries": 5
+    },
+    {
+      "name": "style-axes",
+      "entries": 17
+    },
+    {
+      "name": "style-norms",
+      "entries": 19
+    },
+    {
+      "name": "styles",
+      "entries": 63
+    },
+    {
+      "name": "techniques",
+      "entries": 392
+    },
+    {
+      "name": "threats",
+      "entries": 34
+    },
+    {
+      "name": "topics",
+      "entries": 283
+    },
+    {
+      "name": "vocabulary",
+      "entries": 333
+    }
+  ]
+}

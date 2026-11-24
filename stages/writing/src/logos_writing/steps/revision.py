@@ -667,12 +667,12 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         summary=f"Round {round_}: {len(diffs)} sentences patched for {len(issues)} issues"
         + ("; reviewing again" if again else ""),
     )
-    unchecked, package, undrawn = unchecked_paper(ctx, frame, paper)
+    printed, package, undrawn = unchecked_paper(ctx, frame, paper)
     gaps += undrawn
     return StepResult(
         outputs={
             DRAFT_2: after_md,
-            PAPER: unchecked,
+            PAPER: printed,
             PACKAGE_ZIP: package,
             CHANGE_LOG: {"rounds": log},
             RESPONSE_LETTER: response_letter(log),

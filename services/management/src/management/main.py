@@ -91,6 +91,7 @@ from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
+from management.research.router.admin_writing_bank import router as admin_writing_bank_router
 from management.research.router.credits import router as credits_router
 from management.research.router.engine_commands import router as engine_commands_router
 from management.research.router.internal_engines import router as internal_engines_router
@@ -100,6 +101,7 @@ from management.research.router.releases import router as releases_router
 from management.research.router.review_assignments import router as review_assignments_router
 from management.research.router.run_artifacts import router as run_artifacts_router
 from management.research.router.run_case import router as run_case_router
+from management.research.router.run_document import router as run_document_router
 from management.research.router.run_explorations import router as run_explorations_router
 from management.research.router.run_ledger import router as run_ledger_router
 from management.research.router.run_package import router as run_package_router
@@ -107,8 +109,10 @@ from management.research.router.run_pi import router as run_pi_router
 from management.research.router.run_stages import router as run_stages_router
 from management.research.router.runs import router as runs_router
 from management.research.router.system import router as system_router
+from management.research.router.writing_frames import router as writing_frames_router
 from management.research.run_event_stream import RunEventHub
 from management.research.withdrawals import withdrawals_forever
+from management.research.writing_bank.client import build_writing_bank_client
 from management.runners.router import router as runners_router
 
 logger = logging.getLogger("management.http")
@@ -160,6 +164,8 @@ v1_router.include_router(outbox_router)
 v1_router.include_router(engine_commands_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
+v1_router.include_router(admin_writing_bank_router)
+v1_router.include_router(writing_frames_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_engines_router)
 v1_router.include_router(engine_jobs_router)
@@ -169,6 +175,7 @@ v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
+v1_router.include_router(run_document_router)
 v1_router.include_router(run_explorations_router)
 v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
@@ -311,6 +318,7 @@ def create_app(
     app.state.file_store = build_file_store(settings)
     app.state.engines = build_engine_registry(settings)
     app.state.pi_client = build_pi_client(settings)
+    app.state.writing_bank = build_writing_bank_client(settings)
     app.state.email_sender = build_email_sender(settings)
     app.state.google_oauth = build_google_oauth(settings)
     app.state.google_drive_oauth = build_google_drive_oauth(settings)

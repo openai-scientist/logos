@@ -13,11 +13,13 @@ from __future__ import annotations
 import re
 
 from logos_writing import craft
-from logos_writing.paper import Frame, Paper, WrittenSection
+from logos_writing.paper import Frame, Paper, WrittenSection, main_point_homes
 from logos_writing.style import plain, stems
 from logos_writing.tokens import token_keys
 from logos_writing.tree import POINT_LAST, TRAILING, ManuscriptTree
 
+#: A citation in a written sentence.
+CITED = re.compile(r"\[@")
 #: Words of at least this many letters count as content when looking for a new idea.
 CONTENT_LETTERS = 6
 
@@ -58,6 +60,59 @@ def _last_sentence(section: WrittenSection | None):
     return _sid(p.paragraph_id, len(p.sentences)), p.sentences[-1]
 
 
+#: A sentence that leaves a question open ("whether it holds remains open; a split by year would
+#: answer it"): the research a Conclusion names before its last word, never that word itself.
+OPEN_END = re.compile(
+    r"\bremains? (?:open|unclear|unknown|untested|unanswered)\b|\bwould answer\b|"
+    r"\b(?:is|are) (?:not yet|still not|still un)\w*\b",
+    re.I,
+)
+
+
+def left_open(text: str) -> str:
+    """The words of a text that leave a question open or call for more work, or nothing."""
+    found = craft.WEAK_END.search(text) or OPEN_END.search(text)
+    return found[0] if found else ""
+
+
+#: Why an implication may not leave a question open: where it is said, and what to say instead.
+IMPLICATION_LAST = (
+    "leaves a question open, and the implication is the last thing the Discussion says, which "
+    "ends on what was learned: say what the result lets the reader do within its scope (“…, "
+    "within the evaluated months”); what is still untested is a limitation, said before it"
+)
+
+
+def _open_end(sentence, frame: Frame) -> bool:
+    """The sentence ends on a limit, a question left open or a call for more work. An implication
+    or a conclusion that carries its own bound ("…, while treating its input as forecast-dependent")
+    still says what was learned: the limit there qualifies it, it is not where the paper ends."""
+    types = _types(frame, sentence.statements)
+    return bool(
+        craft.WEAK_END.search(sentence.text)
+        or OPEN_END.search(sentence.text)
+        or sentence.role in ("further_research", "qualification")
+        or ("limitation" in types and not types & {"implication", "conclusion"})
+        or plain(sentence.text).rstrip().endswith("?")
+    )
+
+
+def discussion_end_problems(paper: Paper, frame: Frame) -> list[str]:
+    """The Discussion and the Conclusion end on what was learned (Schimel, 9.2.3, 18.3.2: "but,
+    yes"): the last sentence of each is no limit, no question left open and no call for more
+    work, which belong before it or in the Limitations."""
+    out = []
+    for section_id, name in (("discussion", "Discussion"), ("conclusion", "Conclusion")):
+        sid, last = _last_sentence(paper.section(section_id))
+        if last is not None and _open_end(last, frame):
+            out.append(
+                f"{sid}: the {name} ends on what was learned, never on a limit, a question left "
+                "open or a call for more work"
+            )
+    return out
+    return []
+
+
 def structure_problems(paper: Paper, frame: Frame, tree: ManuscriptTree | None = None) -> list[str]:
     """What the story of a written paper may not keep: an end that shares no key term with its
     opening, a Discussion that ends on a limit or a call for more work, an objective before the
@@ -75,16 +130,7 @@ def structure_problems(paper: Paper, frame: Frame, tree: ManuscriptTree | None =
             f"{closing}: the Conclusion's last paragraph shares no key term with the "
             "Introduction's first sentence; close on the problem the paper opened with"
         )
-    sid, last = _last_sentence(paper.section("discussion"))
-    if last is not None and (
-        craft.WEAK_END.search(last.text)
-        or "limitation" in _types(frame, last.statements)
-        or plain(last.text).rstrip().endswith("?")
-    ):
-        out.append(
-            f"{sid}: the Discussion ends on what was learned, never on a limit, a question left "
-            "open or a call for more work"
-        )
+    out += discussion_end_problems(paper, frame)
     intro = paper.section("introduction")
     if intro is not None:
         kinds = [
@@ -100,21 +146,164 @@ def structure_problems(paper: Paper, frame: Frame, tree: ManuscriptTree | None =
                 "question; ask first"
             )
     if tree is not None:
-        out += point_problems(paper, tree)
+        out += point_problems(paper, tree) + undeveloped_problems(paper, tree)
+    out += paper_wide_problems(paper, frame)
+    return out
+
+
+#: Words in a row two sentences of one section may share before one says what the other said:
+#: past runs repeated a source's finding, a decision or the main point in runs of 8-14 words;
+#: two sentences that report two values in one frame share at most 7 ("Below the median
+#: admission grade, the gain was …" beside "Above …"), each value a word of its own.
+SAME_RUN = 8
+_WORD = re.compile(r"\{\{([^}|]+)[^}]*\}\}|\[@([^\]]+)\]|([a-z0-9%]+(?:[-'][a-z0-9]+)*)")
+
+
+def _words(text: str) -> list[str]:
+    """A sentence's words in order, each mark and citation one word by its key."""
+    return [m.group(1) or m.group(2) or m.group(3) for m in _WORD.finditer(text.lower())]
+
+
+def paper_wide_problems(paper: Paper, frame: Frame) -> list[str]:
+    """What only the whole paper shows (v128 kept each in a paper every section of which had
+    passed): a sentence that stands twice word for word, in two sections; the main point said
+    beyond the four places the story gives it (the end of the Introduction, the opening of the
+    Discussion, the end of the Conclusion, the closing of the Limitations), or twice in one; a
+    limit carried by two paragraphs; two sentences of one section that share a run of words, one
+    saying again what the other said (a source's finding, a decision, the question)."""
+    out = []
+    sentences = [
+        (sec.section_id, i, p, _sid(p.paragraph_id, n), s)
+        for sec in paper.sections
+        for i, p in enumerate(sec.paragraphs)
+        for n, s in enumerate(p.sentences, start=1)
+    ]
+    first: dict[str, str] = {}
+    for _, _, _, sid, s in sentences:
+        key = " ".join(s.text.split()).lower()
+        if key in first:
+            out.append(f"{sid}: says word for word what {first[key]} says; say it once")
+        else:
+            first.setdefault(key, sid)
+    message = frame.story.message if frame.story else None
+    if message:
+        said: set[str] = set()
+        for section_id, i, _, sid, s in sentences:
+            if message not in s.statements:
+                continue
+            sec = paper.section(section_id)
+            n = len(sec.paragraphs) if sec else 0
+            # Once a section, and only in the paragraph the story gives it there.
+            if main_point_homes(section_id, i == 0, i == n - 1) and section_id not in said:
+                said.add(section_id)
+            else:
+                out.append(
+                    f"{sid}: says the main point {message} again; the paper says it once at the "
+                    "end of the Introduction, the opening of the Discussion, the end of the "
+                    "Conclusion and the closing of the Limitations, nowhere else"
+                )
+    limits = {k for k, v in frame.statements.items() if v.type == "limitation"}
+    homes: dict[str, str] = {}
+    for _, _, p, sid, s in sentences:
+        for x in s.statements:
+            if x not in limits:
+                continue
+            home = homes.setdefault(x, p.paragraph_id)
+            if home != p.paragraph_id:
+                out.append(
+                    f"{sid}: states the limit {x}, which {home} states: a limit is said once, in "
+                    "the paragraph of its threat"
+                )
+    # The study's own names (a treatment, a metric and its definition, a unit, a key term) are
+    # said as often as the thing is named: a run inside one is a name, not a thing said twice.
+    spec = frame.evidence.pkg.protocol.specification
+    names = [
+        *(t.name for t in spec.treatments),
+        *(x for m in spec.metrics for x in (m.name, m.definition)),
+        *(u.name for u in spec.units),
+        *frame.key_terms,
+    ]
+    named = {
+        tuple(w[i : i + SAME_RUN])
+        for name in names
+        if name
+        for w in [_words(name)]
+        for i in range(len(w) - SAME_RUN + 1)
+    }
+    for sec in paper.sections:
+        own = [
+            (_sid(p.paragraph_id, n), s, _words(s.text))
+            for p in sec.paragraphs
+            for n, s in enumerate(p.sentences, start=1)
+        ]
+        for a, (sid_a, sa, wa) in enumerate(own):
+            runs = {tuple(wa[i : i + SAME_RUN]) for i in range(len(wa) - SAME_RUN + 1)}
+            for sid_b, sb, wb in own[a + 1 :]:
+                if sa.origin == "code" and sb.origin == "code":
+                    continue
+                shared = next(
+                    (
+                        r
+                        for i in range(len(wb) - SAME_RUN + 1)
+                        if (r := tuple(wb[i : i + SAME_RUN])) in runs and r not in named
+                    ),
+                    None,
+                )
+                if shared:
+                    out.append(
+                        f"{sid_b}: says again what {sid_a} said (“{' '.join(shared)} …”): keep "
+                        "only what is new here, or refer back to it in a few words"
+                    )
+                    break
+    return out
+
+
+def undeveloped_problems(paper: Paper, tree: ManuscriptTree) -> list[str]:
+    """A paragraph planned to develop its point in two sentences or more that is left with one:
+    a sentence cut or dropped after the paragraph was written leaves a point stated and never
+    developed. A paragraph planned as one sentence (a transition, a declaration, an enumeration)
+    keeps it."""
+    out = []
+    for _, node in tree.paragraphs():
+        para = paper.paragraph(node.paragraph_id)
+        if para is None or node.state == "author" or node.single_sentence:
+            continue
+        if len(para.sentences) == 1 and len(node.sentences) >= 2:
+            out.append(
+                f"{node.paragraph_id}: one sentence does not develop a point; its plan has "
+                f"{len(node.sentences)}: keep a sentence that develops it, or join the paragraph "
+                "to the one it serves"
+            )
     return out
 
 
 def point_problems(paper: Paper, tree: ManuscriptTree) -> list[str]:
     """Each paragraph's point where its planned shape puts it: in its first sentence, or, when it
-    builds to its point, in the last sentence before the research it leaves open (11.1-11.2)."""
+    builds to its point, in the last sentence before the research it leaves open (11.1-11.2).
+    A paragraph that no longer states its point, or states none at all, is point-nowhere."""
     out = []
     for _, node in tree.paragraphs():
         para = paper.paragraph(node.paragraph_id)
-        if para is None or node.point is None or node.state == "author":
+        if para is None or node.state == "author" or not para.sentences:
+            continue
+        if node.point is None:
+            # Planned with no statement: a paragraph on prior work makes its point in a topic
+            # sentence that cites them.
+            said = any(s.statements for s in para.sentences)
+            if not said and not CITED.search(para.sentences[0].text) and not node.single_sentence:
+                out.append(
+                    f"{node.paragraph_id}: the paragraph makes no point: no sentence states a "
+                    "statement and its first cites no source; open it with the point it makes"
+                )
             continue
         at = [n for n, s in enumerate(para.sentences) if node.point in s.statements]
         if not at:
-            continue  # the point was cut or moved to another paragraph: the arcs say so
+            out.append(
+                f"{node.paragraph_id}: the paragraph no longer states its point ({node.point}); "
+                "a paragraph without its point is point-nowhere: say it again where its shape "
+                "puts it, or move the paragraph's other sentences to the paragraph they serve"
+            )
+            continue
         if node.shape in POINT_LAST:
             ends = [n for n, s in enumerate(para.sentences) if s.role not in TRAILING]
             want = ends[-1] if ends else len(para.sentences) - 1
@@ -370,6 +559,54 @@ def definition_problems(paper: Paper, frame: Frame, define: list[str]) -> list[s
                 f"{sid}: “{term}” is first used in the sentence's opening, as if readers knew it; "
                 "define it at the end of the sentence where it first appears"
             )
+    return out
+
+
+def planned_definition_problems(
+    section: WrittenSection, tree: ManuscriptTree, frame: Frame
+) -> list[str]:
+    """Where the plan has a sentence of this section define a term, that sentence uses the term,
+    not in its opening, and no sentence before it in the section opens on the term (Schimel,
+    12.1-12.3, 15.1.1): what a sentence opens on is taken as known. Code's own sentences define
+    what they write."""
+    node = next((x for x in tree.sections if x.template == section.section_id), None)
+    if node is None:
+        return []
+    opening = [
+        (_sid(p.paragraph_id, n), s)
+        for p in section.paragraphs
+        for n, s in enumerate(p.sentences, start=1)
+    ]
+    order = [sid for sid, _ in opening]
+    out = []
+    for planned in node.paragraphs:
+        written = next(
+            (p for p in section.paragraphs if p.paragraph_id == planned.paragraph_id), None
+        )
+        if written is None or len(written.sentences) != len(planned.sentences):
+            continue
+        for n, (plan, s) in enumerate(zip(planned.sentences, written.sentences, strict=True), 1):
+            sid = _sid(planned.paragraph_id, n)
+            for use in plan.terms:
+                if use.placement != "define" or frame.trusted(s):
+                    continue
+                term = use.term
+                if not craft.has_term(s.text, term):
+                    out.append(
+                        f"{sid}: the plan has this sentence define “{term}”, where the reader "
+                        "first meets it; use the term and say what it means"
+                    )
+                elif craft.has_term(" ".join(plain(s.text).split()[:7]), term):
+                    out.append(
+                        f"{sid}: “{term}” is defined here but stands in the sentence's opening, "
+                        "as if readers knew it; end the sentence on it"
+                    )
+                for before, x in opening[: order.index(sid)]:
+                    if craft.has_term(" ".join(plain(x.text).split()[:7]), term):
+                        out.append(
+                            f"{before}: opens on “{term}” before {sid} defines it; define it "
+                            "where the reader first meets it, or open on something else"
+                        )
     return out
 
 

@@ -7,7 +7,7 @@ from logos_contract.artifacts.experiment_result import Comparison, DecisionRule
 from logos_writing.evidence import build_evidence, judge, rationales_of, source_conflicts
 from logos_writing.tokens import render_value
 
-from .support.data import erp_bytes, erp_within_ceiling_bytes
+from .support.data import erp_above_ceiling_bytes, erp_bytes, erp_within_ceiling_bytes
 
 
 def _pkg(change=None) -> ExperimentResultPackage:
@@ -127,7 +127,7 @@ def test_obligations_cover_every_hypothesis_deviation_addition_violation_and_fla
     assert obligations["report-H2"].requires == [["H2.verdict"], ["A2"], ["A2.ci", "A2.lo"]]
     assert obligations["report-H2"].section == "results"
     assert obligations["check-independence-A3"].requires == [["A3-course"]]
-    assert obligations["report-H3"].section == "limitations"
+    assert obligations["report-H3"].section == "methods"
 
 
 def _within_ceiling() -> ExperimentResultPackage:
@@ -141,38 +141,53 @@ def test_the_primary_means_print_beside_the_highest_value_the_data_allows():
 
 
 def test_a_ceiling_a_run_passes_bounds_nothing():
-    evidence = build_evidence(_pkg())
+    evidence = build_evidence(
+        ExperimentResultPackage.model_validate_json(erp_above_ceiling_bytes())
+    )
     assert not any(o.kind == "ceiling" for o in evidence.obligations)
     assert not [k for k in evidence.ledger if k.endswith((".of-ceiling", ".room"))]
 
 
 def test_a_condition_about_a_deviation_is_reported_with_the_deviation_not_again():
     obligations = {o.obligation_id: o for o in build_evidence(_pkg()).obligations}
-    conditions = [o.what for o in obligations.values() if o.kind == "condition"]
+    conditions = [
+        o.what
+        for o in obligations.values()
+        if o.kind == "condition" and o.obligation_id.startswith("condition-")
+    ]
     assert conditions == ["One institution; no external dataset"]
     assert "deviation-D1" in obligations
 
 
+def test_units_the_exclusion_rule_left_out_bound_the_population_the_results_describe():
+    obligations = {o.obligation_id: o for o in build_evidence(_pkg()).obligations}
+    excluded = obligations["exclusion"]
+    assert excluded.kind == "condition" and excluded.section == "limitations"
+    assert "Students still enrolled are excluded" in excluded.what
+    assert excluded.what.endswith("not the ones excluded")
+    # A file analysed whole excludes nothing, whatever its rule says.
+    doc = json.loads(erp_bytes())
+    doc["provenance"]["data"][0]["facts"]["analysed"] = doc["provenance"]["data"][0]["rows"]
+    whole = build_evidence(ExperimentResultPackage.model_validate(doc))
+    assert "exclusion" not in {o.obligation_id for o in whole.obligations}
+
+
 def test_a_run_value_above_the_stated_ceiling_is_a_source_conflict_for_the_experiment():
-    told = source_conflicts(_pkg())
+    # The package as first built stated 0.5109, which run t18 passes.
+    told = source_conflicts(ExperimentResultPackage.model_validate_json(erp_above_ceiling_bytes()))
     assert [c["id"] for c in told] == ["t18.recall_at_20"]
     assert told[0]["severity"] == "critical" and told[0]["owner"] == "experiment"
     assert "0.5141" in told[0]["why"] and "0.5109" in told[0]["why"]
-
-    def lower(d):
-        for o in d["results"]["observations"]:
-            if o["metric_id"] == "recall_at_20" and o["value"] is not None:
-                o["value"] = min(o["value"], 0.51)
-
-    assert source_conflicts(_pkg(lower)) == []
+    # Counted as the runs flag (146 of 284 dropouts), the ceiling holds.
+    assert source_conflicts(_pkg()) == []
 
 
 def test_code_computes_how_close_each_treatment_comes_to_the_ceiling():
     ledger = build_evidence(_within_ceiling()).ledger
     share = ledger["mean-GB-ES1-recall_at_20.of-ceiling"]
-    assert share.kind == "share" and round(share.value, 3) == 0.992
-    assert render_value(ledger["mean-GB-ES1-recall_at_20.room"], None) == "0.004"
-    assert render_value(ledger["mean-GB-E-recall_at_20.room"], None) == "0.115"
+    assert share.kind == "share" and round(share.value, 3) == 0.986
+    assert render_value(ledger["mean-GB-ES1-recall_at_20.room"], None) == "0.007"
+    assert render_value(ledger["mean-GB-E-recall_at_20.room"], None) == "0.118"
 
 
 def test_each_number_a_hypothesis_relies_on_gets_its_rationale():
@@ -215,3 +230,25 @@ def test_each_number_a_hypothesis_relies_on_gets_its_rationale():
         "a tutor's time.",
         "rationale-H1-2": "H1 uses a flag share of 20%, taken from card-3.",
     }
+
+
+def test_repeated_random_splits_owe_the_limit_that_their_test_sets_share_units():
+    from logos_writing.evidence import split_overlap
+
+    pkg = ExperimentResultPackage.model_validate_json(erp_bytes())
+    said = split_overlap(pkg)
+    assert said.startswith("Each split draws its test set from the same students")
+    assert "intervals of the planned comparisons resample within one split" in said
+    assert any(o.obligation_id == "split-overlap" for o in build_evidence(pkg).obligations)
+    doc = json.loads(erp_bytes())
+    for s in doc["design"]["randomization"]["splits"]:
+        s["method"] = "Rolling origin: test on one month, train on every month before it"
+    assert split_overlap(ExperimentResultPackage.model_validate(doc)) == ""
+
+
+def test_a_count_over_the_runs_of_several_splits_says_it_is_a_total_over_their_test_sets():
+    ledger = build_evidence(ExperimentResultPackage.model_validate_json(erp_bytes())).ledger
+    assert render_value(ledger["A5.n"], None) == "720 flagged dropouts across the 5 test sets"
+    # A mean over the splits counts the splits, as before.
+    means = [k for k in ledger if k.startswith("mean-") and k.endswith(".n")]
+    assert means and all("across" not in render_value(ledger[k], None) for k in means)

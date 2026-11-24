@@ -14,19 +14,24 @@ from statistics import mean
 
 from logos_engine import AskOption, RunContext, StepError, StepResult
 
+from logos_writing import craft
+from logos_writing.exhibits import exhibits_file
 from logos_writing.frame import present_and_partial
+from logos_writing.paper import source_spans
+from logos_writing.render import cited_as, reference_markdown
 from logos_writing.sources import Source
 from logos_writing.steps.common import (
     DATA_REPORT,
     DECISIONS,
     EVIDENCE_LEDGER,
+    EXHIBITS,
     INTAKE_ISSUES,
     READINESS,
     all_sources,
+    evidence_of,
     frame_of,
     stage_event,
 )
-from logos_writing.style import split_sentences
 from logos_writing.tokens import render_value
 
 TOLERANCE = 5e-4
@@ -102,43 +107,54 @@ def recompute(pkg) -> list[dict]:
 
 
 def spans(sources: list[Source]) -> list[dict]:
-    """Each sentence of each verified source's abstract, quotable with its location."""
-    out = []
-    for s in sources:
-        if s.status != "verified":
-            continue
-        for i, sentence in enumerate(split_sentences(s.abstract), start=1):
-            out.append({"span_id": f"{s.key}#abstract.{i}", "source": s.key, "text": sentence})
-    return out
+    """Each sentence a verified source states, quotable with its place: the sentences the
+    statements and the plan rest on."""
+    return source_spans(sources)
+
+
+def ledger_body(ctx: RunContext) -> dict:
+    """What code builds of the evidence ledger from the package and the sources: every value
+    the paper may print, every quotable source sentence, the references, the recomputed values
+    and what the paper cannot use."""
+    frame = frame_of(ctx, frozen=False)
+    # A cited card paper rests on its card's sentences, as the statements quote it.
+    quoted = {s.key: s for s in frame.sources}
+    sources = [quoted.get(s.key, s) for s in all_sources(ctx)]
+    return {
+        "ledger": [
+            {"key": k, "printed": render_value(e, None), "label": e.label, "record": e.source}
+            for k, e in frame.ledger.items()
+        ],
+        "spans": spans(sources),
+        "references": [
+            {
+                "key": s.key,
+                "status": s.status,
+                "via": s.via,
+                "title": s.title,
+                "cited_as": cited_as(s),
+                # The entry of the reference list, as the printed paper writes it.
+                "reference": reference_markdown(s),
+                "doi": s.doi,
+                "url": s.url,
+                "reason": s.reason,
+                "quotable": not s.unreadable,
+            }
+            for s in sources
+        ],
+        "recomputed": recompute(frame.evidence.pkg),
+        "missing": ctx.read_json("intake", INTAKE_ISSUES)["issues"],
+    }
 
 
 def run(ctx: RunContext) -> StepResult:
-    frame = frame_of(ctx, frozen=False)
-    pkg = frame.evidence.pkg
     sources = all_sources(ctx)
-    quotes = spans(sources)
-    checks = recompute(pkg)
+    body = ledger_body(ctx)
+    quotes, checks, cannot = body["spans"], body["recomputed"], body["missing"]
+    ledger, references = body["ledger"], body["references"]
     report = ctx.read_json("data_report", DATA_REPORT)
     blocked_fields = [f for f in report["fields"] if f["status"] == "bad"]
     present, partial = present_and_partial(report["fields"])
-    cannot = ctx.read_json("intake", INTAKE_ISSUES)["issues"]
-    ledger = [
-        {"key": k, "printed": render_value(e, None), "label": e.label, "record": e.source}
-        for k, e in frame.ledger.items()
-    ]
-    references = [
-        {
-            "key": s.key,
-            "status": s.status,
-            "via": s.via,
-            "title": s.title,
-            "doi": s.doi,
-            "url": s.url,
-            "reason": s.reason,
-            "quotable": bool(s.abstract),
-        }
-        for s in sources
-    ]
     mismatched = [c for c in checks if not c["match"]]
     summary = [
         (
@@ -216,13 +232,10 @@ def run(ctx: RunContext) -> StepResult:
     )
     return StepResult(
         outputs={
-            EVIDENCE_LEDGER: {
-                "ledger": ledger,
-                "spans": quotes,
-                "references": references,
-                "recomputed": checks,
-                "missing": cannot,
-            },
+            EVIDENCE_LEDGER: body,
+            EXHIBITS: exhibits_file(
+                evidence_of(ctx), lambda t: craft.respell(t, ctx.settings.spelling)
+            ),
             READINESS: readiness,
             DECISIONS: {
                 "decisions": [

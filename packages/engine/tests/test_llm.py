@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+import types
 
 import httpx
 import pytest
@@ -187,3 +188,45 @@ def test_two_threads_on_one_client_charge_the_same_total_as_serial_calls():
     serial = total(False)
     assert serial == 15 + (10 + 1000) + 15  # the timed-out try is bound by its retry's input
     assert total(True) == serial
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_a_reply_sent_a_little_at_a_time_is_cut_at_the_deadline(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(
+        llm_module, "time", types.SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep)
+    )
+
+    class Trickle(httpx.SyncByteStream):
+        """A reply whose next bytes always come within the read timeout, but never end."""
+
+        def __iter__(self):
+            while True:
+                clock.now += 30
+                yield b" "
+
+    def handler(request):
+        return httpx.Response(200, stream=Trickle())
+
+    c = client(
+        handler, cfg_kw={"timeout_sec": 120, "retry_budget_sec": 60, "retry_base_delay": 2.0}
+    )
+    with pytest.raises(ProviderUnavailable):
+        c.complete(MESSAGES, [TOOL])
+    # Each try ends within its timeout of the reply, not when the provider stops sending.
+    assert clock.now <= 180 + 30
+
+
+def test_a_reply_read_as_a_stream_keeps_its_body():
+    c = client(lambda request: httpx.Response(200, json=OK_BODY))
+    assert c.complete(MESSAGES, [TOOL]).content == "done"

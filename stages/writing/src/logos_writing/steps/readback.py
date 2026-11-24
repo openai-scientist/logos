@@ -8,6 +8,7 @@ what the paper says, so the researcher decides it."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Literal
 
 from logos_engine import AskOption, RunContext, StepResult
@@ -23,6 +24,7 @@ from logos_writing.paper import (
     paper_said_once_problems,
     paragraph_problems,
     unify_scales,
+    with_core,
     with_placeholder,
 )
 from logos_writing.prompts import READBACK, REWRITE
@@ -103,20 +105,27 @@ def rewrite(
     name: str,
     extra: dict | None = None,
     paper: Paper | None = None,
+    guard: Callable[[DraftParagraph], str | None] | None = None,
 ) -> tuple[DraftParagraph, list[str]]:
     """The paragraph rewritten from its contract to resolve ``problems``. ``paper``: the paper the
-    paragraph stands in, so that a rewrite never prints again a result another sentence states."""
+    paragraph stands in, so that a rewrite never prints again a result another sentence states.
+    ``guard``: why the caller would not take a rewrite (a rule of its section or of the paper it
+    breaks), told to the writer while it can still write again, never only after."""
     once = set(paper_said_once_problems(paper, frame)) if paper is not None else set()
 
     def check(out: Rewritten, final: bool) -> list[str]:
-        issues = paragraph_problems(out.paragraph, contract, frame)
+        # The paragraph is checked as it would enter the paper, code's sentences placed again:
+        # checked as the writer gave it, a code sentence the writer moved was put in a second
+        # time after the check, and the Conclusion said what it left open twice.
+        written = as_code_wrote(out.paragraph, para, contract, frame)
+        issues = paragraph_problems(written, contract, frame)
         if out.paragraph.paragraph_id != para.paragraph_id:
             issues.append(f"keep the paragraph id {para.paragraph_id}")
         if paper is not None:
-            placed = paper.replace_paragraph(
-                out.paragraph.model_copy(update={"paragraph_id": para.paragraph_id})
-            )
+            placed = paper.replace_paragraph(written)
             issues += [x for x in paper_said_once_problems(placed, frame) if x not in once]
+        if guard is not None and not issues and (why := guard(written)):
+            issues.append(why)
         return issues
 
     carried = set(contract.statements) if contract else set()
@@ -144,19 +153,42 @@ def rewrite(
         schema=Rewritten,
         check=check,
     )
-    fixed = with_placeholder(
-        out.paragraph.model_copy(
-            update={
-                "paragraph_id": para.paragraph_id,
-                "sentences": [
-                    s.model_copy(update={"text": neutralize(s.text, frame), "origin": "model"})
-                    for s in out.paragraph.sentences
-                ],
-            }
+    fixed = as_code_wrote(out.paragraph, para, contract, frame)
+    return fixed, left
+
+
+def as_code_wrote(
+    written: DraftParagraph,
+    before: DraftParagraph,
+    contract: ParagraphContract | None,
+    frame: Frame,
+) -> DraftParagraph:
+    """A rewritten paragraph with code's sentences code's again: one the writer gave back word
+    for word keeps its origin, and each sentence the contract has code write is code's, as the
+    draft placed it. Taken as the writer's, code's sentence on the questions left open was read
+    as said twice and rewritten with one hypothesis's reason given for all three."""
+    by_code = {s.text: s for s in before.sentences if s.origin == "code"}
+
+    def kept(s):
+        text = neutralize(s.text, frame)
+        own = by_code.get(text)
+        if own is not None:
+            return s.model_copy(update={"text": text, "origin": "code", "check": own.check})
+        return s.model_copy(update={"text": text, "origin": "model"})
+
+    return with_placeholder(
+        with_core(
+            written.model_copy(
+                update={
+                    "paragraph_id": before.paragraph_id,
+                    "sentences": [kept(s) for s in written.sentences],
+                }
+            ),
+            contract,
+            frame,
         ),
         frame,
     )
-    return fixed, left
 
 
 def run(ctx: RunContext) -> StepResult:
@@ -164,7 +196,14 @@ def run(ctx: RunContext) -> StepResult:
     paper = latest_paper(ctx, "draft")
     contracts = contracts_of(ctx)
     cards = {c["claim_id"]: c for c in ctx.read_json("evaluate", FROZEN)["cards"]}
-    qualifiers = {k: c["qualifier"] for k, c in cards.items() if k in frame.statements}
+    # The limit a claim's own sentence carries (the card's main qualifier), as the claim was
+    # approved with it; the other concessions are acknowledged where the paper discusses them.
+    qualifiers = {
+        k: c.get("main_qualifier") or c["qualifier"]
+        for k, c in cards.items()
+        if k in frame.statements
+    }
+    order = [sid for sid, _ in paper.sentences()]
     sentence_ids = {sid for sid, _ in paper.sentences()}
 
     def check(out: ReadbackOut, final: bool) -> list[str]:
@@ -198,6 +237,15 @@ def run(ctx: RunContext) -> StepResult:
     }
     to_fix: dict[str, list[str]] = {}
     widened: list[dict] = []
+    # A limit is said once in a section (The Craft of Research, 8.3.2): with the first sentence
+    # there that states the claim; a later one names the claim without it.
+    first: dict[tuple[str, str], str] = {}
+    for c in sorted(
+        read.claims,
+        key=lambda c: order.index(c.sentence_id) if c.sentence_id in order else len(order),
+    ):
+        if c.match in frame.statements:
+            first.setdefault((c.sentence_id.split("-", 1)[0], c.match), c.sentence_id)
     for c in read.claims:
         if c.sentence_id not in sentences:
             continue
@@ -225,7 +273,8 @@ def run(ctx: RunContext) -> StepResult:
         )
         if c.scope == "wider" or stronger:
             widened.append({**c.model_dump(), "allowed": VERB_OF[allowed or "none"]})
-        if c.caveat_present is False and qualifiers.get(c.match):
+        opens = first.get((c.sentence_id.split("-", 1)[0], c.match)) == c.sentence_id
+        if c.caveat_present is False and qualifiers.get(c.match) and opens:
             delta["missing_caveat"].append(c.model_dump())
             to_fix.setdefault(pid, []).append(
                 f"{c.sentence_id} states {c.match} without its qualifier: {qualifiers[c.match]}"

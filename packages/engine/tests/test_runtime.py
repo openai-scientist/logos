@@ -168,6 +168,40 @@ async def test_capabilities_declare_steps_schemas_and_gates(make):
     assert caps["input_schemas"] == ["sample.brief/v1"]
 
 
+async def test_a_tool_reads_the_run_and_an_engine_without_it_answers_404(tmp_path):
+    from dataclasses import replace
+
+    from logos_engine.testing import EngineHarness, FakeLLMFactory
+
+    def notes(ctx, body):
+        scope = (
+            ctx.read_json("collect", "notes.json")["scope"]
+            if ctx.exists("collect", "notes.json")
+            else None
+        )
+        return {"scope": scope, "asked": body.get("q")}
+
+    spec = replace(sample_spec(SampleHooks()), tools={"notes": notes})
+    h = await EngineHarness(
+        spec, tmp_path / "runs", client_factory=FakeLLMFactory({"review": ["PASS"]})
+    ).start()
+    try:
+        run_id = await h.create("auto")
+        await h.wait_phase(run_id, "published")
+        answer = await h.client.post(
+            f"/runs/{run_id}/tools/notes", json={"q": "x"}, headers=h.headers
+        )
+        assert answer.status_code == 200 and answer.json() == {"scope": "narrow", "asked": "x"}
+        unknown = await h.client.post(f"/runs/{run_id}/tools/nope", json={}, headers=h.headers)
+        assert unknown.status_code == 404 and unknown.json()["code"] == "TOOL_NOT_FOUND"
+        keyless = await h.client.post(f"/runs/{run_id}/tools/notes", json={})
+        assert keyless.status_code == 401
+        missing = await h.client.post("/runs/run-unknown/tools/notes", json={}, headers=h.headers)
+        assert missing.status_code == 404 and missing.json()["code"] == "RUN_NOT_FOUND"
+    finally:
+        await h.stop()
+
+
 async def test_a_run_that_keeps_killing_the_engine_ends_failed_at_the_third_restart(make):
     hooks = SampleHooks(block=asyncio.Event())
     h = await make(hooks=hooks)

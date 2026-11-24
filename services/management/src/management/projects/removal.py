@@ -50,6 +50,7 @@ from management.research.models import (
     RunGate,
     StageDecision,
     StageRun,
+    WritingDocumentVersion,
 )
 from management.research.release.models import ShareGrant
 from management.runners.models import Runner
@@ -108,6 +109,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(PiConsultation).where(PiConsultation.research_run_id.in_(runs)),
         delete(StageDecision).where(StageDecision.stage_run_id.in_(stages)),
         delete(RunArtifact).where(RunArtifact.run_id.in_(runs)),
+        delete(WritingDocumentVersion).where(WritingDocumentVersion.run_id.in_(runs)),
         delete(RunEvent).where(RunEvent.run_id.in_(runs)),
         delete(RunGate).where(RunGate.run_id.in_(runs)),
         delete(RunnerJob).where(RunnerJob.stage_run_id.in_(stages)),

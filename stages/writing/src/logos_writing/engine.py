@@ -1,15 +1,17 @@
-"""The writing engine: a research paper from an experiment result package, in twenty-four steps.
+"""The writing engine: a research paper from an experiment result package, in twenty-five steps.
 
-    Data    intake -> data_report -> evidence
+    Data    intake -> frame -> data_report -> evidence          (checkpoint F: the frame)
     Argue   axis -> debate -> toulmin -> graph -> evaluate        (gate: lock the claims)
-    Write   journal -> outline -> contracts -> one step per section -> draft -> readback
+    Write   journal (the join) -> outline -> contracts -> one step per section -> draft -> readback
     Verify  journal_fit -> review -> revision -> signoff           (gate: sign the manuscript)
     Export  export
 
-The data stages check the package, lay it into the standard report frame, set the claim ceiling and
-index the evidence. The argue stages label every statement, argue every claim, draw it in six
-parts, build the argument graph and evaluate it; the researcher locks the claims. The write
-stages merge the claims with the journal profile, plan the paper down to each sentence, draft it
+The writing frame (how the paper will be written: the journal's rules, the moves of each section,
+the style) is built from the journal profile alone, beside the argument. The data stages check the
+package, lay it into the standard report frame, set the claim ceiling and index the evidence. The
+argue stages label every statement, argue every claim, draw it in six parts, build the argument
+graph and evaluate it; the researcher locks the claims. The write stages join the claims with the
+frame (code checks that they fit), plan the paper down to each sentence, draft it
 and read it back against the frozen graph. The verify stages align the style; an editor then screens
 the draft and sends it back to the stage that made a fault, holds it for a person, or sends it to
 three independent reviewers; the revision patches what they found and the draft is built; the
@@ -44,6 +46,7 @@ from logos_contract import (
     Phase,
 )
 from logos_contract.artifacts.hypothesis import HYPOTHESIS_EVIDENCE, HYPOTHESIS_HYPOTHESES
+from logos_contract.artifacts.writing_bank import PLATFORM_WRITING_BANK_FRAME
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
     REVISION_DIFF_FILE,
@@ -60,13 +63,16 @@ from logos_writing.feedback import Feedback
 from logos_writing.settings import WritingSettings
 from logos_writing.steps import (
     axis,
+    bank_writing,
     contracts,
     data_report,
     debate,
+    document,
     draft,
     evaluate,
     evidence,
     export,
+    frame,
     graph,
     intake,
     journal_fit,
@@ -76,10 +82,13 @@ from logos_writing.steps import (
     review,
     revision,
     signoff,
+    stage_review,
     toulmin,
 )
 from logos_writing.steps import common as c
+from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE
 from logos_writing.steps.intake import FetchFactory, live_fetch
+from logos_writing.steps.whole import WHOLE_READ_JSON
 from logos_writing.synthesis import SYNTHESIS_PLAN
 
 ENGINE_KEY = "writing"
@@ -88,6 +97,8 @@ DESK_BACK = ("evaluate", "contracts", *(draft.step_of(s) for s in draft.SECTION_
 DESK_PASSES = WritingSettings.model_fields["desk_returns"].metadata[-1].le
 LIGHT = frozenset({InteractionMode.light})
 LOCK, SIGN = "lock_claims", "sign_manuscript"
+#: The step a run set to stop early ends after, and the output it publishes.
+EARLY_END = {"contracts": ("contracts", c.MANUSCRIPT_TREE), "draft": ("draft", c.PAPER)}
 
 OUTPUTS = {
     checkpoints.GATE_STATE: "gate_state",
@@ -99,6 +110,7 @@ OUTPUTS = {
     c.CLAIM_CEILING: "claim_ceiling",
     c.LINK_CHAIN: "link_chain",
     c.EVIDENCE_LEDGER: "evidence_ledger",
+    c.EXHIBITS: "exhibits",
     c.READINESS: "readiness_report",
     c.STATEMENTS: "statement_registry",
     c.LIFECYCLE: "lifecycle_links",
@@ -106,12 +118,18 @@ OUTPUTS = {
     c.DEBATE_DRAFT: "debate_record_draft",
     c.RULINGS: "rulings",
     c.TOULMIN: "toulmin_cards",
+    **{name: "stage_review" for _, name in stage_review.REVIEWS.values()},
     c.GRAPH: "argument_graph",
     c.GRAPH_EVIDENCE: "graph_evidence_map",
     c.LABELS: "evaluation_labels",
     c.FROZEN: "frozen_graph",
     c.CLAIMS_VIEW: "claims_to_lock",
     c.ARGUMENT_PLAN: "argument_plan",
+    BANK_CLAIMS_FILE: "bank_claims",
+    bank_writing.TRACE_FILE: "bank_trace",
+    bank_writing.CHECKS_FILE: "bank_checks",
+    c.WRITING_FRAME: "frame",
+    c.JOIN_REPORT: "join",
     c.JOURNAL_CONTRACT: "journal_contract",
     c.PLACEMENT_MAP: "placement_map",
     c.BLUEPRINT: "blueprint",
@@ -121,7 +139,12 @@ OUTPUTS = {
     c.MANUSCRIPT_TREE: "manuscript_tree",
     c.MANUSCRIPT_TREE_DRAFT: "manuscript_tree_draft",
     SYNTHESIS_PLAN: "synthesis_plan",
+    contracts.OUTLINE_READ_JSON: "outline_read",
+    WHOLE_READ_JSON: "whole_read",
     draft.SECTION_JSON: "section",
+    draft.SECTION_DRAFT: "section_draft",
+    draft.FRONT_DRAFT: "front_draft",
+    c.PAPER_JSON: "paper_json",
     c.DRAFT_1: "draft",
     c.PROVENANCE: "sentence_provenance",
     c.GRAPH_DELTA: "graph_delta",
@@ -151,6 +174,10 @@ ACTIVITY_TYPES = [
     f"{ENGINE_KEY}.{name}"
     for name in (
         "package_read",
+        "frame_ready",
+        "stage_review",
+        "objections_open",
+        "warrants_open",
         "data_report_ready",
         "ledger_ready",
         "statements_labelled",
@@ -163,6 +190,7 @@ ACTIVITY_TYPES = [
         "outline_ready",
         "contracts_ready",
         "outline_published",
+        "draft_published",
         "checkpoint_opened",
         "gate_evaluated",
         "gate_reopened",
@@ -170,6 +198,7 @@ ACTIVITY_TYPES = [
         "step_progress",
         "section_brief",
         "section_written",
+        "section_skipped",
         "section_checked",
         "readback_done",
         "journal_fit",
@@ -349,16 +378,48 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 partial(intake.run, fetch_factory=fetch_factory),
                 retryable=True,
             ),
+            # Guided runs only: a review at the end of each group of stages.
+            step(
+                "review_intake",
+                "Review: What the Experiment Handed Over",
+                Phase.drafting,
+                partial(stage_review.run, key="review_intake"),
+            ),
+            # The writing frame, built beside the argument: it reads the journal profile alone.
+            step(
+                "frame",
+                "Writing Frame",
+                Phase.drafting,
+                partial(frame.run, feedback=feedback),
+            ),
             step("data_report", "Standard Data Report", Phase.drafting, data_report.run),
             step("evidence", "Evidence Ledger & Research Readiness", Phase.drafting, evidence.run),
+            step(
+                "review_record",
+                "Review: The Study and Its Evidence",
+                Phase.drafting,
+                partial(stage_review.run, key="review_record"),
+            ),
             step(
                 "axis",
                 "Scientific Axis-4 Labelling",
                 Phase.drafting,
                 partial(axis.run, feedback=feedback),
             ),
+            step(
+                "review_statements",
+                "Review: Every Statement Labelled",
+                Phase.drafting,
+                partial(stage_review.run, key="review_statements"),
+            ),
             step("debate", "Multi-Agent Argumentation", Phase.drafting, debate.run),
             step("toulmin", "Toulmin Decomposition", Phase.drafting, toulmin.run),
+            step(
+                "review_argument",
+                "Review: The Claims Argued and Drawn",
+                Phase.drafting,
+                partial(stage_review.run, key="review_argument"),
+            ),
             step("graph", "AIF Argument Graph Construction", Phase.drafting, graph.run),
             step(
                 "evaluate",
@@ -366,7 +427,12 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 Phase.drafting,
                 partial(evaluate.run, feedback=feedback),
             ),
-            step("journal", "Journal Merge", Phase.drafting, journal_merge.run),
+            step(
+                "journal",
+                "Join: Writing Frame and Argument",
+                Phase.drafting,
+                partial(journal_merge.run, feedback=feedback),
+            ),
             step(
                 "outline",
                 "IMRaD Outline & Section Blueprint",
@@ -472,13 +538,21 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         },
         # The hypothesis stage's artifacts are optional: without them the paper is written from
         # the experiment result alone, and the run says the cards are missing.
-        input_schemas=[PLATFORM_EXPERIMENT_RESULT, HYPOTHESIS_HYPOTHESES, HYPOTHESIS_EVIDENCE],
+        input_schemas=[
+            PLATFORM_EXPERIMENT_RESULT,
+            HYPOTHESIS_HYPOTHESES,
+            HYPOTHESIS_EVIDENCE,
+            # The Writing Bank snapshot of the chosen journal and research context (logos spec
+            # 11, WB-202); without it the paper follows the generic profile.
+            PLATFORM_WRITING_BANK_FRAME,
+        ],
         required_input_schemas=[PLATFORM_EXPERIMENT_RESULT],
         activity_types=ACTIVITY_TYPES,
-        # A run set to stop after the contracts publishes the manuscript tree.
-        early_end=lambda ctx: (
-            ("contracts", c.MANUSCRIPT_TREE) if ctx.settings.stop_after == "contracts" else None
-        ),
+        # A run set to stop after the contracts publishes the manuscript tree; after the draft,
+        # the draft as it stands, marked unchecked.
+        early_end=lambda ctx: EARLY_END.get(ctx.settings.stop_after or ""),
+        # The paper as the researcher edits it, checked again on each save.
+        tools={"check_document": document.check_document, "print_view": document.print_view},
         auto_revision=True,
         # The researcher follows the paper being built: each output goes up when its step is done.
         deliver_each_step=True,

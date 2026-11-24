@@ -26,17 +26,33 @@ _SHOW = re.compile(
     r"show(s|ed|n)?|reveal(s|ed)?)\b",
     re.I,
 )
-_INDICATE = re.compile(r"\bindicat(e|es|ed|ing)\b", re.I)
-# "did not show", "was not established", "cannot be confirmed": a negated claim verb claims nothing.
-_NEGATED_CLAIM = re.compile(
-    r"(\b(?:not|never|cannot)|n't)\s+(be\s+|been\s+|yet\s+)?"
-    r"((?:by\s+(?:themselves|itself)|on\s+(?:their|its)\s+own|alone|necessarily|directly|"
-    r"clearly|fully)\s+)?"
-    r"(prove[sdn]?|demonstrat\w*|establish(es|ed)?|confirm(s|ed)?|show(s|ed|n)?|reveal(s|ed)?|"
-    r"indicat(e|es|ed))\b",
+# "the evidence supports a claim", "provides evidence that": evidence that supports a claim,
+# not a verdict ("H1 was supported") nor a use ("a ranking supports a decision by people").
+_INDICATE = re.compile(
+    r"\bindicat(e|es|ed|ing)\b|"
+    r"\b(?:evidence|results?|data|findings?|estimates?|analys[ie]s|gains?|study|this|these)\b"
+    r"(?:\s+\w+){0,3}?\s+support(?:s|ed)?\s+(?:a|an|the|that|this|these|our)\b|"
+    r"\bprovid(e|es|ed|ing)\s+(?:\w+\s+)?evidence\s+(that|for)\b",
     re.I,
 )
-_SUGGEST = re.compile(r"\b(suggest(s|ed)?|may|might|could|appear(s|ed)? to)\b", re.I)
+_CLAIM_VERB = (
+    r"(?:prove[sdn]?|demonstrat\w*|establish(?:es|ed)?|confirm(?:s|ed)?|show(?:s|ed|n)?|"
+    r"reveal(?:s|ed)?|indicat(?:e|es|ed))\b"
+)
+# "did not show", "was not established", "cannot be confirmed", "neither … nor … was
+# established": a negated claim verb claims nothing.
+_NEGATED_CLAIM = re.compile(
+    r"(?:\b(?:not|never|cannot)|n't)\s+(?:be\s+|been\s+|yet\s+)?"
+    r"(?:(?:by\s+(?:themselves|itself)|on\s+(?:their|its)\s+own|alone|necessarily|directly|"
+    r"clearly|fully)\s+)?" + _CLAIM_VERB + r"|\bneither\b[^.;]*?\bnor\b[^.;]*?"
+    r"\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:yet\s+)?" + _CLAIM_VERB,
+    re.I,
+)
+_SUGGEST = re.compile(
+    r"\b(suggest(s|ed)?|may|might|could|appear(s|ed)? to|(is|are|was|were) consistent with|"
+    r"point(s|ed)? to)\b",
+    re.I,
+)
 # "Table 2 shows", "{{fig:fig1}} shows": a pointer to an exhibit, not a claim.
 _EXHIBIT_VERB = re.compile(
     r"(\{\{(?:fig|tab):[^}]+\}\}|\b(?:Table|Figure)\s+\d+)\s+(show|shows|showed|reveal|reveals)\b",
@@ -44,9 +60,15 @@ _EXHIBIT_VERB = re.compile(
 )
 
 
+def claimed_text(sentence: str) -> str:
+    """The sentence without what claims nothing: a negated claim verb ("did not show") and a
+    pointer to an exhibit ("Table 2 shows")."""
+    return _NEGATED_CLAIM.sub(" ", _EXHIBIT_VERB.sub(" ", sentence))
+
+
 def strength_of(sentence: str) -> str:
     """The strongest claim verb of a sentence: show, indicate, suggest or none."""
-    text = _NEGATED_CLAIM.sub(" ", _EXHIBIT_VERB.sub(" ", sentence))
+    text = claimed_text(sentence)
     if _SHOW.search(text):
         return "show"
     if _INDICATE.search(text):
@@ -57,6 +79,21 @@ def strength_of(sentence: str) -> str:
 
 
 VERB_OF = {"show": "show", "indicate": "indicate", "suggest": "suggest", "none": "observe"}
+
+
+def claim_spans(sentence: str) -> list[tuple[int, int]]:
+    """Where this check reads a claim word in a sentence, as spans of ``claimed_text(sentence)``:
+    "support" only with a result as its subject ("the results support the …"), not as a use
+    ("decision support")."""
+    text = claimed_text(sentence)
+    return [m.span() for rx in (_SHOW, _INDICATE, _SUGGEST) for m in rx.finditer(text)]
+
+
+def reads_as_claim(word: str) -> bool:
+    """Whether this check's word lists hold ``word`` as a claim word: it is read in the plainest
+    claim, "The results <word> that the gain holds"."""
+    at = len("The results ")
+    return any(s <= at < e for s, e in claim_spans(f"The results {word} that the gain holds."))
 
 
 def strong_claim_verb(sentence: str) -> str | None:
@@ -160,6 +197,29 @@ EXHIBIT_FILLER = re.compile(
 )
 
 
+#: The results as the subject of a claim verb: "the results suggest", "the evidence supports".
+RESULTS_CLAIM = re.compile(
+    r"\b(?:results|findings|evidence|analysis|analyses)\s+(?:also\s+|therefore\s+|thus\s+)?"
+    r"(?:suggest(?:s|ed)?|show(?:s|ed)?|indicate(?:s|d)?|support(?:s|ed)?|demonstrate(?:s|d)?|"
+    r"point(?:s|ed)?\s+to)\b",
+    re.I,
+)
+
+
+def unclaimed_problems(sentence: str) -> list[str]:
+    """A sentence that carries no finding, conclusion or implication words no claim of the
+    results: what the results suggest is the claim's own sentence, said once (a sentence on how
+    a model is meant to be used that says what the results suggest says the implication early)."""
+    found = RESULTS_CLAIM.search(sentence)
+    if not found:
+        return []
+    return [
+        f"“{found[0]}” words a claim of the results, but the sentence carries no finding, "
+        "conclusion or implication: say only what its own statements give, and leave the claim to "
+        "the sentence that carries it"
+    ]
+
+
 def hard_problems(
     sentence: str,
     *,
@@ -259,8 +319,11 @@ PROPER = re.compile(
 def running(name: str) -> str:
     """A name as it reads inside a sentence: "Gradient boosting on enrolment data" is written
     "gradient boosting on enrolment data"; an acronym or a person's name keeps its capital."""
-    first = name.split(" ", 1)[0]
-    if first[:1].isupper() and first[1:].islower() and not PROPER.match(name):
+    first, *rest = name.split(" ")
+    # A capital further on marks a proper name of several words ("Capital Bikeshare"), unless a
+    # person's name it holds explains it ("Mean Poisson deviance" reads "mean Poisson deviance").
+    named = any(w[:1].isupper() and not PROPER.match(w) for w in rest)
+    if first[:1].isupper() and first[1:].islower() and not PROPER.match(name) and not named:
         return name[:1].lower() + name[1:]
     return name
 
@@ -330,7 +393,8 @@ def readability(sentences: list[str], terms: dict[str, list[str]] | None = None)
 
 
 # ---------- abbreviations ----------
-ABBREV = re.compile(r"\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b")
+#: An abbreviation to define; initials with full stops ("D.C.", "U.S.") are not one.
+ABBREV = re.compile(r"(?<![A-Z]\.)\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b(?!\.[A-Z])")
 COMMON = {
     "AI",
     "UK",
@@ -488,25 +552,42 @@ def _content(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9@]+", text.lower()) if w not in FUNCTION_WORDS}
 
 
-def repeats(sentences: list[tuple[str, str]]) -> list[str]:
-    """Sentences that say again what an earlier one said: most of their words are the same."""
-    seen: list[tuple[str, set[str]]] = []
+def _values(text: str) -> set[str]:
+    """The record values a sentence reports, each by its id: ``{{A2-peak.ci}}`` reports A2-peak.
+    A figure or table mark points at an exhibit and reports no value."""
+    return {
+        m.split(".", 1)[0]
+        for m in re.findall(r"\{\{([^}]+)\}\}", text)
+        if not m.startswith(("fig:", "tab:"))
+    }
+
+
+def repeats(sentences: list[tuple[str, str]], fixed: frozenset[str] = frozenset()) -> list[str]:
+    """Sentences that say again what an earlier one said: most of their words are the same.
+    ``fixed``: the sentences code writes; two of them share their words because code reports
+    each result in one form, which no writer can mend, so they are not taken for each other.
+    Two sentences that report different values, none in common ("the difference in the peak
+    hours was {{A2-peak}}", "… in the other hours was {{A2-other}}"), report two results in one
+    form: that is parallel reporting, not one thing said twice."""
+    seen: list[tuple[str, set[str], set[str]]] = []
     out = []
     for sid, text in sentences:
-        words = _content(text)
+        words, values = _content(text), _values(text)
         if len(words) >= REPEAT_WORDS:
             twin = next(
                 (
                     other
-                    for other, ws in seen
+                    for other, ws, vs in seen
                     if len(ws) >= REPEAT_WORDS
+                    and not (sid in fixed and other in fixed)
+                    and not (values and vs and not values & vs)
                     and len(words & ws) / len(words | ws) >= REPEAT_OVERLAP
                 ),
                 None,
             )
             if twin:
                 out.append(f"{sid}: repeats {twin}; say it once")
-        seen.append((sid, words))
+        seen.append((sid, words, values))
     return out
 
 
@@ -514,10 +595,37 @@ def repeats(sentences: list[tuple[str, str]]) -> list[str]:
 MINOR = {"a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 
 
+#: Prepositions a title-case heading may keep in lower case under one style and capitalize under
+#: another ("from" in Chicago, "From" in APA): a heading is title case either way.
+LOWER_IN_TITLES = MINOR | {
+    "about",
+    "across",
+    "after",
+    "against",
+    "among",
+    "before",
+    "between",
+    "from",
+    "into",
+    "over",
+    "per",
+    "than",
+    "through",
+    "under",
+    "versus",
+    "via",
+    "vs",
+    "within",
+    "without",
+}
+
+
 def title_cased(text: str) -> bool:
-    """A heading in title case ("Predicting Student Dropout at the First Semester"): every word
-    but the small ones opens with a capital."""
-    major = [w for w in re.findall(r"[A-Za-z][A-Za-z-]*", text)[1:] if w.lower() not in MINOR]
+    """A heading in title case ("Predicting Student Dropout from First-Semester Results"): every
+    word but the small ones opens with a capital."""
+    major = [
+        w for w in re.findall(r"[A-Za-z][A-Za-z-]*", text)[1:] if w.lower() not in LOWER_IN_TITLES
+    ]
     ends = text.rstrip().endswith(".")
     return len(major) >= 2 and not ends and all(w[0].isupper() for w in major)
 
@@ -537,6 +645,15 @@ def split_sentences(text: str) -> list[str]:
         else:
             out.append(part)
     return out
+
+
+#: The words that mark a possible explanation as one: the Discussion may offer it, marked.
+SPECULATION = re.compile(
+    r"\b(one possible (?:reason|explanation)(?: for [^.;]{1,80}?)? is|"
+    r"a possible explanation(?: for [^.;]{1,80}?)? is|this may reflect|we cannot rule out|"
+    r"it is possible that)\b",
+    re.I,
+)
 
 
 #: The ending a stem drops, and a doubled last consonant it keeps once ("fitted" -> "fit").

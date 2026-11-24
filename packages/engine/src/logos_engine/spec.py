@@ -161,6 +161,12 @@ class EngineSpec:
     # that is then its primary artifact. None (or a hook that returns None) runs every step and
     # publishes ``primary_artifact``.
     early_end: Callable[[RunContext], tuple[str, str] | None] | None = None
+    # Reads over a run's files that the Platform may call while the run lives or after it ended:
+    # name -> (the run's context, the request body) -> a JSON answer. A tool never writes to the
+    # run. None of them by default; an engine without a tool answers 404.
+    tools: Mapping[str, Callable[[RunContext, dict[str, Any]], dict[str, Any]]] = field(
+        default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         self.steps = tuple(self.steps)

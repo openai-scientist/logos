@@ -1,4 +1,5 @@
-"""The engine HTTP app: the engine routes of the contract, nothing else."""
+"""The engine HTTP app: the engine routes of the contract, nothing else (an engine's tools are
+reached through the contract's one tool route)."""
 
 from __future__ import annotations
 
@@ -6,6 +7,7 @@ import hmac
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -33,6 +35,7 @@ from logos_contract.paths import (
     ENGINE_RUN_GATE,
     ENGINE_RUN_PAUSE,
     ENGINE_RUN_RESUME,
+    ENGINE_RUN_TOOL,
     ENGINE_RUNS,
     SERVICE_KEY_HEADER,
 )
@@ -197,6 +200,15 @@ def create_app(
     @app.post(ENGINE_RUN_CANCEL, response_model=RunState)
     async def cancel(engine_run_id: str, _: None = Depends(require_key)):
         return await runs.cancel(engine_run_id)
+
+    @app.post(ENGINE_RUN_TOOL)
+    def run_tool(
+        engine_run_id: str,
+        name: str,
+        body: dict[str, Any] | None = None,
+        _: None = Depends(require_key),
+    ):
+        return runs.tool(engine_run_id, name, body or {})
 
     app.state.manager = runs
     return app

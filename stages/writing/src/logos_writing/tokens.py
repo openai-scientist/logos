@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from logos_writing.evidence import Entry
+from logos_writing.evidence import POOLED, Entry
 
 TOKEN = re.compile(r"\{\{\s*([A-Za-z0-9_.:\-]+?)\s*(?:\|\s*([a-z0-9]+)\s*)?\}\}")
 #: What a mark that points nowhere becomes once the writer has had its last try: visible, and
@@ -50,8 +50,8 @@ WORD_NUMBER = re.compile(r"\b(" + "|".join(NUMBER_WORDS) + r")\b", re.I)
 ID_WORDS = ("course", "run", "seed", "split", "id", "cohort", "degree", "fold", "model")
 #: Nouns a count prints with: typed again right after a count, the reader sees them twice.
 COUNT_NOUNS = {
-    *("row", "record", "student", "entrant", "dropout", "course", "degree", "programme"),
-    *("run", "seed", "split", "case", "participant", "observation", "column", "retrie"),
+    *("row", "record", "run", "seed", "split", "case", "participant", "observation"),
+    *("column", "retrie"),
 }
 # An estimate, its interval and their ends print on the scale of the tables: a percentage of a
 # difference would read as a relative change, and "percentage points" beside a printed share
@@ -74,6 +74,12 @@ def token_keys(text: str) -> list[tuple[str, str | None]]:
 def _number(value: float, places: int, signed: bool = False) -> str:
     text = f"{value:+.{places}f}" if signed else f"{value:.{places}f}"
     return text.replace("-", MINUS)
+
+
+def head_noun(noun: str) -> str:
+    """What a count counts, without where it was counted: "flagged dropouts" of "flagged
+    dropouts across the 5 test sets"."""
+    return noun.split(POOLED, 1)[0]
 
 
 def counted(n: int, noun: str) -> str:
@@ -102,10 +108,10 @@ def render_value(entry: Entry, form: str | None) -> str:
     assert isinstance(value, int | float)
     if form == "pct":
         return f"{value * 100:.1f}%".replace("-", MINUS)
+    if form == "int":  # a count without its noun, as the end of a range the noun follows
+        return f"{round(value):,}"
     if entry.kind == "count":
         return counted(round(value), entry.noun)
-    if form == "int":
-        return f"{round(value):,}"
     if form and form.startswith("d"):
         return _number(value, int(form[1]), signed=entry.kind == "estimate")
     if form == "signed":
@@ -227,7 +233,8 @@ def count_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
                 f"{before[1].lower()} id; type the {before[1].lower()}'s own name as the package "
                 "gives it"
             )
-        nouns = {w.lower().rstrip("s") for w in entry.noun.split(" ") if len(w) > 3} | COUNT_NOUNS
+        nouns = {w.lower().rstrip("s") for w in head_noun(entry.noun).split(" ") if len(w) > 3}
+        nouns |= COUNT_NOUNS
         rest = TOKEN.sub(" # ", text[m.end() :])
         following = re.match(r"[^.;:,()#]*", rest)[0]
         repeated = [
@@ -290,6 +297,57 @@ def pointer_problems(text: str, shown: dict[str, set[str]]) -> list[str]:
     ]
 
 
+#: How many of a table's values one sentence prints when it points at that table: the one or
+#: two its claim needs; the reader reads the rest in the table.
+TABLE_VALUES = 2
+
+
+def table_count_problems(text: str, shown: dict[str, set[str]]) -> list[str]:
+    """A sentence that points at a table prints at most two of the values the table shows (an
+    estimate and its interval, or two estimates): listing the table in the text makes the
+    reader read it twice. A verdict is a word, not a value."""
+    keys = [k for k, _ in token_keys(text)]
+    values = [
+        k
+        for k in dict.fromkeys(keys)
+        if not k.startswith(("fig:", "tab:")) and not k.endswith(".verdict")
+    ]
+    out = []
+    for table in dict.fromkeys(k for k in keys if k.startswith("tab:")):
+        held = [k for k in values if k in shown.get(table, set())]
+        if len(held) > TABLE_VALUES:
+            out.append(
+                f"prints {len(held)} values that {{{{{table}}}}} shows; print the one or two the "
+                "claim needs and leave the rest to the table"
+            )
+    return out
+
+
+def carried_pointer_problems(
+    text: str, carried: Iterable[Iterable[str]], shown: dict[str, set[str]]
+) -> list[str]:
+    """The same for a sentence that prints no value but carries statements: it points at an
+    exhibit for what those statements rest on, so the exhibit must show one of their values
+    ("the reruns are reported (Table 2)" when Table 2 holds none of the reruns' values).
+    ``carried``: the keys of each statement the sentence carries."""
+    keys = [k for k, _ in token_keys(text)]
+    if any(not k.startswith(("fig:", "tab:")) for k in keys):
+        return []  # it prints values: the rule above holds it
+    rests = {
+        base
+        for ks in carried
+        for k in ks
+        if not k.startswith(("fig:", "tab:"))
+        for base in (k, k.removesuffix(".ci"), k.split(".")[0])
+    }
+    return [
+        f"{{{{{k}}}}} is named, but it shows none of the values of what the sentence says; "
+        "point at the exhibit that shows them, or drop the pointer"
+        for k in dict.fromkeys(keys)
+        if rests and k in shown and shown[k] and not rests & shown[k]
+    ]
+
+
 #: Words a share's denominator follows when it is written as what the share is taken over.
 OVER = re.compile(r"\b(of|among|out of|across|over)\s+(the\s+)?$", re.I)
 #: A verb right after a share's denominator makes the denominator the things with the property.
@@ -312,6 +370,32 @@ def denominator_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
             out.append(
                 f"{{{{{key}}}}} is how many {{{{{base}}}}} is taken over, not how many have the "
                 f"property: write it after “of” or “among” (“{{{{{base}|pct}}}} of {{{{{key}}}}}”)"
+            )
+    return out
+
+
+#: What a share is taken over, right after it: "of" or "among" and its n's mark.
+TAKEN_OVER = re.compile(
+    r"^\s+(?:of|among|out of)\s+(?:the\s+)?\{\{\s*([A-Za-z0-9_.:\-]+?)\.n\s*\}\}"
+)
+
+
+def share_form_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A share printed as a fraction right before what it is taken over reads as a count:
+    "0.224 of 720 flagged dropouts" seems to say 0.224 dropouts. Before its n it prints as a
+    percentage ("22.4% of 720 flagged dropouts")."""
+    out = []
+    for m in TOKEN.finditer(text):
+        key, form = m[1], m[2]
+        entry = ledger.get(key)
+        if entry is None or entry.kind != "share" or form == "pct":
+            continue
+        over = TAKEN_OVER.match(text[m.end() :])
+        if over and over[1] == key:
+            out.append(
+                f"{{{{{key}}}}} prints a fraction right before what it is taken over, which reads "
+                f"as a count; write {{{{{key}|pct}}}} of {{{{{key}.n}}}}, or, where the tables "
+                f"print it as a fraction, “among {{{{{key}.n}}}}, the share … was {{{{{key}}}}}”"
             )
     return out
 
@@ -341,19 +425,28 @@ def value_list_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
 def noun_repeat_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     """A count prints its own noun, so the same noun written beside it says it twice ("Of the
     flagged dropouts, 22.4% of 720 flagged dropouts had …"). Only nouns of two or more words:
-    one word ("dropouts") recurs in a sentence for good reasons."""
+    one word ("dropouts") recurs in a sentence for good reasons. Each sentence is read on its
+    own: a sentence before may name what the next one counts."""
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        out += _noun_repeat_problems(sentence, ledger)
+    return list(dict.fromkeys(out))
+
+
+def _noun_repeat_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     words = TOKEN.sub(" ", text)
     out = []
     for key, _ in token_keys(text):
         entry = ledger.get(key)
-        if entry is None or entry.kind != "count" or len(entry.noun.split()) < 2:
+        noun = head_noun(entry.noun) if entry is not None else ""
+        if entry is None or entry.kind != "count" or len(noun.split()) < 2:
             continue
-        if re.search(rf"\b{re.escape(entry.noun)}\b", words, re.I):
+        if re.search(rf"\b{re.escape(noun)}\b", words, re.I):
             base = key.removesuffix(".n")
             # The n of a share says what the share is of: the mark after "of" names it once.
             way = f": write “{{{{{base}}}}} of {{{{{key}}}}} …”" if base != key else ""
             out.append(
-                f"{{{{{key}}}}} prints “{entry.noun}” itself; do not write the words again in the "
+                f"{{{{{key}}}}} prints “{noun}” itself; do not write the words again in the "
                 f"same sentence{way}"
             )
     return out
@@ -470,4 +563,16 @@ def render(
     def citation(match: re.Match[str]) -> str:
         return cite([k.strip().lstrip("@") for k in match[1].split(";")])
 
-    return CITE.sub(citation, TOKEN.sub(value, text))
+    def ranged(match: re.Match[str]) -> str:
+        # Two counts of one noun as the ends of a range: the noun follows the range once
+        # ("26–37 more dropouts").
+        low, high = ledger.get(match[1]), ledger.get(match[3])
+        if low and high and low.kind == high.kind == "count" and low.noun == high.noun:
+            return f"{{{{{match[1]}|int}}}}{match[2]}{{{{{match[3]}}}}}"
+        return match[0]
+
+    return CITE.sub(citation, TOKEN.sub(value, COUNT_RANGE.sub(ranged, text)))
+
+
+#: Two plain marks joined as the ends of a range.
+COUNT_RANGE = re.compile(r"\{\{([^{}|]+)\}\}(\s*(?:–|-|to)\s*)\{\{([^{}|]+)\}\}")

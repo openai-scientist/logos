@@ -23,6 +23,25 @@ def test_a_word_that_claims_more_than_the_evidence_is_refused(sentence, word):
     assert told and word.lower() in told[0].lower()
 
 
+def test_robust_and_state_of_the_art_are_the_records_words_only_where_it_uses_them():
+    # Writing Craft 6.8: "robust" only of a robustness analysis of the record, "state-of-the-art"
+    # only inside the name of a baseline the record compares.
+    robust = "The A1 comparison was robust to clustering by course {{A1-course.ci}}."
+    assert "robust" in craft.hard_problems(robust)[0]
+    assert craft.hard_problems(robust, robustness=True) == []
+    # The exception is for "robust" alone: other hype in the sentence is still told.
+    assert (
+        "remarkably"
+        in craft.hard_problems(
+            "The A1 gain was remarkably robust {{A1-course.ci}}.", robustness=True
+        )[0].lower()
+    )
+    named = "The gain over the state-of-the-art ensemble was {{A1}} {{A1.ci}}."
+    assert "state-of-the-art" in craft.hard_problems(named, claim=True)[0]
+    assert craft.hard_problems(named, claim=True, names=["state-of-the-art ensemble"]) == []
+    assert craft.hard_problems(named, claim=True, names=["gradient boosting"])
+
+
 def test_a_sentence_that_keeps_to_the_evidence_passes():
     assert craft.hard_problems("GB-ES1 exceeded GB-E by {{A1}} {{A1.ci}}.", claim=True) == []
     assert craft.hard_problems("There was no clear difference {{A3.ci}}.", claim=True) == []
@@ -175,6 +194,28 @@ def test_a_short_repeat_and_one_thing_said_of_each_id_are_found():
     assert "r-4.s1, just before it" in found["r-4.s2"]
 
 
+def test_a_writers_sentence_that_says_what_code_prints_after_it_is_the_one_said_twice():
+    answer = (
+        "The estimate went in the predicted direction; its interval includes zero, so a "
+        "difference as large as the upper end of that interval cannot be ruled out."
+    )
+    found = craft.near_repeats(
+        [
+            (
+                "d-2.s1",
+                "The second comparison likewise leaves open whether the first model is better: "
+                "its estimate went in the predicted direction, but the interval includes zero, so "
+                "a difference as large as its upper end cannot be ruled out.",
+                False,
+            ),
+            ("d-2.s2", answer, True),
+        ]
+    )
+    assert [(i.sentence_id, i.why) for i in found] == [("d-2.s1", f"{craft.CODE_SAYS_IT} d-2.s2")]
+    # Code's sentences alone are never taken for each other.
+    assert craft.near_repeats([("a.s1", answer, True), ("a.s2", answer, True)]) == []
+
+
 def test_a_short_sentence_the_next_one_says_again_in_full_is_dropped():
     found = craft.near_repeats(
         [
@@ -205,6 +246,17 @@ def test_paragraphs_develop_their_idea_hold_to_it_and_never_open_alike():
         sid == "results-3" and "opens like the paragraph before it" in why for sid, why in whys
     )
     assert any(sid == "results-1" and "laid out" in why for sid, why in whys)
+
+
+def test_a_short_body_paragraph_is_told_to_develop_its_point_unless_declared_one_sentence():
+    two = [("r.s1", "Recall rose for the planned comparison."), ("r.s2", "The interval was wide.")]
+    told = craft.paragraph_shape_issues("results", [("results-2", two)])
+    assert any("too short to develop its point" in i.why for i in told)
+    one = [("t.s1", "The next section turns from the results to what they mean for advisers.")]
+    declared = craft.paragraph_shape_issues(
+        "results", [("results-3", one)], single_sentence=frozenset({"results-3"})
+    )
+    assert not any("too short" in i.why for i in declared)
 
 
 def test_an_introduction_keeps_its_road_map_short():
@@ -295,6 +347,12 @@ def test_one_hedge_a_clause_never_two():
     assert stacked("The gain may possibly hold elsewhere.")
     assert not stacked("The results suggest that the gain held in these splits.")
     assert not stacked("The gain may hold, but it could differ elsewhere.")
+    # An aside set off by commas does not end the clause the claim verb governs.
+    assert stacked(
+        "The results suggest that, for this system and setup, the model may merit consideration."
+    )
+    assert stacked("The results indicate that, in these months, the model could help planning.")
+    assert not stacked("The results suggest that the model helped, although it may not transfer.")
 
 
 @pytest.mark.parametrize(
@@ -340,6 +398,8 @@ def test_a_section_holds_to_its_key_terms_when_most_of_its_paragraphs_use_one():
     assert wander(_paragraphs(4, 1)) == []  # four of five: most paragraphs
     assert len(wander(_paragraphs(3, 2))) == 2
     assert wander(_paragraphs(3, 2), limits=craft.Limits(key_term_share=0.6)) == []
+    # The term is reminded where the paragraph lands its point, never pressed into its opening.
+    assert {i.sentence_id for i in wander(_paragraphs(3, 2))} == {"s2"}
 
 
 def test_the_limits_the_books_give_no_number_for_come_from_the_settings():
@@ -355,3 +415,109 @@ def test_the_limits_the_books_give_no_number_for_come_from_the_settings():
     assert not any(
         "may wander" in i.why for i in craft.paragraph_shape_issues("results", long, limits)
     )
+
+
+def _why(text: str, section: str = "discussion") -> list[str]:
+    return [i.why for i in craft.sentence_issues("s", text, section)]
+
+
+def test_an_opener_that_hides_who_acts_behind_it_is_flagged():
+    # v120 opened two paragraphs "It must be acknowledged that …": throat-clearing before the
+    # point, which names no one who grants it.
+    for text in (
+        "It must be acknowledged that the check covers one city.",
+        "It should be noted that the check covers one city.",
+        "It is worth noting that the check covers one city.",
+    ):
+        assert any("say who does it" in w for w in _why(text)), text
+    assert not any("say who does it" in w for w in _why("We cannot rule out that it fails."))
+
+
+def test_a_claim_announced_by_its_scope_is_flagged():
+    # v120's results-4: "For PR-C, the results indicate that GB-C had a lower MAE …" names the
+    # control as the subject; v118 opened its claims "For recall at 20% flagged …, the results
+    # suggest …".
+    for text in (
+        "For the baseline, the results indicate that the boosted model had a lower error.",
+        "Within the evaluated months, these findings suggest that the gain held.",
+    ):
+        assert any("opens on the claim's scope" in w for w in _why(text, "results")), text
+    flat = "The boosted model had a lower error than the baseline within the evaluated months."
+    assert not any("scope" in w for w in _why(flat, "results"))
+
+
+def test_while_for_a_contrast_is_flagged_for_the_sentence_pass():
+    # v120's introduction-1.s3 set two studies side by side with ", while".
+    told = _why("One study reported a gain, while another study reported none.", "introduction")
+    assert any("“while” is for time" in w for w in told)
+
+
+def test_the_words_code_chooses_for_a_sentence_obey_the_sentence_rules():
+    import re
+
+    from logos_writing.moves import RECIPES
+    from logos_writing.story import ACK_OPENERS, EVIDENCE_OPENER
+
+    # An opener code picks, or a frame a prompt offers, is never one the next check sends back:
+    # "It is easy to think …" and "It must be acknowledged that …" both were.
+    ruled = ("“It is”", "say who does it", "“This” alone", "is for time", "claim's scope")
+
+    def filled(frame: str) -> str:
+        return re.sub(r"\{[^}]*\}|⟨[^⟩]*⟩|\[@[^\]]*\]|…", "the model", frame)
+
+    frames = [(r.section, f) for r in RECIPES for f in r.frames]
+    frames += [
+        ("discussion", w)
+        for w in (*(w for ws in ACK_OPENERS.values() for w in ws), EVIDENCE_OPENER)
+    ]
+    for section, frame in frames:
+        said = [w for w in _why(filled(frame) + " failed.", section) if any(r in w for r in ruled)]
+        assert not said, (frame, said)
+
+
+def test_a_first_sentence_points_back_to_nothing_and_a_scope_names_what_came_before():
+    assert craft.back_reference("Records have also been used to study models.") == "also"
+    assert craft.back_reference("Such records hold every hour.") is not None
+    assert craft.back_reference("In this study, we compare two models.") is None
+    # A thing named by a demonstrative in its first words, before it has named anything (v128's
+    # abstract); later in the sentence it points to what the sentence said (v126's abstract).
+    assert craft.back_reference("This study aimed to assess that value and compare models.") == (
+        "that value"
+    )
+    assert (
+        craft.back_reference(
+            "We tested whether boosting with first-semester results improved recall over boosting "
+            "with enrolment data by the margin, and whether that gain differed by grade."
+        )
+        is None
+    )
+    assert craft.back_reference("We found that results improved at the first semester.") is None
+    before = "The boosted model had a lower error in every test month."
+    assert craft.back_reference("In this exploratory analysis, the gain held.", before) == (
+        "this exploratory"
+    )
+    assert craft.back_reference("In this month-by-month view, the gain held.", before) == (
+        "this view"
+    )
+    named = "An exploratory analysis split the test months."
+    assert craft.back_reference("In this exploratory analysis, the gain held.", named) is None
+
+
+def test_a_denied_sameness_and_a_readers_view_claim_no_sameness():
+    from logos_writing.craft import hard_problems
+
+    def same(text: str) -> bool:
+        return any("claims sameness" in p for p in hard_problems(text))
+
+    assert same("The two models had comparable recall.")
+    assert same("The groups showed no difference in recall.")
+    # The clause denies it: the paper says the two are not alike.
+    assert not same("The recall estimates cannot be treated as directly comparable.")
+    assert not same("The two settings are not the same as this one.")
+    # The reader's view the next sentence answers is not the paper's claim.
+    assert not same(
+        "A natural first reading is that no clear difference means no difference exists."
+    )
+    assert not same("It may seem that the two groups gain the same as each other.")
+    # A concession grants a point: its words are the paper's.
+    assert same("Admittedly, the two groups had comparable recall.")

@@ -370,6 +370,24 @@ class OpenAIClient:
     def close(self) -> None:
         self._http.close()
 
+    def _post(self, url: str, request: dict, limit: float) -> httpx.Response:
+        """One request whose whole exchange ends within ``limit`` seconds. httpx's timeout bounds
+        each wait for the next bytes, not the reply: a provider that sends its reply a little at a
+        time keeps the call open far past its deadline (a call of 180 s ran for 40 minutes).
+        Reading the reply as a stream checks the clock between its parts."""
+        end = time.monotonic() + limit
+        with self._http.stream("POST", url, json=request, timeout=limit) as response:
+            parts = []
+            for part in response.iter_bytes():
+                parts.append(part)
+                if time.monotonic() > end:
+                    raise httpx.ReadTimeout(
+                        f"the reply outlasted {limit:g}s", request=response.request
+                    )
+            # The body as read, so ``.text`` and ``.json()`` work after the stream is closed.
+            response._content = b"".join(parts)
+        return response
+
     def bind_checkpoint(self, checkpoint: Callable[[], None]) -> None:
         """``checkpoint`` runs between the tries of a call; it raises when the run must stop."""
         self.checkpoint = checkpoint
@@ -527,8 +545,8 @@ class OpenAIClient:
                 left = deadline - (started - began)
                 try:
                     try:
-                        response = self._http.post(
-                            url, json=request, timeout=min(self.cfg.timeout_sec, max(left, 0.001))
+                        response = self._post(
+                            url, request, min(self.cfg.timeout_sec, max(left, 0.001))
                         )
                     finally:
                         self.limiter.release()

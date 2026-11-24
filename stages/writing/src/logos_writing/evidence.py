@@ -320,6 +320,17 @@ def _ceiling_entries(ledger: dict[str, Entry], pkg: ExperimentResultPackage) -> 
         )
 
 
+#: What a count adds after its noun when it is a total over several test sets.
+POOLED = " across the "
+
+
+def splits_of_runs(pkg: ExperimentResultPackage, run_ids: list[str]) -> set[str]:
+    """The splits the given runs were made on, through each run's job."""
+    jobs = {j.job_id: j.split_id for j in pkg.design.jobs}
+    runs = {r.run_id: jobs.get(r.job_id) for r in pkg.execution.runs}
+    return {runs[r] for r in run_ids or [] if runs.get(r)}
+
+
 def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
     ledger: dict[str, Entry] = {}
     res = pkg.results
@@ -401,15 +412,21 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             ),
         )
         if d.n is not None:
+            # A count taken over the runs of several splits is a total over their test sets,
+            # never the size of one: "720 flagged dropouts across the 5 test sets".
+            noun = noun_of_unit(d.unit, d.label)
+            pooled = len(splits_of_runs(pkg, d.run_ids))
+            if pooled > 1 and share and d.n != pooled:
+                noun = f"{noun}{POOLED}{pooled} test sets"
             _add(
                 ledger,
                 Entry(
                     f"{d.descriptive_id}.n",
                     d.n,
                     "count",
-                    _denominator(d.label, noun_of_unit(d.unit, d.label), share),
+                    _denominator(d.label, noun, share),
                     d.descriptive_id,
-                    noun=noun_of_unit(d.unit, d.label),
+                    noun=noun,
                 ),
             )
     _ceiling_entries(ledger, pkg)
@@ -453,7 +470,7 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             ("columns", d.columns, f"columns of {d.name}", "columns"),
         ]
         facts += [
-            (k, v, "rows of a primary analysis, after its filters", "rows analysed")
+            (k, v, "rows of a primary analysis, after its filters", RECORDS)
             if k.startswith("analysed")
             else (k, v, f"{k} of {d.name}", noun_of_name(k))
             for k, v in d.facts.items()
@@ -688,7 +705,7 @@ def build_obligations(
                     f"report-{j.hypothesis_id}",
                     "deferred_hypothesis",
                     f"{j.hypothesis_id} was deferred: say so and why",
-                    "limitations",
+                    "methods",
                     [[key]],
                 )
             )
@@ -784,13 +801,21 @@ def build_obligations(
                 [keys] if keys else [],
             )
         )
+    readings = flag_readings(pkg)
     for flag in res.flags:
         keys = [k for k in flag.affected_ids if k in ledger]
+        # What the flag measured is said as found; what it reads into that, only as possible.
+        seen, read = readings.get(flag.flag_id, (flag.rationale, ""))
+        what = f"{flag.severity}: {seen}" + (
+            f"; this may mean that {read}, which nothing measured: say it as a possibility"
+            if read
+            else ""
+        )
         out.append(
             Obligation(
                 f"flag-{flag.flag_id}",
                 "flag",
-                f"{flag.severity}: {flag.rationale}",
+                what,
                 "limitations",
                 [keys] if keys else [],
             )
@@ -827,6 +852,23 @@ def build_obligations(
                     "limitations",
                 )
             )
+    # Units the exclusion rule left out bound the population the results describe: the model
+    # was tested on the units kept, and a use reaches the units excluded as well.
+    rule = (pkg.protocol.specification.exclusion_rule or "").strip().rstrip(".")
+    left_out = [d for d in pkg.provenance.data if 0 < d.facts.get("analysed", d.rows) < d.rows]
+    if rule and left_out:
+        out.append(
+            Obligation(
+                "exclusion",
+                "condition",
+                f"The analysis keeps only the units its exclusion rule leaves (“{rule}”), so its "
+                "results describe those units, not the ones excluded",
+                "limitations",
+            )
+        )
+    overlap = split_overlap(pkg)
+    if overlap:
+        out.append(Obligation("split-overlap", "overlap", overlap, "limitations"))
     for i, item in enumerate(pkg.quality.validation.missing_items, start=1):
         if stated and item.required_by == "provenance.data":
             continue  # the data status above says it, with its state
@@ -840,6 +882,40 @@ def build_obligations(
         )
     out += reader_obligations(pkg, ledger, judgements)
     return out
+
+
+#: A split method whose test sets do not overlap: folds, or periods in time order.
+DISJOINT_SPLITS = re.compile(
+    r"\b(?:fold|folds|rolling|origin|month|year|week|day|period|later|earlier|chronolog\w*|"
+    r"time|temporal|cohort)\b",
+    re.I,
+)
+#: An interval taken within each split and averaged over the splits.
+WITHIN_SPLITS = re.compile(r"\bwithin each split\b.*\baverag\w* over\b", re.I)
+
+
+def split_overlap(pkg: ExperimentResultPackage) -> str:
+    """What repeated random splits leave out of the intervals: each split draws its test set
+    from the same units, so the test sets of different splits share units, while the planned
+    comparisons' intervals resample within one split and are averaged over them. Only for
+    several splits of one size that are neither folds nor periods, with intervals the record
+    says are so taken."""
+    splits = pkg.design.randomization.splits
+    if len(splits) < 2 or len({(x.n_train, x.n_test) for x in splits}) != 1:
+        return ""
+    methods = [pkg.design.randomization.method or "", *(x.method or "" for x in splits)]
+    if any(DISJOINT_SPLITS.search(m) for m in methods):
+        return ""
+    planned = [c for c in pkg.results.comparisons if c.role == "primary"]
+    if not planned or not all(WITHIN_SPLITS.search(c.method or "") for c in planned):
+        return ""
+    units = pkg.protocol.specification.units
+    unit = (units[0].name if units else "record").lower()
+    return (
+        f"Each split draws its test set from the same {unit}s, so the test sets of different "
+        f"splits share {unit}s, while the intervals of the planned comparisons resample within "
+        "one split and are averaged over the splits, so they do not account for that overlap."
+    )
 
 
 #: How far a recorded value may pass a bound the package states before the two disagree: run
@@ -871,6 +947,26 @@ def source_conflicts(pkg: ExperimentResultPackage) -> list[dict[str, str]]:
         and o.value is not None
         and o.value > ceiling.value + BOUND_TOLERANCE
     ]
+
+
+#: Where a flag's rationale turns from what the record measured to what it reads into it ("22% of
+#: the flagged sat no test, so some flags come after …"): the clause after it is a reading.
+READS_INTO = re.compile(
+    r",?\s+(?:so|therefore|thus|hence|which means|meaning|suggesting|implying|indicating)\s+"
+    r"(?:that\s+)?",
+    re.I,
+)
+
+
+def flag_readings(pkg) -> dict[str, tuple[str, str]]:
+    """Each flag of the record whose rationale reads something into what was measured: (what
+    was measured, what it is read as), by flag id."""
+    out = {}
+    for f in getattr(getattr(pkg, "results", None), "flags", None) or []:
+        parts = READS_INTO.split(f.rationale or "", maxsplit=1)
+        if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+            out[f.flag_id] = (parts[0].strip(), parts[1].strip().rstrip("."))
+    return out
 
 
 def rationales_of(artifact: HypothesesArtifact) -> dict[str, str]:
@@ -989,10 +1085,10 @@ def derived_entries(
         if found and same and comparison is not None and cid in ledger:
             name, positives = found
             noun = name.removeprefix("test_")
-            for key, value, src in (
-                (f"{cid}.cases", comparison.estimate, cid),
-                (f"{cid}.cases.lo", comparison.ci_low, f"{cid}.lo"),
-                (f"{cid}.cases.hi", comparison.ci_high, f"{cid}.hi"),
+            for key, value, src, end in (
+                (f"{cid}.cases", comparison.estimate, cid, ""),
+                (f"{cid}.cases.lo", comparison.ci_low, f"{cid}.lo", ", low end"),
+                (f"{cid}.cases.hi", comparison.ci_high, f"{cid}.hi", ", high end"),
             ):
                 if value is None:
                     continue
@@ -1005,7 +1101,7 @@ def derived_entries(
                         "count",
                         f"{noun} more found in a {part_words(splits[0])[1]} set of "
                         f"{splits[0].n_test} for "
-                        f"{comparison.label}",
+                        f"{comparison.label}{end}",
                         cid,
                         noun=f"more {noun}",
                         formula=f"{src} × {fact}",

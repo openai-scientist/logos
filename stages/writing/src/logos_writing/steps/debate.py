@@ -8,6 +8,7 @@ struck. What two rounds leave undecided goes to the researcher."""
 
 from __future__ import annotations
 
+from logos_contract import InteractionMode
 from logos_engine import AskOption, RunContext, StepResult
 from pydantic import BaseModel, Field
 
@@ -20,7 +21,13 @@ from logos_writing.argument import (
     scheme_of,
 )
 from logos_writing.evidence import default_rule, fmt, judge
-from logos_writing.paper import Frame, qualifier_problems
+from logos_writing.paper import (
+    Frame,
+    adds_nothing,
+    measure_only_problems,
+    qualifier_problems,
+    source_spans,
+)
 from logos_writing.prompts import CRITIC, JUDGE, REPLY
 from logos_writing.steps.common import (
     DEBATE,
@@ -118,11 +125,11 @@ def record_answer(x: Exchange, claim: Statement, frame: Frame) -> Exchange | Non
                     "by": "record",
                     "reply_grounds": [checks[0].check_id, *ids],
                     "ruling": (
-                        "Units are not independent, but the interval that resamples by group "
-                        "gives the same verdict."
+                        "Units are not independent, but the interval that resamples dependent "
+                        "units together gives the same verdict."
                         if same
-                        else "Units are not independent, and the interval that resamples by "
-                        "group changes the verdict."
+                        else "Units are not independent, and the interval that resamples "
+                        "dependent units together changes the verdict."
                     ),
                 }
             )
@@ -151,16 +158,158 @@ def record_answer(x: Exchange, claim: Statement, frame: Frame) -> Exchange | Non
             }
         )
     if x.cq_id == "framing":
+        ruling, keys = framing_ruling(claim, analysis, primary, rule, frame)
         return x.model_copy(
             update={
                 "outcome": "closed_from_record",
                 "by": "record",
-                # The answer as the paper gives it about the result, never about its checks.
-                "ruling": "Because its interval includes no difference, we read the result as no "
-                "clear difference, not as the absence of a difference.",
+                "reply_grounds": keys,
+                # The answer as the record gives it, every value by its mark.
+                "ruling": ruling,
+                # The answer as the paper gives it, in the Discussion, which prints no value the
+                # Results report: the same reading in words.
+                "reply": framing_words(claim, primary, rule),
             }
         )
     return None
+
+
+def _part(label: str) -> str:
+    """A part's label lowered to sit inside a sentence (an abbreviation keeps its case)."""
+    head = label.split(" ", 1)[0]
+    return label if len(head) > 1 and head[1].isupper() else label[:1].lower() + label[1:]
+
+
+def _the(part: str) -> str:
+    """A part's label with its article ("the gain below the median"); a name keeps its own."""
+    head = part.split(" ", 1)[0]
+    if head in ("the", "a", "an") or head[:1].isupper() or any(ch.isdigit() for ch in head):
+        return part
+    return f"the {part}"
+
+
+def framing_words(claim: Statement, primary, rule) -> str:
+    """What an inconclusive result is, as the Discussion says it: the reading of
+    ``framing_ruling`` with no value printed, since the Results report them and the Discussion
+    says what they mean. Which way the estimate went, why the decision rule did not count it,
+    and, for an interval that holds the null value, that a difference as large as its end on
+    the predicted side cannot be ruled out."""
+    hypothesis = claim.hypothesis_id or "the hypothesis"
+    up = rule.direction == "greater"
+    null = f"{rule.null_value:g}" if rule.null_value else "zero"
+    # The estimate is named by what it compares, so two hypotheses read in one paragraph are two
+    # results, not one sentence said twice with another label.
+    of = f"The estimate of {_the(_part(primary.label))}" if primary.label else "The estimate"
+    if primary.estimate == rule.null_value:
+        went = f"{of} was exactly {null}"
+    elif (primary.estimate > rule.null_value) == up:
+        went = f"{of} went in the direction {hypothesis} predicted"
+    else:
+        went = f"{of} went against the direction {hypothesis} predicted"
+    has = primary.ci_low is not None and primary.ci_high is not None
+    if has and primary.ci_low <= rule.null_value <= primary.ci_high:
+        end = "upper" if up else "lower"
+        return (
+            f"{went}, but its interval includes {null}, so a difference as large as its {end} "
+            "end, in the predicted direction, cannot be ruled out: the result is no clear "
+            "difference, not evidence of none."
+        )
+    if not has:
+        why, read = (
+            "it has no interval, so the decision rule could not count it",
+            "no clear difference",
+        )
+    elif rule.min_effect is not None:
+        why = (
+            f"its interval lies wholly on the predicted side of {null}, but the estimate is short "
+            "of the minimum effect the protocol set"
+        )
+        read = "no difference of the size that matters"
+    else:
+        why, read = f"its interval includes {null}", "no clear difference"
+    return f"{went}; because {why}, the result is {read}, not the absence of a difference."
+
+
+def framing_ruling(
+    claim: Statement, analysis, primary, rule, frame: Frame
+) -> tuple[str, list[str]]:
+    """What an inconclusive result is, written by code from the record: which way its estimate
+    went against the direction its hypothesis predicts, the values of the parts it is the
+    difference of, and why the decision rule did not count it (for an interval that includes no
+    difference, how far it reaches the way the hypothesis predicted), every value printed by its
+    mark.
+    Returns the sentence and the ledger keys it prints. "No clear difference" alone says nothing
+    of a result that went against its prediction (an estimate of the wrong sign is still read as
+    no clear difference, but the reader is told which way it went)."""
+    ledger = frame.ledger
+    pkg = frame.evidence.pkg
+    key = primary.comparison_id
+    keys = [key]
+    hypothesis = claim.hypothesis_id or "the hypothesis"
+    up = rule.direction == "greater"
+    if primary.estimate == rule.null_value:
+        went = f"The estimate {{{{{key}}}}} showed no difference at all"
+    elif (primary.estimate > rule.null_value) == up:
+        went = f"The estimate {{{{{key}}}}} went in the direction {hypothesis} predicted"
+    else:
+        went = f"The estimate {{{{{key}}}}} went against the direction {hypothesis} predicted"
+    parts = [
+        c
+        for c in pkg.results.comparisons
+        if c.analysis_id == analysis.analysis_id
+        and c.role == "component"
+        and c.comparison_id in ledger
+    ]
+    if parts:
+        went += ", with " + " and ".join(
+            f"{_the(_part(c.label))} {{{{{c.comparison_id}}}}}" for c in parts
+        )
+        keys += [c.comparison_id for c in parts]
+    verdict, _ = judge(primary, rule)
+    # The end of the interval on the side the hypothesis predicted: the largest difference that
+    # way the interval leaves open. "Includes no difference" alone reads as no effect; the size
+    # it cannot rule out is what the reader needs.
+    reach = f"{key}.{'hi' if up else 'lo'}"
+    crosses = (
+        primary.ci_low is not None
+        and primary.ci_high is not None
+        and primary.ci_low <= rule.null_value <= primary.ci_high
+    )
+    # The interval is said to hold the null value by its number: "includes no difference" reads,
+    # to a reader and to the paper's own check, as a finding that there is none.
+    null = f"{rule.null_value:g}" if rule.null_value else "zero"
+    if crosses and reach in ledger:
+        keys.append(reach)
+        return (
+            f"{went}; its interval includes {null} but reaches {{{{{reach}}}}}: a difference "
+            "that large in the predicted direction cannot be ruled out, so the result is no clear "
+            "difference, not evidence of none.",
+            keys,
+        )
+    interval = f"{key}.ci" if f"{key}.ci" in ledger else None
+    if interval:
+        keys.append(interval)
+    said = f"its interval {{{{{interval}}}}}" if interval else "its interval"
+    if primary.ci_low is None or primary.ci_high is None:
+        why = "it has no interval, so the decision rule could not count it"
+        read = "no clear difference"
+    elif (
+        verdict == "not_shown"
+        and rule.min_effect is not None
+        and (primary.ci_low > rule.null_value if up else primary.ci_high < rule.null_value)
+    ):
+        why = (
+            f"{said} lies wholly on the predicted side of no difference, but the estimate is "
+            "short of the minimum effect the protocol set"
+        )
+        read = "no difference of the size that matters"
+    else:
+        why = f"{said} includes {null}"
+        read = "no clear difference"
+    return (
+        f"{went}; because {why}, we read the result as {read}, not as the absence of a difference.",
+        keys,
+    )
 
 
 class Challenge(BaseModel):
@@ -189,6 +338,11 @@ class Ruling(BaseModel):
     outcome: str = Field(description="answered, conceded, upheld or undecided")
     reason: str = Field(min_length=1)
     qualifier: str = ""
+    grounds: list[str] = Field(
+        default_factory=list,
+        description="The ids the ruling rests on; for a challenge a stated limitation answers, "
+        "that limitation's id.",
+    )
 
 
 class JudgeOut(BaseModel):
@@ -207,10 +361,158 @@ def _ids(want: list[Exchange], got: list[str]) -> list[str]:
     return out
 
 
+def restated_problems(
+    where: str, qualifier: str, claim: str, earlier: list[str], limits: list[Statement]
+) -> list[str]:
+    """A concession whose qualifier adds no content word that the claim, an earlier concession
+    on the same claim or the limitations the exchange rests on do not say already: the limit is
+    stated, so the challenge is answered by it, and the claim would carry it twice."""
+    if not adds_nothing(qualifier, " ".join([claim, *earlier, *(s.text for s in limits)])):
+        return []
+    named = ", ".join(s.statement_id for s in limits)
+    by = f"the limitation it rests on ({named})" if named else "the claim's own scope"
+    return [
+        f"{where}: the qualifier “{qualifier.strip()}” says nothing that the claim, its earlier "
+        f"concessions or {by} do not say already: rule it answered by "
+        + (f"{named}, naming it in grounds," if named else "the claim's own scope")
+        + " and give no qualifier"
+    ]
+
+
+def check_rulings(
+    o: JudgeOut, open_: list[Exchange], exchanges: dict[str, Exchange], frame: Frame
+) -> list[str]:
+    """What code holds a judge's rulings to: every exchange ruled, a known outcome, a concession
+    with a qualifier of words the claim can carry that adds a limit not said already, and an
+    answer that adds no qualifier."""
+    problems = _ids(open_, [r.exchange_id for r in o.rulings])
+    asked = {x.exchange_id: x for x in open_}
+    # The concessions each claim holds already: outside this call, then those ruled before.
+    granted: dict[str, list[str]] = {}
+    for x in exchanges.values():
+        if x.exchange_id not in asked and x.outcome == "conceded" and x.qualifier:
+            granted.setdefault(x.claim_id, []).append(x.qualifier)
+    for r in o.rulings:
+        if r.outcome not in ("answered", "conceded", "upheld", "undecided"):
+            problems.append(f"{r.exchange_id}: outcome is answered, conceded, upheld or undecided")
+        if r.outcome == "conceded" and not r.qualifier.strip():
+            problems.append(f"{r.exchange_id}: a concession gives its qualifier")
+        if r.outcome == "answered" and r.qualifier.strip():
+            problems.append(
+                f"{r.exchange_id}: an answered challenge adds no qualifier: the claim stands as "
+                "stated, or as the limitation that answers it already bounds it"
+            )
+        problems += frame.text_problems(r.exchange_id, r.qualifier)
+        problems += qualifier_problems(r.exchange_id, r.qualifier)
+        problems += measure_only_problems(r.exchange_id, r.qualifier, frame)
+        x = asked.get(r.exchange_id)
+        if x is None or r.outcome != "conceded" or not r.qualifier.strip():
+            continue
+        claim = frame.statements.get(x.claim_id)
+        limits = [
+            frame.statements[g]
+            for g in dict.fromkeys([*x.challenge_grounds, *x.reply_grounds, *r.grounds])
+            if g in frame.statements and frame.statements[g].type == "limitation"
+        ]
+        problems += restated_problems(
+            r.exchange_id,
+            r.qualifier,
+            claim.text if claim else "",
+            granted.get(x.claim_id, []),
+            limits,
+        )
+        granted.setdefault(x.claim_id, []).append(r.qualifier)
+    return problems
+
+
 def shown(x: Exchange) -> dict:
     """An exchange as the draft shows it: one nobody has ruled on yet has no outcome."""
     out = x.model_dump(mode="json")
     return out | ({"outcome": None, "by": None} if not x.ruling else {})
+
+
+#: The most objections of their own a researcher may add in one debate.
+MAX_OBJECTIONS = 5
+OBJECTION_CHARS = (10, 500)
+
+
+def objections_of(params: dict, claims: list[Statement]) -> tuple[list[Exchange], list[str]]:
+    """The researcher's own objections, sent with their answer as ``objections``: each names a
+    claim argued here, one of the critical questions of its scheme (Walton, Reed and Macagno,
+    *Argumentation Schemes*), and says the objection in 10 to 500 characters. Each becomes an
+    exchange the Proponent answers and the Judge rules on like any other; the rest are refused
+    with why."""
+    questions = {c.statement_id: {q.cq_id: q for q in questions_of(c)} for c in claims}
+    out: list[Exchange] = []
+    refused: list[str] = []
+    raw = params.get("objections") or []
+    if not isinstance(raw, list):
+        return [], ["objections: a list of {claim_id, cq_id, text}"]
+    for n, o in enumerate(raw):
+        if n >= MAX_OBJECTIONS:
+            refused.append(f"objection {n + 1}: at most {MAX_OBJECTIONS} objections")
+            continue
+        o = o if isinstance(o, dict) else {}
+        claim, cq, text = o.get("claim_id"), o.get("cq_id"), str(o.get("text") or "").strip()
+        if claim not in questions:
+            refused.append(f"objection {n + 1}: {claim!r} is not a claim argued here")
+        elif cq not in questions[claim]:
+            refused.append(f"objection {n + 1}: {cq!r} is not a question of {claim}'s scheme")
+        elif not OBJECTION_CHARS[0] <= len(text) <= OBJECTION_CHARS[1]:
+            refused.append(
+                f"objection {n + 1}: say it in {OBJECTION_CHARS[0]} to {OBJECTION_CHARS[1]} "
+                "characters"
+            )
+        else:
+            out.append(
+                Exchange(
+                    exchange_id=f"{claim}.{cq}.r{len(out) + 1}",
+                    claim_id=claim,
+                    cq_id=cq,
+                    critic="researcher",
+                    question=questions[claim][cq].text,
+                    challenge=text,
+                )
+            )
+    return out, refused
+
+
+def ask_objections(
+    ctx: RunContext, claims: list[Statement]
+) -> tuple[list[Exchange], list[str], int]:
+    """In a guided run, once the critics have spoken: the objections the researcher expects a
+    reviewer to raise (The Craft of Research on acknowledgments and responses: a writer imagines
+    the reader's objections). Returns the exchanges, what was refused, and the asks used."""
+    if not ctx.settings.stage_reviews or ctx.mode == InteractionMode.auto or not claims:
+        return [], [], 0
+    stage_event(
+        ctx,
+        "objections_open",
+        {
+            "claims": [
+                {
+                    "claim_id": c.statement_id,
+                    "text": c.text,
+                    "questions": [{"cq_id": q.cq_id, "text": q.text} for q in questions_of(c)],
+                }
+                for c in claims
+            ]
+        },
+        summary=f"Your objections: {len(claims)} claims you may object to",
+    )
+    answer = ctx.ask(
+        "The critics have spoken. Add an objection you expect a reviewer to raise?",
+        [
+            AskOption(id="none", label="No, go on"),
+            AskOption(id="add", label="Add my objections"),
+        ],
+        "none",
+        "Guided run: the paper answers the objections a reader would raise, and you know your "
+        "field's reviewers. Pick a claim and one of its critical questions, then say the "
+        "objection.",
+    )
+    made, refused = objections_of(answer.params if answer.option_id == "add" else {}, claims)
+    return made, refused, 1
 
 
 def run(ctx: RunContext) -> StepResult:
@@ -266,6 +568,9 @@ def run(ctx: RunContext) -> StepResult:
         "statements": statements_brief(statements),
         "ledger": ledger_lines(frame.evidence),
         "sources": sources_brief(frame.sources),
+        # What each source states, sentence by sentence: a claim about a source holds only what
+        # the sentences it rests on (its spans) say.
+        "source_sentences": source_spans(frame.sources),
         "checks": [c.model_dump(mode="json") for c in frame.evidence.pkg.results.checks],
         "deviations": [d.model_dump(mode="json") for d in frame.evidence.pkg.protocol.deviations],
         "flags": [f.model_dump(mode="json") for f in frame.evidence.pkg.results.flags],
@@ -273,6 +578,15 @@ def run(ctx: RunContext) -> StepResult:
             x.model_dump(mode="json") for x in exchanges.values() if x.by == "record"
         ],
     }
+    compared = [c for c in claims if c.type == "comparison"]
+    if compared:
+        # A comparison is argued on what the two studies measured, on whom and how: this study's
+        # metrics, and what the prior study's card states of its data, metrics and results.
+        keys = {k for c in compared for k in c.sources}
+        context["metrics"] = [
+            m.model_dump(mode="json") for m in frame.evidence.pkg.protocol.specification.metrics
+        ]
+        context["prior_results"] = [a.as_json() for a in frame.atoms if a.key in keys and a.quoted]
     gaps: list[str] = []
     for critic in ("method", "statistics", "scope", "sources"):
         mine = [x for x in open_ if x.critic == critic]
@@ -317,6 +631,13 @@ def run(ctx: RunContext) -> StepResult:
             )
         heard.add(critic)
         show(f"critic-{critic}", 0)
+    mine, refused, asks_used = ask_objections(ctx, claims)
+    for x in mine:  # kept without a ground of the record: a reviewer may name what is missing
+        exchanges[x.exchange_id] = x
+    if mine:
+        heard.add("researcher")
+        show("researcher", 0)
+    gaps += [f"objection refused: {r}" for r in refused]
     for round_ in range(1, ROUNDS + 1):
         open_ = [x for x in exchanges.values() if x.outcome == "undecided" and x.challenge]
         if not open_:
@@ -338,6 +659,11 @@ def run(ctx: RunContext) -> StepResult:
                 _ids(open_, [r.exchange_id for r in o.replies])
                 + [p for r in o.replies for p in frame.text_problems(r.exchange_id, r.qualifier)]
                 + [p for r in o.replies for p in qualifier_problems(r.exchange_id, r.qualifier)]
+                + [
+                    p
+                    for r in o.replies
+                    for p in measure_only_problems(r.exchange_id, r.qualifier, frame)
+                ]
             ),
         )
         gaps += [f"reply: {p}" for p in left]
@@ -353,20 +679,6 @@ def run(ctx: RunContext) -> StepResult:
                 )
         show(f"reply-{round_}", round_)
         open_ = [exchanges[x.exchange_id] for x in open_]
-
-        def check_rulings(o: JudgeOut, final: bool, open_=open_) -> list[str]:
-            problems = _ids(open_, [r.exchange_id for r in o.rulings])
-            for r in o.rulings:
-                if r.outcome not in ("answered", "conceded", "upheld", "undecided"):
-                    problems.append(
-                        f"{r.exchange_id}: outcome is answered, conceded, upheld or undecided"
-                    )
-                if r.outcome == "conceded" and not r.qualifier.strip():
-                    problems.append(f"{r.exchange_id}: a concession gives its qualifier")
-                problems += frame.text_problems(r.exchange_id, r.qualifier)
-                problems += qualifier_problems(r.exchange_id, r.qualifier)
-            return problems
-
         rulings, left = ask(
             ctx,
             f"judge-{round_}",
@@ -379,7 +691,7 @@ def run(ctx: RunContext) -> StepResult:
                 **context,
             },
             schema=JudgeOut,
-            check=check_rulings,
+            check=lambda o, final, open_=open_: check_rulings(o, open_, exchanges, frame),
         )
         gaps += [f"judge: {p}" for p in left]
         for r in rulings.rulings:
@@ -389,19 +701,26 @@ def run(ctx: RunContext) -> StepResult:
                 "upheld",
                 "undecided",
             ):
-                exchanges[r.exchange_id] = exchanges[r.exchange_id].model_copy(
+                was = exchanges[r.exchange_id]
+                exchanges[r.exchange_id] = was.model_copy(
                     update={
                         "outcome": r.outcome,
                         "ruling": r.reason,
                         "by": "judge",
-                        "qualifier": r.qualifier or exchanges[r.exchange_id].qualifier,
+                        "qualifier": r.qualifier or was.qualifier,
+                        # A limitation the ruling rests on is what answers the challenge.
+                        "reply_grounds": list(
+                            dict.fromkeys(
+                                [*was.reply_grounds, *(g for g in r.grounds if g in valid)]
+                            )
+                        ),
                     }
                 )
         show(f"judge-{round_}", round_)
     decisions = []
     for n, x in enumerate([x for x in exchanges.values() if x.outcome == "undecided"]):
         narrow = x.qualifier or "the claim is narrowed to what the record covers"
-        if n < 3:
+        if n < 3 - asks_used:
             answer = ctx.ask(
                 f"{x.claim_id} is deadlocked on “{x.question}”. How should it stand?",
                 [
@@ -418,7 +737,7 @@ def run(ctx: RunContext) -> StepResult:
                 f"How should {x.claim_id} stand on {x.cq_id}?",
                 ["narrow", "drop"],
                 "narrow",
-                "only three questions per stage",
+                "only three questions per stage, the objections' one included",
             )
             by = "agent"
         decisions.append({"stop": "K04", "exchange": x.exchange_id, "answer": choice, "by": by})
@@ -452,6 +771,7 @@ def run(ctx: RunContext) -> StepResult:
             DEBATE: {
                 "claims": rows,
                 "exchanges": [x.model_dump(mode="json") for x in exchanges.values()],
+                "refused_objections": refused,
             },
             RULINGS: {"claims": list(by_claim.values())},
             DECISIONS: {"decisions": decisions},

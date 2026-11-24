@@ -23,6 +23,22 @@ def test_strength_of_a_sentence(sentence, strength):
     assert style.strength_of(sentence) == strength
 
 
+@pytest.mark.parametrize(
+    "sentence,strength",
+    [
+        # Run v88: "supports" claimed past a claim capped at suggest.
+        ("Thus, the evidence supports a bounded claim about the added information.", "indicate"),
+        ("The data provide clear evidence that the gain holds.", "indicate"),
+        ("A ranking supports a decision by people.", "none"),
+        ("H1 was supported.", "none"),
+        ("This is consistent with what Berens et al. (2019) reported.", "suggest"),
+        ("The course values point to a wide spread.", "suggest"),
+    ],
+)
+def test_the_claim_words_of_the_verb_table(sentence, strength):
+    assert style.strength_of(sentence) == strength
+
+
 def test_hard_problems_catch_overclaiming_causes_significance_and_null_overstatement():
     problems = style.hard_problems(
         "First-semester grades cause dropout and significantly show no difference.",
@@ -55,6 +71,13 @@ def test_academic_results_are_not_read_as_a_cause():
 def test_a_negated_claim_verb_is_found():
     assert style.negated_claim("The analyses did not show a difference.") == "not show"
     assert style.negated_claim("The analyses suggest that neither group differed.") is None
+    # Run v82: a limit said as "neither … nor … was established" claims nothing.
+    limit = (
+        "The result suggests that a ranked list may help advisers, while neither performance on "
+        "later cohorts nor authorization for automated decisions was established."
+    )
+    assert style.negated_claim(limit).startswith("neither performance")
+    assert style.strength_of(limit) == "suggest"
 
 
 def test_wordy_phrases_are_replaced_and_marks_kept():
@@ -118,6 +141,21 @@ def test_a_sentence_that_says_again_what_an_earlier_one_said_is_a_repeat():
         "i-2.s2: repeats i-1.s1; say it once"
     ]
     assert style.repeats([("i-1.s1", first), ("i-2.s1", other)]) == []
+    # Two sentences code writes in its one form are not repeats; a writer's copy of one is.
+    pair = [("r-5.s2", first), ("r-5.s3", again)]
+    assert style.repeats(pair, frozenset({"r-5.s2", "r-5.s3"})) == []
+    assert style.repeats(pair, frozenset({"r-5.s2"})) == ["r-5.s3: repeats r-5.s2; say it once"]
+
+
+def test_two_sentences_that_report_different_values_in_one_form_are_no_repeat():
+    first = "The difference in the first group was {{A2-a}} points (95% interval {{A2-a.ci}})."
+    other = "The difference in the second group was {{A2-b}} points (95% interval {{A2-b.ci}})."
+    assert style.repeats([("r-3.s2", first), ("r-3.s3", other)], frozenset({"r-3.s3"})) == []
+    # The same value said twice is one result said twice, whoever wrote the second.
+    again = "In the first group the difference was {{A2-a}} points (95% interval {{A2-a.ci}})."
+    assert style.repeats([("r-3.s2", first), ("r-3.s4", again)]) == [
+        "r-3.s4: repeats r-3.s2; say it once"
+    ]
 
 
 def test_a_title_is_a_label_never_a_sentence_that_states_the_result():
@@ -158,6 +196,9 @@ def test_a_title_case_heading_keeps_its_capitals():
     assert style.title_cased(title)
     assert craft.polish(title, terms=["student"]) == title
     assert craft.polish("We ranked each Student.", terms=["student"]) == "We ranked each student."
+    # A preposition one style keeps in lower case leaves the heading title case.
+    title = "Recall at 20% Flagged for Student Dropout Prediction from Enrollment Data"
+    assert craft.polish(title, terms=["student"]) == title
 
 
 @pytest.mark.parametrize(
@@ -178,3 +219,30 @@ def test_a_title_case_heading_keeps_its_capitals():
 def test_a_criticism_is_aimed_at_the_work_never_at_the_people(sentence, slight):
     said = style.sentence_style_problems(sentence)
     assert any("aims at other authors" in p for p in said) is slight, said
+
+
+def test_a_sentence_that_carries_no_claim_words_no_claim_of_the_results():
+    use = "For the tutoring team, the results suggest evaluating a ranking that people review."
+    assert "words a claim of the results" in style.unclaimed_problems(use)[0]
+    assert style.unclaimed_problems("A ranking supports decisions made by people.") == []
+    assert style.unclaimed_problems("The evidence did not show a larger gain.") == []
+
+
+def test_initials_with_full_stops_are_not_an_abbreviation_to_define():
+    from logos_writing import style
+
+    text = "Hourly data from Washington, D.C., and the U.S. census; MAE and GB-CW."
+    assert style.ABBREV.findall(text) == ["MAE", "GB-CW"]
+
+
+def test_a_name_inside_a_sentence_keeps_the_capitals_of_a_proper_name():
+    from logos_writing.style import running
+
+    assert running("Gradient boosting on enrolment data") == "gradient boosting on enrolment data"
+    assert running("Capital Bikeshare") == "Capital Bikeshare"
+    # A person's name further on explains its capital: the phrase is not a proper name.
+    assert running("Mean Poisson deviance") == "mean Poisson deviance"
+    assert (
+        running("Poisson regression on calendar inputs") == "Poisson regression on calendar inputs"
+    )
+    assert running("MAE") == "MAE"

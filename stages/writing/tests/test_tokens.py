@@ -11,6 +11,7 @@ from logos_writing.tokens import (
     render,
     render_value,
     scale_problems,
+    share_form_problems,
     token_problems,
     typed_number_problems,
     value_list_problems,
@@ -59,19 +60,22 @@ def test_a_small_number_that_counts_no_known_list_is_typed_result():
 
 
 def test_a_count_prints_with_its_noun_and_never_reads_as_an_id():
-    assert render_value(LEDGER["A4-171.n"], None) == "34 dropouts"
+    # Counted over the runs of the five splits, the count says so: a total over the test sets,
+    # never the size of one.
+    assert render_value(LEDGER["A4-171.n"], None) == "34 dropouts across the 5 test sets"
     assert render_value(LEDGER["runs.failed"], None) == "no failed runs"
     problems = token_problems("Recall was lowest in course {{A4-171.n}}.", LEDGER, {}, [])
     assert problems == [
-        "{{A4-171.n}} prints a count (34 dropouts), not the course id; type the course's own "
-        "name as the package gives it"
+        "{{A4-171.n}} prints a count (34 dropouts across the 5 test sets), not the course id; "
+        "type the course's own name as the package gives it"
     ]
     assert token_problems("It held {{A4-171.n}} dropouts.", LEDGER, {}, []) == [
-        "{{A4-171.n}} already prints its noun (“34 dropouts”); do not name what it counts again "
+        "{{A4-171.n}} already prints its noun (“34 dropouts across the 5 test sets”); do not name "
+        "what it counts again "
         "after it (“dropouts”)"
     ]
     for text in (
-        "It covered {{UCI-697.courses}} undergraduate degrees.",
+        "It covered {{UCI-697.courses}} courses.",
         "Of these, {{UCI-697.dropouts}} were dropouts.",
         "The file labels {{UCI-697.classes.Enrolled}} records Enrolled.",
     ):
@@ -151,6 +155,12 @@ def test_a_count_prints_its_noun_so_the_noun_is_not_written_again_beside_it():
     assert noun_repeat_problems(twice, LEDGER)[0].endswith("write “{{A5}} of {{A5.n}} …”")
     once = "{{A5|pct}} of {{A5.n}} sat no evaluation; these dropouts were flagged in January."
     assert noun_repeat_problems(once, LEDGER) == []
+    # Run v83: the sentence before names what the next one counts.
+    before = (
+        "It reports the share of flagged dropouts with no first-semester evaluation. That share "
+        "is {{A5}} of {{A5.n}}."
+    )
+    assert noun_repeat_problems(before, LEDGER) == []
     # a one-word noun recurs for good reasons
     course = "Recall was {{A4-171|pct}} among dropouts in Course 171 ({{A4-171.n}})."
     assert noun_repeat_problems(course, LEDGER) == []
@@ -185,3 +195,24 @@ def test_a_broken_mark_is_reported_never_printed_as_braces():
         "broken mark" in p
         for p in token_problems(r"With $\frac{a}{b}$ it was {{A1}}.", LEDGER, {}, [])
     )
+
+
+def test_a_share_right_before_its_n_prints_as_a_percentage_not_a_fraction():
+    # v92: "0.224 of 720 flagged dropouts had sat no first-semester evaluation" reads as a count.
+    wrong = "In the exploratory count, {{A5}} of {{A5.n}} had sat no first-semester evaluation."
+    found = share_form_problems(wrong, LEDGER)
+    assert found and "{{A5|pct}} of {{A5.n}}" in found[0]
+    for right in (
+        "{{A5|pct}} of {{A5.n}} had sat no first-semester evaluation.",
+        "Among {{A5.n}}, the share with no evaluation was {{A5}}.",
+        "The share was {{A5}} ({{A5.n}}).",
+    ):
+        assert share_form_problems(right, LEDGER) == [], right
+
+
+def test_two_counts_of_one_noun_as_a_range_print_the_noun_once():
+    lo, hi = LEDGER["A1.cases.lo"], LEDGER["A1.cases.hi"]
+    out = render("(range {{A1.cases.lo}}–{{A1.cases.hi}})", LEDGER, {}, lambda keys: "")
+    assert out == f"(range {round(lo.value)}–{round(hi.value)} {hi.noun})"
+    # Values of other kinds keep their form.
+    assert render("{{A1}} to {{A3}}", LEDGER, {}, lambda keys: "") == "+0.111 to +0.004"

@@ -132,6 +132,9 @@ class InputGroup(_Open):
     known_at: str | None  # None when the data does not say when it was recorded
     used: bool
     note: str | None
+    #: The names of its columns, as the data file spells them: a reader repeating the study needs
+    #: the list. Empty when the producer does not give it.
+    column_names: list[str] = Field(default_factory=list)
 
 
 class Treatment(_Open):
@@ -141,6 +144,9 @@ class Treatment(_Open):
     model: str
     inputs: list[str]  # InputGroup ids
     grid: dict[str, list[Number]]  # the tuning grid, fixed before the lock
+    #: The work the model's software is cited as ("Pedregosa et al. (2011)"), first author and
+    #: year as the references of the case give it; None when not given.
+    reference: str | None = None
 
 
 class MetricDefinition(_Open):
@@ -191,6 +197,9 @@ class AnalysisPlan(_Open):
     failure_policy: str  # what failed, censored and timed-out runs count as
     # None: the reader judges by the interval alone, in the direction the metric prefers
     decision: DecisionRule | None = None
+    #: The work the method and its interval are cited as ("Efron and Tibshirani (1993)"), first
+    #: author and year as the references of the case give it; None when not given.
+    reference: str | None = None
 
 
 class Specification(_Open):
@@ -367,6 +376,8 @@ class Descriptive(_Open):
     n: int | None
     unit: str
     run_ids: list[str]
+    #: Why the value is what it is, when a reader needs telling: the cause of a metric's ceiling.
+    basis: str | None = None
 
 
 class Exclusion(_Open):
@@ -1184,6 +1195,13 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         elif c.ci_low is not None and c.ci_high is not None:
             if not c.ci_low <= c.estimate <= c.ci_high:
                 problems.append(f"{where}: the estimate lies outside its interval")
+        # The estimate is target minus control; a label written the other way round tells the
+        # reader the opposite sign.
+        if c.label.replace(" ", "") == f"{c.control_treatment_id}−{c.target_treatment_id}":
+            problems.append(
+                f"{where}: the estimate is target minus control, but its label reads "
+                f"{c.control_treatment_id} − {c.target_treatment_id}"
+            )
     judged: set[str] = set()
     for v in res.verdicts:
         where = f"verdict of {v.hypothesis_id}"

@@ -252,11 +252,6 @@ class RunItem(BaseModel):
     domains: list[str] = Field(default_factory=list)
     review_mode: str | None = None
     pipeline_key: str | None = None
-    sample_input: bool = Field(
-        default=False,
-        description="The run writes from the sample results (the student-dropout study), not "
-        "from an experiment of its own. Sent on single-run reads; false in the run list.",
-    )
     iteration: int = 1
     interaction_mode: str | None = None
     current_stage: CurrentStage | None = None

@@ -664,9 +664,7 @@ def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     derived.refresh_split_and_findings(ctx, ws, defer=True)
 
 
-def kept_covariates(
-    ws: Any, mapped: list[dict[str, Any]], question: str
-) -> list[dict[str, Any]]:
+def kept_covariates(ws: Any, mapped: list[dict[str, Any]], question: str) -> list[dict[str, Any]]:
     """The covariate rows a new map keeps when it names none of its own: those of the map it
     replaces, else those the agent chose in an earlier run (``carried_covariates``). A repair of
     the meaning of a column or of the population must not drop the covariates the map had. A
@@ -1045,31 +1043,60 @@ def _describe_outcome(args: OutcomeArgs) -> str:
         if filled is None or empty is None
         else f"Filled in {filled} of {filled + empty} rows."
     )
+    shown = " ".join(parts)
     if exposure := _exposure_shown(ws):
-        parts.append(
-            f"{exposure} Approving confirms both the outcome and the exposure; type a line to "
+        # The exposure is a line of its own: a long prompt is cut at a line, so the outcome is
+        # never lost with it, and the exposure the approval fixes is shown whole or not at all.
+        shown += (
+            f"\n{exposure} Approving confirms both the outcome and the exposure; type a line to "
             "change either one."
         )
-    return " ".join(parts)
+    return shown
+
+
+#: The columns of a block exposure the outcome question names; the rest are in the stage's report,
+#: so the question stays short enough to be shown whole.
+SHOWN_COLUMNS = 4
 
 
 def _exposure_shown(ws: Workspace) -> str:
     """The exposure of the question map with what its column is said to mean, or nothing when no
-    column covers it: the gate that fixes the outcome fixes the pair."""
-    row = next((r for r in question_rows(ws) if role_row(r) and r["kind"] == "exposure"), None)
-    if row is None or not row.get("column"):
+    column covers it: the gate that fixes the outcome fixes the pair. A question with several
+    exposures (what is known at enrolment, what the first semester adds) names each of them."""
+    rows = [r for r in question_rows(ws) if role_row(r) and r["kind"] == "exposure"]
+    if not rows or not rows[0].get("column"):
         return ""
-    named = next((r for r in dictionary_of(ws) if r["column"] == row["column"]), {})
-    meaning = str(named.get("meaning") or "").strip()
-    # the requirement is the researcher's own words for it; a model's reading of the column can
-    # drop what their question says (paid classes read as classes)
-    said = str(row.get("requirement") or "").strip()
-    head = (
-        f"The exposure is {said} (column {row['column']}, {row['coverage']})"
-        if said
-        else f"The exposure is {row['column']} ({row['coverage']})"
-    )
-    return head + (f": {meaning}." if meaning else ".")
+    blocks: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        if r.get("column"):
+            blocks.setdefault(str(r.get("requirement") or r["column"]), []).append(r)
+    if len(blocks) == 1 and len(next(iter(blocks.values()))) == 1:
+        row = rows[0]
+        named = next((r for r in dictionary_of(ws) if r["column"] == row["column"]), {})
+        meaning = str(named.get("meaning") or "").strip()
+        # the requirement is the researcher's own words for it; a model's reading of the column
+        # can drop what their question says (paid classes read as classes)
+        said = str(row.get("requirement") or "").strip()
+        head = (
+            f"The exposure is {said} (column {row['column']}, {row['coverage']})"
+            if said
+            else f"The exposure is {row['column']} ({row['coverage']})"
+        )
+        return head + (f": {meaning}." if meaning else ".")
+    # A requirement the data meet with several columns is named with how many and its first
+    # ones: the approval fixes the whole block, not its first column.
+    parts = []
+    for said, held in blocks.items():
+        columns = [r["column"] for r in held]
+        if len(columns) == 1:
+            parts.append(f"{said} (column {columns[0]}, {held[0]['coverage']})")
+            continue
+        named = ", ".join(columns[:SHOWN_COLUMNS])
+        if len(columns) > SHOWN_COLUMNS:
+            named += f" and {len(columns) - SHOWN_COLUMNS} more, each in the report of this stage"
+        parts.append(f"{said} ({len(columns)} columns: {named}; {held[0]['coverage']})")
+    lead = "The exposure is" if len(parts) == 1 else "The exposures are"
+    return f"{lead} {'; and '.join(parts)}."
 
 
 def question_tools() -> list[HarnessTool]:

@@ -1,8 +1,9 @@
-"""The researcher's checkpoints between the argument and the draft: the argument plan, shown at
-the lock; the story; the sections; the paragraphs; the sentences and words; and each written
-section (keys "P1" to "P5", then "S:<section_id>"). Each shows what was built, a scorecard of the
-rules it was checked by, and up to three ways to take it; the researcher keeps it, picks another,
-or sends a note.
+"""The researcher's checkpoints from the writing frame to the draft: the writing frame (key "F"),
+shown before the argument is built; the argument plan, shown at the lock; the join of the frame
+and the argument ("J"); the story; the sections; the paragraphs; the sentences and words; and each
+written section (keys "P1" to "P5", then "S:<section_id>"). Each shows what was built, a
+scorecard of the rules it was checked by, and up to three ways to take it; the researcher keeps
+it, picks another, or sends a note.
 
 A checkpoint is approved only when no hard rule fails and every checkpoint before it is
 approved; a plan checkpoint the researcher keeps with a hard rule failing is approved as their
@@ -27,10 +28,13 @@ from pydantic import BaseModel, Field
 from logos_writing import gate_words
 from logos_writing.feedback import Feedback
 
-#: The checkpoints in the order the paper is built; a section's is "S:<section_id>".
-ORDER = ["P1", "P2", "P3", "P4", "P5"]
+#: The checkpoints in the order the paper is built; a section's is "S:<section_id>". The writing
+#: frame (F) is built beside the argument, before it; the join (J) after the argument is locked.
+ORDER = ["F", "P1", "J", "P2", "P3", "P4", "P5"]
 TITLES = {
+    "F": "the writing frame",
     "P1": "the argument plan",
+    "J": "the frame and the argument",
     "P2": "the story",
     "P3": "the sections",
     "P4": "the paragraphs",
@@ -87,6 +91,16 @@ class Scorecard(BaseModel):
             "m_score": self.m_score,
         }
 
+    def verdict(self) -> str:
+        """The scorecard in one clause, for a question whose sheet shows the rows themselves."""
+        if self.h_failed:
+            failing = (r.rule for r in self.rows if r.kind == "H" and not r.passed)
+            rules = ", ".join(dict.fromkeys(failing))
+            return f"{_count(self.h_failed, 'hard rule')} still failing ({rules})"
+        notes = sum(r.kind == "M" and not r.passed for r in self.rows)
+        looks = f", with {_count(notes, 'point')} to look at" if notes else ""
+        return f"every hard rule passes{looks}"
+
     def summary(self) -> str:
         failed = [r for r in self.rows if not r.passed]
         if not failed:
@@ -99,6 +113,15 @@ class Scorecard(BaseModel):
             + (f" — {r.note}" if r.note else "")
             for r in failed[:6]
         )
+
+
+def _inline(label: str) -> str:
+    """A label inside a sentence: its first word lowered, unless it is an acronym or a name."""
+    return label[:1].lower() + label[1:] if label[1:2].islower() else label
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def rows_from(
@@ -164,6 +187,8 @@ class Decision(BaseModel):
     #: rebuild or an edit still to be shown).
     scorecard: dict[str, Any] = Field(default_factory=dict)
     options: list[dict[str, Any]] = Field(default_factory=list)  # what was shown, ranked
+    #: The ways built but not shown: a hard rule of each fails.
+    withheld: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _now() -> str:
@@ -255,6 +280,7 @@ def checkpoint(
     ``stop_on_hard``: an auto run stops at this checkpoint when its hard rules fail."""
     shown = rank([o for i, o in enumerate(options) if i == 0 or not o.scorecard.h_failed])
     shown = shown[:MAX_OPTIONS]
+    withheld = [o.as_json() for o in options if o not in shown]
     built = options[0]
     prior = load_state(ctx, feedback).get(key, {})
     state = evaluated(ctx, feedback, key, built.scorecard, digest(artifacts))
@@ -263,7 +289,11 @@ def checkpoint(
         f"Scorecard_{key}.json": (SCORECARD_SCHEMA, built.scorecard.as_json()),
         f"Options_{key}.json": (
             OPTIONS_SCHEMA,
-            {"options": [o.as_json() for o in shown], "recommended": shown[0].option_id},
+            {
+                "options": [o.as_json() for o in shown],
+                "recommended": shown[0].option_id,
+                "withheld": withheld,
+            },
         ),
     }.items():
         # With no Platform to show it to (a run driven without one), the outputs keep it.
@@ -285,8 +315,10 @@ def checkpoint(
         if _order_of(k) < _order_of(key) and v.get("status") != "approved"
     ]
     recommended = shown[0]
-    seen = {"options": [o.as_json() for o in shown]}
-    if not ask_researcher:
+    seen = {"options": [o.as_json() for o in shown], "withheld": withheld}
+    # A researcher who chose not to review this kind of checkpoint is still asked when the way
+    # it would take breaks a hard rule: a fault is never taken unseen.
+    if not ask_researcher and not (stop_on_hard and recommended.scorecard.h_failed):
         state = load_state(ctx, feedback)
         state[key] = {
             **state[key],
@@ -400,16 +432,31 @@ def _checkpoint_answer(
         )
         for o in shown
     ]
-    if len(choices) < 2:
-        choices.append(AskOption(id="again", label="Build it again from the same inputs"))
+    again = AskOption(id="again", label="Build it again from the same inputs")
+    # Every way still breaks a hard rule: none can be taken as it stands, so code recommends
+    # building it again rather than a way the steps after it would refuse.
+    broken = bool(recommended.scorecard.h_failed)
+    if broken:
+        choices = [*choices[:2], again]
+    elif len(choices) < 2:
+        choices.append(again)
+    why = (
+        f"Every way still breaks a hard rule ({recommended.scorecard.verdict()}), and one that "
+        "breaks a hard rule is not taken: code recommends building it again. Write a note "
+        "instead to have it rebuilt with your note."
+        if broken
+        else f"Code recommends {_inline(recommended.label)}: "
+        f"{recommended.scorecard.verdict()}. Write a note instead to have it rebuilt "
+        "with your note."
+    )
     try:
         answer = ctx.ask(
-            f"{question} Read {', '.join(artifacts)} and Scorecard_{key}.json.",
+            f"{question} Read {', '.join([*artifacts, f'Scorecard_{key}.json'])}.",
             choices[:3],
-            recommended.option_id,
-            f"Recommended by code: {recommended.scorecard.summary()}. "
-            + (f"{gate_words.KEEP_FAILING} " if built_failed and key in ORDER else "")
-            + "Write a note instead to have it rebuilt with your note. The rules of each way: "
+            "again" if broken else recommended.option_id,
+            why
+            + (f" {gate_words.KEEP_FAILING}" if built_failed and key in ORDER else "")
+            + " The rules of each way: "
             + " | ".join(f"{o.option_id}: {o.scorecard.summary()}" for o in shown),
             # A checkpoint is the researcher's to settle: the step's cap on questions an agent
             # asks must not leave it unapproved with no gate shown. Notes and edits bound it.
@@ -654,5 +701,10 @@ def outputs(ctx: RunContext, feedback: Feedback, decisions: list[Decision]) -> d
     for d in decisions:
         name = d.checkpoint.replace(":", "-")
         out[f"Scorecard_{name}.json"] = d.scorecard
-        out[f"Options_{name}.json"] = {"options": d.options, "taken": d.option_id, "by": d.by}
+        out[f"Options_{name}.json"] = {
+            "options": d.options,
+            "taken": d.option_id,
+            "by": d.by,
+            "withheld": d.withheld,
+        }
     return out

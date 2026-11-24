@@ -22,7 +22,9 @@ from logos_writing.verify import (
     Followed,
     Item,
     Report,
+    Support,
     _apply,
+    _items,
     abstract_breaks,
     canaries,
     code_problems,
@@ -65,7 +67,11 @@ FRAME = Frame(
             statement_id="LIM-H3",
             type="limitation",
             status="established",
-            text="H3 was deferred because the data has no entry year.",
+            # Named by what it says: the Methods introduce only the hypotheses tested.
+            text=(
+                "The hypothesis that the gain holds in later cohorts was deferred because the data "
+                "has no entry year."
+            ),
         ),
     },
 )
@@ -302,6 +308,31 @@ def test_code_names_an_exhibit_the_writer_left_out_at_the_end_of_results():
     ]
 
 
+def test_a_table_is_named_in_results_where_its_values_are_printed_though_later_named():
+    def section(sid, text):
+        return WrittenSection(
+            section_id=sid,
+            heading=sid.title(),
+            paragraphs=[
+                DraftParagraph(
+                    paragraph_id=f"{sid}-1", sentences=[Sentence(text=text, role="evidence")]
+                )
+            ],
+        )
+
+    # v114: Results printed the table's values without naming it, the Discussion named it, and
+    # the table stood in the Discussion.
+    out = name_every_exhibit(
+        [
+            section("results", "GB-ES1 − GB-E was {{A1}}."),
+            section("discussion", "The comparison stayed clear ({{tab:main}})."),
+        ],
+        FRAME,
+    )
+    assert out[0].paragraphs[0].sentences[0].text == "GB-ES1 − GB-E was {{A1}} ({{tab:main}})."
+    assert out[1].paragraphs[0].sentences[0].text.endswith("({{tab:main}}).")
+
+
 def test_a_verdict_premise_reads_as_the_sentence_a_writer_copies():
     paper = Paper(title="T", abstract="A.", keywords=["k"], sections=[])
     verdicts = {k: v for k, v in record(paper, FRAME).items() if k.startswith("V:")}
@@ -317,6 +348,34 @@ def test_a_value_of_one_part_said_of_the_whole_fails_by_code():
         swapped_labels("For GB-ES1 − GB-E, the course-level bootstrap gave {{A1-course}}.", FRAME)
         == []
     )
+
+
+def test_a_contrast_named_with_the_part_its_value_is_taken_on_is_not_a_swap():
+    # A2-below compares the same two treatments as A1, on a part of the data: naming the
+    # contrast and the part says what the value is.
+    text = "GB-ES1 − GB-E below the median admission grade was {{A2-below}}."
+    assert swapped_labels(text, FRAME) == []
+
+
+def test_a_contrast_named_without_the_part_its_value_is_taken_on_is_still_a_swap():
+    assert swapped_labels("GB-ES1 − GB-E was {{A2-below}}.", FRAME)
+    # Only one part of the two the value sets apart is said.
+    assert swapped_labels("GB-ES1 − GB-E below the median admission grade was {{A2}}.", FRAME)
+    # The part is said, but the contrast named is of two other treatments.
+    assert swapped_labels("GB-E − LR-E below the median admission grade was {{A2-below}}.", FRAME)
+
+
+def test_a_descriptive_of_an_analysis_of_the_same_treatments_said_with_its_part_is_no_swap():
+    import copy
+
+    frame = copy.deepcopy(FRAME)
+    text = "GB-ES1 − GB-E flagged {{A5}} with no first-semester evaluation."
+    # The descriptive belongs to no analysis that compares these treatments: still a swap.
+    assert swapped_labels(text, frame)
+    a5 = next(d for d in frame.evidence.pkg.results.descriptives if d.descriptive_id == "A5")
+    a5.analysis_id = "A2"
+    assert swapped_labels(text, frame) == []
+    assert swapped_labels("GB-ES1 − GB-E flagged {{A5}}.", frame)
 
 
 def test_a_cited_source_is_a_premise_with_its_abstract_and_the_researchers_note():
@@ -393,13 +452,70 @@ def test_a_dropped_result_is_said_again_by_code():
     items[-1].check = "failed"
     kept = _apply(paper, items, FRAME, Report()).sections[0].paragraphs[0].sentences
     core = kept[-1]
-    assert core.origin == "code" and core.text.startswith("GB-ES1 − GB-E was {{A1}} {{A1.ci}}")
-    assert "H1 was {{H1.verdict}}" in core.text
+    # Said in words, as code writes the result in the Results, never as a table's label.
+    assert core.origin == "code" and core.text == (
+        "The mean gain in recall at 20% flagged of GB-ES1 over GB-E was {{A1}} "
+        "(95% interval {{A1.ci}}); H1 was {{H1.verdict}}."
+    )
+    assert FRAME.trusted(core)
     assert FRAME.text_problems("results-1.s2", core.text) == []
 
 
+def test_a_dropped_claim_said_again_with_its_result_is_not_followed_by_the_result_twice():
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "C9": Statement(
+                statement_id="C9",
+                type="conclusion",
+                status="supported",
+                text="First-semester results raised recall by {{A1}} {{A1.ci}}; H1 was "
+                "{{H1.verdict}}.",
+            ),
+        },
+    )
+    sentences = [
+        Sentence(
+            text="First-semester inputs lifted recall by {{A1}} {{A1.ci}}; H1 was {{H1.verdict}}.",
+            role="point",
+            statements=["C9"],
+        ),
+        Sentence(text="Whether it holds for later cohorts remains open.", role="further_research"),
+    ]
+    paper = Paper(
+        title="T",
+        abstract="A.",
+        keywords=["k"],
+        sections=[
+            WrittenSection(
+                section_id="conclusion",
+                heading="Conclusion",
+                paragraphs=[DraftParagraph(paragraph_id="conclusion-1", sentences=sentences)],
+            )
+        ],
+    )
+    items = [Item("title", "T", [], "front"), Item("abstract.s1", "A.", [], "front")]
+    items += [
+        Item(f"conclusion-1.s{n}", s.text, list(s.statements), "conclusion")
+        for n, s in enumerate(sentences, 1)
+    ]
+    for i in items:
+        i.check = "entailed"
+    items[2].check = "failed"
+    kept = _apply(paper, items, frame, Report()).sections[0].paragraphs[0].sentences
+    printing = [s.text for s in kept if "{{A1}}" in s.text]
+    assert printing == [
+        "First-semester results raised recall by {{A1}} {{A1.ci}}; H1 was {{H1.verdict}}."
+    ]
+
+
 def test_a_reason_a_statement_seeded_from_the_package_gives_is_the_record_itself():
-    item = _item("H3 was deferred because the data has no entry year.", ["LIM-H3"])
+    item = _item(
+        "The hypothesis that the gain holds in later cohorts was deferred because the data has "
+        "no entry year.",
+        ["LIM-H3"],
+    )
     claims = Claims(
         sentence_id=item.sid,
         claims=[_claim("S:LIM-H3", "because the data has no entry year", "explain")],
@@ -436,6 +552,24 @@ def test_a_label_that_is_one_side_of_a_contrast_is_not_a_swap():
     assert swapped_labels(text, FRAME) == []
 
 
+def test_a_sentence_that_names_the_treatments_a_comparison_sets_side_by_side_is_not_a_swap():
+    # The treatment's own means have labels too ("GB-ES1-SEM, mean over …"): naming the
+    # treatment says what the value compares, not that the sentence prints its mean.
+    import copy
+    from dataclasses import replace
+
+    frame = copy.deepcopy(FRAME)
+    a1 = next(c for c in frame.evidence.pkg.results.comparisons if c.comparison_id == "A1")
+    a1.target_treatment_id = "GB-ES1-SEM"
+    mean = "mean-GB-ES1-recall_at_20"
+    frame.ledger[mean] = replace(frame.ledger[mean], label="GB-ES1-SEM, mean over five splits")
+    text = "GB-ES1-SEM raised recall at 20% flagged over GB-E by {{A1}}."
+    assert swapped_labels(text, frame) == []
+    # Naming another value's label is still a swap.
+    a1.target_treatment_id = "GB-ES1"
+    assert swapped_labels(text, frame)
+
+
 def test_the_researchers_account_of_the_study_is_a_shared_premise():
     paper = Paper(title="T", abstract="A.", keywords=["k"], sections=[])
     case = {
@@ -448,6 +582,197 @@ def test_the_researchers_account_of_the_study_is_a_shared_premise():
     assert "a fifth of first-year students each January" in shared["R:case"]
     assert "Make no causal claim" in shared["R:case"]
     assert "R:case" not in record(paper, FRAME)
+
+
+def test_a_comparison_with_prior_studies_is_never_dropped_whole():
+    topic = Sentence(text="The gain extends earlier work.", role="topic")
+    a = Sentence(text="Chow et al. (2024) found an earlier gain [@chow2024].", role="comparison")
+    b = Sentence(text="Martins (2023) found the same [@martins2023].", role="comparison")
+    paper = Paper(
+        title="T",
+        abstract="A.",
+        keywords=["k"],
+        sections=[
+            WrittenSection(
+                section_id="discussion",
+                heading="Discussion",
+                paragraphs=[DraftParagraph(paragraph_id="discussion-4", sentences=[topic, a, b])],
+            )
+        ],
+    )
+
+    def kept(checks):
+        items = [Item("title", "T", [], "front"), Item("abstract.s1", "A.", [], "front")]
+        items += [
+            Item(f"discussion-4.s{n}", x.text, [], "discussion")
+            for n, x in enumerate([topic, a, b], 1)
+        ]
+        for i, c in zip(items, ["entailed", "entailed", *checks], strict=True):
+            i.check = c
+        out = _apply(paper, items, FRAME, Report()).sections[0].paragraphs[0].sentences
+        return [(x.role, x.check) for x in out]
+
+    # One comparison holds: the failed one is dropped, as any failed sentence is.
+    assert kept(["entailed", "entailed", "failed"]) == [
+        ("topic", "entailed"),
+        ("comparison", "entailed"),
+    ]
+    # None holds: they stay, failed, so the paper shows the missing comparison as a draft.
+    assert kept(["entailed", "failed", "failed"])[1:] == [
+        ("comparison", "failed"),
+        ("comparison", "failed"),
+    ]
+
+
+def test_a_failed_sentence_whose_drop_breaks_a_rule_of_the_paper_stays_failed():
+    from collections import Counter
+
+    from logos_writing.verify import held_drops
+
+    topic = Sentence(text="The models differ for the subgroup.", role="topic", statements=["C1"])
+    reading = Sentence(text="The interval was wide.", role="qualification", statements=["F1"])
+    other = Sentence(text="A reader may doubt the split.", role="topic")
+    answer = Sentence(text="But the split was fixed in advance.", role="summary")
+    extra = Sentence(text="The plan was locked first.", role="evidence")
+    paper = Paper(
+        title="",
+        abstract="",
+        keywords=[],
+        sections=[
+            WrittenSection(
+                section_id="discussion",
+                heading="Discussion",
+                paragraphs=[
+                    DraftParagraph(paragraph_id="discussion-2", sentences=[topic, reading]),
+                    DraftParagraph(paragraph_id="discussion-5", sentences=[other, answer, extra]),
+                ],
+            )
+        ],
+    )
+
+    def faults(p: Paper) -> Counter:
+        # The guard of the paper: here, only a paragraph left with one sentence.
+        return Counter(
+            f"{q.paragraph_id}: one sentence"
+            for sec in p.sections
+            for q in sec.paragraphs
+            if len(q.sentences) == 1
+        )
+
+    items = [
+        Item(f"{pid}.s{n}", x.text, list(x.statements), "discussion", role=x.role)
+        for pid, xs in (
+            ("discussion-2", [topic, reading]),
+            ("discussion-5", [other, answer, extra]),
+        )
+        for n, x in enumerate(xs, 1)
+    ]
+    for i in items:
+        i.check = "failed" if i.sid in ("discussion-2.s2", "discussion-5.s2") else "entailed"
+    hold = held_drops(paper, items, FRAME, faults)
+    # The only sentence reading the result stays, failed: without it the paragraph is one
+    # sentence. A failed sentence the paragraph can lose is dropped, as before.
+    assert hold == {"discussion-2.s2"}
+    assert "dropping it breaks a rule" in next(i for i in items if i.sid in hold).why[-1]
+    report = Report()
+    out = _apply(paper, items, FRAME, report, hold)
+    kept = {q.paragraph_id: [x.check for x in q.sentences] for q in out.sections[0].paragraphs}
+    assert kept == {
+        "discussion-2": ["entailed", "failed"],
+        "discussion-5": ["entailed", "entailed"],
+    }
+    assert report.checks["discussion-2.s2"]["check"] == "failed"
+    assert report.checks["discussion-5.s2"]["check"] == "dropped"
+
+
+def test_a_hypothesis_compared_with_prior_studies_keeps_its_failed_comparison():
+    base = _bounded_frame()
+    chow = base.sources[0].model_copy(update={"key": "chow2024", "card_id": "card-2"})
+    lee = base.sources[0].model_copy(update={"key": "lee2022", "card_id": "card-3"})
+    h1 = base.synthesis.comparisons[0]
+    plan = base.synthesis.model_copy(
+        update={
+            "comparisons": [
+                h1,
+                h1.model_copy(update={"card_id": "card-2", "hypothesis_id": "H3"}),
+                h1.model_copy(update={"card_id": "card-3"}),
+            ]
+        }
+    )
+    frame = dataclasses.replace(base, sources=[*base.sources, chow, lee], synthesis=plan)
+    topic = Sentence(text="The gain extends earlier work.", role="topic")
+    on_h1 = Sentence(text="Martins (2023) found the same [@martins2023].", role="comparison")
+    on_h3 = Sentence(text="Chow et al. (2024) used another model [@chow2024].", role="comparison")
+    on_h1_too = Sentence(text="Lee (2022) found it too [@lee2022].", role="comparison")
+    sentences = [topic, on_h1, on_h3, on_h1_too]
+    paper = Paper(
+        title="T",
+        abstract="A.",
+        keywords=["k"],
+        sections=[
+            WrittenSection(
+                section_id="discussion",
+                heading="Discussion",
+                paragraphs=[DraftParagraph(paragraph_id="discussion-4", sentences=sentences)],
+            )
+        ],
+    )
+    items = [Item("title", "T", [], "front"), Item("abstract.s1", "A.", [], "front")]
+    items += [
+        Item(f"discussion-4.s{n}", x.text, [], "discussion") for n, x in enumerate(sentences, 1)
+    ]
+    for i, c in zip(items, ["entailed"] * 4 + ["failed", "failed"], strict=True):
+        i.check = c
+    out = _apply(paper, items, frame, Report()).sections[0].paragraphs[0].sentences
+    # H1 is still compared by Martins, so Lee's failed sentence goes; H3 has no other
+    # comparison, so Chow's stays, failed, and the paper is a draft that shows it.
+    assert [(x.text, x.check) for x in out[1:]] == [
+        (on_h1.text, "entailed"),
+        (on_h3.text, "failed"),
+    ]
+
+
+def test_a_claim_rests_on_two_places_of_the_record_or_on_a_comparison_and_its_source():
+    frame = _bounded_frame()
+    followed = Followed(sentence_id="introduction-4.s2", follows=True)
+    shared = {
+        **SHARED,
+        "R:methods-2": "GB-C is gradient boosting on group C. GB-CW adds group W.",
+        "R:methods-3": "The primary metric is the mean absolute error.",
+    }
+    item = Item("introduction-4.s2", "We compared the error with and without W.", [], "intro")
+    item.own = {}
+    record_twice = Claim(
+        claim="The study compared the error of GB-C and GB-CW",
+        label="supported",
+        relation="aggregate",
+        premise="R:methods-3",
+        support_span="the mean absolute error",
+        also=[Support(premise="R:methods-2", support_span="GB-CW adds group W")],
+    )
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[record_twice]), shared, frame)
+    assert item.check == "entailed", item.why
+    # A side whose words are not in its premise still rests on nothing.
+    wrong = record_twice.model_copy(
+        update={"also": [Support(premise="R:methods-2", support_span="GB-CW drops group W")]}
+    )
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[wrong]), shared, frame)
+    assert item.check == "failed"
+
+    item = Item("discussion-4.s2", "Martins et al. used another split.", [], "discussion")
+    item.near = ["@martins2023"]
+    item.own = own_premises(item, frame)
+    item.own["C:martins2023"] = "We split the cohorts by year."
+    stance = Claim(
+        claim="The source and this study split the data differently",
+        label="supported",
+        relation="compare",
+        premise="K:martins2023",
+        support_span="a different split",
+        also=[Support(premise="C:martins2023", support_span="split the cohorts by year")],
+    )
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[stance]), SHARED, frame)
+    assert item.check == "entailed", item.why
 
 
 def test_the_conclusion_keeps_each_hypothesis_result_even_when_results_states_it_too():
@@ -479,6 +804,35 @@ def test_the_conclusion_keeps_each_hypothesis_result_even_when_results_states_it
     items[3].check = "failed"
     kept = _apply(paper, items, FRAME, Report()).sections[1].paragraphs[0].sentences
     assert any(s.origin == "code" and "H1 was {{H1.verdict}}" in s.text for s in kept)
+
+
+def test_a_result_said_first_in_results_is_not_the_repeat_of_the_conclusions_recall_in_code():
+    # The Conclusion recalls H1 in code's words; Results said it first, in the same words.
+    core = result_sentences("H1 was {{H1.verdict}} at {{A1}}.", set(), FRAME)[0]
+    assert FRAME.trusted(core)
+    model = core.model_copy(update={"origin": "model", "check": "pending"})
+
+    def section(sid, sentence):
+        return WrittenSection(
+            section_id=sid,
+            heading=sid.title(),
+            paragraphs=[DraftParagraph(paragraph_id=f"{sid}-1", sentences=[sentence])],
+        )
+
+    paper = Paper(
+        title="T",
+        abstract="A.",
+        keywords=["k"],
+        sections=[section("results", model), section("conclusion", core)],
+    )
+    (item,) = [i for i in _items(paper, FRAME) if i.sid == "results-1.s1"]
+    assert item.twin == ""
+    # Said again after a sentence of the paper, it is the repeat.
+    later = paper.model_copy(
+        update={"sections": [section("results", core), section("conclusion", model)]}
+    )
+    (item,) = [i for i in _items(later, FRAME) if i.sid == "conclusion-1.s1"]
+    assert item.twin == "results-1.s1"
 
 
 def test_a_value_copied_from_a_statement_is_a_verbatim_span():
@@ -521,8 +875,74 @@ def test_code_names_a_left_out_exhibit_with_a_locked_claim_on_its_values():
     assert frame.text_problems("results-1.s2", last.text) == []
 
 
+def test_a_sentence_that_states_the_claim_another_sentence_of_its_paragraph_carries_fails():
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "IMP9": Statement(
+                statement_id="IMP9",
+                type="implication",
+                status="proposed",
+                text="The gain supports evaluating a ranking for the January workflow.",
+            ),
+        },
+    )
+    item = Item(
+        "discussion-6.s1",
+        "For the team, the gain makes evaluating a ranking for the January workflow worthwhile.",
+        [],
+        "discussion",
+        role="topic",
+        near=["LIB-use-1", "IMP9"],
+    )
+    item.own = premises(item.text, [], frame)
+    told = _claim("S:IMP9", "evaluating a ranking for the January workflow")
+    followed = Followed(sentence_id=item.sid, follows=True)
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[told]), SHARED, frame)
+    assert item.check == "failed"
+    assert any("another sentence of its paragraph carries" in w for w in item.why)
+    # The sentence that carries the implication states it.
+    item.statements, item.near = ["IMP9"], ["IMP9"]
+    item.own = premises(item.text, ["IMP9"], frame)
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[told]), SHARED, frame)
+    assert item.check == "entailed", item.why
+
+
+def test_a_sentence_that_rewords_the_implication_another_sentence_carries_is_told_so():
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "IMP9": Statement(
+                statement_id="IMP9",
+                type="implication",
+                status="proposed",
+                text="The gain supports evaluating a ranking for the January workflow.",
+            ),
+        },
+    )
+    item = Item(
+        "discussion-7.s1",
+        "A ranking may be piloted in January, with people reviewing it.",
+        ["LIB-use-1"],
+        "discussion",
+        role="topic",
+        near=["LIB-use-1", "IMP9"],
+    )
+    item.own = premises(item.text, item.statements, frame)
+    # The verifier rests the claim on the implication's bounds and finds no span for it.
+    told = _claim("B:IMP9", "may be piloted in January")
+    followed = Followed(sentence_id=item.sid, follows=True)
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[told]), SHARED, frame)
+    assert any("it states IMP9, which another sentence" in w for w in item.why), item.why
+
+
 def test_a_rewrite_that_states_a_locked_statement_it_did_not_carry_takes_it_on():
-    item = _item("H3 was deferred because the data has no entry year.")
+    item = _item(
+        "The hypothesis that the gain holds in later cohorts was deferred because the data has "
+        "no entry year."
+    )
     judge(
         item,
         Followed(sentence_id=item.sid, follows=True),
@@ -589,7 +1009,12 @@ def test_a_dropped_sentence_the_story_needs_is_said_in_the_words_of_its_statemen
     )
     told = story_sentences(dropped, [], FRAME)
     assert [(s.text, s.role, s.origin) for s in told] == [
-        ("H3 was deferred because the data has no entry year.", "further_research", "code")
+        (
+            "The hypothesis that the gain holds in later cohorts was deferred because the data "
+            "has no entry year.",
+            "further_research",
+            "code",
+        )
     ]
     assert story_sentences(dropped, told, FRAME) == []
 
@@ -644,6 +1069,29 @@ def test_code_never_says_again_a_story_sentence_the_paper_says_already():
     assert story_sentences(dropped, [], frame, "discussion")
     said = {"The findings support evaluating the ranking before adoption."}
     assert story_sentences(dropped, [], frame, "discussion", said) == []
+
+
+def test_a_dropped_sentence_that_carried_a_claim_is_said_in_its_approved_words_in_any_role():
+    # The implication planned as a paragraph's summary: dropped, the Discussion would end on the
+    # limit before it and never say what the reader may do.
+    implication = Statement(
+        statement_id="IMP1",
+        type="implication",
+        status="proposed",
+        text="The findings support evaluating the ranking before adoption.",
+        approved_text="The results suggest evaluating the ranking before adoption.",
+    )
+    limit = Statement(statement_id="LIM-1", type="limitation", status="bounded", text="A limit.")
+    frame = dataclasses.replace(FRAME, statements={"IMP1": implication, "LIM-1": limit})
+    dropped = Sentence(text="It may matter.", role="summary", statements=["IMP1"])
+    told = story_sentences(dropped, [], frame, "discussion")
+    assert [(s.text, s.role, s.statements) for s in told] == [
+        ("The results suggest evaluating the ranking before adoption.", "summary", ["IMP1"])
+    ]
+    # Another sentence of the paragraph says the claim still; a limit dropped is not restored.
+    assert story_sentences(dropped, told, frame, "discussion") == []
+    bound = Sentence(text="It is bounded.", role="qualification", statements=["LIM-1"])
+    assert story_sentences(bound, [], frame, "discussion") == []
 
 
 def test_a_hypothesis_named_beside_a_shared_verdict_mark_gets_its_own_verdict_premise():
@@ -752,3 +1200,809 @@ def test_a_card_s_paper_is_cited_only_for_what_its_own_sentences_state():
     premise = source_premise(paper)
     assert "What the source states: Predictions from the first semester alone" in premise
     assert "note" not in premise.lower() and "abstract that says more" not in premise
+
+
+def _bounded_frame():
+    from logos_writing.argument import ToulminCard
+    from logos_writing.synthesis import Attribute, Comparison, SynthesisPlan
+
+    source = Source(
+        key="martins2023",
+        citation="Martins et al. 2023",
+        note="",
+        status="verified",
+        title="Early prediction of student performance",
+        card_id="card-1",
+    )
+    card = ToulminCard(
+        claim_id="F1",
+        claim="The gain was {{A1}}.",
+        data=["A1"],
+        warrant="A positive interval supports a measured gain.",
+        qualifier="within the evaluated splits",
+        rebuttals=["The analysis does not establish performance at other institutions."],
+    )
+    plan = SynthesisPlan(
+        comparisons=[
+            Comparison(
+                card_id="card-1",
+                hypothesis_id="H1",
+                attributes=[
+                    Attribute(attribute="dataset", atom_id="CARD:card-1.data1", same=True),
+                    Attribute(attribute="metric", atom_id="CARD:card-1.finding1", same=True),
+                    Attribute(attribute="outcome", atom_id="n/r", same=False),
+                    Attribute(attribute="split", atom_id="CARD:card-1.data2", same=False),
+                ],
+                finding="CARD:card-1.finding1",
+                direction="same",
+                relation="confirms_assumption",
+                # The argument locked the comparison of the two results on the same metric.
+                statement_id="CMP1",
+            )
+        ]
+    )
+    statements = {
+        **FRAME.statements,
+        "F1": Statement(statement_id="F1", type="finding", status="supported", text="A gain."),
+        "C2": Statement(
+            statement_id="C2",
+            type="conclusion",
+            status="supported",
+            text="The gain helps.",
+            links_from=["F1"],
+            origin="model",
+        ),
+    }
+    return dataclasses.replace(
+        FRAME, sources=[source], bounds={"F1": card}, synthesis=plan, statements=statements
+    )
+
+
+def test_a_sentence_that_bounds_a_claim_rests_on_the_claims_own_toulmin_card():
+    frame = _bounded_frame()
+    # A qualification carries no statement: it bounds the claim its paragraph argues.
+    item = Item("discussion-1.s3", "It does not reach other institutions.", [], "discussion")
+    item.near = ["C2"]
+    own = own_premises(item, frame)
+    assert "within the evaluated splits" in own["B:F1"]
+    assert "does not establish performance at other institutions" in own["B:F1"]
+    # An objection's acknowledgment bounds the claim it was raised against.
+    ack = Item("discussion-2.s1", "Students share courses.", ["ACK-F1.independence"], "discussion")
+    assert "B:F1" in own_premises(ack, frame)
+    # A paragraph that argues no claim with a card has no bounds to rest on.
+    alone = Item("discussion-3.s1", "It does not reach other institutions.", ["C1"], "discussion")
+    assert not any(k.startswith("B:") for k in own_premises(alone, frame))
+
+
+def test_a_comparison_rests_on_what_the_synthesis_plan_recorded_for_its_source():
+    frame = _bounded_frame()
+    item = Item("discussion-4.s3", "The two studies framed the outcome apart.", [], "discussion")
+    item.near = ["@martins2023"]
+    told = own_premises(item, frame)["K:martins2023"]
+    assert "the same dataset" in told
+    assert "a different split" in told
+    assert "not reported by the source: outcome" in told
+    assert "this study tests what the source assumed" in told
+    assert "runs the same way" in told
+
+
+def test_each_sentence_knows_what_its_paragraph_argues_and_cites():
+    from logos_writing.verify import _items
+
+    para = DraftParagraph(
+        paragraph_id="discussion-1",
+        sentences=[
+            Sentence(text="The gain was {{A1}} [@martins2023].", role="topic", statements=["C2"]),
+            Sentence(text="It holds only within these splits.", role="qualification"),
+        ],
+    )
+    paper = Paper(
+        title="A title of the paper",
+        abstract="An abstract.",
+        keywords=["a", "b", "c"],
+        sections=[WrittenSection(section_id="discussion", heading="Discussion", paragraphs=[para])],
+    )
+    last = next(i for i in _items(paper, _bounded_frame()) if i.sid == "discussion-1.s2")
+    assert last.near == ["C2", "@martins2023"]
+    assert {"B:F1", "K:martins2023"} <= set(last.own)
+
+
+def test_a_premise_says_what_code_makes_the_sentence_say():
+    # An interval through zero is worded "no clear difference"; its premise says it holds zero.
+    assert premises("{{A2.ci}}", [], FRAME)["M:A2.ci"].endswith("(the interval includes zero)")
+    assert premises("{{A1.ci}}", [], FRAME)["M:A1.ci"].endswith("(the interval lies above zero)")
+    # A warrant no source states is worded as the study's assumption; its premise says so.
+    frame = dataclasses.replace(FRAME, assumed={"C1"})
+    assert "working assumption" in premises("", ["C1"], frame)["S:C1"]
+    assert "working assumption" not in premises("", ["C1"], FRAME)["S:C1"]
+
+
+def test_a_locked_claims_premise_is_its_approved_wording_not_the_statement_it_came_from():
+    # The statement hedged it twice ("indicate … may"); the researcher approved one hedge, and a
+    # sentence that says the approved wording follows from its premise.
+    c1 = FRAME.statements["C1"].model_copy(
+        update={
+            "text": "These results indicate that the record may help.",
+            "approved_text": "The results suggest that the record helps.",
+        }
+    )
+    frame = dataclasses.replace(FRAME, statements={**FRAME.statements, "C1": c1})
+    told = premises("", ["C1"], frame)["S:C1"]
+    assert "suggest that the record helps" in told and "may help" not in told
+
+
+def test_what_several_sources_share_rests_on_each_of_their_premises():
+    def source(key: str, quote: str) -> Source:
+        return Source(
+            key=key,
+            citation=key,
+            note="",
+            status="verified",
+            title=key,
+            authors=[f"{key.title()}, A"],
+            year=2023,
+            card_id=f"card-{key}",
+            quotes=[quote],
+        )
+
+    frame = dataclasses.replace(
+        FRAME,
+        sources=[
+            source("martins2023", "We used data from a Portuguese polytechnic."),
+            source("carballo2025", "We used data from a Mexican public university."),
+        ],
+    )
+    text = "The studies differ in their populations [@martins2023; @carballo2025]."
+    item = Item("introduction-2.s3", text, [], "introduction")
+    item.own = premises(text, [], frame)
+    sides = Claim(
+        claim="The studies differ in populations",
+        label="supported",
+        relation="compare",
+        premise="C:martins2023",
+        support_span="a Portuguese polytechnic",
+        also=[Support(premise="C:carballo2025", support_span="a Mexican public university")],
+    )
+    judge(
+        item,
+        Followed(sentence_id=item.sid, follows=True),
+        Claims(sentence_id=item.sid, claims=[sides]),
+        SHARED,
+        frame,
+    )
+    assert item.check == "entailed", item.why
+    # v103: what one source found and where, from two places of its own words, is one claim on
+    # that source; the same span given twice is not.
+    both = Claim(
+        claim="Martins et al. found the gain in a Portuguese polytechnic",
+        label="supported",
+        relation="restate",
+        premise="C:martins2023",
+        support_span="data from a Portuguese polytechnic",
+        also=[Support(premise="C:martins2023", support_span="We used data")],
+    )
+    judge(
+        item,
+        Followed(sentence_id=item.sid, follows=True),
+        Claims(sentence_id=item.sid, claims=[both]),
+        SHARED,
+        frame,
+    )
+    assert item.check == "entailed", item.why
+    twice = both.model_copy(
+        update={"also": [Support(premise="C:martins2023", support_span=both.support_span)]}
+    )
+    judge(
+        item,
+        Followed(sentence_id=item.sid, follows=True),
+        Claims(sentence_id=item.sid, claims=[twice]),
+        SHARED,
+        frame,
+    )
+    assert item.check == "failed"
+    # One source's side said of both, or a side no premise states, rests on nothing.
+    one = sides.model_copy(update={"also": []})
+    judge(
+        item,
+        Followed(sentence_id=item.sid, follows=True),
+        Claims(
+            sentence_id=item.sid,
+            claims=[one.model_copy(update={"support_span": "differ in their populations"})],
+        ),
+        SHARED,
+        frame,
+    )
+    assert item.check == "failed"
+    wrong = sides.model_copy(
+        update={"also": [Support(premise="C:carballo2025", support_span="a US university")]}
+    )
+    judge(
+        item,
+        Followed(sentence_id=item.sid, follows=True),
+        Claims(sentence_id=item.sid, claims=[wrong]),
+        SHARED,
+        frame,
+    )
+    assert item.check == "failed" and "no verbatim support" in item.why[0]
+
+
+def test_a_claim_held_within_a_limit_rests_on_the_claim_and_on_the_limit():
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "C1": Statement(
+                statement_id="C1",
+                type="conclusion",
+                status="proposed",
+                text="In these splits, first-semester results improved recall at 20% flagged.",
+            ),
+            "LIM-time": Statement(
+                statement_id="LIM-time",
+                type="limitation",
+                status="bounded",
+                text="The test sets are not later than the training sets.",
+            ),
+        },
+    )
+    text = "The gain of first-semester results therefore holds within these splits, not later."
+    item = Item("limitations-1.s2", text, ["C1", "LIM-time"], "limitations")
+    item.own = premises(text, ["C1", "LIM-time"], frame)
+    held = Claim(
+        claim="The first-semester gain holds within these splits, not for later cohorts",
+        label="supported",
+        relation="aggregate",
+        premise="S:C1",
+        support_span="first-semester results improved recall",
+        also=[Support(premise="S:LIM-time", support_span="not later than the training sets")],
+    )
+    followed = Followed(sentence_id=item.sid, follows=True)
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[held]), SHARED, frame)
+    assert item.check == "entailed", item.why
+    # The limit's side must be the limit's own words.
+    wrong = held.model_copy(
+        update={"also": [Support(premise="S:LIM-time", support_span="never tested on cohorts")]}
+    )
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[wrong]), SHARED, frame)
+    assert item.check == "failed"
+    # The claim said again within its limit is the same claim, whichever relation names it.
+    restated = held.model_copy(update={"relation": "restate"})
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[restated]), SHARED, frame)
+    assert item.check == "entailed", item.why
+    guessed = held.model_copy(update={"relation": "generalize"})
+    judge(item, followed, Claims(sentence_id=item.sid, claims=[guessed]), SHARED, frame)
+    assert item.check == "failed"
+
+
+def test_what_code_says_in_place_of_a_dropped_sentence_reads_as_the_paper_and_is_true():
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "H3": Statement(
+                statement_id="H3",
+                type="hypothesis",
+                status="approved",
+                text="The gain of H1 holds when earlier cohorts train and later cohorts test.",
+            ),
+            "ACK-1": Statement(
+                statement_id="ACK-1",
+                type="acknowledgment",
+                status="approved",
+                text="A reader may object: The analysis was chosen after the data were seen. "
+                "The paper's answer: A1 is in the protocol locked before the first run.",
+            ),
+        },
+    )
+    # A hypothesis left open is asked, never stated as if it held.
+    left = Sentence(text="It stays open.", role="further_research", statements=["H3"])
+    assert [s.text for s in story_sentences(left, [], frame)] == [
+        "Whether the gain of H1 holds when earlier cohorts train and later cohorts test remains "
+        "open."
+    ]
+    # The question is the hypothesis the protocol states, never the statement's verdict wrapped
+    # in "Whether …".
+    wrapped = dataclasses.replace(
+        frame,
+        statements={
+            **frame.statements,
+            "H3": frame.statements["H3"].model_copy(
+                update={
+                    "text": "It was hypothesized that the gain of H1 would hold when earlier "
+                    "cohorts train, but H3 was {{H3.verdict}}."
+                }
+            ),
+        },
+    )
+    assert [s.text for s in story_sentences(left, [], wrapped)] == [
+        "Whether the gain of H1 holds when earlier cohorts train and later cohorts test remains "
+        "open."
+    ]
+    # An objection reads as the doubt and the paper's answer; a sentence that stood for several
+    # statements says them all.
+    from logos_writing.verify import _approved_text
+
+    ack = Item("discussion-4.s1", "x", ["ACK-1"], "discussion")
+    # Never "It is easy to think …", which the paper's own rule on "It is" openings rejects.
+    assert _approved_text(ack, frame) == (
+        "At first sight, it can seem that the analysis was chosen after the data were seen, but "
+        "A1 is in the protocol locked before the first run."
+    )
+    both = Item("limitations-6.s1", "x", ["LIM-H3", "C1"], "limitations")
+    assert _approved_text(both, frame) == (
+        "The hypothesis that the gain holds in later cohorts was deferred because the data has no "
+        "entry year; adding first-semester results helps the ranking in this polytechnic."
+    )
+    # A result kept for its obligation reads as a sentence, with both ends of its range.
+    texts = [s.text for s in result_sentences("{{A1.cases}} {{A1.cases.lo}}", set(), frame)]
+    assert any(t.startswith("For GB-ES1 − GB-E, that is {{A1.cases}} per test set") for t in texts)
+    assert all(": {{" not in t for t in texts)
+
+
+def test_a_claim_said_again_word_for_word_in_a_later_section_is_a_hard_fault():
+    from logos_writing.steps.draft import claim_repeat_problems, said_before
+
+    c1 = Statement(
+        statement_id="C1",
+        type="conclusion",
+        status="approved",
+        text="Adding first-semester results improved the ranking of students at risk.",
+    )
+    frame = dataclasses.replace(FRAME, statements={**FRAME.statements, "C1": c1})
+    said = (
+        "For these splits, the results suggest that adding first-semester results improved the "
+        "ranking of students at risk over enrolment-only gradient boosting."
+    )
+
+    def section(sid, role, text, statements=("C1",)):
+        return WrittenSection(
+            section_id=sid,
+            heading=sid.title(),
+            paragraphs=[
+                DraftParagraph(
+                    paragraph_id=f"{sid}-1",
+                    sentences=[Sentence(text=text, role=role, statements=list(statements))],
+                )
+            ],
+        )
+
+    before = said_before([section("discussion", "topic", said)], frame)
+    # A limitation's closing that says the claim's whole sentence again.
+    again = section("limitations", "summary", said)
+    assert claim_repeat_problems(again, before, frame)
+    # Said as what of it stands under the limit, it is the claim in its place.
+    bounded = section(
+        "limitations",
+        "summary",
+        "The gain therefore holds within these splits, not for later periods.",
+    )
+    assert claim_repeat_problems(bounded, before, frame) == []
+    # A point is held to its statement's own words; a sentence carrying no claim is the
+    # said-once score's.
+    assert claim_repeat_problems(section("conclusion", "point", said), before, frame) == []
+    assert claim_repeat_problems(section("limitations", "summary", said, ()), before, frame) == []
+    # The Conclusion sums the paper up: it restates each claim as it was approved, by design,
+    # whether or not the claim prints a value.
+    assert claim_repeat_problems(section("conclusion", "summary", said), before, frame) == []
+
+
+def test_code_reads_which_side_of_zero_each_printed_value_lies():
+    told = premises("It was {{A1}} ({{A1.ci}}) and {{A2}} ({{A2.ci}}).", [], FRAME)
+    assert told["M:A1"].endswith("(the estimate is positive)")
+    assert told["M:A1.ci"].endswith("(the interval lies above zero)")
+    assert told["M:A2"].endswith("(the estimate is negative)")
+    assert told["M:A2.ci"].endswith("(the interval includes zero)")
+
+
+def test_a_statement_premise_carries_codes_reading_of_its_values():
+    finding = Statement(
+        statement_id="F2",
+        type="finding",
+        status="established",
+        text="The contrast was {{A2}} (95% interval {{A2.ci}}); H2 was {{H2.verdict}}.",
+    )
+    frame = dataclasses.replace(FRAME, statements={"F2": finding})
+    said = premises("The estimate went the negative way.", ["F2"], frame)["S:F2"]
+    assert "the estimate is negative" in said and "the interval includes zero" in said
+    # A sentence reading the number from its statement now has the words to rest on.
+    item = Item("discussion-1.s3", "The estimate went the negative way.", ["F2"], "discussion")
+    item.own = own_premises(item, frame)
+    claims = Claims(
+        sentence_id=item.sid,
+        claims=[
+            _claim("S:F2", "the interval includes zero"),
+            _claim("S:F2", "the estimate is negative"),
+        ],
+    )
+    judge(item, Followed(sentence_id=item.sid, follows=True), claims, SHARED, frame)
+    assert item.check == "entailed", item.why
+
+
+def test_a_conclusion_rests_on_the_findings_it_is_drawn_from():
+    finding = Statement(
+        statement_id="F3", type="finding", status="established", text="It was {{A3}}."
+    )
+    claim = Statement(
+        statement_id="C2",
+        type="conclusion",
+        status="supported",
+        text="The two models did not differ clearly.",
+        links_from=["F3"],
+    )
+    frame = dataclasses.replace(FRAME, statements={"F3": finding, "C2": claim})
+    told = premises("They did not differ clearly.", ["C2"], frame)
+    assert "S:F3" in told and "the estimate is positive" in told["S:F3"]
+
+
+def test_a_sentence_rests_on_its_paragraphs_limit_but_not_on_its_paragraphs_claim():
+    limit = Statement(
+        statement_id="LIM-ceiling",
+        type="limitation",
+        status="established",
+        text="The ceiling leaves little room above the mean of GB-ES1.",
+    )
+    claim = Statement(
+        statement_id="C9", type="conclusion", status="supported", text="The gain is real."
+    )
+    frame = dataclasses.replace(FRAME, statements={"LIM-ceiling": limit, "C9": claim})
+    item = Item(
+        "limitations-4.s2",
+        "The gain from more columns is therefore bounded.",
+        [],
+        "limitations",
+        near=["LIM-ceiling", "C9"],
+    )
+    own = own_premises(item, frame)
+    assert "S:LIM-ceiling" in own
+    assert "S:C9" not in own
+
+
+def test_a_claim_its_section_still_says_is_not_said_again_where_a_sentence_was_dropped():
+    claim = Statement(
+        statement_id="C1",
+        type="conclusion",
+        status="supported",
+        text="Adding first-semester results helps the ranking.",
+    )
+    frame = dataclasses.replace(FRAME, statements={"C1": claim})
+    closing = Sentence(
+        text="The gain stands under the check.", role="qualification", statements=["C1"]
+    )
+    # The answer paragraph says the claim: the closing of an objection only recalled it.
+    assert story_sentences(closing, [], frame, "discussion", held={"C1"}) == []
+    # Said nowhere else in the section, the claim the paragraph was there for is said again.
+    told = story_sentences(closing, [], frame, "discussion", held=set())
+    assert [s.text for s in told] == [claim.text]
+
+
+def test_an_analysis_id_outside_methods_fails_by_code():
+    item = _item("For A3, the course-level interval still included zero.", section="limitations")
+    assert any("analysis id" in p for p in code_problems(item, SHARED, FRAME))
+    methods = _item("A3 estimated the gain.", section="methods")
+    assert not any("analysis id" in p for p in code_problems(methods, SHARED, FRAME))
+    # A model's or a hypothesis's id is the paper's own name, defined for the reader.
+    named = _item("GB-ES1 found more dropouts, and H1 was supported.", section="discussion")
+    assert not any("analysis id" in p for p in code_problems(named, SHARED, FRAME))
+
+
+def test_a_figure_named_by_a_typed_number_fails_by_code():
+    item = _item("The monthly values are shown in Figure 3 ({{tab:main}}).")
+    assert any("is typed" in p for p in code_problems(item, SHARED, FRAME))
+    assert not any(
+        "is typed" in p for p in code_problems(_item("They rose ({{tab:main}})."), SHARED, FRAME)
+    )
+
+
+def test_a_result_said_again_by_code_names_no_analysis_id_and_keeps_its_interval():
+    dropped = "The A1 with a course-level bootstrap was {{A1-course}} ({{A1-course.ci}})."
+    told = result_sentences(dropped, set(), FRAME)
+    texts = " ".join(s.text for s in told)
+    assert texts and "A1 with" not in texts
+    for s in told:
+        if "{{A1-course}}" in s.text:
+            assert "{{A1-course.ci}}" in s.text
+
+
+def test_the_abstract_must_rest_a_sentence_on_one_of_the_main_limits():
+    from logos_writing.steps.draft import abstract_limit_gaps, main_limits
+
+    def st(sid, type_, text="x", keys=(), links=(), obligations=()):
+        return Statement(
+            statement_id=sid,
+            type=type_,
+            status="established",
+            text=text,
+            keys=list(keys),
+            links_from=list(links),
+            obligations=list(obligations),
+        )
+
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            "F1": st("F1", "finding", keys=["A1", "A1.ci"]),
+            "C1": st("C1", "conclusion", links=["F1"]),
+            "IMP1": st("IMP1", "implication", links=["C1"]),
+            "LIM-F-early": st(
+                "LIM-F-early", "limitation", keys=["A1"], obligations=["flag-F-early"]
+            ),
+            "LIM-condition-1": st("LIM-condition-1", "limitation", obligations=["condition-1"]),
+            "LIM-D1": st("LIM-D1", "limitation", obligations=["deviation-D1"]),
+        },
+    )
+    limits = main_limits(frame)
+    # The flag on the results the main point rests on first, then the scope; never a deviation.
+    assert limits == ["LIM-F-early", "LIM-condition-1"]
+    stated = Report(model_sentences=2)
+    stated.checks = {
+        "abstract.s1": {"check": "entailed", "why": [], "text": "", "spans": ["M:A1"]},
+        "abstract.s5": {"check": "entailed", "why": [], "text": "", "spans": ["S:LIM-F-early"]},
+    }
+    assert abstract_limit_gaps(stated, limits) == []
+    silent = Report(model_sentences=1)
+    silent.checks = {"abstract.s1": stated.checks["abstract.s1"]}
+    assert "states none of the main limits" in abstract_limit_gaps(silent, limits)[0]
+
+
+def test_a_comparison_is_set_beside_this_studys_claim_on_its_own_hypothesis():
+    from logos_writing.synthesis import (
+        Attribute,
+        Comparison,
+        SynthesisPlan,
+        brief,
+        claims_by_hypothesis,
+    )
+
+    statements = {
+        "F1": Statement(statement_id="F1", type="finding", status="supported", hypothesis_id="H1"),
+        "C1": Statement(
+            statement_id="C1",
+            type="conclusion",
+            status="supported",
+            text="Weather helps.",
+            links_from=["F1"],
+        ),
+        "F3": Statement(
+            statement_id="F3",
+            type="finding",
+            status="supported",
+            hypothesis_id="H3",
+            text="Boosting beat Poisson.",
+        ),
+    }
+    # v113: the writer, told only "H3", compared every study with the first hypothesis's claim.
+    assert claims_by_hypothesis(statements) == {"H1": ["C1"], "H3": ["F3"]}
+    plan = SynthesisPlan(
+        comparisons=[
+            Comparison(
+                card_id="card-1",
+                hypothesis_id="H3",
+                attributes=[
+                    Attribute(attribute="metric", atom_id="CARD:card-1.finding1", same=True)
+                ],
+                finding="CARD:card-1.finding1",
+                direction="same",
+                relation="additional_support",
+                statement_id="CMP1",
+            ),
+        ]
+    )
+    given = brief(plan, [], {"card-1": "jaber2023"}, statements)
+    assert given[0]["this_study"] == [{"statement": "F3", "text": "Boosting beat Poisson."}]
+    assert "this_study" not in brief(plan, [], {"card-1": "jaber2023"})[0]
+
+
+def _ack_frame() -> Frame:
+    return dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "ACK-F1.prespecified": Statement(
+                statement_id="ACK-F1.prespecified",
+                type="acknowledgment",
+                status="approved",
+                text="A reader may object: The analysis was chosen after the outcome data were "
+                "seen. The paper's answer: A1 is in the protocol locked before the first run.",
+                links_from=["F1"],
+            ),
+        },
+    )
+
+
+def test_an_objection_is_judged_with_its_answer_and_rests_on_the_objection_it_records():
+    frame = _ack_frame()
+    # v118's discussion-4: the objection in s1, the answer in s2; the verifier read s1 alone,
+    # took the reader's doubt for the paper's speculation and failed it.
+    sentences = [
+        Sentence(
+            text="At first sight, it can seem that the analysis was chosen after the outcome "
+            "data were seen.",
+            role="topic",
+            statements=["ACK-F1.prespecified"],
+        ),
+        Sentence(
+            text="But the comparison was in the protocol locked before the first run.",
+            role="summary",
+            statements=["ACK-F1.prespecified"],
+        ),
+    ]
+    paper = Paper(
+        title="",
+        abstract="",
+        keywords=[],
+        sections=[
+            WrittenSection(
+                section_id="discussion",
+                heading="Discussion",
+                paragraphs=[DraftParagraph(paragraph_id="discussion-4", sentences=sentences)],
+            )
+        ],
+    )
+    raised, answer = _items(paper, frame)
+    assert raised.answer == sentences[1].text and answer.answer == ""
+    doubt = "The analysis was chosen after the outcome data were seen"
+    claims = Claims(
+        sentence_id=raised.sid,
+        claims=[_claim("S:ACK-F1.prespecified", doubt, "speculate", "insufficient_evidence")],
+    )
+    # The reader's doubt, in the words of the objection the paper records, is no speculation of
+    # the paper's, however a pass labels it; and said as the doubt it is, it is supported.
+    judge(raised, Followed(sentence_id=raised.sid, follows=True), claims, SHARED, frame)
+    assert raised.check == "entailed", raised.why
+    claims.claims[0].label, claims.claims[0].relation = "supported", "restate"
+    judge(raised, Followed(sentence_id=raised.sid, follows=True), claims, SHARED, frame)
+    assert raised.check == "entailed", raised.why
+    # Words the objection does not hold are no part of it.
+    claims.claims[0].relation, claims.claims[0].support_span = "speculate", "chosen by chance"
+    judge(raised, Followed(sentence_id=raised.sid, follows=True), claims, SHARED, frame)
+    assert raised.check == "failed"
+    claims.claims[0].support_span = doubt
+    # A doubt that is not the objection the paper records is the paper's own speculation.
+    claims.claims[0].premise, claims.claims[0].support_span = "S:C1", "helps the ranking"
+    judge(raised, Followed(sentence_id=raised.sid, follows=True), claims, SHARED, frame)
+    assert raised.check == "failed" and "not the objection" in raised.why[-1]
+
+
+def test_a_verdict_read_from_its_interval_rests_on_the_decision_rule():
+    # v118's results-4.s2: "inconclusive because the interval included zero" had no premise
+    # that applies the rule to that interval.
+    item = Item(
+        "results-4.s1",
+        "GB-E − LR-E was {{A3}} {{A3.ci}}; H4 was {{H4.verdict}}.",
+        ["F3"],
+        "results",
+    )
+    item.own = own_premises(item, FRAME)
+    rule = item.own["D:H4"]
+    assert "An interval that includes 0 is no clear difference" in rule
+    assert "A3: the interval [−0.007, 0.021] includes 0.000, so H4 was not shown" in rule
+    claims = Claims(
+        sentence_id=item.sid,
+        claims=[_claim("D:H4", "An interval that includes 0 is no clear difference", "explain")],
+    )
+    judge(item, Followed(sentence_id=item.sid, follows=True), claims, SHARED, FRAME)
+    assert item.check == "entailed", item.why
+    # A sentence of another hypothesis gets no rule of this one.
+    other = Item("results-2.s1", "GB-ES1 − GB-E was {{A1}}.", [], "results")
+    assert "D:H4" not in own_premises(other, FRAME)
+
+
+def test_a_span_from_a_locked_statement_s_own_words_is_its_words():
+    # v118's conclusion-1.s5 rested on IMP1's own words, which its approved wording had left out.
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "IMP1": Statement(
+                statement_id="IMP1",
+                type="implication",
+                status="approved",
+                text="The tutoring team can rank risk with first-semester results, because "
+                "GB-ES1 improved recall at the team's 20% flagging capacity over GB-E.",
+                approved_text="The results suggest that the tutoring team can rank risk with "
+                "first-semester results.",
+            ),
+        },
+    )
+    item = Item("discussion-5.s3", "x", ["IMP1"], "discussion")
+    item.own = premises("", ["IMP1"], frame)
+    span = "GB-ES1 improved recall at the team's 20% flagging capacity over GB-E"
+    claims = Claims(sentence_id=item.sid, claims=[_claim("S:IMP1", span)])
+    judge(item, Followed(sentence_id=item.sid, follows=True), claims, SHARED, frame)
+    assert item.check == "entailed", item.why
+    claims.claims[0].support_span = "GB-ES1 was deployed"
+    judge(item, Followed(sentence_id=item.sid, follows=True), claims, SHARED, frame)
+    assert item.check == "failed"
+
+
+def test_code_never_puts_back_the_words_the_verifier_just_dropped_or_what_the_body_says():
+    frame = dataclasses.replace(
+        FRAME,
+        statements={
+            **FRAME.statements,
+            "IMP1": Statement(
+                statement_id="IMP1",
+                type="implication",
+                status="approved",
+                text="Use first-semester results alongside enrolment data to rank dropout risk.",
+                approved_text="As a candidate for human decision support within this "
+                "institution, the results suggest that the tutoring team can use first-semester "
+                "results alongside enrolment data to rank dropout risk.",
+            ),
+        },
+    )
+    dropped = Sentence(
+        text="As a candidate for human decision support within this institution, the results "
+        "suggest that the tutoring team can use first-semester results alongside enrolment data "
+        "to rank dropout risk.",
+        role="summary",
+        statements=["IMP1"],
+    )
+    # v118's conclusion-1.s5: dropped, then put back word for word as code's, marked entailed.
+    assert story_sentences(dropped, [], frame, "conclusion", set(), failed=dropped.text) == []
+    # Nor what the body says already in nearly its words (the Discussion's last sentence).
+    reworded = dropped.model_copy(update={"text": "The team may use them."})
+    said = {
+        "As a candidate for human decision support within this institution and these splits, "
+        "the results suggest that the tutoring team can use first-semester results alongside "
+        "enrolment data to rank dropout risk."
+    }
+    assert story_sentences(reworded, [], frame, "conclusion", said, failed=reworded.text) == []
+    # With neither, the claim is said again, and checked like any sentence before it stands.
+    (back,) = story_sentences(reworded, [], frame, "conclusion", set(), failed=reworded.text)
+    assert back.origin == "code" and back.check == "pending"
+
+
+def test_a_sentence_code_puts_in_is_checked_and_goes_when_it_does_not_follow():
+    from logos_writing.verify import inserted_items, with_inserted_checked
+
+    before = Paper(
+        title="",
+        abstract="",
+        keywords=[],
+        sections=[
+            WrittenSection(
+                section_id="conclusion",
+                heading="Conclusion",
+                paragraphs=[
+                    DraftParagraph(
+                        paragraph_id="conclusion-1",
+                        sentences=[Sentence(text="The point.", role="point", statements=["C1"])],
+                    )
+                ],
+            )
+        ],
+    )
+    put = Sentence(
+        text="Adding first-semester results helps the ranking in this polytechnic.",
+        role="summary",
+        statements=["C1"],
+        origin="code",
+        check="pending",
+    )
+    sec = before.sections[0]
+    after = before.model_copy(
+        update={
+            "sections": [
+                sec.model_copy(
+                    update={
+                        "paragraphs": [
+                            sec.paragraphs[0].model_copy(
+                                update={"sentences": [*sec.paragraphs[0].sentences, put]}
+                            )
+                        ]
+                    }
+                )
+            ]
+        }
+    )
+    (item,) = inserted_items(before, after, FRAME)
+    assert item.sid == "conclusion-1.s2" and "S:C1" in item.own
+    item.check, item.why = "failed", ["no verbatim support"]
+    report = Report()
+    kept = with_inserted_checked(after, [item], report)
+    assert [s.text for s in kept.sections[0].paragraphs[0].sentences] == ["The point."]
+    assert report.checks["conclusion-1.s2 (put in by code)"]["check"] == "dropped"
+    item.check = "entailed"
+    kept = with_inserted_checked(after, [item], Report())
+    assert kept.sections[0].paragraphs[0].sentences[-1].check == "entailed"

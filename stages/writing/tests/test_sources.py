@@ -1,3 +1,4 @@
+import httpx
 from logos_contract import Reference
 
 from logos_writing.sources import assign_keys, resolve
@@ -252,3 +253,94 @@ def test_a_repository_given_as_venue_is_flagged_for_the_authors():
     )
     assert found.status == "verified"
     assert any(f.startswith("venue_unverified") for f in found.flags)
+
+
+def test_a_citation_with_no_title_is_never_taken_for_a_work_it_does_not_name():
+    from logos_writing.sources import CROSSREF_SEARCH
+
+    asked: list[str] = []
+
+    def fetch(url: str, params: dict[str, str]) -> httpx.Response:
+        asked.append(url)
+        # Crossref offers a work whose title the citation does not hold.
+        return httpx.Response(
+            200,
+            json={"message": {"items": [{"title": ["Predicting dropout"], "DOI": "10.1/x"}]}},
+            request=httpx.Request("GET", url),
+        )
+
+    found = resolve(Reference(citation="https://openalex.org/W7198931132", note=""), fetch)
+    # No title to put to OpenAlex: only the Crossref search by the citation is asked, and the
+    # work it offers is not taken.
+    assert asked == [CROSSREF_SEARCH]
+    assert found.status != "verified" and not found.doi
+
+
+def test_a_crossref_deposit_that_copies_one_whole_name_into_every_family_is_read_by_given():
+    from logos_writing.sources import Source, _crossref_authors, short_authors
+
+    broken = [
+        {"given": "Jessica Quach", "family": "Jessica Quach"},
+        {"given": "Reza Malekian", "family": "Jessica Quach"},
+    ]
+    assert _crossref_authors(broken) == ["Quach, Jessica", "Malekian, Reza"]
+    # A family the publisher deposited as initials is kept as deposited.
+    assert _crossref_authors(
+        [{"given": "Sathishkumar", "family": "V E"}, {"given": "Yongyun", "family": "Cho"}]
+    ) == [
+        "V E, Sathishkumar",
+        "Cho, Yongyun",
+    ]
+    source = Source(
+        key="q",
+        citation="",
+        note="",
+        status="verified",
+        title="T",
+        authors=_crossref_authors(broken),
+    )
+    assert short_authors(source) == "Quach and Malekian"
+
+
+def test_a_work_crossref_holds_no_abstract_of_takes_it_from_openalex():
+    from logos_contract import Reference
+
+    from logos_writing.sources import resolve
+
+    ref = Reference(citation="Berens et al. (2019). Early detection. doi:10.1000/plain", note="")
+    routes = {"https://api.crossref.org/works/10.1000/plain": _work("Early detection")}
+    alone = resolve(ref, _fetch(routes))
+    assert alone.status == "verified" and alone.unreadable
+    index = {"Weather": [0], "lowered": [1], "the": [2], "error.": [3]}
+    routes["https://api.openalex.org/works/doi:10.1000/plain"] = {"abstract_inverted_index": index}
+    found = resolve(ref, _fetch(routes))
+    assert found.via == "crossref" and found.abstract == "Weather lowered the error."
+    assert not found.unreadable
+
+
+def test_a_lookup_a_busy_service_failed_is_asked_once_more_after_a_pause():
+    from logos_writing.sources import BUSY_PAUSE, Source, looked_up_again
+
+    refs = [Reference(citation=f"Ref {n}.") for n in range(3)]
+    found = [
+        Source(
+            citation="Ref 0.",
+            note="",
+            status="unresolved",
+            reason="OpenAlex answered the lookup with an error, HTTP 429",
+        ),
+        Source(citation="Ref 1.", note="", status="unresolved", reason="Crossref has no record"),
+        Source(citation="Ref 2.", note="", status="verified", title="Two"),
+    ]
+    asked: list[str] = []
+    waits: list[float] = []
+
+    def look(ref: Reference) -> Source:
+        asked.append(ref.citation)
+        return Source(citation=ref.citation, note="", status="verified", title="Zero")
+
+    out = looked_up_again(found, refs, look, waits.append)
+    assert asked == ["Ref 0."] and waits == [BUSY_PAUSE]
+    assert [s.status for s in out] == ["verified", "unresolved", "verified"]
+    # Nothing busy: nothing is asked again, and nobody waits.
+    assert looked_up_again(out, refs, look, waits.append) == out and waits == [BUSY_PAUSE]

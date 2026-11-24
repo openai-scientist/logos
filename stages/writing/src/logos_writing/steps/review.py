@@ -34,7 +34,14 @@ from logos_writing.exhibits import tables
 from logos_writing.feedback import Feedback
 from logos_writing.package import reporting
 from logos_writing.package.overlap import close, overlaps
-from logos_writing.paper import Frame, Paper, paper_problems, problem_locator
+from logos_writing.paper import (
+    STORY_ROLES,
+    Frame,
+    Paper,
+    ParagraphContract,
+    paper_problems,
+    problem_locator,
+)
 from logos_writing.prompts import (
     ADJUDICATE,
     ADJUDICATE_LATE,
@@ -47,6 +54,7 @@ from logos_writing.prompts import (
     RUBRIC_MEMORY,
 )
 from logos_writing.render import cited_keys, markdown, numbering, reader_text, table_markdown
+from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     DECISIONS,
     FIT_REPORT,
@@ -56,12 +64,14 @@ from logos_writing.steps.common import (
     REVIEWER_REPORTS,
     STORY_PLAN,
     ask,
+    bank_frame_of,
     brief,
     case_of,
     frame_of,
     glossary,
     latest_paper,
     ledger_lines,
+    planned_paragraphs,
     sources_brief,
     stage_event,
     statements_brief,
@@ -190,13 +200,27 @@ def locate(problem: str, paper: Paper) -> str:
 
 def repeat_problems(paper: Paper, frame: Frame) -> list[str]:
     """Model sentences that say again what another sentence says. A sentence code wrote states
-    what the package states in the template's parallel form, and revision never rewrites it."""
-    trusted = {sid for sid, s in paper.sentences() if s.origin == "code" or frame.trusted(s)}
-    return [
-        x
-        for x in style.repeats([(sid, s.text) for sid, s in paper.sentences()])
-        if x.split(":", 1)[0] not in trusted
-    ]
+    what the package states in the template's parallel form, and revision never rewrites it.
+    The Conclusion's story sentences say again the main point and what it means, which the
+    Introduction or Discussion said, in the statement's own words by design: not a repeat."""
+    told = dict(paper.sentences())
+    trusted = {sid for sid, s in told.items() if s.origin == "code" or frame.trusted(s)}
+    out = []
+    for x in style.repeats([(sid, s.text) for sid, s in told.items()]):
+        sid, _, rest = x.partition(": repeats ")
+        twin = rest.split(";", 1)[0]
+        if sid in trusted:
+            continue
+        both = [told.get(sid), told.get(twin)]
+        if (
+            sid.startswith("conclusion-")
+            and all(s is not None and s.role in STORY_ROLES for s in both)
+            and both[0].statements
+            and set(both[0].statements) & set(both[1].statements)
+        ):
+            continue
+        out.append(x)
+    return out
 
 
 class View:
@@ -412,7 +436,11 @@ def read_part(
                 quotes=checks[0] == 1,
             )
 
-        system = (RUBRIC_A if name == "A" else RUBRIC_B) + (RUBRIC_MEMORY if previous else "")
+        system = (
+            (RUBRIC_A if name == "A" else RUBRIC_B)
+            + (RUBRIC_MEMORY if previous else "")
+            + (bank_writing.BANK_REVIEW if task.get("bank") else "")
+        )
         out, left = ask(
             ctx,
             f"review-{round_}-{part.key}-{name}",
@@ -926,6 +954,15 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     results: list[dict] = []
     gaps: list[str] = []
     parts = rubrics.parts_of(paper)
+    # With a Writing Bank snapshot, what its rules found in this paper, for the writing reviewer to
+    # confirm (logos spec 11, WB-612).
+    bank_checks = (
+        bank_writing.paper_checks(
+            ctx, paper, [ParagraphContract.model_validate(p) for p in planned_paragraphs(ctx)]
+        )
+        if bank_frame_of(ctx) is not None
+        else None
+    )
     for part in parts:
         block = rubrics.RUBRICS[part.block]
         own_scores = {c: s for (b, c), s in scores.items() if b == part.block}
@@ -1008,6 +1045,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 task["reporting_checklist"] = [r.as_json() for r in checklist_rows]
             if part.reviewer == "evidence":
                 task["sources"] = sources_brief(frame.sources + frame.candidates)
+            if part.reviewer == "writing" and (
+                bank := bank_writing.review_brief(ctx, paper, part.sections, bank_checks)
+            ):
+                task["bank"] = bank
             if part.reviewer == "writing":
                 task["measures"] = measures
                 task["reader"] = story.get("reader", {})

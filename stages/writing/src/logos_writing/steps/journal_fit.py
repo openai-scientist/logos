@@ -26,6 +26,7 @@ from logos_writing.edits import Faults, broken_form
 from logos_writing.evidence import required_verdicts
 from logos_writing.exhibits import tables
 from logos_writing.paper import (
+    DEFINED_ABBREV,
     STORY_ROLES,
     Frame,
     Paper,
@@ -617,8 +618,23 @@ def run(ctx: RunContext) -> StepResult:
 
 
 def abbreviation_issues(paper: Paper, frame: Frame, undefined: set[str]) -> list[craft.Issue]:
-    """An abbreviation used before it is defined, at its first use."""
+    """An abbreviation used before it is defined, at its first use; and one defined again after
+    the body defined it, where it is written alone (the abstract defines its own)."""
     out = []
+    first_defined: dict[str, str] = {}
+    for sid, s in paper.sentences():
+        for abbr in DEFINED_ABBREV.findall(style.plain(s.text)):
+            if abbr not in first_defined:
+                first_defined[abbr] = sid
+            elif not frame.trusted(s):
+                out.append(
+                    craft.Issue(
+                        sid,
+                        craft.SENTENCE,
+                        f"“{abbr}” is defined again: {first_defined[abbr]} defined it; write "
+                        f"{abbr} alone",
+                    )
+                )
     left = set(undefined)
     for sid, s in paper.sentences():
         if frame.trusted(s):

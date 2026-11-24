@@ -334,10 +334,10 @@ def test_the_specification_carries_the_inputs_and_the_outcome_ends_from_the_reco
     spec = package.protocol.specification
     groups = {g.group_id: g for g in spec.inputs}
     assert groups
-    assert all(g.columns == len(g.model_extra["column_names"]) for g in groups.values())
+    assert all(g.columns == len(g.column_names) for g in groups.values())
     assert all(t.inputs and set(t.inputs) <= set(groups) for t in spec.treatments)
     assert all(m.unit != "linear_coefficient" for m in spec.metrics)
-    cited = [a.model_extra["reference"] for a in spec.analyses if "reference" in a.model_extra]
+    cited = [a.reference for a in spec.analyses if a.reference]
     assert cited
     zeros = [d for d in package.results.descriptives if d.descriptive_id.endswith("zero_share")]
     assert zeros

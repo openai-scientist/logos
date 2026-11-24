@@ -1,0 +1,165 @@
+"""The writing stage recomputes the bank's answers from a release snapshot (logos spec 11, option
+B), so it must give the answers the bank's own code gives. The bank exports them for one release and
+one commit (``npm run export:parity``); every case here has to match, not most of them (WB-903)."""
+
+import gzip
+import json
+from functools import cache
+from pathlib import Path
+
+import pytest
+
+from logos_writing.bank.converge import RUN_CHECKS, Placement, check_convergence
+from logos_writing.bank.data import Bank
+from logos_writing.bank.strength import allowed_from_matrix, with_rule_caps
+from logos_writing.bank.wording import compute_wording, pick_frames
+
+FIXTURES = Path(__file__).parent / "fixtures" / "writing_bank"
+RELEASE = "2026.11.11"
+
+
+def _read(name: str):
+    with gzip.open(FIXTURES / name) as f:
+        return json.load(f)
+
+
+@cache
+def bank() -> Bank:
+    return Bank.from_release(_read(f"release-{RELEASE}.json.gz"))
+
+
+@cache
+def parity() -> dict:
+    return _read(f"parity-{RELEASE}.json.gz")
+
+
+@cache
+def blueprints() -> dict:
+    """Each context's blueprint as the bank's logos route builds it, at the parity commit."""
+    return _read(f"blueprints-{RELEASE}.json.gz")
+
+
+def test_the_cases_belong_to_the_release_the_stage_reads():
+    cases = parity()
+    assert cases["format"] == "writing-bank-parity-cases"
+    assert (cases["release"], cases["contentHash"]) == (bank().release, bank().content_hash)
+    assert len(cases["bankCommit"]) == 40
+    assert set(cases["checkKinds"]) == set(RUN_CHECKS)
+
+
+def test_every_allowed_strength_matches_the_bank():
+    b, wrong = bank(), []
+    for case in parity()["strength"]:
+        given, reasons = case["input"], []
+        query = {
+            k: given[k]
+            for k in ("claimType", "evidenceLevel", "evidenceType", "modifiers", "style")
+            if k in given
+        }
+        allowed = allowed_from_matrix(
+            b,
+            query,
+            discipline=given["discipline"],
+            journal_styles=given["journalStyles"],
+            reasons=reasons,
+        )
+        if given["rules"]:
+            caps = [
+                {"id": r, "maxStrength": b.get("rules", r)["spec"].get("maxStrength")}
+                for r in given["rules"]
+            ]
+            allowed = with_rule_caps(allowed, caps, reasons)
+        if (allowed, reasons) != (case["expected"], case["reasons"]):
+            wrong.append(case["id"])
+    assert len(parity()["strength"]) > 7000
+    assert wrong == []
+
+
+def test_every_step_gets_the_banks_rules_overclaims_and_frames():
+    b, wrong = bank(), []
+    for case in parity()["steps"]:
+
+        def ask(query: dict, case=case) -> dict:
+            return compute_wording(b, {"step": case["step"], "journal": case["journal"], **query})
+
+        plain = ask({})
+        rules = [
+            {"id": r["id"], "from": [f"{s['kind']}:{s['ref']}" for s in r["from"]]}
+            for r in plain["rules"]
+        ]
+        frames = []
+        for cap in case["frames"]:
+            answer = ask({"strength": cap["strength"]}) if cap["strength"] else plain
+            frames.append(
+                {
+                    "strength": cap["strength"],
+                    "frameCap": answer["frameCap"],
+                    "frames": [f["id"] for f in pick_frames(answer["frames"], answer["frameCap"])],
+                }
+            )
+        claims = []
+        for claim in case["claims"]:
+            answer = ask(claim["query"])
+            claims.append(
+                {
+                    "query": claim["query"],
+                    "allowedStrength": (answer["allowed"] or {}).get("allowedStrength"),
+                    "frameCap": answer["frameCap"],
+                    "frames": [f["id"] for f in pick_frames(answer["frames"], answer["frameCap"])],
+                    "reasons": answer["reasons"],
+                }
+            )
+        got = (rules, [o["id"] for o in plain["overclaims"]], frames, claims)
+        if got != (case["rules"], case["overclaims"], case["frames"], case["claims"]):
+            wrong.append(f"{case['context']}/{case['step']}")
+    assert len(parity()["steps"]) > 400
+    assert wrong == []
+
+
+def test_the_snapshot_blueprints_list_the_rules_and_steps_the_bank_lists():
+    for case in parity()["contexts"]:
+        blueprint = blueprints()[case["context"]]["blueprint"]
+        assert [r["id"] for r in blueprint["wholePaper"]] == case["wholePaper"]
+        assert [
+            {
+                "id": s["id"],
+                "rules": [r["id"] for r in s["rules"]],
+                "steps": [t["id"] for t in s["steps"]],
+            }
+            for s in blueprint["sections"]
+        ] == case["sections"]
+
+
+def test_every_convergence_check_finds_what_the_bank_finds():
+    b, wrong = bank(), []
+    for case in parity()["checks"]:
+        spec = case["placement"]
+        placement = Placement(set(spec["filled"]), spec["claims"], spec["limitations"])
+        found = check_convergence(
+            b, blueprints()[case["context"]]["blueprint"], case["inputs"], placement
+        )
+        if sorted(map(json.dumps, found)) != sorted(map(json.dumps, case["findings"])):
+            wrong.append(case["id"])
+    assert len(parity()["checks"]) > 150
+    assert wrong == []
+
+
+@pytest.mark.parametrize("category", RUN_CHECKS)
+def test_each_check_logos_runs_is_found_in_some_case_and_clear_in_another(category):
+    found = [
+        any(f["id"].split("/")[0] == category for f in case["findings"])
+        for case in parity()["checks"]
+    ]
+    assert any(found) and not all(found)
+
+
+def test_wb106_the_platform_takes_a_snapshot_only_from_the_release_these_cases_pass():
+    """The contract's list of passed releases names this fixture's release, commit and count."""
+    from logos_contract.artifacts.writing_bank import parity_for
+
+    cases = parity()
+    found = parity_for(cases["release"], cases["bankCommit"])
+    assert found is not None
+    assert found.cases == sum(
+        cases["counts"][k] for k in ("strength", "steps", "contexts", "checks")
+    )

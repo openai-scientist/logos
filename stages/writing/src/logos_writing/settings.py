@@ -52,6 +52,11 @@ class WritingSettings(BaseModel):
     #: section included; "light" stops at the argument, the story and the plan, and takes the
     #: recommended writing of each section without asking (it is still scored and kept).
     review_depth: Literal["full", "light"] = "full"
+    #: Guided runs: a review at the end of each group of stages (what they did, what to look at,
+    #: what it becomes in the paper), and the researcher's own objections in the debate. Off: the
+    #: run stops only at decisions. Auto mode never stops.
+    stage_reviews: bool = False
+
     #: In a light run, approve a checkpoint without asking when the way built is the way code
     #: recommends and no hard rule of it fails. The approval is recorded as the policy's, never
     #: the researcher's, with how to reverse it. False asks at every checkpoint.
@@ -88,7 +93,9 @@ class WritingSettings(BaseModel):
     #: more may wander.
     paragraph_sentences_min: int = Field(default=3, ge=1)
     paragraph_sentences_max: int = Field(default=7, ge=2)
-    #: The most words of a body paragraph, and of a Conclusion written as one paragraph.
+    #: The fewest words of a body paragraph, the most, and the most of a Conclusion written as one
+    #: paragraph.
+    paragraph_words_min: int = Field(default=80, gt=0)
     paragraph_words_max: int = Field(default=220, gt=0)
     one_paragraph_words_max: int = Field(default=250, gt=0)
     #: The most road-map sentences an Introduction holds ("if you keep it, make it short").
@@ -102,8 +109,9 @@ class WritingSettings(BaseModel):
     #: The share of a section's paragraphs that use a key term ("most paragraphs").
     key_term_share: float = Field(default=0.8, ge=0, le=1)
     #: Where the run ends: "contracts" publishes the plan of every paragraph and sentence (the
-    #: manuscript tree) and writes nothing; None writes the whole paper.
-    stop_after: Literal["contracts"] | None = None
+    #: manuscript tree) and writes nothing; "draft" publishes the first draft, unchecked, before
+    #: it is read back and reviewed; None writes the whole paper.
+    stop_after: Literal["contracts", "draft"] | None = None
     #: Times the editor may send the draft back before review; past that a person decides.
     desk_returns: int = Field(default=1, ge=0, le=2)
     #: Auto mode sends to the reviewers what an editor would hold, for a diagnostic report. The

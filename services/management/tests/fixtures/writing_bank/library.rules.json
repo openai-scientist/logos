@@ -1,0 +1,130 @@
+{
+  "release": "2026.11.8",
+  "date": "2026-11-22T11:44:19Z",
+  "notes": "Library for logos: techniques, exhibit types, style norms, phrase functions, strength and evidence levels, evidence modifiers.",
+  "includesDrafts": true,
+  "contentHash": "a5487c646d3db96bd08ad866e2e9e86b0f41b9f3dbcd2209ed5bb0910d24c7dc",
+  "collection": "rules",
+  "items": [
+    {
+      "id": "rule.cr.data-become-evidence",
+      "status": "draft",
+      "origin": "adapted",
+      "verification": "primary",
+      "sources": [
+        {
+          "source": "src.booth-2016",
+          "locator": "Part II Prologue, Prologue: Planning Your Project—An Overview (box: What Is Your Evidence?)"
+        }
+      ],
+      "author": "ai",
+      "name": "Tie every result to a claim",
+      "kind": "argument",
+      "level": "section",
+      "sections": [
+        "results",
+        "discussion"
+      ],
+      "steps": [
+        "results.m3.s2",
+        "discussion.m2.s1"
+      ],
+      "statement": "Each table, figure or reported result is tied in the text to a specific claim it supports, and data tied to no claim are cut or moved to an appendix.",
+      "spec": {},
+      "check": {
+        "mode": "heuristic",
+        "signal": "For each table or figure reference, check the sentence around it for a claim; list data items that no claim mentions."
+      },
+      "rationale": "Data stay inert until they are used to support a claim that answers the research question.",
+      "example": {
+        "weak": "Table 2 lists the tensile strength of all 24 samples.",
+        "better": "Samples cured above 80 °C were on average 18% stronger (Table 2), which supports the claim that cure temperature, not filler content, controls strength."
+      },
+      "techniques": [
+        "tq.cr-data-become-evidence"
+      ],
+      "conflictsWith": [],
+      "evidence": "expert_advice"
+    },
+    {
+      "id": "rule.cr.five-questions-of-argument",
+      "status": "draft",
+      "origin": "adapted",
+      "verification": "primary",
+      "sources": [
+        {
+          "source": "src.booth-2016",
+          "locator": "Ch. 7, 7.1 Argument as a Conversation with Readers"
+        }
+      ],
+      "author": "ai",
+      "name": "Answer the five questions of an argument",
+      "kind": "argument",
+      "level": "section",
+      "sections": [
+        "any"
+      ],
+      "steps": [],
+      "statement": "A results or discussion section that argues a claim contains the claim, at least one reason, evidence for it, a treatment of at least one competing reading, and a stated warrant wherever the inference is not obvious.",
+      "spec": {},
+      "check": {
+        "mode": "model",
+        "signal": "For each argued claim, locate the five elements and list any that are missing."
+      },
+      "rationale": "Each element answers a question the absent reader would ask, so a missing one leaves a gap readers cannot fill.",
+      "example": null,
+      "techniques": [
+        "tq.cr-five-questions-of-argument"
+      ],
+      "conflictsWith": [],
+      "evidence": "expert_advice"
+    },
+    {
+      "id": "rule.cr.claim-because-reason",
+      "status": "draft",
+      "origin": "adapted",
+      "verification": "primary",
+      "sources": [
+        {
+          "source": "src.booth-2016",
+          "locator": "Ch. 7, 7.2.1 Support Claims with Reasons"
+        }
+      ],
+      "author": "ai",
+      "name": "Give each claim a reason with because",
+      "kind": "argument",
+      "level": "paragraph",
+      "sections": [
+        "results",
+        "discussion",
+        "introduction"
+      ],
+      "steps": [
+        "discussion.m2.s1",
+        "results.m3.s2"
+      ],
+      "statement": "Each main claim is followed, within the same paragraph, by at least one reason introduced by a causal connective such as because, since or given that.",
+      "spec": {},
+      "constraints": [
+        {
+          "kind": "prefer_set",
+          "set": "lex.transition-cause-effect"
+        }
+      ],
+      "check": {
+        "mode": "model",
+        "signal": "For each main claim, find the supporting reason and the connective that joins them; flag claims whose support is only a table reference."
+      },
+      "rationale": "A claim that is only asserted leaves readers with nothing to accept or reject.",
+      "example": {
+        "weak": "The new catalyst is better. Table 3 shows the yields.",
+        "better": "The new catalyst is better suited to continuous operation because it retains its activity far longer: after 200 h its yield fell by only 4% (Table 3)."
+      },
+      "techniques": [
+        "tq.cr-claim-because-reason"
+      ],
+      "conflictsWith": [],
+      "evidence": "expert_advice"
+    }
+  ]
+}

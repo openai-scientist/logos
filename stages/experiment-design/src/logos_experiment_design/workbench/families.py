@@ -4,9 +4,10 @@ the change of a pick before the lock.
 Code lists, for each hypothesis, the registry families its variables fit that code can build a
 program for, each with the state of its second path read from the recompute package: ``covered``
 when that package recomputes the family, ``computed_once`` when it does not. Logistic regression
-is on the menu of an outcome with two labels: the model names the label that counts as the event
-in the same call that picks the family, and code checks that it is one of the two. A family that
-may not converge or whose event code cannot check is left off the menu."""
+is on the menu of an outcome with two labels or more: the model names the label that counts as the
+event in the same call that picks the family, and code checks that it is one of them. With more
+than two labels the program reads the named label against all the others together. A
+family that may not converge or whose event code cannot check is left off the menu."""
 
 from __future__ import annotations
 
@@ -39,10 +40,17 @@ class Pick(BaseModel):
     events: dict[str, str] = {}
 
 
+def against_rest(ws: Workspace, hid: str) -> bool:
+    """Whether the outcome of ``hid`` has more than two labels, so a family of an event reads the
+    named label against all the others together."""
+    return len((ws.get(state.EVENT_OPTIONS) or {}).get(hid) or []) > 2
+
+
 def event_options(ctx: Any, ws: Workspace) -> dict[str, list[str]]:
-    """The two labels of the outcome of each hypothesis whose outcome has exactly two, the more
-    frequent first. A hypothesis whose labels cannot be released, or with another number of
-    labels, has no entry, so no family of an event is on its menu."""
+    """The labels of the outcome of each hypothesis whose outcome has two labels or more, the more
+    frequent first. With more than two, the label named as the event is read against all the
+    others together. A hypothesis whose labels cannot be released, or with one label,
+    has no entry, so no family of an event is on its menu."""
     found: dict[str, list[str]] = {}
     for h in hypotheses_of(ws):
         measures = mapping(ws, "measures").get(h["id"]) or {}
@@ -53,7 +61,7 @@ def event_options(ctx: Any, ws: Workspace) -> dict[str, list[str]]:
         if releases.release_missing(ctx, ws, [releases.levels_args(ws, outcome)]):
             continue
         levels = (releases.shown_levels(ws, outcome) or {}).get("levels") or []
-        if len(levels) == 2:
+        if len(levels) >= 2:
             ordered = sorted(levels, key=lambda x: (-x["count"], str(x["label"])))
             found[h["id"]] = [str(x["label"]) for x in ordered]
     return found
@@ -144,13 +152,46 @@ def _task(
         lines.append(f"  exposure {', '.join(h['exposure'])}; outcome {', '.join(h['outcome'])}")
         for o in menus[h["id"]]:
             lines.append(f"  - {o['family']}: {o['meaning']}; second path {o['second_path']}")
-        if h["id"] in events:
+        if h["id"] in events and len(events[h["id"]]) > 2:
+            labels = ", ".join(repr(label) for label in events[h["id"]])
+            lines.append(
+                f"  the outcome has {len(events[h['id']])} labels, {labels}: name in 'events' the "
+                "one the hypothesis speaks of; a family of an event compares it with all the other "
+                "labels together"
+            )
+        elif h["id"] in events:
             labels = " or ".join(repr(label) for label in events[h["id"]])
             lines.append(
                 f"  the outcome has two labels, {labels}: name in 'events' the one that counts as "
                 "the event the hypothesis speaks of, whatever family you pick"
             )
+        if h["id"] in events:
+            lines += _event_grounds(h)
     return "\n".join(lines)
+
+
+def _event_grounds(h: dict[str, Any]) -> list[str]:
+    """What the hypothesis says of its outcome, in the words the hypothesis stage kept: a statement
+    may name only the column ("lower outcome"), so the label it speaks of is read from these."""
+    draft = h.get("draft_estimand") or {}
+    parts = str(h.get("claim_key") or "").split("|")
+    concept = parts[1].replace("_", " ") if len(parts) == 3 else ""
+    found = [
+        f"  {name}: {text}"
+        for name, text in (
+            ("the outcome the hypothesis speaks of", concept),
+            ("its outcome in the draft estimand", draft.get("outcome")),
+            ("the researcher's question", draft.get("student_quote")),
+            ("its expected sign", h.get("prediction")),
+        )
+        if text
+    ]
+    if found:
+        found.append(
+            "  the sign of the effect is read against the label you name, so name the label the "
+            "hypothesis's direction speaks of"
+        )
+    return found
 
 
 def _validate(menus: dict[str, list[dict[str, Any]]], events: dict[str, list[str]]):
@@ -211,8 +252,18 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
     picked = output.families if output is not None else None
     named: dict[str, str] = {}
     for hid, labels in events.items():
-        if output is not None:
-            named[hid] = output.events[hid]
+        said = output.events.get(hid) if output is not None else None
+        if said in labels:
+            named[hid] = said
+        elif len(labels) > 2:
+            # several labels hold no neutral default: code never guesses the label of a claim, so
+            # no family of an event is built for it
+            state.add_gap(
+                ws,
+                state.EVENT_NOT_CHOSEN,
+                hid,
+                say("event_not_chosen_many", hid=hid, labels=", ".join(map(repr, labels))),
+            )
         else:
             named[hid] = labels[-1]
             state.add_gap(
@@ -224,7 +275,12 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
     ws.put(state.EVENTS, named, Actor.code)
     chosen = {}
     for hid, options in open_ids.items():
-        if picked is not None:
+        if hid in events and hid not in named:
+            options = [o for o in options if o["family"] not in state.NEEDS_EVENT]
+            if not options:
+                state.add_gap(ws, "no_family", hid, say("no_family", hid=hid))
+                continue
+        if picked is not None and picked.get(hid) in {o["family"] for o in options}:
             chosen[hid] = picked[hid]
         else:
             chosen[hid] = options[0]["family"]

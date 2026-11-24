@@ -128,3 +128,13 @@ def test_a_researcher_who_is_away_is_not_asked_and_the_labels_stay_unordered(sta
     confirmations.settle(ctx, ws)
     assert ctx.ask.cards == [] and len(ctx.assumed) == 1
     assert confirmations.confirmed_orders(ws) == {} and _ceiling(ws) == "descriptive"
+
+
+def test_a_proposed_order_with_no_labels_is_never_put_to_the_researcher(tmp_path):
+    # A model that read a coded column as ordered but listed no labels (a live run asked "lowest
+    # first: ." with "Yes, in this order" recommended) proposes no order: nothing is asked.
+    ctx, ws = _state(tmp_path, proposals={"PayBand": []})
+    ctx.ask = Researcher(confirmations.ORDER_YES)
+    confirmations.settle(ctx, ws)
+    assert ctx.ask.cards == []
+    assert confirmations.confirmed_orders(ws) == {} and _ceiling(ws) == "descriptive"

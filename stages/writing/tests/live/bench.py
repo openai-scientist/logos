@@ -221,9 +221,10 @@ def bench_step(per_class: int, repeat: int):
     return run
 
 
-def bench_spec(runs: Path, per_class: int, repeat: int):
-    """The writing engine up to the journal fit, then the bench in place of the review."""
-    spec = build_spec(runs)
+def bench_spec(runs: Path, per_class: int, repeat: int, **build):
+    """The writing engine up to the journal fit, then the bench in place of the review.
+    ``build`` goes to ``build_spec`` (tests pass a fake reference lookup)."""
+    spec = build_spec(runs, **build)
     keys = [s.key for s in spec.steps]
     steps = [
         *spec.steps[: keys.index(LAST) + 1],

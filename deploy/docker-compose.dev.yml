@@ -68,9 +68,9 @@ services:
          "dataset_first":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]},{"stage_key":"writing","engine":"writing","loop_back_to":["execution"]}],
          "research":[{"stage_key":"dataset","engine":"dataset"},{"stage_key":"hypothesis","engine":"hypothesis"},{"stage_key":"experiment_design","engine":"experiment_design","loop_back_to":["hypothesis"]},{"stage_key":"execution","engine":"execution","loop_back_to":["hypothesis","experiment_design"]}],
          "manuscript":[{"stage_key":"writing","engine":"writing"}],
-         "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}]}
-      # A writing run asked for without an experiment's results takes the sample ones (dev only).
-      WRITING_SAMPLE_INPUT: "true"
+         "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}],
+         "writing_draft":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft"}}],
+         "writing_guided":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft","stage_reviews":true}}]}
       # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never
       # the lock. Set PI_SERVICE=null to run without it, as the with/without measure does.
       PI_SERVICE: >-

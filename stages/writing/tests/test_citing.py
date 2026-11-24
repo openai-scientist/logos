@@ -10,7 +10,7 @@ from logos_writing.evidence import build_evidence
 from logos_writing.exhibits import repeated_figures
 from logos_writing.journal import GENERIC
 from logos_writing.lay import LaySentence, LaySummary, lay_problems
-from logos_writing.paper import Frame, citing_problems, typed_numbers
+from logos_writing.paper import Frame, Sentence, citing_problems, typed_numbers
 from logos_writing.sources import Source
 from logos_writing.synthesis import (
     Attribute,
@@ -88,6 +88,40 @@ def test_a_quotation_stands_only_word_for_word_with_its_citation_and_short():
     assert style.quotation_problems("The class “Dropout” [@kemper2020].", quotes) == []
 
 
+def test_an_uncited_quotation_needs_its_citation_unless_the_record_says_it():
+    # Writing Craft CR-1305: a quotation stands with its citation. The study's own record is not
+    # another work, so its words may be quoted as it states them.
+    frame = _frame([_kemper(quotes=[QUOTE])])
+    uncited = f"Prior work found that “{QUOTE[:-1]}”."
+    assert "needs the citation" in citing_problems(uncited, frame)[0]
+    record = (
+        "The protocol excludes students still enrolled: “their final outcome is not known yet”."
+    )
+    assert citing_problems(record, frame) == []
+    invented = "The protocol says “every student is followed for two years”."
+    assert "needs the citation" in citing_problems(invented, frame)[0]
+    assert citing_problems("The class “Dropout” was the outcome.", frame) == []
+
+
+def test_a_sentence_reporting_the_records_robustness_analysis_may_call_it_robust():
+    frame = _frame([_kemper(quotes=[QUOTE])])
+    frame.statements["R1"] = Statement(
+        statement_id="R1",
+        type="note",
+        status="supported",
+        keys=["A1-course"],
+        text="The course-level bootstrap kept the A1 interval above zero.",
+    )
+    robust = "The A1 gain was robust to clustering by course."
+
+    def told(statements: list[str]) -> list[str]:
+        sentence = Sentence(text=robust, statements=statements)
+        return [p for p in frame.sentence_problems("results-5.s1", sentence) if "“robust”" in p]
+
+    assert told(["R1"]) == []
+    assert told(["F1"])
+
+
 # ---------- what a citing sentence may say ----------
 def test_a_citing_sentence_prints_none_of_the_studys_own_values():
     frame = _frame([_kemper(quotes=[QUOTE])])
@@ -135,14 +169,97 @@ def _plan(**more) -> SynthesisPlan:
     base = {
         "card_id": "card-kemper",
         "hypothesis_id": "H1",
+        # The two results are on the same metric and the argument locked their comparison, so
+        # they stand side by side.
         "attributes": [
-            Attribute(attribute="dataset", atom_id="CARD:card-kemper.finding2", same=False)
+            Attribute(attribute="dataset", atom_id="CARD:card-kemper.finding2", same=False),
+            Attribute(attribute="metric", atom_id="CARD:card-kemper.finding2", same=True),
         ],
+        "finding": "CARD:card-kemper.finding2",
         "direction": "same",
         "relation": "wider_application",
         "warrant": "none",
+        "statement_id": "CMP1",
     }
     return SynthesisPlan(comparisons=[Comparison(**(base | more))])
+
+
+def test_a_source_whose_result_shares_no_attribute_with_this_study_is_context_not_compared():
+    from logos_writing.synthesis import brief
+
+    frame = _frame([_kemper(quotes=[QUOTE])])
+    keys = frame.card_keys
+    # Another dataset, and no outcome or metric the two share: the plan agrees with the source,
+    # but there is no result of this study on the same thing to agree with.
+    apart = _plan(
+        attributes=[
+            Attribute(attribute="dataset", atom_id="CARD:card-kemper.finding2", same=False),
+            Attribute(attribute="metric", atom_id="n/r", same=False),
+        ]
+    )
+    assert not apart.comparisons[0].comparable and _plan().comparisons[0].comparable
+    # On the same metric and locked, a result that answers another question (one model's score
+    # beside what an input brought) neither agrees nor parts: it is context.
+    other_question = _plan(direction="n/r", relation="perspective", warrant="authority")
+    assert not other_question.comparisons[0].comparable
+    agreeing = [
+        (
+            "discussion-3.s2",
+            "comparison",
+            "Kemper et al. found predictions from the first semester alone less accurate "
+            "[@kemper2020]; consistent with their finding, this study examined first-semester "
+            "data.",
+        )
+    ]
+    told = comparison_problems(agreeing, apart, frame.atoms, keys)
+    assert any("not compared" in p and "consistent with" in p for p in told)
+    parting = [(agreeing[0][0], "comparison", agreeing[0][2].replace("consistent", "whereas"))]
+    assert any("not compared" in p for p in comparison_problems(parting, apart, frame.atoms, keys))
+    # Said as context, what the source studied and found, it is not asked to agree or part.
+    context = [
+        (
+            "discussion-3.s2",
+            "comparison",
+            "Kemper et al. found predictions from the first semester alone less accurate "
+            "[@kemper2020].",
+        )
+    ]
+    # Cited only for what it studied, it explains nothing of the results: it is read as one
+    # possible reason for this study's result on its hypothesis, marked as one.
+    told = comparison_problems(context, apart, frame.atoms, keys)
+    assert any("one possible reason" in p for p in told)
+    read = [
+        (
+            "discussion-3.s2",
+            "comparison",
+            "Kemper et al. found predictions from the first semester alone less accurate "
+            "[@kemper2020]; one possible reason for the gain here is that the first semester "
+            "adds to what enrolment data hold.",
+        )
+    ]
+    assert comparison_problems(read, apart, frame.atoms, keys) == []
+    # A finding that explains nothing of the result may say where it may not hold, marked so.
+    reach = [
+        (
+            "discussion-3.s2",
+            "comparison",
+            "Kemper et al. found predictions less accurate for courses held out of training "
+            "[@kemper2020]; it is possible that the gain here would be smaller for such courses, "
+            "which this study did not test.",
+        )
+    ]
+    assert comparison_problems(reach, apart, frame.atoms, keys) == []
+    # A result against this study's on nothing they share is not one the Discussion must answer.
+    against = _plan(
+        attributes=apart.comparisons[0].attributes,
+        direction="opposite",
+        relation="kind",
+        warrant="method",
+    )
+    assert comparison_problems([], against, frame.atoms, keys) == []
+    # A source whose result is compared with nothing of this study's is not discussed: it is
+    # among the studies the Introduction reviews (the stored run forced one in per hypothesis).
+    assert brief(apart, frame.atoms, keys) == []
 
 
 def test_code_holds_each_planned_comparison_to_the_cards_and_the_stance_to_the_direction():
@@ -161,6 +278,14 @@ def test_code_holds_each_planned_comparison_to_the_cards_and_the_stance_to_the_d
     assert any("warrant" in p for p in plan_problems(unwarranted, frame.atoms, keys, ids))
     nothing = _plan(attributes=[Attribute(attribute="split", atom_id="n/r", same=False)])
     assert any("states none" in p for p in plan_problems(nothing, frame.atoms, keys, ids))
+    # A direction is read from what the source found, never from its setting.
+    unread = _plan(finding="n/r")
+    told = plan_problems(unread, frame.atoms, keys, ids)
+    assert any("finding atom it rests on" in p for p in told)
+    assert plan_problems(_plan(finding="n/r", direction="n/r"), frame.atoms, keys, ids) == []
+    foreign_finding = _plan(finding="CARD:card-tinto.finding1")
+    found = plan_problems(foreign_finding, frame.atoms, keys, ids)
+    assert any("not a quoted finding atom" in p for p in found)
 
 
 def test_a_comparison_names_a_planned_attribute_and_a_disagreement_says_where_they_part():
@@ -170,7 +295,7 @@ def test_a_comparison_names_a_planned_attribute_and_a_disagreement_says_where_th
     assert (
         "names none of the attributes" in comparison_problems(vague, _plan(), frame.atoms, keys)[0]
     )
-    named = [
+    bare = [
         (
             "discussion-4.s2",
             "comparison",
@@ -178,6 +303,23 @@ def test_a_comparison_names_a_planned_attribute_and_a_disagreement_says_where_th
             "[@kemper2020].",
         )
     ]
+    # v93: the paper agreed with the source but never said so.
+    assert (
+        "say how this study's claim agrees"
+        in comparison_problems(bare, _plan(), frame.atoms, keys)[0]
+    )
+    # An agreement said only in the topic sentence, or a bare "also", states none.
+    topic = [("discussion-4.s1", "topic", "This study is consistent with prior work."), *bare]
+    assert (
+        "say how this study's claim agrees"
+        in comparison_problems(topic, _plan(), frame.atoms, keys)[0]
+    )
+    also = [(bare[0][0], "comparison", bare[0][2][:-1] + "; the study also used a split.")]
+    assert (
+        "say how this study's claim agrees"
+        in comparison_problems(also, _plan(), frame.atoms, keys)[0]
+    )
+    named = [(bare[0][0], "comparison", bare[0][2][:-1] + "; this study found the same as well.")]
     assert comparison_problems(named, _plan(), frame.atoms, keys) == []
     disagree = _plan(direction="opposite", relation="part_whole", warrant="method")
     assert (
@@ -186,9 +328,23 @@ def test_a_comparison_names_a_planned_attribute_and_a_disagreement_says_where_th
     )
     parted = [(named[0][0], "comparison", named[0][2][:-1] + ", whereas ours were not.")]
     assert comparison_problems(parted, disagree, frame.atoms, keys) == []
+    # How the paper stands to a source is said where that source is cited: a closing sentence
+    # that agrees with "prior work" in general says it of none of them.
+    closing = [*bare, ("discussion-4.s3", "summary", "Together, prior work supports this.")]
+    assert (
+        "say how this study's claim agrees"
+        in comparison_problems(closing, _plan(), frame.atoms, keys)[0]
+    )
     # A card whose result runs against the paper's is discussed.
     silent = [("discussion-1.s1", "topic", "The first-semester record raised recall.")]
     assert "runs against" in comparison_problems(silent, disagree, frame.atoms, keys)[-1]
+    # A sentence of another role that sets the source beside this study is held to the same.
+    beside = [("discussion-2.s3", "evidence", "Our gain is in line with prior work [@kemper2020].")]
+    assert (
+        "names none of the attributes" in comparison_problems(beside, _plan(), frame.atoms, keys)[0]
+    )
+    told = [("discussion-2.s3", "evidence", "Prior work on this cohort exists [@kemper2020].")]
+    assert comparison_problems(told, _plan(), frame.atoms, keys) == []
 
 
 # ---------- each datum once ----------
@@ -221,3 +377,160 @@ def test_the_lay_summary_holds_to_plain_words_and_the_statements_given():
     assert any("at most 20" in p for p in lay_problems(long, frame))
     unknown = LaySummary(sentences=[LaySentence(text="Recall rose.", statements=["X9"])])
     assert any("not among the statements" in p for p in lay_problems(unknown, frame))
+
+
+def test_a_work_named_as_the_subject_is_named_as_its_source_names_its_authors():
+    from logos_writing.paper import misnamed_problems
+    from logos_writing.sources import Source
+
+    def source(key: str, authors: list[str]) -> Source:
+        return Source(key=key, citation=key, note="", status="verified", authors=authors, year=2025)
+
+    andika = source("andikaputra2025", ["Andika Putra, Febri", "Mirajdandi, S.", "Nandra, N."])
+    morsu = source("morsu2025", ["Morsu, Harish Reddy"])
+    told = "{} reported X, while Morsu (2025) reported Y [@andikaputra2025; @morsu2025]."
+    problems = misnamed_problems(told.format("Andikaputra et al. (2025)"), [andika, morsu])
+    assert problems == [
+        "“Andikaputra et al. (2025)” names no work this sentence cites; name its authors as the "
+        "source gives them: “Andika Putra et al. (2025)”"
+    ]
+    assert misnamed_problems(told.format("Andika Putra et al. (2025)"), [andika, morsu]) == []
+
+
+def test_a_comparison_never_sets_the_studies_apart_on_what_they_share():
+    from logos_writing.synthesis import same_attribute_problems
+
+    shared = _plan(
+        attributes=[
+            Attribute(attribute="dataset", atom_id="CARD:card-kemper.finding2", same=True),
+            Attribute(attribute="metric", atom_id="CARD:card-kemper.finding2", same=True),
+        ]
+    )
+    # The stored run: a source on this study's own public dataset, set apart on its data.
+    apart = (
+        "Kemper et al. reported more recall [@kemper2020], whereas their report used a public "
+        "dataset."
+    )
+    assert same_attribute_problems(apart, "kemper2020", shared.comparisons)
+    together = "Kemper et al. reported more recall on the same public dataset [@kemper2020]."
+    assert same_attribute_problems(together, "kemper2020", shared.comparisons) == []
+
+
+def test_code_bounds_a_comparison_that_agrees_from_what_the_synthesis_plan_records():
+    from logos_writing.paper import (
+        DraftParagraph,
+        ParagraphContract,
+        Sentence,
+        SentencePlan,
+        with_core,
+    )
+
+    frame = _frame([_kemper(quotes=[QUOTE])])
+    frame.synthesis = _plan(
+        attributes=[
+            Attribute(attribute="dataset", atom_id="CARD:card-kemper.finding2", same=True),
+            Attribute(attribute="population", atom_id="CARD:card-kemper.data1", same=False),
+            Attribute(attribute="metric", atom_id="CARD:card-kemper.finding2", same=True),
+            Attribute(attribute="split", atom_id="n/r", same=False),
+        ]
+    )
+    bounds = frame.bounds_of(["kemper2020"])
+    assert bounds == (
+        "That study and this one share the data set and metric but differ in population, and "
+        "that study does not report its split procedure, so the two results are compared in "
+        "direction, not in size [@kemper2020]."
+    )
+    plan = SentencePlan(role="qualification", cites=["kemper2020"])
+    assert frame.core_of(plan, "discussion-3") == bounds
+    # Only the Discussion's comparisons, and only one that agrees: a disagreement is bounded by
+    # the warrant the two rest on differently, which the writer words.
+    assert frame.core_of(plan, "introduction-2") is None
+    parting = _frame([_kemper(quotes=[QUOTE])])
+    parting.synthesis = _plan(direction="opposite", relation="perspective", warrant="method")
+    assert parting.bounds_of(["kemper2020"]) is None
+    # The writer's own bounds, which named things the source never reported, gives way to code's,
+    # once, wherever the writer put it.
+    compared = Sentence(
+        text="Kemper et al. found the same [@kemper2020].", role="comparison", statements=["CMP1"]
+    )
+    invented = Sentence(
+        text="The report does not specify its overlap handling or timing [@kemper2020].",
+        role="qualification",
+    )
+    para = DraftParagraph(paragraph_id="discussion-3", sentences=[compared, invented])
+    contract = ParagraphContract(
+        paragraph_id="discussion-3",
+        job="Compare.",
+        moves=["comparison"],
+        sentences=[
+            SentencePlan(role="comparison", statements=["CMP1"], cites=["kemper2020"]),
+            plan,
+        ],
+    )
+    out = with_core(para, contract, frame)
+    assert [s.text for s in out.sentences] == [compared.text, bounds]
+    assert frame.trusted(out.sentences[1])
+    again = with_core(out, contract, frame)
+    assert [s.text for s in again.sentences] == [compared.text, bounds]
+
+
+def test_each_comparison_says_its_own_stance_and_only_results_that_run_alike_agree():
+    # v128 called a source's best model "consistent with" this study's no clear difference: the
+    # stance was read once for every sentence that cited the source, and a "whereas" in the
+    # objection beside it met the other comparison's (the user chose 2026-11-22: only results
+    # that run the same way are "consistent").
+    from logos_writing.synthesis import mixed_stance_plan_problems, stance_problems
+
+    agrees = _plan().comparisons[0]
+    parts = agrees.model_copy(
+        update={
+            "hypothesis_id": "H4",
+            "statement_id": "CMP3",
+            "direction": "opposite",
+            "relation": "kind",
+            "warrant": "method",
+        }
+    )
+    plan = SynthesisPlan(comparisons=[agrees, parts])
+    said = [
+        (
+            "discussion-4.s2",
+            ["CMP1"],
+            "Kemper et al. reported higher recall; consistent with this, "
+            "this study found a gain [@kemper2020].",
+        ),
+        (
+            "discussion-4.s6",
+            ["CMP3"],
+            "Kemper et al. found logistic regression best; consistent "
+            "with that, this study found no clear difference [@kemper2020].",
+        ),
+    ]
+    (told,) = stance_problems(said, plan)
+    assert told.startswith("discussion-4.s6: CMP3 does not run the same way as its source")
+    fixed = [
+        said[0],
+        (
+            "discussion-4.s6",
+            ["CMP3"],
+            "Kemper et al. found logistic regression best, whereas "
+            "this study found no clear difference [@kemper2020].",
+        ),
+    ]
+    assert stance_problems(fixed, plan) == []
+    # Results that run alike are said to agree, never only set side by side ("while").
+    beside = [
+        (
+            "discussion-3.s6",
+            ["CMP1"],
+            "The source reported higher recall, while this study found a gain [@kemper2020].",
+        )
+    ]
+    assert "runs the same way" in stance_problems(beside, plan)[0]
+    # A source whose result is not compared (context) keeps the rule that sets it beside nothing.
+    context = SynthesisPlan(comparisons=[agrees.model_copy(update={"direction": "n/r"})])
+    assert stance_problems([("discussion-2.s4", ["CMP1"], "Kemper ranked models.")], context) == []
+    # The plan never puts two comparisons that stand differently in one sentence.
+    (split,) = mixed_stance_plan_problems("discussion-4", [["CMP1", "CMP3"]], plan)
+    assert "plan each comparison in a sentence of its own" in split
+    assert mixed_stance_plan_problems("discussion-4", [["CMP1"], ["CMP3"]], plan) == []

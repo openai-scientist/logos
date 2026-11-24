@@ -11,31 +11,38 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from typing import Literal
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 
 from logos_writing import craft, style
-from logos_writing.argument import WARRANTED, Statement
-from logos_writing.evidence import Entry, Evidence, Obligation, required_verdicts
-from logos_writing.journal import JournalProfile, home, homes_of
-from logos_writing.sources import Source
-from logos_writing.synthesis import SynthesisPlan, comparison_problems
+from logos_writing.argument import WARRANTED, Statement, ToulminCard, rested_on
+from logos_writing.evidence import Entry, Evidence, Obligation, flag_readings, required_verdicts
+from logos_writing.journal import JournalProfile, home, homes_of, settled_deviations, use_bounds
+from logos_writing.patterns import SingleSentence
+from logos_writing.sources import Source, short_authors
+from logos_writing.synthesis import SynthesisPlan, comparison_problems, stance_problems
 from logos_writing.tokens import (
     NUMBER_WORDS,
     NUMERAL,
     TOKEN,
     UNRESOLVED_OPEN,
     VALUE_KINDS,
+    WORD_NUMBER,
     TypedNumbers,
+    carried_pointer_problems,
     cite_keys,
     denominator_problems,
     noun_repeat_problems,
+    numerals_of,
     pointer_problems,
     scale_problems,
+    share_form_problems,
     stated_counts,
+    strip_marks,
+    table_count_problems,
     token_keys,
     token_problems,
     typed_number_problems,
@@ -95,11 +102,21 @@ class SentencePlan(BaseModel):
     statements: list[str] = Field(default_factory=list)
     keys: list[str] = Field(default_factory=list, description="Ledger keys, fig:/tab: labels")
     cites: list[str] = Field(default_factory=list, description="Citation keys of verified sources")
+    spans: list[str] = Field(
+        default_factory=list,
+        description="Ids of the source sentences a sentence that cites rests on, at least one of "
+        "each source it cites, unless a statement it carries rests on them",
+    )
 
 
 class ParagraphContract(BaseModel):
     paragraph_id: str = Field(description="<section_id>-<n>")
     job: str = Field(description="What the paragraph does, in one sentence")
+    adds: str = Field(
+        default="",
+        description="What the reader knows after this paragraph that the paper has not yet said, "
+        "in one sentence",
+    )
     moves: list[str]
     sentences: list[SentencePlan] = Field(min_length=1)
     obligations: list[str] = Field(default_factory=list)
@@ -107,6 +124,12 @@ class ParagraphContract(BaseModel):
         default_factory=list,
         description="Facts the record lacks, as short noun phrases; the paragraph is written "
         "without them and they go on the authors' list to complete",
+    )
+    single_sentence: SingleSentence | None = Field(
+        default=None,
+        description="Only for a paragraph of one sentence: transition (one sentence linking two "
+        "parts), declaration (back matter) or enumeration (one method sentence that lists, such "
+        "as a grid of settings); checked by code",
     )
 
     @property
@@ -139,6 +162,12 @@ class Sentence(BaseModel):
         default_factory=list,
         description="Ids of the statements the sentence carries (e.g. F1, C1), from its contract; "
         "empty when it carries none. Never the statement's text.",
+    )
+    #: The Writing Bank step the sentence does, for its trace (logos spec 11, WB-702).
+    step: str = Field(
+        default="",
+        description="Only when the task gives bank steps for the paragraph's moves: the id of the "
+        "one step this sentence does, from those steps; else empty.",
     )
 
 
@@ -229,7 +258,7 @@ class StoryNeeds:
     message: str | None = None  # the main point
     condition: str | None = None  # the gap statement: what is not known
     consequence: str = ""  # the span the consequence sentence rests on; empty when none
-    significance: str | None = None  # the implication the conclusion carries
+    significance: str | None = None  # the implication the story ends the argument on
     further: list[str] = field(default_factory=list)  # what the conclusion may leave open
     #: What the Conclusion's point may grant and give as its reason, in the form "Although …,
     #: claim because …" (8.2.1).
@@ -238,6 +267,20 @@ class StoryNeeds:
     known: bool = False
     #: The Introduction ends on the main point, or on a launching point that promises it (16.4).
     response: Literal["point", "launch"] = "point"
+    #: What each acknowledgment's answer rests on (the limitations, checks and values the debate
+    #: named), by its statement id: the Limitations put a conceded objection with the threat it
+    #: rests on.
+    rests_on: dict[str, list[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ResearchGap:
+    """A gap the hypothesis stage found in the prior studies before the study was run: its id,
+    its words, and the citation keys of the cards that show it that the paper cites."""
+
+    gap_id: str
+    text: str
+    keys: list[str]
 
 
 @dataclass
@@ -256,6 +299,7 @@ class Frame:
     shown: dict[str, set[str]] = field(default_factory=dict)
     #: The sentences code writes from the package, as code writes them now.
     core: set[str] = field(default_factory=set)
+    _results_core: set[str] | None = field(default=None, repr=False)
     #: What the story plan asks of the sections; None before the plan exists.
     story: StoryNeeds | None = None
     #: The spelling the printed paper uses.
@@ -279,6 +323,12 @@ class Frame:
     atoms: list = field(default_factory=list)
     #: How the Discussion compares the findings with the cards' studies, when it was planned.
     synthesis: SynthesisPlan | None = None
+    #: The gaps the hypothesis stage found before the study, which the paper's gap is worded
+    #: from (empty when the run has none: the gap is then worded from the cards).
+    research_gaps: list[ResearchGap] = field(default_factory=list)
+    #: The Toulmin card of each argued claim, by its id, as the frozen graph keeps it: where the
+    #: claim holds (its qualifier) and where it fails (its rebuttals).
+    bounds: dict[str, ToulminCard] = field(default_factory=dict)
     #: Verified sources the run has no card for: listed for the authors, never cited.
     candidates: list[Source] = field(default_factory=list)
     #: The researcher's own words for the study (the case's intent, problem and context): what
@@ -287,6 +337,13 @@ class Frame:
     #: The least an acknowledgment must grant, by the id of the statement that carries it
     #: (The Craft of Research, 10.5.1): 5 for a conceded or undecided objection.
     ack_levels: dict[str, int] = field(default_factory=dict)
+    #: The acknowledgments whose objection rests on evidence, by statement id: only these may
+    #: open "Some evidence may suggest that …" (10.5.1).
+    ack_evidenced: set[str] = field(default_factory=set)
+    #: The answers code writes, by the id of the acknowledgment they answer: the record's reading
+    #: of a result the study could not settle (which way it went, how far its interval reaches),
+    #: printed by its marks, so no writer can drop or bend it.
+    answers: dict[str, str] = field(default_factory=dict)
     #: The warrants no source states, by the id of the statement that carries them: the paper
     #: states them as its own assumptions (ch. 11).
     assumed: set[str] = field(default_factory=set)
@@ -319,6 +376,127 @@ class Frame:
             return TO_COMPLETE.format(f"comparison with prior studies on {named or 'the findings'}")
         return None
 
+    @property
+    def results_core(self) -> set[str]:
+        """The core sentences code writes for the planned results."""
+        from logos_writing.verbalize import result_sentences
+
+        if self._results_core is None:
+            self._results_core = result_sentences(self.evidence)
+        return self._results_core
+
+    def core_of(self, plan: SentencePlan, paragraph_id: str = "") -> str | None:
+        """The core sentence code writes in place of a planned sentence: the evidence sentence
+        that reports a planned result's estimate and interval, and the Introduction's sentence
+        on the hypotheses the study tested."""
+        from logos_writing.verbalize import (
+            REACH,
+            components_sentence,
+            hypotheses_sentence,
+            open_questions_sentence,
+            reach_sentence,
+            result_sentence,
+        )
+
+        if paragraph_id.startswith("introduction") and self.tests_hypotheses(plan):
+            return hypotheses_sentence(self.evidence.pkg, plan.statements)
+        if paragraph_id.startswith("conclusion") and self.leaves_open(plan):
+            return open_questions_sentence(self.evidence.pkg, plan.statements)
+        if self.bounds_comparison(plan, paragraph_id):
+            return self.bounds_of(plan.cites)
+
+        # The answer to an objection the record settles: the sentence after the objection that
+        # carries both it and the result it is raised against.
+        for sid in plan.statements:
+            answer = self.answers.get(sid)
+            st = self.statements.get(sid)
+            if answer and st is not None and set(st.links_from) & set(plan.statements):
+                return answer
+        # A result is code's sentence wherever it is planned: as evidence, or as the topic of
+        # the Results paragraph that reports it (written by the writer, the same result came
+        # out without its estimate in one run, without its verdict in another).
+        if paragraph_id.startswith("results") and plan.role == "qualification":
+            # How far an unsettled result reaches the way its hypothesis predicted, from the
+            # end of its interval on that side: code's, as its estimate is.
+            ends = [k for k in plan.keys if REACH.match(k)]
+            if len(ends) == 1 and len(plan.keys) == 1:
+                return reach_sentence(self.evidence, ends[0])
+        if plan.role != "evidence" and not (
+            plan.role == "topic" and paragraph_id.startswith("results")
+        ):
+            return None
+        shown = [k for k in plan.keys if f"{k}.ci" in plan.keys]
+        if len(shown) > 1 and (joint := components_sentence(self.evidence, shown)):
+            return joint
+        for key in plan.keys:
+            if f"{key}.ci" in plan.keys:
+                text = result_sentence(self.evidence, key, f"{key}.cases" in plan.keys)
+                if text:
+                    return text
+        return None
+
+    def tests_hypotheses(self, plan: SentencePlan) -> bool:
+        """The planned sentence says what the study tested: it carries planned hypotheses and
+        nothing else."""
+        held = [self.statements.get(x) for x in plan.statements]
+        return bool(held) and all(
+            st is not None and st.type == "hypothesis" and st.status != "deferred" for st in held
+        )
+
+    def leaves_open(self, plan: SentencePlan) -> bool:
+        """The planned sentence says what the study leaves open: it carries the hypotheses the
+        study did not test, and at most the limitations that state them."""
+        held = [self.statements.get(x) for x in plan.statements]
+        return (
+            plan.role == "further_research"
+            and any(
+                st is not None and st.type == "hypothesis" and st.status == "deferred"
+                for st in held
+            )
+            and all(
+                st is not None
+                and (st.type == "hypothesis" and st.status == "deferred" or st.type == "limitation")
+                for st in held
+            )
+        )
+
+    @property
+    def deferred_limits(self) -> set[str]:
+        """The limitations that state a hypothesis the study put off."""
+        deferred = {j.hypothesis_id for j in self.evidence.judgements if j.verdict == "deferred"}
+        return {
+            k
+            for k, v in self.statements.items()
+            if v.type == "limitation" and v.hypothesis_id in deferred
+        }
+
+    def bounds_of(self, cites: list[str]) -> str | None:
+        """The sentence code writes on how far the one source of ``cites`` is like this study,
+        from the comparison the synthesis plan made with it and the argument locked; None
+        without one."""
+        from logos_writing.verbalize import comparison_bounds_sentence
+
+        if len(cites) != 1 or self.synthesis is None:
+            return None
+        # A comparison that disagrees is bounded by the warrant the two rest on differently,
+        # which the writer words from the plan; one that agrees, by its attributes alone.
+        made = [
+            c
+            for c in self.synthesis.comparisons
+            if c.statement_id and c.warrant == "none" and self.card_keys.get(c.card_id) == cites[0]
+        ]
+        return comparison_bounds_sentence(made[0], cites[0]) if made else None
+
+    def bounds_comparison(self, plan: SentencePlan, paragraph_id: str = "") -> bool:
+        """The planned sentence bounds a comparison: in the Discussion, a qualification that
+        carries no statement and cites the one source a locked comparison was made with."""
+        return (
+            paragraph_id.startswith("discussion")
+            and plan.role == "qualification"
+            and not plan.statements
+            and self.bounds_of(plan.cites) is not None
+        )
+
     def polish(self, text: str) -> str:
         """Text as the paper prints it: one spelling, and each term in the one case it has inside
         a sentence. The stored text, which the checks read, is left as it is."""
@@ -339,6 +517,19 @@ class Frame:
     def obligations(self) -> dict[str, Obligation]:
         return {o.obligation_id: o for o in self.evidence.obligations}
 
+    def typed_allowed(self) -> TypedNumbers:
+        """What a writer may type, with the count of the prior studies a gap is open among: the
+        one count the gap's scope says ("among the six studies reviewed"), never another."""
+        if not self.cards:
+            return self.allowed
+        studies = len(reviewed_keys(self))
+        if not studies:
+            return self.allowed
+        lists = {k: set(v) for k, v in self.allowed.lists.items()}
+        for noun in ("studies", "study"):
+            lists.setdefault(noun, set()).add(studies)
+        return replace(self.allowed, lists=lists)
+
     def text_problems(self, where: str, text: str, *, reader: bool = True) -> list[str]:
         """``reader``: the text is for the paper's reader, who never sees the writer's inputs; a
         report on those inputs (the data report) may name them."""
@@ -348,7 +539,7 @@ class Frame:
         ]
         if UNRESOLVED_OPEN in text:
             problems.append(f"{where}: a value could not be traced; print it with a valid key")
-        typed = typed_number_problems(text, self.ledger, self.allowed)
+        typed = typed_number_problems(text, self.ledger, self.typed_allowed())
         if typed:
             problems.append(
                 f"{where}: typed numbers {', '.join(typed)}; print results only with {{{{key}}}} "
@@ -356,10 +547,32 @@ class Frame:
                 "of a name the package gives, a constant the protocol fixed before the results, "
                 "or the size of a list such as five splits)"
             )
-        if any(VERDICT_LABEL.search(x) for x in style.split_sentences(text)):
+        if any(VERDICT_LABEL.search(x) for x in style.split_sentences(text)) or bare_verdict(text):
             problems.append(
                 f"{where}: a verdict is said in a sentence (“H3 was {{{{H3.verdict}}}}”), never "
                 "as a label after a colon or in brackets"
+            )
+        problems += [f"{where}: {p}" for p in direction_problems(text, self.ledger)]
+        problems += [f"{where}: {p}" for p in signed_by_problems(text, self.ledger)]
+        problems += [f"{where}: {p}" for p in sign_agreement_problems(text, self.ledger)]
+        problems += [f"{where}: {p}" for p in pointer_only_problems(text)]
+        problems += [f"{where}: {p}" for p in bracketed_object_problems(text)]
+        if reader:
+            problems += [f"{where}: {p}" for p in bound_claim_problems(text)]
+            problems += [f"{where}: {p}" for p in stacked_hedge_problems(text)]
+            problems += [f"{where}: {p}" for p in term_as_metric_problems(text, self)]
+            problems += [f"{where}: {p}" for p in reading_problems(text, self.evidence.pkg)]
+        typed_exhibit = TYPED_EXHIBIT.search(TOKEN.sub(" ", text)) if reader else None
+        if typed_exhibit:
+            problems.append(
+                f"{where}: “{typed_exhibit[0]}” is typed: name a figure or table only by its mark "
+                "(“({{fig:<id>}})”); code numbers it in the paper's order, and a typed number "
+                "may name another"
+            )
+        if self.interval_label == "interval" and CI_LABEL.search(TOKEN.sub(" ", text)):
+            problems.append(
+                f"{where}: the paper calls its intervals “95% interval”, as code prints them; "
+                "write that label, never “CI” or “confidence interval”"
             )
         said = PLACEHOLDER_TEXT.sub("", text)
         vague = VAGUE_GAP.search(said)
@@ -381,8 +594,17 @@ class Frame:
                 "say what is known or not known (“it is not known whether …”)"
             )
         problems += [f"{where}: {p}" for p in resample_unit_problems(text, self)]
+        problems += [f"{where}: {p}" for p in attribution_problems(text, self.sources)]
+        problems += [f"{where}: {p}" for p in misnamed_problems(text, self.sources)]
+        if ONLY_WHERE.search(text):
+            problems.append(
+                f"{where}: it says only where something is shown; say what it shows, the claim "
+                "the exhibit bears out, with the exhibit in brackets after it"
+            )
         problems += [f"{where}: {p}" for p in pointer_problems(text, self.shown)]
+        problems += [f"{where}: {p}" for p in table_count_problems(text, self.shown)]
         problems += [f"{where}: {p}" for p in denominator_problems(text, self.ledger)]
+        problems += [f"{where}: {p}" for p in share_form_problems(text, self.ledger)]
         problems += [f"{where}: {p}" for p in noun_repeat_problems(text, self.ledger)]
         in_tables = {k for t, keys in self.shown.items() if t.startswith("tab:") for k in keys}
         problems += [
@@ -392,6 +614,31 @@ class Frame:
             if form == "pct" and k in in_tables
         ]
         return problems
+
+    def shows_value(self, s: Sentence) -> bool:
+        """An evidence sentence that prints a value of the ledger."""
+        return s.role == "evidence" and any(k in self.ledger for k, _ in token_keys(s.text))
+
+    def joint_answer(self, statements: list[str]) -> str | None:
+        """Code's one answer to the objection that two unsettled results show no effect, when
+        its answers to each end alike: which way each estimate went, then that each interval
+        holds the null value, said once. None when the statements carry other than two such
+        answers, or when their answers end otherwise."""
+        acks = sorted(x for x in statements if x.endswith(".framing") and x in self.answers)
+        if len(acks) != 2:
+            return None
+        parts = [self.answers[x].partition(", but its interval includes ") for x in acks]
+        if not all(sep for _, sep, _ in parts) or parts[0][2] != parts[1][2]:
+            return None
+        tail = (
+            parts[0][2]
+            .replace("as large as its upper end", "as large as either upper end")
+            .replace("as large as its lower end", "as large as either lower end")
+            .replace("the result is no clear difference", "each result is no clear difference")
+        )
+        first, second = parts[0][0], parts[1][0]
+        both = f"{first}, and {second[:1].lower()}{second[1:]}"
+        return f"{both}, but each interval includes {tail}"
 
     def trusted(self, s: Sentence) -> bool:
         """Written by code from the package, as code writes it now: a claimed origin alone is
@@ -404,6 +651,30 @@ class Frame:
             return True
         if s.origin != "code":
             return False
+        if s.text in self.results_core or bare_of_pointers(s.text) in self.results_core:
+            return True
+        if s.text in self.answers.values():
+            return True
+        if s.statements and s.text == self.joint_answer(s.statements):
+            return True
+        if (
+            s.role == "qualification"
+            and not s.statements
+            and s.text == self.bounds_of(cite_keys(s.text))
+        ):
+            return True
+        if s.statements:
+            from logos_writing.verbalize import hypotheses_sentence, open_questions_sentence
+
+            held = SentencePlan(role=s.role or "method", statements=s.statements)
+            if self.tests_hypotheses(held) and s.text == hypotheses_sentence(
+                self.evidence.pkg, s.statements
+            ):
+                return True
+            if self.leaves_open(held) and s.text == open_questions_sentence(
+                self.evidence.pkg, s.statements
+            ):
+                return True
         # A pointer code adds to its own sentence names where the values are shown and claims
         # nothing: the sentence stays code's.
         return s.text in self.core or bare_of_pointers(s.text) in {
@@ -416,12 +687,21 @@ class Frame:
         estimate's key, for an estimate and its interval are one result."""
         keys = {k for text in self.core for k, _ in token_keys(text)}
         keys |= {k for t, shown in self.shown.items() if t.startswith("tab:") for k in shown}
+        # The reruns of a deviation print in the supplementary table of deviations.
+        deviations = {d.deviation_id for d in self.evidence.pkg.protocol.deviations}
+        keys |= {k for k, e in self.ledger.items() if e.source in deviations}
         return {_result(k) for k in keys}
 
     def sentence_problems(self, where: str, s: Sentence) -> list[str]:
         if self.trusted(s):
             return []  # written by code from the package; a claimed origin alone is not trusted
         problems = self.text_problems(where, s.text)
+        if not where.startswith(("methods", "data")):
+            problems += [
+                f"{where}: {p}"
+                for p in analysis_id_problems(s.text, analysis_ids(self.evidence.pkg))
+                + hypothesis_label_problems(s.text, introduced_hypotheses(self.evidence.pkg))
+            ]
         unknown = [x for x in s.statements if x not in self.statements]
         if unknown:
             problems.append(
@@ -450,10 +730,23 @@ class Frame:
                 claim=bool(claims),
             )
         ]
+        if not claims:
+            problems += [f"{where}: {p}" for p in style.unclaimed_problems(s.text)]
+        if any(c.type == "implication" for c in carried):
+            problems += [f"{where}: {p}" for p in untested_use_problems(s.text, self.statements)]
         problems += [f"{where}: {p}" for p in style.sentence_style_problems(s.text)]
         problems += [f"{where}: {p}" for p in argued_problems(s, self)]
         problems += [f"{where}: {p}" for p in citing_problems(s.text, self)]
         problems += [f"{where}: {p}" for p in typed_verdict_problems(s.text, self.ledger)]
+        problems += [f"{where}: {p}" for p in shared_verdict_problems(s.text, self.ledger)]
+        problems += [f"{where}: {p}" for p in foreign_verdict_problems(s.text, self)]
+        problems += [
+            f"{where}: {p}" for p in carried_direction_problems(s.text, carried, self.ledger)
+        ]
+        problems += [
+            f"{where}: {p}"
+            for p in carried_pointer_problems(s.text, [c.keys for c in carried], self.shown)
+        ]
         if claims:
             problems += [f"{where}: {p}" for p in scope_problems(s.text, claims)]
         problems += [
@@ -466,9 +759,20 @@ class Frame:
                 claim=bool(claims) or bool(token_keys(s.text)),
                 question=where.startswith("introduction"),
                 conclusion=where.startswith("conclusion"),
+                robustness=self.reports_robustness(s.text, carried),
+                names=[t.name for t in self.evidence.pkg.protocol.specification.treatments],
             )
         ]
         return problems
+
+    def reports_robustness(self, text: str, carried: list[Statement]) -> bool:
+        """The sentence prints, or carries a statement of, a robustness analysis of the record:
+        the one place "robust" is the record's word, not hype (Writing Craft 6.8)."""
+        robust = {
+            c.comparison_id for c in self.evidence.pkg.results.comparisons if c.role == "robustness"
+        }
+        keys = [k for c in carried for k in c.keys] + [k for k, _ in token_keys(text)]
+        return any(k.split(".", 1)[0] in robust for k in keys)
 
     def all_supported(self, carried: list[Statement]) -> bool:
         """Every hypothesis a sentence's statements rest on was supported: the findings it
@@ -500,13 +804,236 @@ SEX_GENDER = {"sex": re.compile(r"\bsex(es)?\b", re.I), "gender": re.compile(r"\
 OWN_VALUES = frozenset({"count", "share", "estimate", "interval", "bound"})
 
 
+def source_spans(sources: Iterable[Source]) -> list[dict]:
+    """Each sentence a verified source states, with its place: the paper of a literature card by
+    the sentences of its own the card rests on, any other source by its abstract. A statement
+    about a source rests on these, one by one (The Craft of Research, 6.6.4; 14.6.1: cite each
+    use individually)."""
+    out: list[dict] = []
+    for s in sources:
+        if s.status != "verified":
+            continue
+        place, sentences = ("states", s.quotes) if s.quotes else ("abstract", None)
+        if sentences is None:
+            sentences = style.split_sentences(s.abstract)
+        out += [
+            {"span_id": f"{s.key}#{place}.{i}", "source": s.key, "text": text}
+            for i, text in enumerate(sentences, start=1)
+        ]
+    return out
+
+
+#: Where a gap turns from what prior studies found to what they leave open.
+NOT_KNOWN = re.compile(
+    r"\b(?:(?:it\s+)?(?:is|remains)\s+(?:not\s+(?:yet\s+)?known|unknown|unclear)|"
+    r"no\s+(?:prior\s+|earlier\s+|reviewed\s+)?(?:study|studies)\b|"
+    r"none\s+of\s+(?:them|these|those)\b|"
+    r"(?:has|have)\s+not\s+(?:yet\s+)?been\s+(?:tested|reported|examined|studied|measured))",
+    re.I,
+)
+#: What a background says when it reports prior work, which it then cites.
+PRIOR_WORK = re.compile(
+    r"\b(?:stud(?:y|ies)|literature|prior\s+work|previous\s+work|earlier\s+work|authors?|"
+    r"researchers?|reported|reports|have\s+been\s+shown|has\s+been\s+shown)\b",
+    re.I,
+)
+#: This paper's own study, which a background of its case may name without a source.
+OWN_STUDY = re.compile(
+    r"\b(?:this|the\s+present|the\s+current|our|the)\s+study\b(?!\s+(?:by|of)\b)", re.I
+)
+#: A capitalised word that names something of the sources (a model, a dataset, a place).
+NAME = re.compile(r"\b[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b")
+#: Words that open sentences or clauses with a capital and name nothing.
+UNNAMED = frozenset(["A", "An", "The", "In", "For", "At", "Prior", "Previous", "Earlier", "It"])
+
+
+def known_part(gap: str) -> str:
+    """What a gap says prior studies found, before it turns to what they leave open; empty when
+    it opens on what is not known."""
+    found = NOT_KNOWN.search(gap)
+    return gap[: found.start()].strip(" ,;:-") if found else ""
+
+
+def span_problems(text: str, spans: list[str]) -> list[str]:
+    """What a sentence says of its sources that the source sentences it rests on do not say: a
+    number, a name, or a claim verb stronger than theirs (The Craft of Research, 9.4.1: report
+    evidence accurately; 6.6.4: record the scope and confidence of a claim)."""
+    said = " ".join(spans)
+    bare = strip_marks(text)
+    out = []
+    typed = numerals_of([bare]) | {str(n) for n in _number_words(bare)}
+    given = numerals_of([said]) | {str(n) for n in _number_words(said)}
+    missing = sorted(typed - given)
+    if missing:
+        out.append(
+            f"{', '.join(missing)}: no sentence it rests on gives this number; give the number "
+            "as the source states it, or leave it out"
+        )
+    lower = craft.style_stems(said) | {w.lower() for w in re.findall(r"[A-Za-z0-9-]+", said)}
+    first = {m.group(0) for m in re.finditer(r"(?:^|[.;:]\s+)([A-Z]\w*)", bare)}
+    names = [
+        n
+        for n in dict.fromkeys(NAME.findall(bare))
+        if n not in UNNAMED
+        and not re.fullmatch(r"H\d+", n)
+        and n.lower() not in lower
+        and not craft.style_stems(n) <= lower
+        and not any(n == f.split()[-1] for f in first)
+    ]
+    if names:
+        out.append(
+            f"“{names[0]}”: no sentence it rests on names it; say what the source says, in its "
+            "terms, and say a fact of this study in a statement of its own"
+        )
+    strongest = max((style.ORDER[style.strength_of(sp)] for sp in spans), default=0)
+    said_as = style.strength_of(bare)
+    if style.ORDER[said_as] > strongest:
+        out.append(
+            f"“{style.strong_claim_verb(bare) or said_as}” says it more firmly than the sentences "
+            "it rests on; use their strength (a source that reports a result is said to report "
+            "it)"
+        )
+    return out
+
+
+def source_statement_problems(
+    kind: str,
+    text: str,
+    sources: list[str],
+    span_ids: list[str],
+    spans: dict[str, dict],
+    unreadable: set[str],
+) -> list[str]:
+    """What a gap or a background says of its sources that they do not bear out. Each cited
+    source is cited for sentences of its own, named by span id (The Craft of Research, 14.6.1);
+    what the statement says of them keeps their numbers, names and strength (9.4.1, 6.6.4). A
+    gap opens on what those sentences show before it turns to what they leave open (16.2-16.3),
+    when a source it cites can be read. A background that reports no prior work is a fact of the
+    study's own case and cites none."""
+    out: list[str] = []
+    unknown = [x for x in span_ids if x not in spans]
+    if unknown:
+        out.append(f"{unknown} are not source sentences: name ids of the sentences given")
+    rests = [spans[x] for x in span_ids if x in spans]
+    stray = sorted({r["source"] for r in rests} - set(sources))
+    if stray:
+        out.append(f"it rests on sentences of {stray}, which it does not cite: cite them or drop")
+    for key in sources:
+        if key not in unreadable and not any(r["source"] == key for r in rests):
+            out.append(
+                f"it cites {key} but rests on none of its sentences: name the sentences "
+                f"({span_form(key, spans)}) that show what it says"
+            )
+    texts = [r["text"] for r in rests]
+    if kind == "background":
+        if not sources and PRIOR_WORK.search(OWN_STUDY.sub(" ", text)):
+            out.append(
+                "it reports prior work without its sources: cite the sources and the sentences "
+                "that show it; a fact of this study's own case cites none"
+            )
+        elif texts:
+            out += span_problems(text, texts)
+    if kind == "gap" and any(key not in unreadable for key in sources):
+        known = known_part(text)
+        if len(own_words(known)) < 3:
+            out.append(
+                "it says what is not known without what the cited studies found (The Craft of "
+                "Research, 16.2-16.3): open on what their sentences show, then turn to what they "
+                "leave open (“Prior studies found that …; it is not known whether …”)"
+            )
+        elif texts:
+            out += span_problems(known, texts)
+    return out
+
+
+def readable_sources(frame: Frame) -> set[str]:
+    """The keys of the verified sources whose own sentences the run has."""
+    return {s.key for s in frame.sources if s.status == "verified" and not s.unreadable}
+
+
+def held_gaps(frame: Frame) -> dict[str, str]:
+    """The gaps held back after their repairs, each with why."""
+    return {
+        sid: s.blocked_reason or "blocked"
+        for sid, s in frame.statements.items()
+        if s.type == "gap" and s.status == "blocked"
+    }
+
+
+def cited_span_problems(plan: SentencePlan, frame: Frame) -> list[str]:
+    """A planned sentence that cites a source rests on sentences of it, named in its spans or in
+    those of a statement it carries (The Craft of Research, 14.6.1), and on no sentence of a
+    source it does not cite."""
+    spans = {x["span_id"]: x for x in source_spans(frame.sources)}
+    unreadable = {s.key for s in frame.sources if s.unreadable}
+    carried = [
+        x for sid in plan.statements if sid in frame.statements for x in frame.statements[sid].spans
+    ]
+    out = []
+    unknown = [x for x in plan.spans if x not in spans]
+    if unknown:
+        out.append(f"{unknown} are not source sentences: name ids of the sentences given")
+    stray = sorted({spans[x]["source"] for x in plan.spans if x in spans} - set(plan.cites))
+    if stray:
+        out.append(f"its spans are sentences of {stray}, which it does not cite")
+    rests = {spans[x]["source"] for x in [*plan.spans, *carried] if x in spans}
+    for key in plan.cites:
+        if key in spans_sources(spans) and key not in unreadable and key not in rests:
+            out.append(
+                f"it cites {key} but rests on none of its sentences: name them in its spans "
+                f"({span_form(key, spans)}), or carry the statement that rests on them"
+            )
+    return out
+
+
+def span_form(key: str, spans: dict[str, dict]) -> str:
+    """How the sentence ids of a source read: its card's sentences or its abstract's."""
+    place = next((x.split("#")[1].split(".")[0] for x in spans if x.startswith(key + "#")), "")
+    return f"{key}#{place or 'abstract'}.N"
+
+
+def spans_sources(spans: dict[str, dict]) -> set[str]:
+    return {x["source"] for x in spans.values()}
+
+
+def _number_words(text: str) -> list[int]:
+    return [NUMBER_WORDS[m[1].lower()] for m in WORD_NUMBER.finditer(text)]
+
+
+def _record_strings(value: Any) -> list[str]:
+    """Every string the record holds, wherever it sits."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _record_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _record_strings(v)]
+    return []
+
+
+def uncited_quotation_problems(text: str, frame: Frame) -> list[str]:
+    """A quotation in a sentence that cites no source: a quotation of another work stands only
+    with its citation (Writing Craft CR-1305). The study's own record is not another work: its
+    words, as the record states them (a protocol's split rule), may be quoted without one."""
+    spans = [m[1] for m in style.QUOTED.finditer(text)]
+    if not spans:
+        return []
+    record = "\n".join(style._same(s) for s in _record_strings(frame.evidence.pkg.model_dump()))
+    return [
+        f"the quotation “{span[:40]}…” needs the citation of its source; a sentence that cites "
+        "none says it in its own words"
+        for span in spans
+        if style._same(span) not in record
+    ]
+
+
 def citing_problems(text: str, frame: Frame) -> list[str]:
     """A sentence that cites a source: prints none of the study's own computed values; quotes
     the source only word for word; and attributes no finding to a source whose content the run
     could not read, which it may only list among the studies of its topic."""
     keys = cite_keys(text)
     if not keys:
-        return []
+        return uncited_quotation_problems(text, frame)
     out = []
     own = [
         k for k, _ in token_keys(text) if k in frame.ledger and frame.ledger[k].kind in OWN_VALUES
@@ -535,7 +1062,7 @@ def argued_problems(s: Sentence, frame: Frame) -> list[str]:
     text = style.plain(s.text)
     if any(frame.ack_levels.get(x, 0) >= 5 for x in s.statements) and DISMISSIVE.match(text):
         out.append(
-            "a conceded objection is granted plainly (“It must be acknowledged that …”, “We "
+            "a conceded objection is granted plainly (“Admittedly, …”, “We "
             "cannot rule out that …”), never waved away with “despite” or “although”"
         )
     if any(x in frame.assumed for x in s.statements) and not ASSUMES.search(text):
@@ -543,11 +1070,326 @@ def argued_problems(s: Sentence, frame: Frame) -> list[str]:
             "a warrant no source states is the study's own assumption: say so (“We assume that "
             "…”, “This comparison rests on the assumption that …”), never as settled fact"
         )
+    out += [p for x in s.statements for p in response_problems(text, frame.statements.get(x))]
     record = frame.sex_term
     for word, pattern in SEX_GENDER.items():
         if record and word != record and pattern.search(text):
             out.append(f"the record's variable is “{record}”; call it that, not “{word}”")
     return out
+
+
+#: A sentence that says where a result is reported, and nothing of what it is: in the passive
+#: ("is shown in"), in the active ("the analysis reported monthly reductions"), or as a spread
+#: that says neither which way nor how far ("varied across months").
+REPORTED_WHERE = re.compile(
+    r"\b(?:is|are|was|were)\s+(?:\w+\s+)?(?:reported|shown|presented|given|listed|"
+    r"summari[sz]ed|displayed|collected|gathered|included\s+(?:with|alongside))\b|"
+    r"\b(?:reported|reports|showed|shows|presented|presents|displayed|displays|listed)\b|"
+    r"\bvar(?:y|ies|ied|ying)\b|"
+    r"\bappears?\b|\bbrings?\s+together\b|\bcan be found\b",
+    re.I,
+)
+#: Words that say what a result was.
+RESULT_WORDS = re.compile(
+    r"\b(?:higher|lower|larger|smaller|gain\w*|los[st]|rose|fell|increase\w*|decrease\w*|"
+    r"improv\w*|exceed\w*|differ(?:s|ed|ing)?|zero|clear|above|below|retain\w*|kept|held|same|"
+    r"highest|lowest|most|least|supported|shown|not shown)\b",
+    re.I,
+)
+
+
+def pointer_only_problems(text: str) -> list[str]:
+    """A sentence that names a table or figure only to say a result is reported there tells the
+    reader nothing they could not get from the bracket (The Craft of Research, 13.4: each
+    sentence does something for the argument): it says what the result was, the exhibit in
+    brackets. A sentence that prints a value says what it is."""
+    marks = [k for k, _ in token_keys(text)]
+    if not marks or any(not k.startswith(("tab:", "fig:")) for k in marks):
+        return []
+    plain = style.plain(TOKEN.sub(" ", text))
+    if not REPORTED_WHERE.search(plain) or RESULT_WORDS.search(REPORTED_WHERE.sub(" ", plain)):
+        return []
+    return [
+        "the sentence only says where a result is reported; say what it was (its direction, "
+        "whether its interval included zero), naming it, with the exhibit in brackets"
+    ]
+
+
+#: An exhibit mark in brackets that a preposition governs ("shown in ({{tab:models}})"): the
+#: bracket makes the sentence read "shown in (Table 1)".
+BRACKETED_OBJECT = re.compile(
+    r"\b(?:in|see|from|of|on|by|with)\s+\(\s*\{\{(?:tab|fig):[^}]+\}\}\s*\)", re.I
+)
+
+
+def bracketed_object_problems(text: str) -> list[str]:
+    """A table or figure the sentence names as part of it is written bare ("as Table 1
+    shows"), and one it only points to stands in brackets after the claim ("… (Table 1)"):
+    never both, as "shown in (Table 1)"."""
+    found = BRACKETED_OBJECT.search(text)
+    return (
+        [
+            f"“{found[0]}” reads “in (Table 1)”: point to the exhibit in brackets after the claim "
+            "(“… lower error ({{tab:<id>}})”), or name it bare in the sentence (“as {{tab:<id>}} "
+            "shows”)"
+        ]
+        if found
+        else []
+    )
+
+
+#: Where the paper's response begins after an acknowledgment (The Craft of Research, 10.5.2).
+#: Where a sentence turns from the reader's view to the paper's answer ("…, but …", "…, although
+#: the record shows …").
+RESPONSE = re.compile(
+    r"(?:,|;)\s*(?:but|however|yet|although|though|whereas)\b|\.\s+(?:But|However)\b"
+)
+
+
+#: The words an acknowledgment opens with (The Craft of Research, 10.5.1).
+ACKNOWLEDGES = re.compile(
+    r"\s*(?:it is easy to|some evidence|it may seem|this may have|a reader may think|"
+    r"a natural first reading|at first sight|others might object|"
+    r"there are (?:those|some|many)|"
+    r"some (?:researchers|critics|scholars)|it must be acknowledged|admittedly|granted|"
+    r"we cannot rule out|although|while|despite|even though)\b",
+    re.I,
+)
+
+
+#: How much of a claim's own words a Limitations sentence may say before it says the claim again.
+STANDING_OVERLAP = 0.7
+
+
+def standing_claim_problems(para: DraftParagraph, frame: Frame) -> list[str]:
+    """A Limitations paragraph closes on what of the claim still stands under its limit, the
+    claim named briefly by what it found and bounded by that limit, never the claim's whole
+    sentence nor its verdict again: the claim
+    and its verdict were said where they were reached. The claim is held in both its wordings:
+    the locked one and the one the researcher approved, which adds its scope and its hedge, so
+    a sentence that says the locked claim again ("consistent with the conclusion that, for the
+    evaluated period, B predicted with a lower error than A") is found though it leaves out
+    the words the approved wording adds."""
+    if not para.paragraph_id.startswith("limitations-"):
+        return []
+    out = []
+    for i, s in enumerate(para.sentences, start=1):
+        if frame.trusted(s):
+            continue
+        claims = [
+            frame.statements[x]
+            for x in s.statements
+            if x in frame.statements
+            and frame.statements[x].type in ("finding", "conclusion", "implication")
+        ]
+        if not claims:
+            continue
+        said = style.stems(TOKEN.sub(" ", s.text))
+        verdict = any(k.endswith(".verdict") for k, _ in token_keys(s.text))
+        whole = [
+            c.statement_id
+            for c in claims
+            if any(
+                (words := own_words(wording)) and len(words & said) >= STANDING_OVERLAP * len(words)
+                for wording in dict.fromkeys(x for x in (c.approved_text, c.text) if x)
+            )
+        ]
+        if verdict or whole:
+            out.append(
+                f"{para.paragraph_id}.s{i}: it says the claim again"
+                + (f" ({', '.join(whole)}, in most of its words)" if whole else " with its verdict")
+                + ": say only what of it still stands under this paragraph's limit, the claim "
+                "named briefly by what it found and bounded by that limit in words of its own, "
+                "never its whole sentence or its verdict"
+            )
+    return out
+
+
+#: How many words of another paragraph's limit, its own and no other's, a Limitations closing
+#: may say before it names that limit.
+OTHER_LIMIT_WORDS = 2
+#: Words every closing may say, whatever its limit: how a claim is bounded, not by what.
+BOUNDING_WORDS = (
+    "not no hold holds within mean means include includes zero interval intervals establish "
+    "established show shows result results finding findings claim conclusion therefore thus "
+    "limit limits limited bound bounded study evaluated split splits data estimate difference"
+)
+
+
+def closing_limit_problems(paragraphs: list[DraftParagraph], frame: Frame) -> list[str]:
+    """Each Limitations paragraph closes on what of the claim stands under its own limit, never
+    under another paragraph's: a closing that says the words only another paragraph's limit says
+    ("not for later periods" in a paragraph on shared courses) says that limit twice, and every
+    paragraph would close alike."""
+    statements = getattr(frame, "statements", None) or {}
+    limits = ("limitation", "acknowledgment")
+
+    def carried(para: DraftParagraph, kinds) -> list[str]:
+        return [
+            x
+            for s in para.sentences
+            for x in s.statements
+            if x in statements and statements[x].type in kinds
+        ]
+
+    def words_of(ids) -> set[str]:
+        return {
+            w
+            for x in ids
+            for wording in (statements[x].approved_text, statements[x].text)
+            if wording
+            for w in own_words(TOKEN.sub(" ", wording))
+        }
+
+    mine = [p for p in paragraphs if p.paragraph_id.startswith("limitations-")]
+    terms = {w for t in getattr(frame, "key_terms", []) or [] for w in own_words(t)}
+    out = []
+    for para in mine:
+        own = words_of(carried(para, limits))
+        for i, s in enumerate(para.sentences, start=1):
+            claims = [
+                x
+                for x in s.statements
+                if x in statements
+                and statements[x].type in ("finding", "conclusion", "implication")
+            ]
+            if not claims or frame.trusted(s):
+                continue
+            said = style.stems(TOKEN.sub(" ", s.text))
+            known = own | words_of(claims) | terms | style.stems(BOUNDING_WORDS)
+            for other in mine:
+                if other is para:
+                    continue
+                for x in dict.fromkeys(carried(other, ("limitation",))):
+                    theirs = words_of([x]) - known
+                    shared = sorted(theirs & said)
+                    if len(shared) >= OTHER_LIMIT_WORDS:
+                        out.append(
+                            f"{para.paragraph_id}.s{i}: it bounds the claim by the limit of "
+                            f"{other.paragraph_id} ({x}: “{', '.join(shared)}”), which that "
+                            "paragraph states: bound it by this paragraph's own limit"
+                        )
+                        break
+                else:
+                    continue
+                break
+    return out
+
+
+#: How many words only one limit, objection or note says a sentence of another paragraph may say
+#: before it says that point again.
+ELSEWHERE_WORDS = 3
+#: The sections that discuss what the Results report: each point they make is made once.
+DISCUSSING = ("discussion", "limitations", "conclusion")
+#: A prior study named in the running text ("Xin (2026) reported …", "Smith et al. (2020)").
+NAMED_STUDY = re.compile(r"\b[A-Z][\w'-]+(?: et al\.| and [A-Z][\w'-]+)? \(\d{4}[a-z]?\)")
+
+
+def said_elsewhere(
+    sentences: list[tuple[str, Sentence]], frame: Frame
+) -> list[tuple[str, str, str]]:
+    """Each sentence of the sections that discuss the results that says the point of a limit, an
+    objection or a note another paragraph carries, in words only that point says: (sentence id,
+    statement id, the paragraph that carries it). The story recalls claims; it says each of
+    these in one paragraph."""
+    statements = getattr(frame, "statements", None) or {}
+    ideas = ("limitation", "acknowledgment", "note")
+    homes: dict[str, set[str]] = {}
+    for sid, s in sentences:
+        for x in s.statements:
+            homes.setdefault(x, set()).add(sid.rsplit(".s", 1)[0])
+
+    def words_of(x: str) -> set[str]:
+        st = statements[x]
+        return {
+            w
+            for wording in (st.approved_text, st.text)
+            if wording
+            for w in own_words(TOKEN.sub(" ", wording))
+        }
+
+    points = {x: words_of(x) for x in homes if x in statements and statements[x].type in ideas}
+    terms = {w for t in getattr(frame, "key_terms", []) or [] for w in own_words(t)}
+    common = terms | style.stems(BOUNDING_WORDS)
+    # A word two points share says neither alone.
+    seen: Counter = Counter(w for ws in points.values() for w in ws)
+    out = []
+    for sid, s in sentences:
+        pid = sid.rsplit(".s", 1)[0]
+        # A sentence that cites a prior study says that study's setting, which a limit of this
+        # one may share words with.
+        if (
+            pid.split("-", 1)[0] not in DISCUSSING
+            or frame.trusted(s)
+            or cite_keys(s.text)
+            or NAMED_STUDY.search(s.text)
+        ):
+            continue
+        claims = [x for x in s.statements if x in statements]
+        own = {w for x in claims for w in words_of(x)} | common
+        said = style.stems(TOKEN.sub(" ", s.text))
+        for x, ws in points.items():
+            if x in s.statements or pid in homes[x]:
+                continue
+            only = {w for w in ws if seen[w] == 1} - own
+            if len(only & said) >= ELSEWHERE_WORDS:
+                out.append((sid, x, sorted(homes[x])[0]))
+                break
+    return out
+
+
+def answered_once_problems(para: DraftParagraph, frame: Frame) -> list[str]:
+    """A paragraph that raises a reader's objection says it, then answers it once (The Craft of
+    Research, 10.4): the objection's sentence ends on the objection, and the next sentence that
+    carries the acknowledgment answers it from its grounds ("But the course-level interval …").
+    An objection's sentence that turns on "but" to the answer, followed by another sentence
+    that answers it, says the answer twice."""
+    out = []
+    for x in dict.fromkeys(x for s in para.sentences for x in s.statements):
+        st = frame.statements.get(x)
+        if st is None or st.type != "acknowledgment":
+            continue
+        carrying = [(i, s) for i, s in enumerate(para.sentences, 1) if x in s.statements]
+        if len(carrying) < 2:
+            continue
+        i, first = carrying[0]
+        text = style.plain(first.text)
+        if not frame.trusted(first) and ACKNOWLEDGES.match(text) and RESPONSE.search(text):
+            out.append(
+                f"{para.paragraph_id}.s{i}: the objection's sentence also gives the answer, which "
+                f"the next sentence carrying {x} gives again; end this one on the objection and "
+                "answer it once, in the next sentence, from its grounds (“But …”)"
+            )
+    return out
+
+
+def _ack_parts(st: Statement) -> tuple[str, str]:
+    """An acknowledgment statement's objection and the paper's answer, as code words them."""
+    objection, _, rest = st.text.removeprefix("A reader may object: ").partition(
+        " The paper's answer: "
+    )
+    return objection, rest.split(" What the claim grants: ")[0]
+
+
+def response_problems(text: str, st: Statement | None) -> list[str]:
+    """After an acknowledgment, the words that begin with "but" or "however" are the paper's
+    response, its answer from the record (The Craft of Research, 10.5.1-10.5.2): what follows
+    them says what the answer says beyond the objection. A sentence that puts the objection's own
+    reason there ("…, but students share courses") argues the reader's side as the paper's."""
+    if st is None or st.type != "acknowledgment" or not ACKNOWLEDGES.match(text):
+        return []
+    found = list(RESPONSE.finditer(text))
+    if not found:
+        return []
+    objection, answer = _ack_parts(st)
+    own = style.stems(answer) - style.stems(objection) - style.stems(" ".join(style.FUNCTION_WORDS))
+    said = style.stems(text[found[-1].end() :])
+    if not own or said & own:
+        return []
+    return [
+        "after “but” comes the paper's answer, from its grounds, not the objection's own reason: "
+        f"say what the answer says ({answer})"
+    ]
 
 
 #: Words that draw a conclusion from what came before.
@@ -556,12 +1398,24 @@ INFERENCE = re.compile(
 )
 
 
+#: The kinds of statement whose limit a later sentence of the paragraph may draw on: "the gain
+#: is therefore a within-period estimate" after the limitation that bounds it.
+BOUNDS = ("limitation", "assumption")
+
+
 def inference_problems(s: Sentence, before: set[str], frame: Frame) -> list[str]:
-    """ "Therefore" draws a conclusion, so it stands only in a sentence that carries a conclusion
-    or an implication whose premise an earlier sentence of the paragraph has said; anywhere else
-    it asserts a step the argument does not make."""
-    found = INFERENCE.search(style.plain(s.text))
+    """ "Therefore" draws a conclusion, so it stands only where the paragraph has given its
+    premise: in the same sentence, as the clause before the word ("the gain held when courses
+    were resampled, so it does not rest on a few courses"); in an earlier sentence that says
+    the premise of the conclusion or implication this one carries; or, for a sentence that
+    qualifies a claim or sums the paragraph up, in an earlier sentence that states the limit it
+    draws on. Anywhere else it asserts a step the argument does not make."""
+    text = style.plain(s.text)
+    found = INFERENCE.search(text)
     if not found:
+        return []
+    head = text[: found.end() - len(found[0].lstrip(",; "))]
+    if head.rstrip().endswith((",", ";")) and len(head.split()) >= 4:
         return []
     drawn = [
         st
@@ -569,6 +1423,9 @@ def inference_problems(s: Sentence, before: set[str], frame: Frame) -> list[str]
         if (st := frame.statements.get(x)) is not None and st.type in WARRANTED
     ]
     if any(set(st.links_from) & before for st in drawn):
+        return []
+    limits = {x for x in before if getattr(frame.statements.get(x), "type", "") in BOUNDS}
+    if s.role in ("qualification", "summary") and limits:
         return []
     return [
         f"“{found[0].strip(',; ')}” draws a conclusion the paragraph has not argued for: carry the "
@@ -579,13 +1436,473 @@ def inference_problems(s: Sentence, before: set[str], frame: Frame) -> list[str]
 
 #: A verdict said in words: "H2 was supported", "H4 was not shown".
 TYPED_VERDICT = re.compile(
-    r"\b(?:was|were|is|are)\s+(?:not\s+)?(?:supported|shown|contradicted|deferred|tested)\b",
-    re.I,
+    r"(?i:\b(?:was|were|is|are)\s+(?:not\s+)?(?:supported|shown|contradicted|deferred|tested)\b)"
+    # A verdict said of a label with no verb: "with H1 supported and H2 and H4 not shown".
+    r"|(?<![\w-])[A-Z]+\d+[a-z]?\s+(?i:(?:not\s+)?(?:supported|shown|contradicted|deferred))\b",
 )
 
 
 #: Where one clause of a sentence ends and another begins.
-VERDICT_CLAUSE = re.compile(r"[;:]|\b(?:while|whereas|but)\b", re.I)
+TYPED_VERDICT_CLAUSE = re.compile(r"[;:]|\b(?:while|whereas|but)\b", re.I)
+
+
+#: Words that give a comparison a direction: "higher … than", "improved", "exceeded".
+DIRECTION = re.compile(
+    r"\b(?:higher|lower|greater|smaller|larger|better|worse)\b(?:\s+\S+){0,4}?\s+than\b"
+    r"|\b(?:improv|increas|decreas|outperform|exceed|reduc)\w*\b",
+    re.I,
+)
+#: Words before a direction that deny or ask it ("did not improve", "whether it improved").
+DENIED = re.compile(r"\b(?:not|no|never|whether|if|nor)\b", re.I)
+#: A sign said of an estimate in words ("remained positive", "was above zero").
+SIGNED = re.compile(
+    r"\b(?:remained|was|were|stayed|stays|is|are)\s+(?:positive|negative|above\s+zero|below\s+zero)\b",
+    re.I,
+)
+
+
+def _directed(text: str) -> re.Match[str] | None:
+    """The words that give a comparison a direction, when nothing before them denies it."""
+    bare = TOKEN.sub("X", text)
+    for found in (DIRECTION.search(bare), SIGNED.search(bare)):
+        if found and not DENIED.search(" ".join(bare[: found.start()].split()[-6:])):
+            return found
+    return None
+
+
+def direction_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """An estimate whose interval includes 0 shows no clear direction: the clause that prints it
+    says "no clear difference" with the interval, never which way it went. Clause by clause, so
+    a sentence may still give the direction of another estimate whose interval excludes 0."""
+    out = []
+    for clause in re.split(r";|\.\s", text):
+        open_ = []
+        for key, _ in token_keys(clause):
+            base = key.removesuffix(".ci")
+            entry = ledger.get(f"{base}.ci")
+            if entry is not None and isinstance(entry.value, tuple):
+                lo, hi = entry.value
+                if lo < 0 < hi and base not in open_:
+                    open_.append(base)
+        if not open_:
+            continue
+        found = _directed(clause)
+        if found:
+            out.append(
+                f"“{found[0]}”: the interval of {', '.join(open_)} includes 0, so it shows no "
+                "clear direction; write “no clear difference” with the interval"
+            )
+    return out
+
+
+#: A comparison label that names its two sides: "GB-CW − GB-C" (target minus control).
+SIDES = re.compile(r"^(\S+) − (\S+)$")
+LOWER_WORDS = {"lower", "less", "smaller", "fewer"}
+HIGHER_WORDS = {"higher", "more", "greater", "larger"}
+
+
+#: Words that set a bound on how large an effect could be ("an upper bound on the benefit", "an
+#: upper benchmark", "the most a perfect input could bring", "at most what … could provide", "the
+#: benefit of a perfect forecast", "the best case").
+BOUND_CLAIM = re.compile(
+    r"\b(?:upper|lower)[- ](?:bounds?|benchmarks?|limits?|ceilings?)\b|\bat most what\b|"
+    r"\bthe most (?:that )?(?:a|an|any)\b[^.;]{0,40}?\b(?:could|can|would|might)\b|"
+    r"\bceiling (?:on|for)\b|\bbest[- ]case\b|"
+    r"\b(?:maximum|largest possible|greatest possible) (?:benefit|gain|improvement|reduction)\b|"
+    r"\bperfect (?:forecasts?|information|knowledge|foresight|inputs?)\b",
+    re.I,
+)
+#: A sentence that says a bound is the authors' reasoning, an assumption they state, not a
+#: result: "we treat … as an upper bound", "assuming …". The paper never speaks of "the record",
+#: the writer's input, so the reasoning is the authors' own.
+RECORD_REASONING = re.compile(
+    r"\bwe (?:treat|regard|take|read|judge|consider)\b|\bassum\w*\b",
+    re.I,
+)
+
+
+#: A figure or table named by a typed number ("Figure 3"), not by its mark.
+TYPED_EXHIBIT = re.compile(r"\b(?:figures?|figs?\.|tables?)\s+\d+\b", re.I)
+
+
+def analysis_ids(pkg) -> set[str]:
+    """The ids of the study's analyses and of their comparisons ("A1", "A3-week"), apart from
+    those that also name a model or a hypothesis, which the paper defines for its reader."""
+    spec = pkg.protocol.specification
+    ids = {a.analysis_id for a in spec.analyses} | {
+        c.comparison_id for c in pkg.results.comparisons
+    }
+    ids |= {a.analysis_id for a in pkg.results.added_analyses}
+    named = {t.treatment_id for t in spec.treatments} | {h.hypothesis_id for h in spec.hypotheses}
+    return ids - named
+
+
+def analysis_id_problems(text: str, ids: set[str]) -> list[str]:
+    """Outside Methods a result is named by what it compares, as its ledger label says ("the
+    B − A difference", "the week-level check of it"), never by its analysis id: Methods
+    introduces the ids, and a reader of the other sections does not keep them in mind."""
+    bare = TOKEN.sub(" ", text)
+    used = sorted(x for x in ids if re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", bare))
+    return [
+        f"“{x}” is an analysis id: outside Methods name the result by what it compares (“the "
+        "B − A difference”, “the week-level check of it”)"
+        for x in used
+    ]
+
+
+def introduced_hypotheses(pkg) -> set[str]:
+    """The hypotheses whose label the Methods introduce: code's Methods tie every hypothesis of
+    the protocol to what it says ("H1 states that …"), the ones it put off too, with why, so
+    every section may call each by its label."""
+    return {h.hypothesis_id for h in pkg.protocol.specification.hypotheses}
+
+
+#: A hypothesis's label as a reader meets it ("H3"), not part of a longer name ("GB-H3").
+HYPOTHESIS_LABEL = re.compile(r"(?<![\w-])H\d+(?![\w-])")
+
+
+def hypothesis_label_problems(text: str, labels: set[str]) -> list[str]:
+    """A hypothesis is called by a label the Methods introduced: a label the protocol does not
+    hold names nothing a reader was told of. ``labels``: the labels introduced; a verdict mark,
+    which names its hypothesis for code, is not a label the reader reads."""
+    bare = TOKEN.sub(" ", text)
+    used = sorted({m[0] for m in HYPOTHESIS_LABEL.finditer(bare)} - set(labels))
+    return [
+        f"“{x}” is no hypothesis of the protocol, whose hypotheses the Methods introduce: call a "
+        "hypothesis by its own label"
+        for x in used
+    ]
+
+
+def bound_claim_problems(text: str) -> list[str]:
+    """A bound on an effect that no analysis estimated (how much an input could at most bring)
+    is reasoning, not a result: the paper says it as the record's, or says what the results
+    support, never as a finding. An interval's bounds, which its mark prints, are results."""
+    out = []
+    for sentence in style.split_sentences(text):
+        found = BOUND_CLAIM.search(TOKEN.sub(" ", sentence))
+        if not found or RECORD_REASONING.search(sentence):
+            continue
+        if any(k.endswith(".ci") for k, _ in token_keys(sentence)) or "interval" in sentence:
+            continue
+        out.append(
+            f"“{found[0]}” sets a bound on an effect that no analysis estimated: say it as the "
+            "authors' reasoning (“we treat … as an upper bound on …, assuming …”), or say only "
+            "what the results "
+            "support (the measured difference may overstate what the untested case would bring)"
+        )
+    return out
+
+
+#: Words that say a thing as possible, or as what the data cannot tell, never as found.
+POSSIBLE = re.compile(
+    r"\b(?:may|might|could|possibly|perhaps|potentially|whether|suggests?|suggesting|"
+    r"cannot\s+(?:be\s+)?(?:tell|told|say|said|known|determined|established|shown))\b",
+    re.I,
+)
+#: How many of a reading's own words make a sentence say it.
+READING_WORDS = 3
+#: Where a sentence's clauses part: a comma alone does not ("some flags may have, in effect,
+#: come after …" is one clause).
+CLAUSES = re.compile(r"[;:]|\b(?:because|since|so|but|although|though|while|whereas)\b", re.I)
+
+
+def reading_problems(text: str, pkg) -> list[str]:
+    """What a flag reads into a measurement is a reading, not a result: the record measured one
+    thing ("sat no first-semester evaluation") and the flag infers another from it ("the student
+    stopped attending"), which no analysis observed. A sentence says the reading as a
+    possibility, or says what the data cannot tell, never as found."""
+
+    def roots(words: set[str]) -> set[str]:
+        # A word's first five letters: "attendance" says what "attend" says.
+        return {w[:5] for w in words}
+
+    out = []
+    for fid, (seen, read) in flag_readings(pkg).items():
+        words = roots(own_words(read)) - roots(own_words(seen))
+        if len(words) < 2:
+            continue
+        need = min(READING_WORDS, len(words))
+        for sentence in style.split_sentences(text):
+            bare = TOKEN.sub(" ", sentence)
+            if len(words & roots(style.stems(bare))) < need:
+                continue
+            # The hedge belongs to the clause that says the reading ("this may mean that …"): a
+            # "whether" in another clause hedges another claim.
+            clauses = [c for c in CLAUSES.split(bare) if c.strip()]
+            said = max(clauses, key=lambda c: len(words & roots(style.stems(c))))
+            if not POSSIBLE.search(said):
+                out.append(
+                    f"it says as found what flag {fid} only reads into a measurement (“{read}”): "
+                    f"what was measured is “{seen}”, and nothing observed the rest; say the "
+                    "reading as a possibility (“…, so some … may …”), or say that the data cannot "
+                    "tell it"
+                )
+                break
+    return out
+
+
+#: A use set on the condition that the result holds where the study did not test it ("if the
+#: gain holds on later data", "worth testing on later data before it is relied on").
+_LATER = r"\b(?:later|new|future|subsequent|prospective|unseen)\b"
+_TESTED = r"\b(?:test\w*|validat\w*|confirm\w*|check\w*)\b"
+LATER_CONDITION = re.compile(
+    rf"\b(?:if|provided|once|until|unless|before)\b[^.;]*{_LATER}|{_LATER}[^.;]*{_TESTED}|"
+    rf"{_TESTED}[^.;]*{_LATER}",
+    re.I,
+)
+#: The limit that says the test sets were not later than the training sets.
+TIME_SPLIT = "LIM-time-split"
+
+
+def untested_use_problems(text: str, statements: dict) -> list[str]:
+    """An implication proposes a use on data later than the study's (next year's units): when
+    its test sets were not later than its training sets, nothing tested that use, so the
+    implication states it on that condition, never as what the results support."""
+    if TIME_SPLIT not in statements or LATER_CONDITION.search(TOKEN.sub(" ", text)):
+        return []
+    return [
+        "the test sets were not later than the training sets, so nothing tested how the "
+        "results hold on later data: state the implication on that condition (“…, if the gain "
+        "holds on later data”, or “… is worth testing on later data before it is relied on”)"
+    ]
+
+
+#: A claim verb that hedges the clause it governs ("the results suggest that …").
+CLAIM_VERB = re.compile(
+    r"\b(?:suggests?|suggested|indicates?|indicated|impl(?:y|ies|ied))\s+(?:that\b)?", re.I
+)
+#: Where the clause a claim verb governs ends.
+CLAUSE_END = re.compile(r"[.;]|,\s+(?:but|while|whereas|although|though|and)\b", re.I)
+#: A second hedge in that clause.
+MODAL = re.compile(r"\b(?:may|might|could)\b(?!\s+not\b)", re.I)
+
+
+#: A sentence that says what a term means.
+MEANS = r"\s+(?:here\s+)?(?:means|refers to|is defined as|denotes|is)\s+"
+
+
+def term_as_metric_problems(text: str, frame) -> list[str]:
+    """A term the paper argues about is measured by a metric, never the metric itself: "risk
+    ranking means recall among the top fifth flagged" (the stored run) makes a ranking a share of
+    students, and the claim about the one reads as a claim about the other."""
+    metrics = [m.name for m in frame.evidence.pkg.protocol.specification.metrics if m.name]
+    terms = [t for t in getattr(frame, "key_terms", []) or [] if t]
+    bare = style.plain(TOKEN.sub(" ", text))
+    out = []
+    for t in terms:
+        if any(t.lower() == m.lower() for m in metrics):
+            continue
+        for m in metrics:
+            head = re.escape(m.split()[0])
+            if re.search(rf"\b{re.escape(t)}{MEANS}(?:the\s+)?{head}\b", bare, re.I):
+                out.append(
+                    f"“{t}” is said to be {m}: a term is measured by a metric, not the metric; "
+                    f"say what it is and that it is measured by {m.lower()} (“…, measured by …”)"
+                )
+                break
+    return out
+
+
+def stacked_hedge_problems(text: str) -> list[str]:
+    """One hedge a clause: the claim verb is the hedge, so the clause it governs says its claim
+    flat ("the results suggest that the model lowers …"); "suggest that … may lower" hedges it
+    twice and reads weaker than the evidence allows."""
+    out = []
+    for m in CLAIM_VERB.finditer(TOKEN.sub(" ", text)):
+        rest = TOKEN.sub(" ", text)[m.end() :]
+        end = CLAUSE_END.search(rest)
+        modal = MODAL.search(rest[: end.start() if end else len(rest)])
+        if modal:
+            out.append(
+                f"“{m[0]} … {modal[0]}” hedges one claim twice: the claim verb is its hedge, so "
+                f"say what it governs without “{modal[0]}”"
+            )
+    return out
+
+
+def sign_agreement_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A sentence that says one side had the lower or the higher value and prints their
+    difference says the same thing twice, so the two must agree: with the label "X − Y", "X had
+    lower … than Y" goes with a negative difference and "higher" with a positive one (and the
+    other way round when Y comes first). A writer told not to say "lower … by" a negative value
+    may turn the word instead of the wording."""
+    out = []
+    for clause in re.split(r";|(?<=[.!?])\s", text):
+        for key, _ in token_keys(clause):
+            entry = ledger.get(key)
+            sides = SIDES.match(entry.label) if entry is not None else None
+            if sides is None or not isinstance(entry.value, (int, float)) or entry.value == 0:
+                continue
+            x, y = (re.escape(s) for s in sides.groups())
+            words = "|".join(sorted(LOWER_WORDS | HIGHER_WORDS))
+            for first, second, flip in ((x, y, False), (y, x, True)):
+                m = re.search(
+                    rf"(?<![\w-]){first}(?![\w-])[^;]*?\b({words})\b[^;]*?\bthan\s+(?:the\s+)?"
+                    rf"{second}(?![\w-])",
+                    clause,
+                    re.I,
+                )
+                if m is None:
+                    continue
+                lower = m[1].lower() in LOWER_WORDS
+                negative = entry.value < 0
+                if lower != (negative != flip):
+                    right = "lower" if negative != flip else "higher"
+                    out.append(
+                        f"“{m[0]}”: {{{{{key}}}}} ({entry.label}) is "
+                        f"{'negative' if negative else 'positive'}, so the word that says which "
+                        f"way it went is “{right}”, not “{m[1]}”"
+                    )
+                break
+    return out
+
+
+#: A word that says which way a value went, then "by" and the value ("lower MAE … by {{A1}}").
+BY_AMOUNT = re.compile(
+    r"\b(?:lower|higher|less|more|greater|smaller|larger|fewer|reduc\w*|decreas\w*|"
+    r"increas\w*|improv\w*|rais\w*|rose|fell|cut|gain\w*|outperform\w*|exceed\w*)\b"
+    r"[^;.{}]{0,80}?\bby\s+(?:[a-z-]+\s+){0,3}\{\{([^}|]+)"
+    r"|\b(?:reduction|decrease|increase|improvement|gain|drop|rise|fall|decline|advantage|"
+    r"benefit)s?(?:\s+(?:in|over|from|for|of)\s+[^;.{}]{0,40}?)?\s+(?:of|was|were|is|are)\s+"
+    r"(?:[a-z-]+\s+){0,3}\{\{([^}|]+)",
+    re.I,
+)
+
+
+def signed_by_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A value printed after a word that already says which way it went is its size: "lower …
+    by {{A1}}", "lower … by an estimated {{A1}}", "a reduction of {{A1}}" or "the advantage
+    was {{A1}}" with A1 negative (an
+    estimate is target minus control) reads "lower by −12.973", which says higher. The sentence
+    gives the signed value as what it is, a difference."""
+    out = []
+    for m in BY_AMOUNT.finditer(text):
+        key = m[1] or m[2]
+        entry = ledger.get(key)
+        if entry is None or isinstance(entry.value, (str, tuple)):
+            continue
+        if isinstance(entry.value, (int, float)) and entry.value < 0:
+            out.append(
+                f"“{m[0].split()[0]} … {{{{{key}}}}}”: {{{{{key}}}}} is negative "
+                f"({entry.label}), so the direction word and the sign say it twice and read as "
+                f"the opposite; say the direction in words and give the value as the difference "
+                f"it is (“… had the lower …, a difference of {{{{{key}}}}} ({entry.label})”)"
+            )
+    return out
+
+
+def carried_direction_problems(
+    text: str, carried: list[Statement], ledger: dict[str, Entry]
+) -> list[str]:
+    """The same rule for an estimate a sentence names in words, through the statements it
+    carries, without printing it: a sentence that says the course-level check of a comparison
+    "remained positive" gives that comparison a direction its interval does not show."""
+    printed = {k.removesuffix(".ci") for k, _ in token_keys(text)}
+    open_ = []
+    for st in carried:
+        for key in st.keys:
+            base = key.removesuffix(".ci")
+            entry = ledger.get(f"{base}.ci")
+            if (
+                base not in printed
+                and entry is not None
+                and isinstance(entry.value, tuple)
+                and entry.value[0] < 0 < entry.value[1]
+                and base not in open_
+            ):
+                open_.append(base)
+    # A sentence that also says which one shows no clear difference has told them apart.
+    told = re.search(r"\bno clear difference\b|\binclud\w*\s+(?:0|zero)\b", text, re.I)
+    found = _directed(text) if open_ and not told else None
+    if found is None:
+        return []
+    return [
+        f"“{found[0]}”: it carries {', '.join(open_)}, whose interval includes 0, so that "
+        "comparison shows no clear direction; say which comparison has which result, and "
+        "write “no clear difference” for this one"
+    ]
+
+
+#: Where one clause of a verdict ends and another begins.
+VERDICT_CLAUSE = re.compile(r";|,\s*(?:while|whereas|but)\b", re.I)
+
+
+def foreign_verdict_problems(text: str, frame: Frame) -> list[str]:
+    """A sentence that prints a comparison's values never names, in one verdict, a hypothesis
+    that comparison judges together with one it does not: the reader takes the values to decide
+    both ("… {{A3}} (95% interval {{A3.ci}}); H2 and H4 were not shown" makes A3, the GB-E
+    against LR-E comparison, decide H2, the admission-grade one). The other hypotheses' verdicts
+    may follow in a clause of their own ("…, whereas H2 was not shown")."""
+    tests: dict[str, set[str]] = {}
+    for j in frame.evidence.judgements:
+        for a in j.analysis_ids:
+            tests.setdefault(a, set()).add(j.hypothesis_id)
+    hypotheses = {h for hs in tests.values() for h in hs}
+    out = []
+    for sentence in SENTENCE_END.split(text):
+        keys = [k for k, _ in token_keys(sentence)]
+        shown = {a for k in keys for a in tests if k == a or k.startswith((f"{a}.", f"{a}-"))}
+        if not shown:
+            continue
+        judged = set().union(*(tests[a] for a in shown))
+        for clause in VERDICT_CLAUSE.split(sentence):
+            if not any(k.endswith(".verdict") for k, _ in token_keys(clause)):
+                continue
+            named = [
+                h for h in hypotheses if re.search(rf"\b{re.escape(h)}\b", TOKEN.sub(" ", clause))
+            ]
+            foreign = sorted(h for h in named if h not in judged)
+            if foreign and any(h in judged for h in named):
+                out.append(
+                    f"{', '.join(foreign)}: named in one verdict with "
+                    f"{', '.join(sorted(h for h in named if h in judged))} beside the values of "
+                    f"{', '.join(sorted(shown))}, which judge {', '.join(sorted(judged))} only; "
+                    "give its verdict a clause after “whereas” or a sentence of its own that "
+                    "says what it compared"
+                )
+    return out
+
+
+def shared_verdict_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A verdict mark prints the verdict of its own hypothesis only: a hypothesis named together
+    with it ("H2 and H4 were {{H2.verdict}}") is said to have that verdict, which is wrong when
+    its own differs. Hypotheses whose verdicts agree may share one mark."""
+    verdicts = {
+        k.removesuffix(".verdict"): str(e.value)
+        for k, e in ledger.items()
+        if e.kind == "word" and k.endswith(".verdict")
+    }
+    ids = sorted(verdicts, key=len, reverse=True)
+    if not ids:
+        return []
+    one = "|".join(re.escape(h) for h in ids)
+    together = re.compile(
+        rf"\b(?:{one})\b(?:\s*,\s*(?:{one})\b)*\s*,?\s*(?:and|or|&)\s+(?:{one})\b"
+    )
+    out = []
+    for sentence in SENTENCE_END.split(text):
+        for clause in VERDICT_CLAUSE.split(sentence):
+            marks = {
+                k.removesuffix(".verdict")
+                for k, _ in token_keys(clause)
+                if k.endswith(".verdict") and k.removesuffix(".verdict") in verdicts
+            }
+            if not marks:
+                continue
+            for group in together.finditer(TOKEN.sub(" ", clause)):
+                named = set(re.findall(rf"\b(?:{one})\b", group[0]))
+                printed = {verdicts[m] for m in marks & named}
+                wrong = sorted(h for h in named - marks if verdicts[h] not in printed)
+                if wrong and printed:
+                    shared = ", ".join(f"{{{{{m}.verdict}}}}" for m in sorted(marks & named))
+                    own = f"{wrong[0]} was {{{{{wrong[0]}.verdict}}}}"
+                    out.append(
+                        f"“{group[0]}” share one verdict mark, {shared}, which prints its own "
+                        f"hypothesis's verdict, not that of {', '.join(wrong)}; give each its "
+                        f"own (“{own}”)"
+                    )
+    return out
 
 
 def typed_verdict_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
@@ -610,7 +1927,7 @@ def typed_verdict_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
         if not named:
             continue
         # The hypothesis the verdict is said of is one named in its own clause.
-        clause = next(c for c in VERDICT_CLAUSE.split(bare) if TYPED_VERDICT.search(c))
+        clause = next(c for c in TYPED_VERDICT_CLAUSE.split(bare) if TYPED_VERDICT.search(c))
         subject = [h for h in named if re.search(rf"\b{re.escape(h)}\b", clause)]
         word = re.sub(r"^\w+\s+", "", typed[0].lower())
         holders = [h for h, v in verdicts.items() if v == word]
@@ -723,7 +2040,7 @@ REVIEWED = re.compile(r"\bstudies reviewed\b", re.I)
 SMALL = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 #: The same scope in the writer's words ("within the cited sources").
 SOURCES_SCOPE = (
-    r"(?:within|in|among|across)\s+the\s+(?:cited|reviewed)\s+"
+    r"(?:within|in|among|across)\s+the\s+(?:(?:cited|reviewed|selected|listed)\s+)+"
     r"(?:sources|studies|papers|literature(?:\s+cards)?)(?:\s+reviewed)?"
 )
 #: That scope as a phrase of its own between commas ("Within the cited sources, it is not known
@@ -743,6 +2060,283 @@ def gap_qualifier(qualifier: str) -> str:
     return q.strip(" ,;")
 
 
+#: A sentence that says only that something is shown somewhere ("The comparison interval is
+#: reported (Table 2).", "Both checks are given in {{tab:main}}."): it carries no claim.
+ONLY_WHERE = re.compile(
+    r"^\s*(?:the|a|an|both|all|each)\b[^.;,]{0,60}?\b(?:is|are)\s+(?:reported|shown|given|listed|"
+    r"presented|summari[sz]ed|provided|displayed)\s*(?:in\s+)?\(?\{\{(?:tab|fig):[^}]+\}\}\)?\s*\.?\s*$",
+    re.I,
+)
+#: The verbs that report what a study did or found, in the present tense ("report", "finds").
+REPORTING_NOW = re.compile(
+    r"^(?:reports?|describes?|finds?|shows?|states?|notes?|evaluates?|argues?|suggests?|"
+    r"proposes?|observes?|demonstrates?|compares?|examines?|uses?|appl(?:y|ies)|tests?|"
+    r"concludes?|claims?|indicates?|predicts?|models?|trains?|identif(?:y|ies)|highlights?|"
+    r"emphasi[sz]es?|presents?|analy[sz]es?|investigates?|assess(?:es)?|measures?)$",
+    re.I,
+)
+
+
+#: A sentence's subject named by authors and year: "Smith et al. (2003)", "Lee and Kim (2020)".
+NARRATED = re.compile(
+    r"\b([A-Z][\w'’-]*(?:[ -][A-Z][\w'’-]*)*)(?:\s+et\s+al\.|\s+and\s+[A-Z][\w'’-]+)?\s+"
+    r"\((\d{4})\)"
+)
+
+
+def misnamed_problems(text: str, sources: list[Source]) -> list[str]:
+    """A work named as a sentence's subject is named as its source names its authors: a name
+    the source does not have ("Andersen" for Andersson, a key run together) points the reader
+    at no work in the references, and the bracket that cites it stays beside it."""
+    cited = set(cite_keys(text))
+    out = []
+    for m in NARRATED.finditer(TOKEN.sub(" ", text)):
+        year = m[2]
+        mine = [s for s in sources if s.key in cited and str(s.year) == year and s.authors]
+        if any(_family(s) in m[0] for s in mine):
+            continue
+        # The works of that year the sentence cites and names nowhere: the ones meant.
+        mine = [s for s in mine if _family(s) not in text]
+        if not mine:
+            continue
+        names = ", ".join(f"“{short_authors(s)} ({s.year})”" for s in mine)
+        out.append(
+            f"“{m[0]}” names no work this sentence cites; name its authors as the source gives "
+            f"them: {names}"
+        )
+    return out
+
+
+def _family(source: Source) -> str:
+    return source.authors[0].split(",")[0].strip()
+
+
+def attribution_problems(text: str, sources: list[Source]) -> list[str]:
+    """A sentence that names a study's authors as its subject gives the year after the names,
+    which the printed paper keeps in place of the bracket ("Kaufman et al. (2012) described"),
+    and reports what the study did in the past tense: it was done once, and is reported, while
+    what is established stands in the present ("Early records predict dropout [@a]")."""
+    bare = TOKEN.sub(" ", text)
+    out = []
+    for s in sources:
+        if not s.authors:
+            continue
+        family = re.escape(s.authors[0].split(",")[0].strip())
+        for m in re.finditer(
+            rf"(?<!and )(?<!& )\b{family}(?:\s+et\s+al\.?|\s+and\s+[A-Z][\w'-]+)?"
+            r"(\s+\((\d{4})\))?\s+([A-Za-z]+)\b",
+            bare,
+        ):
+            names = m[0][: m.start(1) - m.start(0)] if m[1] else m[0].rsplit(" ", 1)[0]
+            verb = m[3]
+            if not REPORTING_NOW.match(verb) and not verb.endswith("ed") and not m[1]:
+                continue
+            if not m[1]:
+                out.append(
+                    f"“{names} {verb}”: give the year after the authors (“{names} "
+                    f"({s.year or 'n.d.'})”), so the paper cites them once"
+                )
+            if REPORTING_NOW.match(verb):
+                out.append(
+                    f"“{verb}”: what a study did or found is reported in the past tense "
+                    f"(“{names} ({s.year or 'n.d.'}) reported”); the present is for what is "
+                    "established"
+                )
+    return list(dict.fromkeys(out))
+
+
+def reviewed_keys(frame: Frame) -> list[str]:
+    """The prior studies a gap is open among: those of the hypothesis stage's gaps the paper's
+    gaps are worded from, which showed that gap; without such gaps, every study the literature
+    cards come from."""
+    keys = [s.key for s in frame.sources if s.card_id]
+    named = {g for s in frame.statements.values() if s.type == "gap" for g in s.from_gaps}
+    rooted = {k for g in frame.research_gaps if g.gap_id in named for k in g.keys}
+    return [k for k in keys if k in rooted] or keys
+
+
+def gap_cite_problems(
+    where: str, statements: list[str], cited: set[str], frame: Frame
+) -> list[str]:
+    """A gap is open among the studies the paper reviewed, and says how many: by the sentence
+    that states it, the section has cited each of them (the paragraph on prior studies before
+    it does), so the reader knows which studies the count means. ``cited``: the sources the
+    section cites up to and including this sentence."""
+    gaps = [x for x in statements if x in frame.statements and frame.statements[x].type == "gap"]
+    studies = reviewed_keys(frame)
+    missing = [k for k in studies if k not in cited]
+    if not gaps or not frame.cards or not missing:
+        return []
+    return [
+        f"{where}: {gaps[0]} is open {reviewed_scope(len(studies))}; cite each of "
+        f"them by this sentence, in it or in the paragraph on prior studies before it, so the "
+        f"reader knows which ({missing} missing)"
+    ]
+
+
+def crowded_cite_problems(planned: list[tuple[str, list[str]]], most: int) -> list[str]:
+    """A sentence planned to cite more sources than the journal prints in one bracket: the
+    writer cites as planned, so the plan is where it is fixed. ``planned``: each sentence's
+    place and the sources it is planned to cite; ``most``: the journal's limit."""
+    return [
+        f"{where}: cites {len(cites)} sources; the journal prints at most {most} in one "
+        f"bracket: keep the {most} its point rests on most and let the evidence sentences cite "
+        "the rest"
+        for where, cites in planned
+        if len(cites) > most
+    ]
+
+
+def uncrowded(
+    paragraphs: list[ParagraphContract], most: int, frame: Frame
+) -> list[ParagraphContract]:
+    """A section's plan with each sentence that cites more sources than the journal prints in
+    one bracket cut to the ``most`` its point rests on most: those the statements it carries rest
+    on, then those its own spans rest on. A source is cut only when a sentence before it in the
+    section cites it, so the reader still meets every study a gap is open among, each where the
+    point it supports is made; a sentence whose extra sources no sentence before cites keeps
+    them, and the plan's score says so."""
+    cited: set[str] = set()
+    out = []
+    for p in paragraphs:
+        plans = []
+        for plan in p.sentences:
+            if len(plan.cites) > most:
+                carried = [frame.statements[x] for x in plan.statements if x in frame.statements]
+                spans = [*plan.spans, *(x for st in carried for x in st.spans)]
+
+                def weight(key: str, carried=carried, spans=spans) -> tuple[int, int]:
+                    return (
+                        sum(key in st.sources for st in carried),
+                        sum(x.split("#", 1)[0] == key for x in spans),
+                    )
+
+                ranked = sorted(plan.cites, key=lambda k: (-weight(k)[0], -weight(k)[1]))
+                # The least rested on go first, and only those the reader has met already.
+                cut = [k for k in reversed(ranked) if k in cited][: len(plan.cites) - most]
+                if cut:
+                    plan = plan.model_copy(
+                        update={
+                            "cites": [k for k in plan.cites if k not in cut],
+                            "spans": [x for x in plan.spans if x.split("#", 1)[0] not in cut],
+                        }
+                    )
+            cited |= set(plan.cites)
+            plans.append(plan)
+        out.append(p.model_copy(update={"sentences": plans}))
+    return out
+
+
+def gap_scope_problems(sentences: list[tuple[str, Sentence]], frame: Frame) -> list[str]:
+    """A gap keeps the scope it was approved with: what is not known is not known among the
+    studies the paper reviewed, said with their number, never as true of all research. The scope
+    is said once where the gaps are stated: a gap is in scope when a sentence of its paragraph,
+    its own or one before it, says the scope, so the gaps that follow in that paragraph go on in
+    it rather than say it again. ``sentences``: the section's, each with where it is."""
+    n = len(reviewed_keys(frame))
+    if not frame.cards or n < 1:
+        return []
+    word = SMALL[n] if n < len(SMALL) else str(n)
+    noun = "study" if n == 1 else "studies"
+    scope = re.compile(rf"\b(?:{word}|{n}) (?:{noun} reviewed|reviewed {noun})\b", re.I)
+    scoped: set[str] = set()  # the paragraphs whose scope has been said, up to this sentence
+    carried: dict[str, list[str]] = {}
+    in_scope: set[str] = set()
+    again: list[str] = []
+    for where, s in sentences:
+        pid = where.rsplit(".s", 1)[0]
+        if scope.search(style.plain(s.text)):
+            if pid in scoped and not frame.trusted(s):
+                again.append(where)
+            scoped.add(pid)
+        for x in s.statements:
+            if x in frame.statements and frame.statements[x].type == "gap" and not frame.trusted(s):
+                carried.setdefault(x, []).append(where)
+                if pid in scoped:
+                    in_scope.add(x)
+    return [
+        f"{said[0]}: {gap} is said without its scope; say it is open "
+        f"{reviewed_scope(n)}, as approved, not of all research: once in the paragraph, in the "
+        "first sentence that states a gap, the gaps after it going on in that scope"
+        for gap, said in carried.items()
+        if gap not in in_scope
+    ] + [
+        f"{where}: it says the scope of the gaps again ({reviewed_scope(n)}); say it once in the "
+        "paragraph, and let this gap go on in it (“Nor do they establish …”)"
+        for where in again
+    ]
+
+
+#: What a sentence says is still open, as a gap says it.
+STILL_OPEN = re.compile(
+    rf"{NOT_KNOWN.pattern}|"
+    r"\b(?:leaves?|left|leaving)\s+(?:\w+\s+){0,4}?(?:unresolved|unanswered|open)\b|"
+    r"\b(?:remains?|remained|is|are)\s+(?:still\s+)?(?:unresolved|unanswered|unexplored)\b|"
+    r"\b(?:remains?|remained)\s+(?:an\s+)?open\b|"
+    r"\b(?:does|do|did)\s+not\s+(?:resolve|answer|settle|address)\b|"
+    r"\b(?:has|have)\s+not\s+been\s+(?:tested|examined|compared|established)\b",
+    re.I,
+)
+
+
+def unknown_once_problems(sentences: list[tuple[str, Sentence]], frame: Frame) -> list[str]:
+    """The Introduction says what prior studies leave open once for each gap, in the sentence
+    that carries it: said anywhere else, it is a gap without its scope, or the gap again. Each
+    of several gaps is its own thing left open, so each carrying sentence may say so. A gap may
+    still run over two sentences, what the studies found, then what they leave open.
+    ``sentences``: the section's, each with where it is."""
+    if not frame.cards:
+        return []
+    gaps = {k for k, s in frame.statements.items() if s.type == "gap"}
+    out: list[str] = []
+    said: dict[str, str] = {}  # each gap said open, with where
+    for where, s in sentences:
+        if not where.startswith("introduction-") or frame.trusted(s):
+            continue
+        if not STILL_OPEN.search(PLACEHOLDER_TEXT.sub("", style.plain(s.text))):
+            continue
+        carried = sorted(gaps & set(s.statements))
+        # A claim of this study that says what its own evidence leaves open (“…, while the
+        # evidence does not resolve whether …”) is that claim, not a gap of prior studies: the
+        # sentence that carries it says what it says.
+        bounded = [
+            x
+            for x in s.statements
+            if x in frame.statements
+            and frame.statements[x].type in ("conclusion", "implication")
+            and STILL_OPEN.search(style.plain(frame.statements[x].text))
+        ]
+        if not carried and bounded:
+            continue
+        if not carried:
+            out.append(
+                f"{where}: it says what prior studies leave open, but carries no gap: only the "
+                f"sentence that carries the gap ({', '.join(sorted(gaps)) or 'none planned'}) "
+                "says it, with its scope; say here what the studies found or how they differ"
+            )
+            continue
+        again = [x for x in carried if x in said]
+        if again and len(again) == len(carried):
+            out.append(
+                f"{where}: it says again what {', '.join(again)} said is open at "
+                f"{said[again[0]]}; say it once, and here what it costs the reader or what the "
+                "studies found"
+            )
+        for x in carried:
+            said.setdefault(x, where)
+    return out
+
+
+def _studies(n: int) -> str:
+    return f"{SMALL[n] if n < len(SMALL) else n} {'study' if n == 1 else 'studies'}"
+
+
+def reviewed_scope(n: int) -> str:
+    """The scope a gap is open in: "among the six studies reviewed", "in the one study
+    reviewed" (one study is not something to be among)."""
+    return f"{'in' if n == 1 else 'among'} the {_studies(n)} reviewed"
+
+
 def scoped_gap(text: str, studies: int) -> str:
     """A gap worded with its scope, the number of prior studies the paper read: what is not
     known is not known among those, never in general. A scope the writer worded on its own
@@ -751,8 +2345,7 @@ def scoped_gap(text: str, studies: int) -> str:
         return text
     text = re.sub(r"\s+", " ", OWN_SCOPE.sub(" ", text)).strip()
     body = re.sub(r"[\s,]*\.?$", "", text[:1].upper() + text[1:])
-    n = SMALL[studies] if studies < len(SMALL) else str(studies)
-    return f"{body}, among the {n} {'study' if studies == 1 else 'studies'} reviewed."
+    return f"{body}, {reviewed_scope(studies)}."
 
 
 def typed_numbers(evidence: Evidence) -> TypedNumbers:
@@ -863,6 +2456,8 @@ def typed_numbers(evidence: Evidence) -> TypedNumbers:
 TO_COMPLETE = "[[To be completed by the authors: {}]]"
 #: An interval named by its level ("95% interval"), as a journal may ask for "95% CI".
 INTERVAL_WORD = re.compile(r"\b(\d+(?:\.\d+)?%) interval(s?)\b")
+#: An interval named as a confidence interval, in a paper whose label is "interval".
+CI_LABEL = re.compile(r"\bCIs?\b|\b[Cc]onfidence intervals?\b")
 PLACEHOLDER_TEXT = re.compile(r"\[\[To be completed by the authors: [^\]]*\]\]")
 #: Talk about what the literature holds. Without literature cards no sentence may make it: the
 #: run has not read the sources, so it cannot say what they report.
@@ -997,7 +2592,7 @@ def abstract_id_problems(abstract: str, frame: Frame) -> list[str]:
             out.append(
                 f"abstract: “{name}” is used {len(uses)} time(s); an abbreviation or a study id "
                 "is used in an abstract only three times or more: write out what it is (“the "
-                "hypothesis that first-semester results add to enrolment data”), and state a "
+                "hypothesis that the added inputs lower the error”), and state a "
                 "verdict by its mark (“… was {{H1.verdict}}”)"
             )
         elif not defined:
@@ -1027,6 +2622,52 @@ def same_verdict_problems(text: str, frame: Frame) -> list[str]:
                 f"{{{{{m[2]}}}}}.”)"
             )
     return out
+
+
+def abstract_opening_problems(abstract: str, frame: Frame) -> list[str]:
+    """The abstract opens on the problem the study serves or its context, never on a measure
+    (the stored run: "Recall at 20% flagged informs how a … team can rank students"): a reader
+    who meets a measure first is told how a thing is counted before what the thing is for."""
+    first = (style.split_sentences(abstract) or [""])[0]
+    opening = " ".join(style.plain(TOKEN.sub(" ", first)).split()[:MEASURE_OPENING])
+    for m in frame.evidence.pkg.protocol.specification.metrics:
+        names = [x for x in (m.name, m.metric_id.replace("_", " ")) if x]
+        if any(re.search(rf"\b{re.escape(n)}\b", opening, re.I) for n in names):
+            return [
+                f"abstract: it opens on the measure “{m.name}”: open on the problem the study "
+                "serves or its context (who needs to know what, and why), and name the measure "
+                "where the results are"
+            ]
+    return []
+
+
+#: The words of a sentence's opening.
+MEASURE_OPENING = 10
+
+
+def abstract_deferred_problems(abstract: str, frame: Frame) -> list[str]:
+    """What the study did not test is said once in the abstract, in one sentence: a sentence
+    for each hypothesis put off (the stored run gave three, "The hypothesis that … was
+    deferred.") spends the abstract on what has no result."""
+    deferred = {
+        h.hypothesis_id
+        for h in frame.evidence.pkg.protocol.specification.hypotheses
+        if h.status != "planned"
+    }
+    if len(deferred) < 2:
+        return []
+    saying = [
+        x
+        for x in style.split_sentences(abstract)
+        if {k.removesuffix(".verdict") for k, _ in token_keys(x)} & deferred
+        or re.search(r"\b(?:deferred|put off)\b", style.plain(x), re.I)
+    ]
+    if len(saying) <= 1:
+        return []
+    return [
+        f"abstract: {len(saying)} sentences say what the study did not test; say it once, in one "
+        "sentence (“Three further hypotheses, on …, on … and on …, were deferred.”)"
+    ]
 
 
 def abstract_verdict_problems(abstract: str, frame: Frame) -> list[str]:
@@ -1074,11 +2715,13 @@ def outline_problems(o: Outline, frame: Frame, frozen: list[str]) -> list[str]:
         if bad_ex:
             problems.append(f"{sec.section_id}: unknown exhibits {bad_ex}")
     implied = any(s.type == "implication" for s in frame.statements.values())
+    bounds = use_bounds(frame.statements)
+    settled = settled_deviations(frame.evidence.pkg)
     for sid in frozen:
         st = frame.statements.get(sid)
         if st is None:
             continue
-        homes = [h for h in homes_of(sid, st.type, implied) if o.section(h)]
+        homes = [h for h in homes_of(sid, st.type, implied, bounds, settled) if o.section(h)]
         if homes and sid not in o.section(homes[0]).statements:  # type: ignore[union-attr]
             problems.append(f"{sid} ({st.type}) belongs in {homes[0]}")
     shown = {x for s in o.sections for x in s.exhibits}
@@ -1111,6 +2754,7 @@ def contract_problems(
     met_here: set[str] = set()
     spec = frame.profile.section(sec.section_id)
     allowed = printable(sec.section_id, sec.statements, obligations, frame)
+    cited_so_far: set[str] = set()
     for p in c.paragraphs:
         where = f"paragraph {p.paragraph_id}"
         if not re.fullmatch(rf"{sec.section_id}-\d+", p.paragraph_id):
@@ -1150,10 +2794,26 @@ def contract_problems(
                 f"{where}: {[k for k in bad_cites if k not in shown]} are not verified sources"
             )
         for n, plan in enumerate(p.sentences, start=1):
+            problems += [f"{where}.s{n}: {x}" for x in cited_span_problems(plan, frame)]
+            cited_so_far |= set(plan.cites)
+            problems += gap_cite_problems(f"{where}.s{n}", plan.statements, cited_so_far, frame)
             marks = " ".join(f"{{{{{k}}}}}" for k in plan.keys)
             problems += [f"{where}.s{n}: {x}" for x in pointer_problems(marks, frame.shown)]
             problems += recap_problems(f"{where}.s{n}", sec.section_id, plan.keys, allowed, frame)
-            if plan.role == "evidence" and not plan.keys and not plan.cites:
+            if plan.role == "comparison" and plan.cites and not this_side(plan, frame):
+                problems.append(
+                    f"{where}.s{n}: a comparison sentence sets a prior study beside this one, and "
+                    "each side rests on its own premise: the source's on its sentences (spans), "
+                    "this study's on a statement the sentence carries (the locked comparison "
+                    "CMP… the slot gives, else the finding or claim it is set beside)"
+                )
+            # A limit of the record is evidence of its threat: a fact the record states ("the
+            # students still enrolled were excluded"), whatever value it prints.
+            states_limit = sec.section_id == "limitations" and any(
+                getattr(frame.statements.get(x), "type", None) == "limitation"
+                for x in plan.statements
+            )
+            if plan.role == "evidence" and not plan.keys and not plan.cites and not states_limit:
                 problems.append(
                     f"{where}.s{n}: an evidence sentence shows its evidence (The Craft of "
                     "Research, 9.2): a value of the record, the table or figure it is in, or a "
@@ -1161,7 +2821,19 @@ def contract_problems(
                     "qualification"
                 )
         carried |= set(p.statements)
-        for o in p.obligations:
+        listed = {o for q in c.paragraphs for o in q.obligations}
+        # An obligation no paragraph lists is met by the first that carries the statement code
+        # made for it (the flag's limit, said where it bounds the implication), which then prints
+        # what it requires.
+        owned = [
+            o
+            for x in p.statements
+            for o in getattr(frame.statements.get(x), "obligations", [])
+            if o in obligations
+            and o not in listed
+            and o not in met_here  # an earlier paragraph carrying it took it
+        ]
+        for o in dict.fromkeys([*p.obligations, *owned]):
             ob = frame.obligations.get(o)
             if ob is None:
                 problems.append(f"{where}: {o} is not an obligation id")
@@ -1198,11 +2870,17 @@ def contract_problems(
     if unmet:
         problems.append(f"obligations of this section no paragraph meets: {unmet}")
     problems += contract_said_once_problems(sec.section_id, c.paragraphs, frame)
+    problems += grouped_verdict_problems(c.paragraphs, frame)
     problems += role_count_problems(
         sec.section_id, [plan.role for p in c.paragraphs for plan in p.sentences], frame
     )
     if frame.story is not None:
-        problems += story_contract_problems(sec.section_id, c.paragraphs, frame.story)
+        problems += story_contract_problems(
+            sec.section_id,
+            c.paragraphs,
+            frame.story,
+            {k: v.type for k, v in frame.statements.items()},
+        )
     problems += shape_problems(sec.section_id, c.paragraphs, frame)
     problems += arc_problems(sec.section_id, c.paragraphs, frame, slots)
     named = {k for p in c.paragraphs for k in p.keys}
@@ -1212,6 +2890,57 @@ def contract_problems(
                 f"no paragraph names {ex}: put {ex} in the keys of the sentence that points to it"
             )
     return problems
+
+
+#: The statements that say this study's side of a comparison with prior work.
+THIS_SIDE = ("comparison", "finding", "conclusion", "implication")
+
+
+def this_side(plan: SentencePlan, frame: Frame) -> list[str]:
+    """The statements of this study a planned comparison sentence carries."""
+    return [x for x in plan.statements if getattr(frame.statements.get(x), "type", "") in THIS_SIDE]
+
+
+def main_point_homes(section_id: str, first: bool, last: bool) -> int:
+    """How many sentences of a paragraph may carry the main point: one where the story places
+    it (the end of the Introduction, the opening of the Discussion, the end of the Conclusion,
+    and the closing of the Limitations, which says what of it still stands), none elsewhere.
+    ``first``, ``last``: the paragraph is its section's first, its last."""
+    if section_id in ("introduction", "conclusion"):
+        return 1
+    if section_id == "discussion":
+        return 1 if first else 0
+    if section_id == "limitations":
+        return 1 if last else 0
+    return 0
+
+
+def main_point_plan_problems(
+    section_id: str, p: ParagraphContract, paragraphs: list[ParagraphContract], frame: Frame
+) -> list[str]:
+    """The plan says the main point only where the story places it, once there (v128 said it
+    seven times: the Discussion's answer, the close of its first reason and its comparison, and
+    every Limitations paragraph)."""
+    message = frame.story.message if frame.story else None
+    if not message:
+        return []
+    carrying = [n for n, x in enumerate(p.sentences, start=1) if message in x.statements]
+    if not carrying:
+        return []
+    at = next(i for i, q in enumerate(paragraphs) if q is p)
+    if section_id in ("introduction", "conclusion"):
+        before = sum(message in x.statements for q in paragraphs[:at] for x in q.sentences)
+        extra = carrying[max(0, 1 - before) :]
+    else:
+        extra = carrying[main_point_homes(section_id, at == 0, at == len(paragraphs) - 1) :]
+    if not extra:
+        return []
+    return [
+        f"paragraph {p.paragraph_id}.s{extra[0]}: carries the main point {message}, which the "
+        "paper says only at the end of the Introduction, the opening of the Discussion, the end "
+        "of the Conclusion and the closing of the Limitations, once in each: say what this "
+        "sentence adds, or leave it out"
+    ]
 
 
 def shape_problems(section_id: str, paragraphs: list[ParagraphContract], frame: Frame) -> list[str]:
@@ -1228,22 +2957,39 @@ def shape_problems(section_id: str, paragraphs: list[ParagraphContract], frame: 
             if x in frame.statements and frame.statements[x].type == "finding"
         ]
         opens = set(p.sentences[0].statements)
+        out += main_point_plan_problems(section_id, p, paragraphs, frame)
         if section_id == "results" and findings and not set(findings) & opens:
             out.append(
                 f"{where}: open with the finding it reports ({findings[0]}), then the numbers"
             )
         if section_id == "limitations":
-            last = p.sentences[-1]
-            claims = [
-                x
-                for x in last.statements
+            # Only the section's last paragraph closes on what of the claim still stands: one
+            # sentence for every threat before it. A closing in each paragraph said the main
+            # point once a paragraph (v128: three times in the Limitations alone); each other
+            # paragraph ends on what its own threat bounds, in the threat's sentences.
+            ends = p is paragraphs[-1]
+            claimed = [
+                (n, x)
+                for n, sent in enumerate(p.sentences, start=1)
+                for x in sent.statements
                 if x in frame.statements
                 and frame.statements[x].type in ("finding", "conclusion", "implication")
             ]
-            if last.role != "qualification" and not claims:
+            claims = [x for n, x in claimed if n == len(p.sentences)]
+            if ends and not claims:
+                held = [x for x, s in frame.statements.items() if s.type == "conclusion"]
                 out.append(
-                    f"{where}: end with the sentence that says which claim the limit bears on "
-                    "and how (role qualification)"
+                    f"{where}: end with the sentence that says what of the claim the limits bear "
+                    "on still stands (role qualification, carrying that claim"
+                    + (f": one of {', '.join(held)}" if held else "")
+                    + "); a limitation there states the threat again"
+                )
+            if not ends and claimed:
+                n, x = claimed[0]
+                out.append(
+                    f"{where}.s{n}: carries the claim {x}, but only the section's last paragraph "
+                    "says what of the claim still stands, once for every threat: end this "
+                    "paragraph on what its own threat bounds, in the threat's sentences"
                 )
             # A qualification says what of the claim stands under the threat the paragraph
             # opens with; another limitation is a threat of its own.
@@ -1260,10 +3006,58 @@ def shape_problems(section_id: str, paragraphs: list[ParagraphContract], frame: 
                     out.append(
                         f"{where}.s{n}: a qualification says what of the claim still stands "
                         f"under the threat the paragraph opens with, but it carries "
-                        f"{', '.join(other)}, a limitation of its own: carry it in the topic "
-                        "sentence when it is the same threat, or give it a paragraph of its own"
+                        f"{', '.join(other)}, a limitation of its own: give it a sentence of its "
+                        "own before it (role evidence) when it is the same threat, or a "
+                        "paragraph of its own"
+                    )
+            # One limit a sentence, with what it bounds: the stored run's topic sentence carried
+            # four (one site, the excluded students, the split, unexamined groups) and said none
+            # of what each bounds. The deferred hypotheses are one limit, stated together.
+            for n, x in enumerate(p.sentences, start=1):
+                limits = [
+                    s
+                    for s in x.statements
+                    if s in frame.statements
+                    and frame.statements[s].type == "limitation"
+                    and not frame.statements[s].hypothesis_id
+                ]
+                if len(limits) > LIMITS_A_SENTENCE:
+                    out.append(
+                        f"{where}.s{n}: it carries {len(limits)} limits ({', '.join(limits)}): a "
+                        f"sentence states at most {LIMITS_A_SENTENCE} and what each bounds; open "
+                        "the paragraph on the threat they share and give each other limit a "
+                        "sentence of its own (role evidence)"
                     )
     return out
+
+
+#: How many limits one sentence of the Limitations states.
+LIMITS_A_SENTENCE = 2
+
+
+#: What a sentence that only sets the stage carries (Schimel, 11.2): the issue, what is not
+#: known, the question and what the study set out to test; never an argument of its own.
+STAGE_TYPES = ("background", "gap", "question", "objective", "hypothesis")
+#: Sentences that set the stage whatever they carry.
+STAGE_ROLES = ("launch", "transition", "definition", "method")
+#: Sentences that may follow a paragraph's point without moving it: the research it leaves open
+#: and the limits it sets.
+TRAILING = ("further_research", "qualification")
+
+
+def argues(role: str, statements: list[str], types: dict[str, str] | None) -> bool:
+    """Whether a sentence makes an argument rather than set the stage for one (Schimel, 11.2): a
+    paragraph that builds to its point from an argument is LDR, from a stage set is OCAR."""
+    if role in STAGE_ROLES:
+        return False
+    return any((types or {}).get(s) not in STAGE_TYPES for s in statements)
+
+
+def closing_index(roles: list[str]) -> int:
+    """The sentence a paragraph that builds to its point ends on: its last before the research
+    it leaves open and the limits it sets."""
+    ends = [n for n, r in enumerate(roles) if r not in TRAILING]
+    return ends[-1] if ends else len(roles) - 1
 
 
 def point_last_allowed(section_id: str, index: int, count: int, turning: bool = False) -> bool:
@@ -1301,11 +3095,23 @@ def arc_problems(
     turns = turning([p.paragraph_id for p in paragraphs], slots or {})
     for i, p in enumerate(paragraphs):
         where = f"paragraph {p.paragraph_id}"
+        roles = [x.role for x in p.sentences]
         carrying = [n for n, x in enumerate(p.sentences) if x.statements]
-        if not carrying or "placeholder" in [x.role for x in p.sentences]:
+        if "placeholder" in roles:
+            continue
+        if not carrying:
+            # A paragraph on prior work makes its point in a topic sentence that cites them; one
+            # the record cannot fill is said so by its needs.
+            if p.single_sentence is None and not p.needs and not p.sentences[0].cites:
+                out.append(
+                    f"{where}: it makes no point: no sentence states a statement and its topic "
+                    "sentence cites no source, so the reader takes nothing from it (Schimel, "
+                    "11.2: no point-nowhere paragraphs); give the sentence that makes its point "
+                    "the statement it makes"
+                )
             continue
         first = carrying[0] == 0
-        last = carrying[-1] == len(p.sentences) - 1
+        last = closing_index(roles) in carrying
         if not first and not last:
             out.append(
                 f"{where}: its point sits in the middle; open with the sentence that makes it, "
@@ -1371,19 +3177,47 @@ def draft_problems(d: SectionDraft, contracts: list[ParagraphContract], frame: F
     if written != planned:
         problems.append(f"write exactly these paragraphs, in order: {planned}")
     by_id = {p.paragraph_id: p for p in contracts}
-    for para in d.paragraphs:
+    paragraphs = [with_core(p, by_id.get(p.paragraph_id), frame) for p in d.paragraphs]
+    for para in paragraphs:
         problems += paragraph_problems(para, by_id.get(para.paragraph_id), frame)
     sentences = [
-        (f"{p.paragraph_id}.s{i}", s) for p in d.paragraphs for i, s in enumerate(p.sentences, 1)
+        (f"{p.paragraph_id}.s{i}", s) for p in paragraphs for i, s in enumerate(p.sentences, 1)
     ]
-    problems += style.repeats([(where, s.text) for where, s in sentences])
+    cited: set[str] = set()
+    for where, s in sentences:
+        cited |= set(cite_keys(s.text))
+        if not frame.trusted(s):
+            problems += gap_cite_problems(where, s.statements, cited, frame)
+    problems += gap_scope_problems(sentences, frame)
+    problems += unknown_once_problems(sentences, frame)
+    problems += style.repeats(
+        [(where, s.text) for where, s in sentences],
+        frozenset(where for where, s in sentences if s.origin == "code"),
+    )
+    problems += alike_opening_problems(paragraphs, frame)
+    problems += closing_limit_problems(paragraphs, frame)
+    problems += same_opening_problems(sentences, frame)
+    problems += back_reference_problems(sentences, frame)
+    problems += verdict_list_problems(paragraphs, frame)
     if contracts:
+        problems += hypothesis_order_problems(
+            contracts[0].paragraph_id.rsplit("-", 1)[0], sentences, frame
+        )
         problems += role_count_problems(
             contracts[0].paragraph_id.rsplit("-", 1)[0], [s.role for _, s in sentences], frame
         )
         problems += said_once_problems(
             contracts[0].paragraph_id.rsplit("-", 1)[0], sentences, frame
         )
+        problems += abbreviation_problems(
+            contracts[0].paragraph_id.rsplit("-", 1)[0], sentences, frame
+        )
+        problems += written_plan_problems(
+            contracts[0].paragraph_id.rsplit("-", 1)[0], sentences, frame
+        )
+        problems += twice_word_for_word_problems(sentences)
+        if contracts[0].paragraph_id.startswith("limitations-"):
+            problems += closing_again_problems(paragraphs, frame)
         if contracts[0].paragraph_id.startswith("discussion-"):
             problems += comparison_problems(
                 [(where, s.role, s.text) for where, s in sentences],
@@ -1391,7 +3225,356 @@ def draft_problems(d: SectionDraft, contracts: list[ParagraphContract], frame: F
                 frame.atoms,
                 frame.card_keys,
             )
+            problems += stance_problems(
+                [(where, s.statements, s.text) for where, s in sentences if not frame.trusted(s)],
+                frame.synthesis,
+            )
     return problems
+
+
+#: How many paragraphs of a section opening with the same words read as a list, not an argument,
+#: wherever they stand; two in a row already do.
+ALIKE_OPENINGS = 3
+#: The words of an opening compared.
+OPENING_WORDS = 3
+
+
+def lone_verdict(text: str, frame: Frame) -> str | None:
+    """The verdict a sentence prints when it prints one hypothesis's verdict and no other result:
+    "The test of whether … was {{H3.verdict}}, because …". None for any other sentence."""
+    keys = [k for k, _ in token_keys(text)]
+    verdicts = [k for k in keys if k.endswith(".verdict") and k in frame.ledger]
+    values = [
+        k
+        for k in keys
+        if not k.endswith(".verdict") and k in frame.ledger and frame.ledger[k].kind in VALUE_KINDS
+    ]
+    if len(set(verdicts)) != 1 or values:
+        return None
+    return str(frame.ledger[verdicts[0]].value)
+
+
+def verdict_list_problems(paragraphs: list[DraftParagraph], frame: Frame) -> list[str]:
+    """Hypotheses with the same verdict are named together once ("H3, H5 and H6 were
+    {{H3.verdict}}"), and a sentence for one of them gives only what it adds: sentences in a row
+    of one shape, each printing one hypothesis's verdict, the verdict the one before it printed,
+    read as a list, whatever words they open with."""
+    out = []
+    for p in paragraphs:
+        run: list[tuple[int, str]] = []
+        for i, s in enumerate(p.sentences, start=1):
+            value = lone_verdict(s.text, frame)
+            if value is not None and run and run[-1][1] == value:
+                run.append((i, value))
+                continue
+            if len(run) >= 2:
+                out.append(_verdict_list(p.paragraph_id, run))
+            run = [(i, value)] if value is not None else []
+        if len(run) >= 2:
+            out.append(_verdict_list(p.paragraph_id, run))
+    return out
+
+
+def _verdict_list(pid: str, run: list[tuple[int, str]]) -> str:
+    where = ", ".join(f"s{i}" for i, _ in run)
+    return (
+        f"{pid}.s{run[-1][0]}: sentences {where} each give one hypothesis the same verdict; name "
+        "them together once (“H3, H5 and H6 were {{H3.verdict}}”), and let a sentence for one of "
+        "them give only its reason, without its verdict"
+    )
+
+
+#: How many sentences of a section may open with the same words, wherever they stand.
+SAME_OPENINGS = 2
+
+
+def opening_of(text: str) -> str:
+    """A sentence's first words as a reader meets them, its marks left out: "" for a sentence
+    shorter than that."""
+    words = re.findall(r"[a-z0-9%]+", style.plain(TOKEN.sub(" ", text)).lower())
+    return " ".join(words[:OPENING_WORDS]) if len(words) >= OPENING_WORDS else ""
+
+
+def same_opening_problems(sentences: list[tuple[str, Sentence]], frame: Frame) -> list[str]:
+    """No more than two sentences of a section open with the same three words, wherever they
+    stand ("For recall at 20% flagged …" seven times reads as a list, each claim announced by its
+    scope): each opens on its own subject, the scope it shares with the others after it. Code's
+    own sentences count, but only a writer's sentence is told to change, the later ones first.
+    ``sentences``: the section's sentences in order, each with its locator."""
+    by: dict[str, list[tuple[str, Sentence]]] = {}
+    for where, s in sentences:
+        if opening := opening_of(s.text):
+            by.setdefault(opening, []).append((where, s))
+    out = []
+    for words, said in by.items():
+        if len(said) <= SAME_OPENINGS:
+            continue
+        mine = [where for where, s in said if not frame.trusted(s)]
+        excess = len(said) - SAME_OPENINGS
+        others = ", ".join(where for where, _ in said)
+        out += [
+            f"{where}: it opens with “{words}”, as {len(said) - 1} other sentences of its section "
+            f"do ({others}); at most {SAME_OPENINGS} open alike: open it on its own subject, with "
+            "the words it shares placed later"
+            for where in mine[-excess:]
+        ]
+    return out
+
+
+def back_reference_problems(sentences: list[tuple[str, Sentence]], frame: Frame) -> list[str]:
+    """The paper's first sentence, the abstract's or the first section's, points back to nothing
+    ("have also been used", "These …"): the reader has met nothing before it. A later section
+    opens after the one before it, which its first sentence may point back to ("These results
+    …" after the Results). Within a section, a later sentence that opens its scope on "this" or
+    "these" names what the section has named before it. Only a writer's sentence is told.
+    ``sentences``: the section's sentences in order, each with its locator."""
+    out = []
+    said = ""
+    first = {"abstract", frame.profile.sections[0].section_id} if frame.profile.sections else set()
+    opens_paper = bool(sentences) and sentences[0][0].split("-", 1)[0].split(".", 1)[0] in first
+    for where, s in sentences:
+        mine = s.origin != "code" and not frame.trusted(s)
+        if not said.strip() and not opens_paper:
+            said += " " + s.text
+            continue
+        if mine and (words := craft.back_reference(s.text, said)) is not None:
+            out.append(
+                f"{where}: “{words}” points back, but the section's first sentence has nothing "
+                "before it: open on what the reader needs first, said in full"
+                if not said.strip()
+                else f"{where}: “{words}” points back to what the section has not named: name "
+                "it in full (“In the exploratory month-by-month analysis, …”)"
+            )
+        said += " " + s.text
+    return out
+
+
+def hypothesis_order_problems(
+    section_id: str, sentences: list[tuple[str, Sentence]], frame: Frame
+) -> list[str]:
+    """A sentence that states a hypothesis gives its label at the first statement ("…, by at
+    least five points (H1)"), and a label is used only after the sentence that gave it: the
+    reader has met nothing else by that name. The Methods introduce every label ("H1 states
+    that …"), so the rule holds in the sections a reader meets before them. ``sentences``: the
+    section's, in order."""
+    order = [s.section_id for s in frame.profile.sections]
+    if "methods" not in order or section_id not in order:
+        return []
+    if order.index(section_id) >= order.index("methods"):
+        return []
+    labels = introduced_hypotheses(frame.evidence.pkg)
+    known: set[str] = set()
+    out = []
+    for where, s in sentences:
+        used = {m[0] for m in HYPOTHESIS_LABEL.finditer(TOKEN.sub(" ", s.text))} & labels
+        stated = [
+            x
+            for x in s.statements
+            if x in labels and x in frame.statements and frame.statements[x].type == "hypothesis"
+        ]
+        if not frame.trusted(s):
+            out += [
+                f"{where}: it states {h} without its label: give it where the hypothesis is first "
+                f"stated, after what it tests (“… ({h})”), so the reader knows the name later "
+                "sentences call it by"
+                for h in stated
+                if h not in known and h not in used
+            ]
+            early = sorted(used - known - set(stated))
+            if early:
+                out.append(
+                    f"{where}: it calls {', '.join(early)} by a label no sentence before it has "
+                    "given: state the hypothesis with its label first, then call it by it"
+                )
+        known |= used | set(stated)
+    return out
+
+
+def alike_opening_problems(paragraphs: list[DraftParagraph], frame: Frame) -> list[str]:
+    """A section whose paragraphs open with the same words reads as a list, each paragraph
+    announced the same way (The Craft of Research, 13.5): each opens on its own subject, what its
+    point is about, with a term they share placed later in the sentence."""
+    opens: dict[str, list[str]] = {}
+    in_order: list[tuple[str, str]] = []
+    for p in paragraphs:
+        first = p.sentences[0] if p.sentences else None
+        if first is None or frame.trusted(first):
+            in_order.append((p.paragraph_id, ""))
+            continue
+        words = re.findall(r"[a-z0-9%]+", style.plain(TOKEN.sub(" ", first.text)).lower())
+        opening = " ".join(words[:OPENING_WORDS]) if len(words) >= OPENING_WORDS else ""
+        in_order.append((p.paragraph_id, opening))
+        if opening:
+            opens.setdefault(opening, []).append(p.paragraph_id)
+    out = [
+        f"{ids[-1]}.s1: paragraphs {', '.join(ids)} all open with “{words}”; open each on its own "
+        "subject (the threat, the comparison, the objection), with the term they share later in "
+        "the sentence"
+        for words, ids in opens.items()
+        if len(ids) >= ALIKE_OPENINGS
+    ]
+    listed = {pid for words, ids in opens.items() if len(ids) >= ALIKE_OPENINGS for pid in ids}
+    out += [
+        f"{pid}.s1: it opens with “{words}”, as the paragraph before it does; open it on its own "
+        "subject (the threat, the comparison, the objection), with the term they share later in "
+        "the sentence"
+        for (_, before), (pid, words) in zip(in_order, in_order[1:], strict=False)
+        if words and words == before and pid not in listed
+    ]
+    return out
+
+
+def with_core(
+    para: DraftParagraph, contract: ParagraphContract | None, frame: Frame
+) -> DraftParagraph:
+    """The paragraph with code's core sentences: the sentence a contract plans to report a
+    planned result is code's, whatever the writer put there. The writer's sentence that prints
+    the result takes it; without one, it stands where the contract plans it."""
+    if contract is None:
+        return para
+    sentences = list(para.sentences)
+    for n, plan in enumerate(contract.sentences):
+        text = frame.core_of(plan, para.paragraph_id)
+        if text is None:
+            continue
+        if frame.bounds_comparison(plan, para.paragraph_id):
+            # How far the source is like this study is code's sentence: it takes the place of
+            # the writer's sentence that bounds the same comparison, once, wherever it stands.
+            core = Sentence(text=text, role=plan.role, origin="code", check="code")
+            bounding = [
+                i
+                for i, s in enumerate(sentences)
+                if bare_of_pointers(s.text) == text
+                or (
+                    s.origin != "code"
+                    and s.role == "qualification"
+                    and not s.statements
+                    and set(cite_keys(s.text)) == set(plan.cites)
+                )
+            ]
+            if not bounding:
+                sentences.insert(min(n, len(sentences)), core)
+                continue
+            sentences = [
+                core if i == bounding[0] else s
+                for i, s in enumerate(sentences)
+                if i == bounding[0] or i not in bounding
+            ]
+            continue
+        if frame.tests_hypotheses(plan) or frame.leaves_open(plan):
+            # What the study tested, and what it left open, is code's one sentence: it takes the
+            # place of the writer's sentences that state those hypotheses.
+            core = Sentence(
+                text=text, role=plan.role, origin="code", check="code", statements=plan.statements
+            )
+            given = [i for i, s in enumerate(sentences) if bare_of_pointers(s.text) == text]
+            if given:
+                # Code's sentence is there already, word for word, wherever the writer moved it:
+                # it stays there, once, and the writer's other sentences on those hypotheses go.
+                sentences = [
+                    core if i == given[0] else s
+                    for i, s in enumerate(sentences)
+                    if i == given[0]
+                    or not (
+                        i in given
+                        or (set(s.statements) & set(plan.statements) and s.origin != "code")
+                    )
+                ]
+                continue
+            stating = [
+                i
+                for i, s in enumerate(sentences)
+                if set(s.statements) & set(plan.statements) and s.origin != "code"
+            ]
+            if not stating:
+                sentences.insert(min(n, len(sentences)), core)
+                continue
+            sentences[stating[0]] = core
+            sentences = [s for i, s in enumerate(sentences) if i not in stating[1:]]
+            continue
+        copied = [i for i, s in enumerate(sentences) if bare_of_pointers(s.text) == text]
+        if copied:
+            # The writer copied code's sentence word for word: it is code's, as code would have
+            # written it, so no check takes it for the writer's own and asks what no writer can
+            # mend (two answers code words in one form, said as two things).
+            for i in copied:
+                sentences[i] = sentences[i].model_copy(update={"origin": "code", "check": "code"})
+            continue
+        # The writer's sentence that prints the result, by its estimate or by its interval: one
+        # that gave the interval without the estimate stood beside code's, the result twice.
+        marks = {
+            f"{{{{{m}}}}}" for k in plan.keys if f"{k}.ci" in plan.keys for m in (k, f"{k}.ci")
+        }
+        answers = [x for x in plan.statements if frame.answers.get(x) == text]
+        if not marks and not answers and plan.role == "qualification":
+            # Code's reading of how far a result reaches takes the place of the writer's
+            # sentence planned for it, which says the same in other words.
+            own = [
+                i
+                for i, s in enumerate(sentences)
+                if s.origin != "code"
+                and s.role == "qualification"
+                and set(plan.statements) <= set(s.statements)
+            ]
+            if own:
+                sentences[own[0]] = Sentence(
+                    text=text,
+                    role=plan.role,
+                    origin="code",
+                    check="code",
+                    statements=plan.statements,
+                )
+                continue
+        core = Sentence(
+            text=text,
+            role=plan.role if answers or plan.role == "topic" else "evidence",
+            origin="code",
+            check="code",
+            statements=plan.statements,
+        )
+        at = next((i for i, s in enumerate(sentences) if any(m in s.text for m in marks)), None)
+        if answers:
+            # The writer's own answer is the sentence after the objection that carries it too:
+            # code's takes its place; with none, code's follows the objection.
+            carrying = [i for i, s in enumerate(sentences) if set(answers) & set(s.statements)]
+            if len(carrying) > 1:
+                at = carrying[-1]
+            elif carrying:
+                sentences.insert(carrying[0] + 1, core)
+                continue
+        if at is None:
+            sentences.insert(min(n, len(sentences)), core)
+        else:
+            sentences[at] = core
+    return para.model_copy(update={"sentences": joined_answers(sentences, frame)})
+
+
+def joined_answers(sentences: list[Sentence], frame: Frame) -> list[Sentence]:
+    """Two of code's answers side by side that read two unsettled results in one form are one
+    sentence: the paragraph said "…, but its interval includes zero, so a difference as large as
+    its upper end, in the predicted direction, cannot be ruled out: the result is no clear
+    difference, not evidence of none" twice in a row (v126, v128)."""
+    answers = set(frame.answers.values())
+    out: list[Sentence] = []
+    for s in sentences:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and prev.origin == s.origin == "code"
+            and prev.text in answers
+            and s.text in answers
+        ):
+            # In the order of the answers, however the paragraph was placed before.
+            pair = sorted(
+                (prev, s), key=lambda x: min(a for a in x.statements if a in frame.answers)
+            )
+            both = list(dict.fromkeys([*pair[0].statements, *pair[1].statements]))
+            joint = frame.joint_answer(both)
+            if joint:
+                out[-1] = prev.model_copy(update={"text": joint, "statements": both})
+                continue
+        out.append(s)
+    return out
 
 
 def with_placeholder(para: DraftParagraph, frame: Frame) -> DraftParagraph:
@@ -1414,11 +3597,138 @@ def with_placeholder(para: DraftParagraph, frame: Frame) -> DraftParagraph:
     )
 
 
+#: A sentence that says what an analysis asked rather than what it found ("The LR-E comparison
+#: tested whether GB-E had higher recall").
+ASKED = re.compile(
+    r"^(?:(?:for|in|across|at|on|within|among|by|with)\b[^.;,]{0,60},\s*)?(?:in\s+)?"
+    r"(?:(?:the|an?|this)\b)?[^.;,]{0,80}?\b(?:comparisons?|"
+    r"analys[ie]s|tests?|checks?|models?|bootstraps?)"
+    r"\s+(?:assessed|tested|examined|evaluated|asked|checked|compared|investigated|addressed|"
+    r"explored|measured)\b",
+    re.I,
+)
+
+
+#: A sentence that says what the study expected, in the words of a prediction ("First-semester
+#: results would improve recall"), not what it found.
+EXPECTED = re.compile(r"\b(?:would|will|should)\s+(?:not\s+)?(?:\w+ly\s+)?\w+", re.I)
+
+
+#: Words by which a sentence says what a comparison showed: a direction, a difference or its
+#: absence, a verdict. A value printed from the record says it too.
+SHOWED = re.compile(
+    r"\{\{|\b(?:improv|gain|rais|increas|decreas|reduc|lower|higher|larger|smaller|better|worse|"
+    r"exceed|outperform|differ|chang|alter|held|hold|remain|retain|support|shown|unchanged|same|"
+    r"similar|match|equal|rang|averag|above|below|rose|fell|drop)\w*",
+    re.I,
+)
+
+
+#: A sentence whose subject is a table ("Table 2 gives …", "The table reports …").
+TABLE_SUBJECT = re.compile(r"^\s*(?:\{\{tab:[^}]+\}\}|the\s+tables?\b|tables?\s+\d)", re.I)
+
+
+def table_subject_problems(
+    para: DraftParagraph, contract: ParagraphContract | None, frame: Frame
+) -> list[str]:
+    """A table is the subject of a sentence only where the Results give their overview; anywhere
+    else the finding is the subject and the table stands in brackets after it ("GB-ES1 had the
+    higher recall (Table 2)")."""
+    overview = contract is not None and "overview" in contract.moves
+    if overview and para.paragraph_id.startswith("results-"):
+        return []
+    return [
+        f"{para.paragraph_id}.s{i}: the table is the subject; make the finding the subject and "
+        "put the table in brackets after it (“… (Table 2)”)"
+        for i, s in enumerate(para.sentences, start=1)
+        if not frame.trusted(s) and TABLE_SUBJECT.match(s.text)
+    ]
+
+
+def finding_first_problems(
+    para: DraftParagraph, contract: ParagraphContract | None, frame: Frame
+) -> list[str]:
+    """A Results paragraph planned to open on what it found states it in its first sentence,
+    what the comparison showed, before its numbers (evidence never speaks for itself: The Craft
+    of Research, 14.3; a results paragraph leads with its point: Schimel, 8.2.3): a sentence
+    that says what was asked, or only sets the comparison up ("LR-E provided the baseline"),
+    carries the finding's id, not its claim."""
+    if contract is None or not contract.sentences or not para.sentences:
+        return []
+    if not para.paragraph_id.startswith("results-"):
+        return []
+    found = [
+        x
+        for x in contract.sentences[0].statements
+        if x in frame.statements and frame.statements[x].type in ("finding", "note")
+    ]
+    first = para.sentences[0]
+    if not found or frame.trusted(first):
+        return []
+    text = style.plain(first.text)
+    if ASKED.search(text):
+        why = "it says what the analysis asked, not what it found"
+    elif EXPECTED.search(text):
+        why = "it says what was expected, not what was found"
+    elif not SHOWED.search(first.text):
+        why = "it sets the comparison up and says nothing it found"
+    else:
+        return []
+    return [
+        f"{para.paragraph_id}.s1: {why}: open the paragraph on {found[0]} (what the comparison "
+        "showed), then its numbers"
+    ]
+
+
+def unplanned_bare_problems(
+    para: DraftParagraph, contract: ParagraphContract | None, frame: Frame
+) -> list[str]:
+    """A sentence the contract does not plan carries a statement of it, or prints values it
+    plans (a planned sentence split because a sentence prints four values at most): one that
+    carries neither pads the paragraph out with what the plan left out on purpose (a deviation
+    the Methods report, a verdict said again). So the writer's sentences that carry neither are
+    never more than the contract plans; code's own sentences do not count. Those past the
+    planned number, the later ones first, are the ones told."""
+    if contract is None:
+        return []
+
+    def values(keys) -> set[str]:
+        """The record's values among keys: results, counts and verdicts, not exhibits."""
+        return {k for k in keys if k in frame.ledger}
+
+    planned = [
+        i
+        for i, plan in enumerate(contract.sentences)
+        if not plan.statements and not values(plan.keys) and plan.role != "placeholder"
+    ]
+    keys = values(contract.keys)
+    empty = [
+        i
+        for i, s in enumerate(para.sentences)
+        if not s.statements
+        and not values(k for k, _ in token_keys(s.text)) & keys
+        and s.origin != "code"
+        and not frame.trusted(s)
+        and s.role != "placeholder"
+    ]
+    excess = len(empty) - len(planned)
+    if excess <= 0:
+        return []
+    # A sentence where the plan has a sentence of the same kind is the planned one.
+    unplanned = [i for i in empty if i not in planned] or empty
+    return [
+        f"{para.paragraph_id}.s{i + 1}: the contract plans no such sentence, and it carries no "
+        "statement and prints no value the contract plans; a sentence the contract does not "
+        "plan carries one of its statements, or is left out (a paragraph is as long as its plan)"
+        for i in unplanned[-excess:]
+    ]
+
+
 def paragraph_problems(
     para: DraftParagraph, contract: ParagraphContract | None, frame: Frame
 ) -> list[str]:
     problems: list[str] = []
-    para = with_placeholder(para, frame)
+    para = with_placeholder(with_core(para, contract, frame), frame)
     planned = contract is not None and any(p.role == "placeholder" for p in contract.sentences)
     held = sum(
         s.role == "placeholder" or PLACEHOLDER_TEXT.search(s.text) is not None
@@ -1429,7 +3739,17 @@ def paragraph_problems(
             f"paragraph {para.paragraph_id}: write exactly one sentence with the role "
             "placeholder; code prints the authors' placeholder there"
         )
+    if contract is not None and len(para.sentences) < 2 <= len(contract.sentences):
+        problems.append(
+            f"paragraph {para.paragraph_id}: one sentence does not develop a point; write each "
+            f"sentence its contract plans ({len(contract.sentences)})"
+        )
+    problems += unplanned_bare_problems(para, contract, frame)
     problems += exploratory_label_problems(para, frame)
+    problems += answered_once_problems(para, frame)
+    problems += standing_claim_problems(para, frame)
+    problems += finding_first_problems(para, contract, frame)
+    problems += table_subject_problems(para, contract, frame)
     for i, s in enumerate(para.sentences, start=1):
         where = f"{para.paragraph_id}.s{i}"
         problems += frame.sentence_problems(where, s)
@@ -1453,9 +3773,18 @@ def paragraph_problems(
             problems.append(f"{where}: cites {drift} outside its contract's {contract.cites}")
     if frame.story is not None:
         for i, s in enumerate(para.sentences, start=1):
+            after = para.sentences[i] if i < len(para.sentences) else None
             problems += story_sentence_problems(
-                f"{para.paragraph_id}.s{i}", s, frame.story, frame.statements, frame.key_terms
+                f"{para.paragraph_id}.s{i}",
+                s,
+                frame.story,
+                frame.statements,
+                frame.key_terms,
+                shown_next=after is not None and frame.shows_value(after),
             )
+    for i, s in enumerate(para.sentences, start=1):
+        if not frame.trusted(s):
+            problems += key_term_variant_problems(f"{para.paragraph_id}.s{i}", s.text, frame)
     if contract is None:
         return problems
     written = {s.role for s in para.sentences}
@@ -1486,17 +3815,43 @@ def paragraph_problems(
     return problems
 
 
+def _length(section_id: str, paragraphs: list[DraftParagraph], frame: Frame):
+    spec = frame.profile.section(section_id)
+    if spec is None:
+        return None
+    return sum(style.words(p.text) for p in paragraphs), *spec.words
+
+
+def section_too_long(section_id: str, paragraphs: list[DraftParagraph], frame: Frame) -> list[str]:
+    """Past the profile's most: a journal's word limit binds, so the writer cuts."""
+    got = _length(section_id, paragraphs, frame)
+    if got and got[0] > got[2] * 1.2:
+        n, low, high = got
+        return [f"the section has {n} words; write {low}-{high}"]
+    return []
+
+
+def section_short_notes(
+    section_id: str, paragraphs: list[DraftParagraph], frame: Frame
+) -> list[str]:
+    """Under the profile's least: a section says what its plan gives it and no more, so a short
+    one is never padded to a count; it is a sign to check that nothing planned was left out."""
+    got = _length(section_id, paragraphs, frame)
+    if got and got[0] < got[1] * 0.8:
+        n, low, high = got
+        return [
+            f"the section has {n} words, under the usual {low}-{high}: check that nothing its "
+            "plan gives it is left out; do not pad it"
+        ]
+    return []
+
+
 def section_length_problems(
     section_id: str, paragraphs: list[DraftParagraph], frame: Frame
 ) -> list[str]:
-    spec = frame.profile.section(section_id)
-    if spec is None:
-        return []
-    n = sum(style.words(p.text) for p in paragraphs)
-    low, high = spec.words
-    if n < low * 0.8 or n > high * 1.2:
-        return [f"the section has {n} words; write {low}-{high}"]
-    return []
+    """Outside the profile's range either way: a revision may not take a section out of it."""
+    long = section_too_long(section_id, paragraphs, frame)
+    return long or section_short_notes(section_id, paragraphs, frame)
 
 
 #: Words by which a title says a prediction model is studied.
@@ -1513,6 +3868,41 @@ def model_title_problems(title: str, frame: Frame) -> list[str]:
     return ["title: say that a prediction model is studied (a prediction, a risk or a model)"]
 
 
+def keyword_problems(keywords: list[str], title: str, body: list[str], frame: Frame) -> list[str]:
+    """A keyword is how a reader finds the paper, so it names what the paper is about in the
+    paper's own words: each is a glossary term or a key term, or its words stand together in one
+    sentence of the body; and none is the title itself, which a search already reads."""
+    sentences = [style.stems(x) for text in body for x in style.split_sentences(style.plain(text))]
+    known = {t.lower() for t in [*frame.terms, *frame.key_terms] if t}
+    out = []
+    for k in keywords:
+        words = style.stems(k)
+        if k.lower() not in known and not (words and any(words <= x for x in sentences)):
+            out.append(
+                f"keywords: “{k}” is not a phrase the paper uses; take each keyword from the body "
+                "or the glossary"
+            )
+        if k.strip().rstrip(".").lower() == title.strip().rstrip(".").lower():
+            out.append(f"keywords: “{k}” is the title; a keyword adds what a search should find")
+    # A keyword whose words another keyword holds finds nothing the other does not.
+    for i, k in enumerate(keywords):
+        words = style.stems(k)
+        wider = next(
+            (
+                o
+                for j, o in enumerate(keywords)
+                if j != i
+                and words
+                and words <= style.stems(o)
+                and (words != style.stems(o) or j < i)
+            ),
+            None,
+        )
+        if wider:
+            out.append(f"keywords: “{k}” is held in “{wider}”; give another keyword or none")
+    return out
+
+
 def front_problems(front: Front, frame: Frame, *, final: bool = False) -> list[str]:
     problems = frame.text_problems("abstract", front.abstract)
     problems += frame.text_problems("title", front.title)
@@ -1520,9 +3910,13 @@ def front_problems(front: Front, frame: Frame, *, final: bool = False) -> list[s
     problems += model_title_problems(front.title, frame)
     problems += [f"abstract: {p}" for p in style.abstract_problems(front.abstract)]
     problems += abstract_verdict_problems(front.abstract, frame)
+    problems += abstract_opening_problems(front.abstract, frame)
+    problems += abstract_deferred_problems(front.abstract, frame)
     problems += abstract_balance_problems(front.abstract, frame)
     problems += abstract_id_problems(front.abstract, frame)
     problems += key_term_front_problems(front, frame)
+    first = style.split_sentences(front.abstract)[:1]
+    problems += back_reference_problems([("abstract.s1", Sentence(text=x)) for x in first], frame)
     problems += said_once_problems(
         "abstract",
         [
@@ -1539,6 +3933,68 @@ def front_problems(front: Front, frame: Frame, *, final: bool = False) -> list[s
     return problems
 
 
+#: An abbreviation introduced in brackets after its long form: "area under the curve (AUC)".
+DEFINED_ABBREV = re.compile(r"[a-z]\w*[,]?\s+\(([A-Z][A-Za-z0-9]*(?:-[A-Z0-9]+)*)\)")
+#: The F-scores are named, not abbreviated: "F1 score", "macro-averaged F1", "macro-F1" are the
+#: measure's own name in machine learning, with no long form to define.
+SCORE_NAME = re.compile(
+    r"\bF\d+(?=[- ]?scores?\b)|(?:(?<=\bmacro-)|(?<=\bmicro-)|(?<=averaged )|(?<=weighted ))F\d+\b"
+)
+
+
+def abbreviation_problems(
+    section_id: str, sentences: list[tuple[str, Sentence]], frame: Frame
+) -> list[str]:
+    """Each abbreviation and study id is defined at its first use in the body, as "long form
+    (ABBR)", unless a section the reader has already passed defined it: the sections code writes
+    define theirs, so a section after them may use those. The class labels are names."""
+    order = [s.section_id for s in frame.profile.sections]
+    after = {
+        sid
+        for sid in ("data", "methods")
+        if sid in order and section_id in order and order.index(sid) < order.index(section_id)
+    }
+    defined: set[str] = set()
+    if after:
+        spec = frame.evidence.pkg.protocol.specification
+        ids = internal_ids(frame) | set(frame.abbreviations)
+        ids |= {t.treatment_id for t in spec.treatments}
+        for text in frame.core:
+            bare = style.plain(text)
+            defined |= set(DEFINED_ABBREV.findall(bare))
+            defined |= {t for t in style.ABBREV.findall(bare) if t in ids}
+    out = []
+    for where, s in sentences:
+        if frame.trusted(s):
+            continue
+        bare = SCORE_NAME.sub(" ", PLACEHOLDER_TEXT.sub(" ", style.plain(s.text)))
+        here = set(DEFINED_ABBREV.findall(bare))
+        # A hypothesis's label in brackets in the sentence that states it is its definition, one
+        # bracket naming each hypothesis the sentence states ("… (H1, H2)").
+        statements = getattr(frame, "statements", None) or {}
+        here |= {
+            x for x in s.statements if getattr(statements.get(x), "type", None) == "hypothesis"
+        } & {w for group in re.findall(r"\(([^()]*)\)", bare) for w in re.findall(r"\w+", group)}
+        for token in style.ABBREV.findall(bare):
+            if len(token) < 2 or token in defined or token in frame.class_labels:
+                continue
+            defined.add(token)
+            if token not in here:
+                out.append(
+                    f"{where}: “{token}” is not defined before this use; write its long form "
+                    f"with it in brackets (“long form ({token})”), or the long form alone"
+                )
+    return out
+
+
+def key_term_variant_problems(where: str, text: str, frame: Frame) -> list[str]:
+    """A key term is locked word for word: a variant reads as another thing."""
+    return [
+        f"{where}: “{variant}” is a variant of the key term “{term}”; write “{term}”"
+        for variant, term in craft.term_variants(text, frame.key_terms)
+    ]
+
+
 def key_term_front_problems(front: Front, frame: Frame) -> list[str]:
     """A reader finds a paper by its key terms: the title and the abstract's first sentence each
     carry at least one (The Craft of Research, Quick Tips "Titles" and "Abstracts")."""
@@ -1549,6 +4005,8 @@ def key_term_front_problems(front: Front, frame: Frame) -> list[str]:
     first = (style.split_sentences(front.abstract) or [""])[0]
     if terms and not any(craft.has_term(first, t) for t in terms):
         out.append(f"abstract: the first sentence carries at least one key term ({terms[0]})")
+    out += key_term_variant_problems("title", front.title, frame)
+    out += key_term_variant_problems("abstract", front.abstract, frame)
     return out
 
 
@@ -1751,7 +4209,9 @@ def _result(key: str) -> str:
 
 #: Sections that discuss the results rather than report them (Gastel and Day, ch. 13: "you
 #: discuss—you do not recapitulate—the results"). The Discussion restates the main finding.
-DISCUSSING = ("discussion", "limitations")
+#: (A name of its own: the sections whose points are made once, ``DISCUSSING``, hold the
+#: Conclusion too, and one name for both left that check blind to the Conclusion.)
+PRINTS_LITTLE = ("discussion", "limitations")
 
 
 def printable(
@@ -1760,24 +4220,41 @@ def printable(
     """The values a section that discusses the results may print: the main point's (in the
     Discussion), and those of its statements and obligations that code does not print itself.
     None: the section may print any value."""
-    if section_id not in DISCUSSING:
+    if section_id not in PRINTS_LITTLE:
         return None
     out: set[str] = set()
     message = frame.story.message if frame.story else None
     if section_id == "discussion" and message in frame.statements:
         st = frame.statements[message]
-        out |= {_result(k) for k in st.keys} | {_result(k) for k, _ in token_keys(st.text)}
+        # The main point's values are those of the findings it is drawn from too: a conclusion
+        # said in words prints none of its own, and its paragraph argues from them.
+        rested, _ = rested_on(frame.statements, [message])
+        out |= {_result(k) for k in rested} | {_result(k) for k, _ in token_keys(st.text)}
     ids = set(obligations)
     own: set[str] = set()
     for sid in statements:
         st = frame.statements.get(sid)
         if st is not None:
-            own |= {_result(k) for k in st.keys}
+            # A claim's values are those of the findings it is drawn from too.
+            rested, _ = rested_on(frame.statements, [sid])
+            own |= {_result(k) for k in rested}
             ids |= set(st.obligations)
     for o in ids:
         ob = frame.obligations.get(o)
         own |= {_result(k) for group in (ob.requires if ob else []) for k in group}
     return out | (own - frame.code_printed)
+
+
+def obligation_brief(o: Obligation, frame: Frame) -> dict[str, Any]:
+    """An obligation as the planner meets it: the groups whose keys a paragraph uses, and the
+    groups whose values code prints in a table or in its own sentences, met by naming the
+    result in words without printing a value again."""
+    printed = [g for g in o.requires if {_result(k) for k in g} & frame.code_printed]
+    return {
+        **o.as_json(),
+        "requires": [g for g in o.requires if g not in printed],
+        "named_only": printed,
+    }
 
 
 def recap_problems(
@@ -1795,8 +4272,8 @@ def recap_problems(
         homes = [t for t, shown in frame.shown.items() if _result(key) in map(_result, shown)]
         out.append(
             f"{where}: {{{{{key}}}}} is reported in another section; the {section_id} discusses "
-            "what it means without printing it again: name the result (“the course-level "
-            "check”)"
+            "what it means without printing it again: name the result in words, by what it "
+            "compares or checks"
             + (
                 f", and a sentence that shows it as evidence plans the "
                 f"{'table' if homes[0].startswith('tab:') else 'figure'} that holds it "
@@ -1817,8 +4294,19 @@ def said_once_problems(
     first: dict[str, str] = {}
     out = []
     allowed = printable(section_id, [x for _, s in sentences for x in s.statements], (), frame)
+    # A verdict code's own sentence states is said there, wherever in the section it stands.
+    by_code = {
+        key: where
+        for where, s in reversed(sentences)
+        if frame.trusted(s)
+        for key in stated_verdicts(s.text, frame.ledger)
+    }
     for where, s in sentences:
         if frame.trusted(s):
+            # What code prints is said: a writer's sentence that prints it again is the repeat.
+            for key, _ in token_keys(s.text):
+                if key in frame.ledger and frame.ledger[key].kind in VALUE_KINDS:
+                    first.setdefault(re.sub(r"\.(ci|lo|hi)$", "", key), where)
             continue
         out += recap_problems(where, section_id, [k for k, _ in token_keys(s.text)], allowed, frame)
         for key, _ in token_keys(s.text):
@@ -1839,7 +4327,12 @@ def said_once_problems(
         # A verdict too is stated once a section, by its mark or by naming the hypothesis
         # beside a mark that prints the same verdict.
         for key in sorted(stated_verdicts(s.text, frame.ledger)):
-            if first.setdefault(key, where) != where:
+            if key in by_code:
+                out.append(
+                    f"{where}: the verdict of {key.removesuffix('.verdict')} is stated at "
+                    f"{by_code[key]}, code's sentence of the result; leave it to that sentence"
+                )
+            elif first.setdefault(key, where) != where:
                 out.append(
                     f"{where}: the verdict of {key.removesuffix('.verdict')} was stated already at "
                     f"{first[key]}; state a verdict once in a section"
@@ -1879,17 +4372,196 @@ def contract_said_once_problems(
                 if planned.setdefault(key, where) != where:
                     out.append(
                         f"paragraph {p.paragraph_id}: {key} is planned already at {planned[key]}; "
-                        "plan each verdict in one sentence of a section"
+                        "plan each verdict in one sentence of a section (a sentence that states "
+                        "several hypotheses of one verdict together plans all their verdicts, "
+                        "and a sentence for one of them alone plans none)"
+                    )
+    # A source sentence is the evidence of one sentence of a section, counting the sentences the
+    # statements it carries rest on, and what a comparison with prior studies reports of it; a
+    # later sentence refers back to it.
+    reported: dict[str, str] = {}
+    for p in paragraphs:
+        for n, plan in enumerate(p.sentences, start=1):
+            if plan.role not in ("evidence", "comparison"):
+                continue
+            where = f"{p.paragraph_id}.s{n}"
+            # The statements a sentence carries bring the source sentences they rest on.
+            by: dict[str, str] = {}
+            for sid in plan.statements:
+                if sid in frame.statements:
+                    for x in frame.statements[sid].spans:
+                        by.setdefault(x, sid)
+            for span in dict.fromkeys([*plan.spans, *by]):
+                if reported.setdefault(span, where) != where:
+                    how = (
+                        f"; it comes with {by[span]}, which rests on it: carry {by[span]} in a "
+                        "sentence that refers back (role topic or qualification), not as evidence"
+                        if span in by and span not in plan.spans
+                        else ""
+                    )
+                    out.append(
+                        f"paragraph {p.paragraph_id}: {where} reports {span}, which "
+                        f"{reported[span]} reports already; plan each source sentence as the "
+                        f"evidence of one sentence of a section, then refer back to it{how}"
                     )
     return list(dict.fromkeys(out))
 
 
+def grouped_verdict_problems(paragraphs: list[ParagraphContract], frame: Frame) -> list[str]:
+    """Hypotheses of one verdict are planned together once: one sentence carries their
+    statements and plans all their verdict keys (it prints the verdict they share: "H3, H5 and
+    H6 were {{H3.verdict}}"), and a sentence for one of them alone plans no verdict, only its
+    reason. Sentences that each plan one hypothesis's verdict, the same verdict, and no result of
+    their own, read as a list of one shape, as the written text is checked."""
+    out = []
+    for p in paragraphs:
+        alone: dict[str, list[int]] = {}
+        for n, plan in enumerate(p.sentences, start=1):
+            verdicts = {k for k in plan.keys if k.endswith(".verdict") and k in frame.ledger}
+            values = [
+                k
+                for k in plan.keys
+                if not k.endswith(".verdict")
+                and k in frame.ledger
+                and frame.ledger[k].kind in VALUE_KINDS
+            ]
+            # A sentence that reports its own result with its verdict is not one of a list.
+            if len(verdicts) == 1 and not values:
+                value = str(frame.ledger[next(iter(verdicts))].value)
+                alone.setdefault(value, []).append(n)
+        for value, at in alone.items():
+            if len(at) < 2:
+                continue
+            where = ", ".join(f"s{n}" for n in at)
+            out.append(
+                f"paragraph {p.paragraph_id}: {where} each plan one hypothesis's verdict, all "
+                f"{value}; plan them together once, in one sentence that carries their statements "
+                "and all their verdict keys, and let each sentence for one of them plan no "
+                "verdict, only its reason"
+            )
+    return out
+
+
+def point_not_last_problems(
+    sentences: list[tuple[str, str, list[str]]], story: StoryNeeds | None
+) -> list[str]:
+    """The Conclusion says the main point once, last: a sentence before the last that carries it
+    says it twice, and the last one could only say it again. Held for the plan and for the text,
+    so a rewrite of the written Conclusion cannot open on the point as well. ``sentences``:
+    where each stands, its role and its statements, in order."""
+    if story is None or not story.message:
+        return []
+    return [
+        f"{where}: the Conclusion says the main point once, in its last sentence; this sentence "
+        f"(role {role}) carries {story.message} too: open on the claims with their verdicts "
+        "instead"
+        for where, role, statements in sentences[:-1]
+        if story.message in statements
+    ]
+
+
+def written_plan_problems(
+    section_id: str, sentences: list[tuple[str, Sentence]], frame: Frame
+) -> list[str]:
+    """The rules a paragraph's plan is held to, held to the paragraph as written: a rewrite made
+    after the plan was checked (a whole-paper reading, a verifier's fix) can merge, move or add
+    sentences, and the text must keep what the plan kept. ``sentences``: each sentence of the
+    section with its id, in order."""
+    from logos_writing import patterns
+
+    by_paragraph: dict[str, list[Sentence]] = {}
+    for where, s in sentences:
+        by_paragraph.setdefault(where.rsplit(".s", 1)[0], []).append(s)
+    types = {k: v.type for k, v in frame.statements.items()}
+    claims = {k for k, t in types.items() if t in ("conclusion", "implication")}
+    comparisons = {k for k, t in types.items() if t == "comparison"}
+    hypothesis_of = {k: v.hypothesis_id for k, v in frame.statements.items() if v.hypothesis_id}
+    pkg = frame.evidence.pkg
+    components = {x.comparison_id for x in pkg.results.comparisons if x.role == "component"}
+    deferred = {j.hypothesis_id for j in frame.evidence.judgements if j.verdict == "deferred"}
+    checks = {
+        f"LIM-{x.check_id}": x.assumption.strip().lower()
+        for x in pkg.results.checks
+        if x.status == "violated"
+    }
+    out: list[str] = []
+    for pid, said in by_paragraph.items():
+        statements = [list(s.statements) for s in said]
+        out += patterns.claimed_twice_problems(pid, [(s.role, s.statements) for s in said], claims)
+        out += patterns.hypothesis_twice_problems(pid, statements, hypothesis_of)
+        out += patterns.compared_twice_problems(
+            pid, [(s.statements, cite_keys(s.text)) for s in said], comparisons
+        )
+        out += patterns.discussed_values_problems(
+            section_id,
+            pid,
+            [[k for k, _ in token_keys(s.text)] for s in said],
+            components,
+            deferred,
+        )
+        out += patterns.one_assumption_problems(pid, statements, checks)
+        out += patterns.deferred_again_problems(pid, statements, frame.deferred_limits)
+        out += patterns.same_objection_problems(pid, statements)
+    if section_id == "conclusion":
+        out += point_not_last_problems(
+            [(where, s.role, s.statements) for where, s in sentences], frame.story
+        )
+    return out
+
+
+#: How much of a Limitations paragraph's closing may be the words of its opening: more, and the
+#: closing says the limit again instead of what it leaves of the claim.
+CLOSING_FROM_OPENING = 0.4
+
+
+def closing_again_problems(paragraphs: list[DraftParagraph], frame: Frame) -> list[str]:
+    """A Limitations paragraph closes on what of the claim the limit leaves, in words of its own:
+    a closing made mostly of the opening's words says the limit again ("limited to retained
+    records from one institution" then "applies only to retained records … at this
+    institution")."""
+    message = frame.story.message if frame.story is not None else None
+
+    def said(text: str) -> set[str]:
+        return craft.content_words(re.sub(r"[^\w\s-]", " ", TOKEN.sub(" ", text)))
+
+    out = []
+    for p in paragraphs:
+        if len(p.sentences) < 2 or not message or message not in p.sentences[-1].statements:
+            continue
+        closing = said(p.sentences[-1].text)
+        shared = closing & said(p.sentences[0].text)
+        if closing and len(shared) / len(closing) >= CLOSING_FROM_OPENING:
+            out.append(
+                f"{p.paragraph_id}.s{len(p.sentences)}: the closing says again the opening's words "
+                f"({', '.join(sorted(shared))}); say what the limit leaves of the claim in words "
+                "of its own: what the claim can and cannot be read as now"
+            )
+    return out
+
+
+def twice_word_for_word_problems(sentences: list[tuple[str, Sentence]]) -> list[str]:
+    """No sentence stands twice word for word, whoever wrote it: two copies of code's own
+    sentence are as much a repeat as two of the writer's."""
+    first: dict[str, str] = {}
+    out = []
+    for where, s in sentences:
+        key = " ".join(s.text.split()).lower()
+        if key in first:
+            out.append(f"{where}: says word for word what {first[key]} says; say it once")
+        else:
+            first[key] = where
+    return out
+
+
 def story_contract_problems(
-    section_id: str, paragraphs: list[ParagraphContract], story: StoryNeeds
+    section_id: str,
+    paragraphs: list[ParagraphContract],
+    story: StoryNeeds,
+    types: dict[str, str] | None = None,
 ) -> list[str]:
     """The Introduction poses the problem and ends on the main point (context, condition,
-    consequence, response); the Conclusion states the point, then its new significance, then the
-    research it leaves open, last (16.3, 16.4, 16.8)."""
+    consequence, response); the Conclusion states the point, then the research it leaves open,
+    and ends on what the study learned (16.3, 16.4, 16.8). ``types``: each statement's type."""
     plans = [(p.paragraph_id, plan) for p in paragraphs for plan in p.sentences]
     out = []
 
@@ -1902,6 +4574,18 @@ def story_contract_problems(
         for pid, plan in plans
         if plan.role in STORY_HOME and STORY_HOME[plan.role] != section_id
     ]
+    if story.message:
+        # A sentence planned with the role point is held to say the main point when it is written,
+        # in every section: planned for another statement, it can never be written right (an
+        # objection's answer given the role point in the Discussion was rebuilt three times and
+        # failed the same rule each time).
+        out += [
+            f"paragraph {pid}: the role point is the paper's main point {story.message}; plan "
+            f"this sentence, which carries {', '.join(plan.statements) or 'no statement'}, with "
+            "the role of what it does here (topic, evidence, qualification, summary)"
+            for pid, plan in plans
+            if plan.role == "point" and story.message not in plan.statements
+        ]
     if section_id in ("introduction", "conclusion") and story.message:
         # The role point is the paper's main point, said once at each end (16.4, 16.8): the
         # Introduction's response asks the question and states the objective in its topic
@@ -1951,48 +4635,52 @@ def story_contract_problems(
                 f"{story.message}, worded without values"
             )
     if section_id == "conclusion":
-        # The point, its new significance, then the research it leaves open (The Craft of
-        # Research, 16.8.1-16.8.3). That research is a specific question the results raise,
-        # carried by its statement, never a bare call for more work (Schimel, 9.1.1, 9.2.3).
-        wanted = [("point", story.message)]
-        if story.significance:
-            wanted.append(("significance", story.significance))
-        if story.further:
-            wanted.append(("further_research", None))
-        at = []
-        for role, statement in wanted:
-            n = first(role)
-            if n is None:
-                carry = (
-                    f", carrying {statement}" if statement else f", carrying one of {story.further}"
-                )
-                out.append(f"plan a sentence with the role {role}{carry}")
-                continue
-            plan = plans[n][1]
-            need = [statement] if statement else story.further
-            if not set(need) & set(plan.statements):
-                out.append(f"the {role} sentence carries {need[0] if statement else need}")
-            at.append(n)
-        if at != sorted(at):
+        # The claims with their verdicts, the research it leaves open, and last what the study
+        # learned for the question it asked: the main point, said once, in the words of that
+        # question, which the paper ends on, never a limit or a question left open (The Craft of
+        # Research, 16.8; Schimel, 9.2.3, 9.3). That research is a specific question the
+        # results raise, carried by its statement, never a bare call for more work (Schimel,
+        # 9.1.1). The
+        # implication is the Discussion's, said once with the conditions of its use: the
+        # Conclusion says it in no sentence.
+        out += point_not_last_problems(
+            [(f"paragraph {pid}", plan.role, plan.statements) for pid, plan in plans], story
+        )
+        further = first("further_research")
+        if story.further and further is None:
             out.append(
-                "the Conclusion states the point, then its new significance, then the research "
-                "it leaves open"
+                f"plan a sentence with the role further_research, carrying one of {story.further}"
             )
+        elif further is not None and not set(story.further) & set(plans[further][1].statements):
+            out.append(f"the further_research sentence carries {story.further}")
+        if further is not None and plans and further == len(plans) - 1:
+            out.append(
+                "the Conclusion gives the claims with their verdicts, then the research it leaves "
+                "open, and ends on what the study learned, in that order"
+            )
+        out += [
+            f"paragraph {pid}: the Conclusion has no {plan.role} sentence: the implication is "
+            "the Discussion's, said once with the conditions of its use; end the Conclusion on "
+            "what the study learned for its question"
+            for pid, plan in plans
+            if plan.role == "significance"
+        ]
+        out += [
+            f"paragraph {pid}: the Conclusion carries no implication ({', '.join(said)}): the "
+            "Discussion says it once, with the conditions of its use; end on what the study "
+            "learned for the question it asked (role summary, carrying the main point)"
+            for pid, plan in plans
+            if (said := [x for x in plan.statements if (types or {}).get(x) == "implication"])
+        ]
         last = plans[-1][1] if plans else None
-        closing = "further_research" if story.further else "significance"
-        if last is not None and (
-            last.role == "qualification"
-            or (closing == "further_research" and last.role != closing)
-            or (closing == "significance" and story.significance and last.role != closing)
+        if story.message and (
+            last is None or last.role != "summary" or story.message not in last.statements
         ):
             out.append(
-                "the Conclusion's last sentence is "
-                + (
-                    "the specific research it leaves open (role further_research)"
-                    if closing == "further_research"
-                    else "its new significance (role significance)"
-                )
-                + ", never a limit"
+                "the Conclusion's last sentence says what the study learned for the question it "
+                f"opened with: role summary, carrying {story.message} (and the question), in "
+                "words of the question; the paper ends on what was learned, never on a limit, a "
+                "question left open or the implication again"
             )
     return out
 
@@ -2031,10 +4719,13 @@ def story_sentence_problems(
     story: StoryNeeds,
     statements: dict[str, Statement] | None = None,
     key_terms: list[str] = (),
+    shown_next: bool = False,
 ) -> list[str]:
     """A consequence names who cannot do what in the words of its premise, and no one the
     premise does not name. The Introduction's main point holds two of the paper's key terms; the
-    Conclusion's is more specific, with a result's mark (16.6, 16.8.1). The Introduction states
+    Conclusion's is more specific, with a result's mark (16.6, 16.8.1): in the point, or in the
+    evidence sentence right after it (``shown_next``), since a result is printed once in a
+    section and the point then names it in words. The Introduction states
     one problem: a sentence that says something else is not known is a second gap (16.3). A
     point, a significance or a further_research sentence says the story statement it carries, in
     most of that statement's own words: a sentence that keeps the role and the id but says
@@ -2058,11 +4749,38 @@ def story_sentence_problems(
                 f"{where}: a consequence states what the reader cannot do while the question is "
                 "open (“Without …, <who> cannot …”), never what this study does or does not do"
             )
+        condition = MISSING.search(TOKEN.sub(" ", s.text))
+        # The decision is the consequence's own words that the question does not hold: the
+        # condition may name what is compared, never who decides what again.
+        held = [x for x in (story.condition, story.message) if x]
+        asked = own_words(
+            " ".join((statements or {})[x].text if x in (statements or {}) else x for x in held)
+            + f" {MODALS}"
+        )
+        said = own_words(condition[1]) & (words - asked) if condition and words else set()
+        if len(said) >= RESTATED_CONDITION:
+            out.append(
+                f"{where}: the condition after “Without” says again what the clause after it "
+                f"says ({', '.join(sorted(said))}), so the sentence says one thing twice: name "
+                "there what is not yet known, in the question's words (what is compared, on what "
+                "measure, for whom), and leave who cannot do what to the clause after it"
+            )
         remote = [m for m in REMOTE.findall(s.text) if m.lower() not in story.consequence.lower()]
         if remote:
             out.append(
                 f"{where}: “{remote[0]}” is not in the consequence span; name only who it names"
             )
+    if (
+        where.startswith("conclusion")
+        and story.message
+        and story.message in s.statements
+        and (act := CALL_TO_ACT.search(TOKEN.sub(" ", s.text)))
+    ):
+        out.append(
+            f"{where}: the Conclusion ends on what was learned, the main point in the words of "
+            f"the question, never on what someone “{act[0]}” do: what the result lets a reader "
+            "do is the implication, said once, at the end of the Discussion"
+        )
     terms = [t for t in key_terms if t]
     if s.role == "point" and where.startswith("introduction") and terms:
         held = [t for t in terms if craft.has_term(s.text, t)]
@@ -2083,10 +4801,15 @@ def story_sentence_problems(
             "tested, and to decide what), not only a topic: “This study investigates X” is the "
             "weakest promise"
         )
-    if s.role == "point" and where.startswith("conclusion") and not TOKEN.search(s.text):
+    if (
+        s.role == "point"
+        and where.startswith("conclusion")
+        and not TOKEN.search(s.text)
+        and not shown_next
+    ):
         out.append(
             f"{where}: the Conclusion's main point is more specific than the Introduction's: give "
-            "the main result with its mark"
+            "the main result with its mark, in the point or in the evidence sentence right after it"
         )
     if (
         where.startswith("introduction")
@@ -2100,8 +4823,8 @@ def story_sentence_problems(
         )
     if s.role == "point" and ANNOUNCED.search(s.text):
         out.append(
-            f"{where}: state the point itself (“first-semester results improved …”), never that "
-            "it is the point"
+            f"{where}: state the point itself (“adding the inputs lowered the error …”), never "
+            "that it is the point"
         )
     told = {
         "point": [story.message] if story.message else [],
@@ -2113,6 +4836,19 @@ def story_sentence_problems(
         out.append(f"{where}: a {s.role} sentence carries {what}, the story's {s.role}")
     for sid in [x for x in s.statements if x in told]:
         st = (statements or {}).get(sid)
+        # A question left open is a hypothesis the Methods introduced by its label: the reader
+        # knows it by that label, so the sentence names it ("… (H5)").
+        if (
+            s.role == "further_research"
+            and st is not None
+            and st.type == "hypothesis"
+            and HYPOTHESIS_LABEL.fullmatch(sid)
+            and not re.search(rf"(?<![\w-]){re.escape(sid)}(?![\w-])", TOKEN.sub(" ", s.text))
+        ):
+            out.append(
+                f"{where}: name the open question {sid} by its label, as the Methods introduced "
+                f"it (“… ({sid})”)"
+            )
         words = own_words(st.text) if st is not None else set()
         if words and len(words & style.stems(s.text)) < CONSEQUENCE_OVERLAP * len(words):
             out.append(
@@ -2125,6 +4861,18 @@ def story_sentence_problems(
 def own_words(text: str) -> set[str]:
     """The stems a sentence must keep of a text: its words, without marks or function words."""
     return style.stems(TOKEN.sub(" ", text)) - style.stems(" ".join(style.FUNCTION_WORDS))
+
+
+#: Words that point at what a text names without saying anything of it ("these splits" are the
+#: splits): two limits that differ only in them say the same limit.
+POINTING = "these those its their our"
+
+
+def adds_nothing(text: str, said: str) -> bool:
+    """Whether ``text`` says nothing ``said`` does not: it has content words, and ``said`` holds
+    every one of them (a limit said again in other function words)."""
+    words = own_words(text) - own_words(POINTING)
+    return bool(words) and words <= own_words(said)
 
 
 #: A qualifier written as an instruction to the writer instead of words the claim carries.
@@ -2196,6 +4944,26 @@ def qualifier_problems(where: str, text: str, carried: bool = False) -> list[str
     return out
 
 
+#: Words that say a value is a measure without saying which, or that the study reported it.
+MEASURE_WORDS = "metric measure measured score reported"
+
+
+def measure_only_problems(where: str, text: str, frame: Frame) -> list[str]:
+    """A qualifier that only names the measure ("for the mean absolute error") limits nothing: the
+    claim names its measure already. The scope a qualifier gives is a condition the claim holds
+    under, said after the claim, never the measure said again before it."""
+    words = own_words(text)
+    spec = frame.evidence.pkg.protocol.specification
+    names = own_words(" ".join(f"{m.name} {m.metric_id.replace('_', ' ')}" for m in spec.metrics))
+    if not words or not words & names or words - names - own_words(MEASURE_WORDS):
+        return []
+    return [
+        f"{where}: “{text.strip()}” only names the measure, which the claim names already: a "
+        "qualifier is a condition the claim holds under (“within the evaluated splits”, "
+        "“assuming …”); leave the measure to the claim"
+    ]
+
+
 #: Words that name a rerun of a comparison, as planned after a deviation.
 RERUN = re.compile(r"\b(?:re-?run|as planned)\b", re.I)
 
@@ -2237,6 +5005,15 @@ def one_sentence_problems(where: str, text: str) -> list[str]:
 
 #: The cost a consequence states: what someone cannot do until the answer is known.
 COST = re.compile(r"\b(?:cannot|can not|could not|unable|without|until)\b", re.I)
+#: A call to act: what a sentence tells someone to do ("the team should assess …").
+CALL_TO_ACT = re.compile(r"\b(?:should|must|ought to|needs? to|recommend\w*)\b", re.I)
+#: The condition of a consequence: what is missing, from "Without" to its clause's end.
+MISSING = re.compile(r"\bwithout\b([^,;]+)", re.I)
+#: How many of the consequence's own words make its condition say the consequence again
+#: ("Without knowing whether the list can support that decision, the team cannot decide whether
+#: it can rely on the list").
+RESTATED_CONDITION = 2
+MODALS = "can could should may might must will would"
 #: The study speaking of itself, which a consequence never does.
 SELF = re.compile(r"\b(?:this|the|our|present) (?:study|paper|analysis|work)\b|\bwe\b", re.I)
 #: What a launching point promises beyond a topic: what the paper compares or tests, and to
@@ -2248,6 +5025,18 @@ PLAN_OF_ARGUMENT = re.compile(
 VERDICT_LABEL = re.compile(
     r":\s*\{\{[A-Za-z0-9-]+\.verdict\}\}\s*[.;]?\s*$|\(\{\{[A-Za-z0-9-]+\.verdict\}\}\)"
 )
+#: What stands right before a verdict mark in a sentence that says whose verdict it is.
+VERDICT_VERB = re.compile(r"\b(?:was|were|is|are|remained|remains)\s*$", re.I)
+
+
+def bare_verdict(text: str) -> bool:
+    """A verdict mark with no verb before it says nothing of any hypothesis ("…; not shown")."""
+    return any(
+        m[1].endswith(".verdict") and not VERDICT_VERB.search(text[: m.start()])
+        for m in TOKEN.finditer(text)
+    )
+
+
 #: A point that announces itself instead of saying what was found.
 ANNOUNCED = re.compile(
     r"\b(?:our|this paper's|the study's) (?:main |central |key )?point\b"
@@ -2261,19 +5050,18 @@ REMOTE = re.compile(r"\b(society|stakeholders?|policy ?makers?|the public|humani
 
 
 def paper_said_once_problems(paper: Paper, frame: Frame) -> list[str]:
-    return [
-        p
-        for sec in paper.sections
-        for p in said_once_problems(
-            sec.section_id,
-            [
-                (f"{q.paragraph_id}.s{i}", x)
-                for q in sec.paragraphs
-                for i, x in enumerate(q.sentences, start=1)
-            ],
-            frame,
-        )
-    ]
+    """Each result said once in a section, and no more than two of a section's sentences opening
+    alike, in the paper as it stands after every edit."""
+    out = []
+    for sec in paper.sections:
+        sentences = [
+            (f"{q.paragraph_id}.s{i}", x)
+            for q in sec.paragraphs
+            for i, x in enumerate(q.sentences, start=1)
+        ]
+        out += said_once_problems(sec.section_id, sentences, frame)
+        out += same_opening_problems(sentences, frame)
+    return out
 
 
 def exhibit_claim_problems(paper: Paper) -> list[str]:
@@ -2313,8 +5101,19 @@ def unify_scales(paper: Paper, frame: Frame) -> Paper:
         for key, form in token_keys(text):
             if not key.startswith(("fig:", "tab:")):
                 uses.setdefault(key, []).append((form == "pct", by_code))
+    # A value of a metric is one quantity with the metric's means: when the tables print those
+    # as fractions, every value of the metric prints as a fraction too.
+    metric_of = {
+        d.descriptive_id: d.metric_id
+        for d in frame.evidence.pkg.results.descriptives
+        if d.metric_id
+    }
+    tabled = {metric_of[k] for k in in_tables if k in metric_of}
     target: dict[str, bool] = {}
     for key, seen in uses.items():
+        if metric_of.get(key) in tabled and any(pct for pct, _ in seen):
+            target[key] = False
+            continue
         if len({pct for pct, _ in seen}) < 2:
             continue
         entry = frame.ledger.get(key)
@@ -2378,9 +5177,10 @@ def _unit(word: str) -> str:
 def resample_unit_problems(text: str, frame: Frame) -> list[str]:
     """An interval is said to be resampled by the unit its comparison resampled: the main
     interval of a result that resampled students is not "course-resampled" when another
-    comparison holds the course-level one. Each value is read with the unit its own clause says:
-    "the student-level estimate was {{A1}}; the course-level one was {{A1-course}}" says both
-    rightly."""
+    comparison holds the course-level one. Each value is read with the unit said nearest to it:
+    "the student-level estimate was {{A1}}; the course-level one was {{A1-course}}" and "its
+    student-level interval is {{A1.ci}}, while its course-level interval is {{A1-course.ci}}"
+    say both rightly."""
     out: list[str] = []
     for clause in re.split(r"(?<=[.!?])\s+|;", text):
         out += _resample_unit_problems(clause, frame)
@@ -2390,32 +5190,49 @@ def resample_unit_problems(text: str, frame: Frame) -> list[str]:
 def _resample_unit_problems(text: str, frame: Frame) -> list[str]:
     pkg = frame.evidence.pkg
     units = {_unit(u.name) for u in pkg.protocol.specification.units}
-    said = {_unit(next(g for g in m.groups() if g)) for m in UNIT_SAID.finditer(text)} & units
-    if not said:
+    spoken = [
+        (m.start(), u)
+        for m in UNIT_SAID.finditer(text)
+        if (u := _unit(next(g for g in m.groups() if g))) in units
+    ]
+    if not spoken:
         return []
     comps = {c.comparison_id: c for c in pkg.results.comparisons}
+    marks = [(m.start(), m[1].split(".")[0]) for m in TOKEN.finditer(text)]
 
     def unit_of(c) -> str | None:
         m = UNIT_OF.search(c.method or "")
         return _unit(m[1]) if m else None
 
+    def said_for(at: int) -> str | None:
+        """The unit said for the value at ``at``: the nearest said before it ("the
+        course-level interval {{A1-course.ci}}"), else the next one after it with no value
+        between ("{{A1.ci}} is student-level")."""
+        before = [u for pos, u in spoken if pos < at]
+        if before:
+            return before[-1]
+        after = next(((pos, u) for pos, u in spoken if pos > at), None)
+        if after and not any(at < pos < after[0] for pos, _ in marks):
+            return after[1]
+        return None
+
     out = []
-    for key in dict.fromkeys(k.split(".")[0] for k, _ in token_keys(text)):
+    for at, key in marks:
         c = comps.get(key)
         has = unit_of(c) if c else None
-        if has is None:
+        unit = said_for(at)
+        if has is None or unit is None or unit == has:
             continue
-        for unit in sorted(said - {has}):
-            other = next(
-                (
-                    x.comparison_id
-                    for x in comps.values()
-                    if x.analysis_id == c.analysis_id and unit_of(x) == unit
-                ),
-                None,
-            )
-            out.append(
-                f"{{{{{key}}}}} comes from an interval resampled by {has}, not by {unit}"
-                + (f"; the {unit}-level interval is {{{{{other}.ci}}}}" if other else "")
-            )
+        other = next(
+            (
+                x.comparison_id
+                for x in comps.values()
+                if x.analysis_id == c.analysis_id and unit_of(x) == unit
+            ),
+            None,
+        )
+        out.append(
+            f"{{{{{key}}}}} comes from an interval resampled by {has}, not by {unit}"
+            + (f"; the {unit}-level interval is {{{{{other}.ci}}}}" if other else "")
+        )
     return list(dict.fromkeys(out))

@@ -8,11 +8,13 @@ section (the Conclusion) restates claims the other sections carry."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, Literal
 
 from logos_engine import RunContext, StepResult
+from pydantic import BaseModel, Field
 
-from logos_writing import checkpoints, craft
+from logos_writing import checkpoints, craft, patterns
 from logos_writing.argument_plan import ArgumentPlan
 from logos_writing.blueprint import skeleton, skeleton_problems, slots_of
 from logos_writing.checkpoints import Option, Row, Scorecard, rows_from, run_checkpoint
@@ -23,9 +25,15 @@ from logos_writing.paper import (
     ParagraphContract,
     SectionContracts,
     contract_problems,
+    crowded_cite_problems,
+    obligation_brief,
     printable,
+    reviewed_keys,
+    source_spans,
+    uncrowded,
 )
-from logos_writing.prompts import CONTRACTS, SYNTHESIS
+from logos_writing.prompts import CONTRACTS, OUTLINE_READ, SYNTHESIS
+from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
     BLUEPRINT,
@@ -52,6 +60,8 @@ from logos_writing.synthesis import (
     SYNTHESIS_PLAN,
     SynthesisPlan,
     attributes_of_study,
+    locked_comparisons,
+    mixed_stance_plan_problems,
     plan_problems,
 )
 from logos_writing.synthesis import (
@@ -63,7 +73,9 @@ from logos_writing.tree import (
     GROUP_SLOTS,
     ManuscriptTree,
     build_tree,
+    contracts_in,
     idle_problems,
+    pattern_of,
     says_term,
 )
 from logos_writing.verbalize import CODE_SECTIONS
@@ -84,31 +96,81 @@ def risk(paragraph, frame) -> int:
 RESTATED = ("finding", "conclusion", "implication")
 
 
-def recalls(plan: OutlineSection, sections: list[dict], frame) -> list[str]:
-    """The claims a summary section may restate: those the other sections carry."""
+def recalls(
+    plan: OutlineSection, sections: list[dict], frame, carried: Iterable[str] = ()
+) -> list[str]:
+    """What a section may say again of what another carries: a summary section the claims the
+    other sections carry; the Limitations the claims their limits bear on, since a paragraph
+    ends on what of its claim stands (The Craft of Research, 10.3.2); the Discussion the
+    robustness checks of the findings it argues from, said in words. ``carried``: the statements
+    the section's skeleton gives it besides the outline's (the findings a claim is drawn from)."""
+    if plan.section_id == "limitations":
+        # And the claims its granted objections bear on: their closing says what of each stands.
+        granted = [
+            frame.statements[x].links_from[0]
+            for x in plan.statements
+            if getattr(frame.statements.get(x), "type", "") == "acknowledgment"
+            and frame.statements[x].links_from
+        ]
+        claims = [x for x, s in frame.statements.items() if s.type == "conclusion"]
+        return list(
+            dict.fromkeys(
+                x
+                for x in [*claims, *granted]
+                if getattr(frame.statements.get(x), "type", "") in RESTATED
+            )
+        )
+    if plan.section_id == "discussion":
+        # A claim argued from its findings may say how each held under its robustness check, in
+        # words: the check is the record's, reported in the Results.
+        analyses = {
+            a
+            for x in [*plan.statements, *carried]
+            if getattr(frame.statements.get(x), "type", "") == "finding"
+            for a in frame.statements[x].analysis_ids
+        }
+        return [
+            x
+            for x, s in frame.statements.items()
+            if s.type == "note" and x.startswith("R-") and set(s.analysis_ids) & analyses
+        ]
     if "summary" not in plan.moves:
         return []
     elsewhere = [x for s in sections if s["section_id"] != plan.section_id for x in s["statements"]]
+    # A summing-up section restates the findings and the conclusions; the implication is said
+    # once, in the Discussion with its conditions.
     return [
         x
         for x in dict.fromkeys(elsewhere)
-        if x in frame.statements and frame.statements[x].type in RESTATED
+        if x in frame.statements and frame.statements[x].type in RESTATED[:2]
     ]
 
 
 def story_recalls(section_id: str, frame) -> list[str]:
     """What the story asks a section to restate from elsewhere: the Introduction ends on the
-    main point; the Conclusion states it, its significance and the research left open."""
+    main point; the Discussion's answer may recall the question it answers; the Conclusion
+    states the main point, the research left open, and ends on what the study learned for the
+    question it asked. The implication is the Discussion's, said once with the conditions of its
+    use: the Conclusion never says it again."""
     story = frame.story
     if story is None:
         return []
+    asked = [x for x, s in frame.statements.items() if s.type == "question"]
     if section_id == "introduction":
         wanted = [story.message] if story.response == "point" else []
+    elif section_id == "discussion":
+        # The Discussion opens by answering the question the Introduction asked: its answer may
+        # recall that question.
+        wanted = asked
     elif section_id == "conclusion":
-        wanted = [story.message, story.significance, *story.further, *story.although]
+        wanted = [story.message, *asked, *story.further, *story.although]
     else:
         wanted = []
-    return [x for x in wanted if x and x in frame.statements]
+    return [
+        x
+        for x in dict.fromkeys(wanted)
+        if x and x in frame.statements and frame.statements[x].type != "implication"
+    ]
 
 
 #: Other ways to plan the Discussion (the order of reasons, a warrant-first
@@ -127,6 +189,9 @@ DISCUSSION_STRATEGIES = (
         "(The Craft of Research, 10.4).",
     ),
 )
+#: The words of the problem of a sentence planned to cite more than one bracket prints: the
+#: plan's score counts it (an issue for the reviewers, not a hard rule).
+CROWDED = "the journal prints at most"
 #: Rule families of the planner's checks, by words their messages use.
 SHAPE_WORDS = ("its point", "asks its question", "Discussion ends", "open with the sentence")
 
@@ -138,6 +203,18 @@ def _authors(problem: str) -> bool:
 
 
 def _family(problem: str) -> str:
+    if CROWDED in problem:
+        return "cites-per-sentence"
+    if "says a hypothesis once" in problem:
+        return "hypothesis-once"
+    if "has nothing to say" in problem:
+        return "sentence-content"
+    if (
+        "its pattern " in problem
+        or "one sentence does not develop" in problem
+        or "sentences do not develop" in problem
+    ):
+        return "pattern-slots"
     if "does nothing for the argument" in problem:
         return "argument-role"  # scored from the tree itself, as P4's own row
     if "slot " in problem:
@@ -145,6 +222,77 @@ def _family(problem: str) -> str:
     if any(w in problem for w in SHAPE_WORDS):
         return "shape-position"
     return "paragraph-anchors"
+
+
+#: How many times the planner fixes a section's plan that still breaks a hard rule, as the
+#: section writers fix a writing.
+FIX_ROUNDS = 2
+#: How many times the whole plan is read and mended before a sentence is written.
+OUTLINE_ROUNDS = 2
+OUTLINE_READ_JSON = "OutlineRead.json"
+
+
+class OutlineFinding(BaseModel):
+    paragraph_id: str
+    fault: Literal["same_as_another", "only_repeats_results", "no_point_of_its_own"]
+    other: str | None = Field(default=None, description="The paragraph it says the same as")
+    why: str = Field(min_length=1, description="What the paragraph must say to earn its place")
+
+
+class OutlineRead(BaseModel):
+    findings: list[OutlineFinding] = Field(default_factory=list)
+
+
+def told_outline(f: OutlineFinding) -> str:
+    """A finding on the plan as the planner is told it."""
+    same = f" as {f.other}" if f.other else ""
+    return f"paragraph {f.paragraph_id} ({f.fault}{same}): {f.why}"
+
+
+def outline_reading(out: list[dict], frame) -> list[dict]:
+    """The plan as its reader sees it: each paragraph's sentences with what they carry, and the
+    values it prints that an earlier paragraph prints already."""
+    printed: dict[str, str] = {}
+    paragraphs = []
+    for p in out:
+        keys = [
+            k
+            for s in p["sentences"]
+            for k in s.get("keys", [])
+            if not k.startswith(("fig:", "tab:"))
+        ]
+        again = sorted({f"{k} (printed by {printed[k]})" for k in keys if k in printed})
+        paragraphs.append(
+            {
+                "paragraph_id": p["paragraph_id"],
+                "job": p["job"],
+                "adds": p.get("adds", ""),
+                "sentences": [
+                    {
+                        "role": s.get("function") or s.get("role"),
+                        "says": [
+                            frame.statements[x].approved_text or frame.statements[x].text
+                            for x in s["statements"]
+                            if x in frame.statements
+                        ],
+                        "prints": s.get("keys", []),
+                        "cites": s.get("cites", []),
+                    }
+                    for s in p["sentences"]
+                ],
+                **({"prints_again": again} if again else {}),
+            }
+        )
+        for k in keys:
+            printed.setdefault(k, p["paragraph_id"])
+    return paragraphs
+
+
+def _as_planned(paragraphs: list[dict]) -> list[dict]:
+    """Paragraphs as the planner wrote them, without what code added beside them."""
+    return [
+        {k: v for k, v in p.items() if k not in ("section_id", "slot", "risk")} for p in paragraphs
+    ]
 
 
 class Planner:
@@ -161,59 +309,147 @@ class Planner:
         )
         self.skeletons = {}
         self.done: list[str] = []  # the sections planned so far, in the order planned
+        self.outline_read: list[dict] = []  # what the reader of the whole plan found
 
     def section(
-        self, sec: dict, *, call: str, note: str | None = None, strategy: str = ""
+        self,
+        sec: dict,
+        *,
+        call: str,
+        note: str | None = None,
+        strategy: str = "",
+        revise: tuple[list[dict], list[str]] | None = None,
     ) -> tuple[list[dict], list[str]]:
         ctx, frame = self.ctx, self.frame
         plan = OutlineSection.model_validate(sec)
-        restated = recalls(plan, self.sections, frame) + story_recalls(plan.section_id, frame)
         skeleton_of = skeleton(plan, frame)
         self.skeletons[plan.section_id] = skeleton_of
+        restated = recalls(
+            plan, self.sections, frame, [x for s in skeleton_of.slots for x in s.statements]
+        ) + story_recalls(plan.section_id, frame)
         prints = printable(plan.section_id, plan.statements, sec["obligations"], frame)
-        mine = {k: v for k, v in frame.statements.items() if k in plan.statements or k in restated}
+        slotted = {x for s in skeleton_of.slots for x in s.statements}
+        mine = {
+            k: v
+            for k, v in frame.statements.items()
+            if k in plan.statements or k in restated or k in slotted
+        }
+        task = {
+            "kind": "contracts",
+            "section": {
+                **sec,
+                "spec": next(
+                    s
+                    for s in self.contract["rules"]["sections"]
+                    if s["section_id"] == plan.section_id
+                ),
+            },
+            "storyline": self.outline["storyline"],
+            "story": self.story,
+            "contributions": self.outline["contributions"],
+            "study": self.study,
+            "statements": statements_brief(mine),
+            "recalls": restated,
+            "obligations": [
+                obligation_brief(frame.obligations[o], frame) for o in sec["obligations"]
+            ],
+            "exhibits": [e for e in exhibits(frame) if e["key"] in plan.exhibits],
+            "ledger": ledger_lines(frame.evidence),
+            "sources": sources_brief(frame.sources, frame.atoms),
+            # The prior studies the paper read: a gap is open among these, and cites them all.
+            **({"reviewed": reviewed_keys(frame)} if frame.cards else {}),
+            "cites_per_sentence": frame.profile.cites_per_bracket,
+            "source_sentences": source_spans(frame.sources),
+            "sentence_rules": self.contract["sentence_rules"],
+            **(
+                {"bank_plan": bank_plan}
+                if (bank_plan := bank_writing.plan_brief(ctx, plan.section_id, plan.moves))
+                else {}
+            ),
+            "skeleton": skeleton_of.as_json(),
+            "patterns": {
+                x.name: {
+                    "pattern": (pat := pattern_of(plan.section_id, x.name, x.moves, x.pattern)),
+                    **patterns.brief(plan.section_id, pat),
+                }
+                for x in skeleton_of.slots
+            },
+            **({"prints_only": sorted(prints)} if prints is not None else {}),
+            **(
+                {
+                    "synthesis": synthesis_brief(
+                        frame.synthesis, frame.atoms, frame.card_keys, frame.statements
+                    )
+                }
+                if frame.synthesis and plan.section_id == "discussion"
+                else {}
+            ),
+            **({"strategy": strategy} if strategy else {}),
+            **({"researcher_comments": [note]} if note else {}),
+            **({"editor_comments": edited} if (edited := self.editor(plan.section_id)) else {}),
+            **(
+                {"revise": {"paragraphs": _as_planned(revise[0])}, "problems": revise[1]}
+                if revise
+                else {}
+            ),
+        }
+
+        def check(c, final, plan=plan, sec=sec, restated=restated, sk=skeleton_of):
+            return self.problems(c, plan, sec, restated, sk) + [
+                f"paragraph {p.paragraph_id}: say in adds what the reader knows after it that "
+                "the paper has not yet said"
+                for p in c.paragraphs
+                if not p.adds.strip()
+            ]
+
         result, left = ask(
             ctx,
             call,
             role="stage",
-            system=CONTRACTS,
-            task={
-                "kind": "contracts",
-                "section": {
-                    **sec,
-                    "spec": next(
-                        s
-                        for s in self.contract["rules"]["sections"]
-                        if s["section_id"] == plan.section_id
-                    ),
-                },
-                "storyline": self.outline["storyline"],
-                "story": self.story,
-                "contributions": self.outline["contributions"],
-                "study": self.study,
-                "statements": statements_brief(mine),
-                "recalls": restated,
-                "obligations": [frame.obligations[o].as_json() for o in sec["obligations"]],
-                "exhibits": [e for e in exhibits(frame) if e["key"] in plan.exhibits],
-                "ledger": ledger_lines(frame.evidence),
-                "sources": sources_brief(frame.sources),
-                "sentence_rules": self.contract["sentence_rules"],
-                "skeleton": skeleton_of.as_json(),
-                **({"prints_only": sorted(prints)} if prints is not None else {}),
-                **(
-                    {"synthesis": synthesis_brief(frame.synthesis, frame.atoms, frame.card_keys)}
-                    if frame.synthesis and plan.section_id == "discussion"
-                    else {}
-                ),
-                **({"strategy": strategy} if strategy else {}),
-                **({"researcher_comments": [note]} if note else {}),
-                **({"editor_comments": edited} if (edited := self.editor(plan.section_id)) else {}),
-            },
+            system=CONTRACTS + (bank_writing.BANK_PLAN if "bank_plan" in task else ""),
+            task=task,
             schema=SectionContracts,
-            check=lambda c, final, plan=plan, sec=sec, restated=restated, sk=skeleton_of: (
-                self.problems(c, plan, sec, restated, sk)
-            ),
+            check=check,
         )
+        # A plan that still breaks a hard rule goes back to the planner with what it breaks, as a
+        # section's writing goes back to its writers: it keeps the plan and fixes only that.
+        for n in range(1, FIX_ROUNDS + 1):
+            hard = [g for g in left if not _authors(g)]
+            if not hard:
+                break
+            fixed, still = ask(
+                ctx,
+                f"{call}-fix-{n}",
+                role="stage",
+                system=CONTRACTS + (bank_writing.BANK_PLAN if "bank_plan" in task else ""),
+                task={**task, "revise": result.model_dump(mode="json"), "problems": hard},
+                schema=SectionContracts,
+                check=check,
+            )
+            if len([g for g in still if not _authors(g)]) <= len(hard):
+                result, left = fixed, still
+        # A sentence planned to cite more than one bracket prints keeps the sources its point
+        # rests on most; those the section cited before it are cited where they were.
+        crowded = [g for g in left if CROWDED in g]
+        if crowded:
+            result = result.model_copy(
+                update={
+                    "paragraphs": uncrowded(
+                        result.paragraphs, frame.profile.cites_per_bracket, frame
+                    )
+                }
+            )
+            left = [g for g in left if CROWDED not in g] + [
+                f"paragraph {p}"
+                for p in crowded_cite_problems(
+                    [
+                        (f"{x.paragraph_id}.s{n}", s.cites)
+                        for x in result.paragraphs
+                        for n, s in enumerate(x.sentences, start=1)
+                    ],
+                    frame.profile.cites_per_bracket,
+                )
+            ]
         slot = slots_of(result, skeleton_of)
         planned = [
             {
@@ -231,8 +467,10 @@ class Planner:
         plan is held to: each takes the slot it now fills, and what breaks a rule is said."""
         sec = next(s for s in self.sections if s["section_id"] == section_id)
         plan = OutlineSection.model_validate(sec)
-        restated = recalls(plan, self.sections, self.frame) + story_recalls(section_id, self.frame)
         sk = self.skeletons.get(section_id) or skeleton(plan, self.frame)
+        restated = recalls(
+            plan, self.sections, self.frame, [x for s in sk.slots for x in s.statements]
+        ) + story_recalls(section_id, self.frame)
         c = SectionContracts.model_validate(
             {"paragraphs": [ParagraphContract.model_validate(p).model_dump() for p in paragraphs]}
         )
@@ -255,11 +493,212 @@ class Planner:
         frame = self.frame
         slots = slots_of(c, sk)
         types = {k: v.type for k, v in frame.statements.items()}
+        declared = {x.name: x.pattern for x in sk.slots} if sk else {}
+        pattern = {
+            p.paragraph_id: pattern_of(
+                plan.section_id,
+                slots.get(p.paragraph_id),
+                p.moves,
+                declared.get(slots.get(p.paragraph_id)),
+            )
+            for p in c.paragraphs
+        }
+        # The main point is said once, by the last paragraph of the pattern that states it.
+        last = {pat: pid for pid, pat in pattern.items()}
+        told = frame.story is not None and frame.story.message is not None
+        shaped = [
+            x
+            for p in c.paragraphs
+            for x in patterns.paragraph_problems(
+                plan.section_id,
+                p.paragraph_id,
+                pattern[p.paragraph_id],
+                [x.role for x in p.sentences],
+                p.single_sentence,
+                point=told and last[pattern[p.paragraph_id]] == p.paragraph_id,
+                least=self.least(plan.section_id, slots.get(p.paragraph_id)),
+            )
+        ]
+        bare = [
+            x
+            for p in c.paragraphs
+            for x in patterns.bare_problems(
+                p.paragraph_id,
+                [(x.role, x.statements, x.keys, x.cites) for x in p.sentences],
+            )
+        ]
+        twice = [
+            x
+            for p in c.paragraphs
+            for x in patterns.claimed_twice_problems(
+                p.paragraph_id,
+                [(x.role, x.statements) for x in p.sentences],
+                {k for k, t in types.items() if t in ("conclusion", "implication")},
+            )
+        ]
+        hypothesis_of = {k: v.hypothesis_id for k, v in frame.statements.items() if v.hypothesis_id}
+        once = [
+            x
+            for p in c.paragraphs
+            for x in patterns.hypothesis_twice_problems(
+                p.paragraph_id, [x.statements for x in p.sentences], hypothesis_of
+            )
+        ]
+        again = [
+            x
+            for p in c.paragraphs
+            for x in patterns.restated_problems(
+                p.paragraph_id,
+                # A source sentence not used yet is new evidence, as a source not cited yet is.
+                [(x.role, x.statements, x.keys, [*x.cites, *x.spans]) for x in p.sentences],
+                # An unsettled hypothesis's finding is stated, then read for what it means.
+                {**types, **{x: "interpreted" for s in sk.slots for x in s.interpreted}},
+                # The Conclusion ends on its main point, said again for the question it asked.
+                closes_on=(
+                    frame.story.message
+                    if plan.section_id == "conclusion" and frame.story is not None
+                    else None
+                ),
+            )
+        ]
+        comparisons = {k for k, t in types.items() if t == "comparison"}
+        compared = [
+            x
+            for p in c.paragraphs
+            for x in patterns.compared_twice_problems(
+                p.paragraph_id, [(x.statements, x.cites) for x in p.sentences], comparisons
+            )
+        ]
+        pkg = frame.evidence.pkg
+        components = {x.comparison_id for x in pkg.results.comparisons if x.role == "component"}
+        deferred = {j.hypothesis_id for j in frame.evidence.judgements if j.verdict == "deferred"}
+        reprinted = [
+            x
+            for p in c.paragraphs
+            for x in patterns.discussed_values_problems(
+                plan.section_id,
+                p.paragraph_id,
+                [x.keys for x in p.sentences],
+                components,
+                deferred,
+            )
+        ]
+        checks = {
+            f"LIM-{x.check_id}": x.assumption.strip().lower()
+            for x in pkg.results.checks
+            if x.status == "violated"
+        }
+        alike = [
+            x
+            for p in c.paragraphs
+            for x in patterns.one_assumption_problems(
+                p.paragraph_id, [x.statements for x in p.sentences], checks
+            )
+        ]
+        alike += [
+            x
+            for p in c.paragraphs
+            for x in patterns.deferred_again_problems(
+                p.paragraph_id, [x.statements for x in p.sentences], frame.deferred_limits
+            )
+        ]
+        alike += [
+            x
+            for p in c.paragraphs
+            for x in patterns.same_objection_problems(
+                p.paragraph_id, [x.statements for x in p.sentences]
+            )
+        ]
+        cited = {k for p in c.paragraphs for x in p.sentences for k in x.cites}
+        bounded = [
+            x
+            for p in c.paragraphs
+            if plan.section_id == "discussion"
+            for x in patterns.bounds_plan_problems(
+                p.paragraph_id,
+                [(x.role, x.statements, x.cites) for x in p.sentences],
+                {k for k in cited if frame.bounds_of([k])},
+            )
+        ]
+        mixed = [
+            x
+            for p in c.paragraphs
+            if plan.section_id == "discussion"
+            for x in mixed_stance_plan_problems(
+                p.paragraph_id, [x.statements for x in p.sentences], frame.synthesis
+            )
+        ]
         return (
-            contract_problems(c, plan, frame, sec["obligations"], restated, slots)
+            bounded
+            + mixed
+            + contract_problems(
+                c,
+                plan,
+                frame,
+                sec["obligations"],
+                # The statements the skeleton places in the section are its own too.
+                [*restated, *(x for s in sk.slots for x in s.statements)],
+                slots,
+            )
             + skeleton_problems(c, sk)
             + idle_problems(plan.section_id, c.paragraphs, slots, sk, types)
+            + shaped
+            + bare
+            + twice
+            + once
+            + again
+            + compared
+            + reprinted
+            + alike
+            + [
+                x
+                for p in c.paragraphs
+                if slots.get(p.paragraph_id) == "literature"
+                for x in patterns.patchwork_problems(
+                    f"paragraph {p.paragraph_id}", [x.cites for x in p.sentences]
+                )
+            ]
+            # The writer cites as planned, so a crowded bracket is mended in the plan.
+            + [
+                f"paragraph {x}"
+                for x in crowded_cite_problems(
+                    [
+                        (f"{p.paragraph_id}.s{n}", s.cites)
+                        for p in c.paragraphs
+                        for n, s in enumerate(p.sentences, start=1)
+                    ],
+                    frame.profile.cites_per_bracket,
+                )
+            ]
         )
+
+    def least(self, section_id: str, slot: str | None) -> int:
+        """The fewest sentences a paragraph is planned with: three for a body paragraph; the
+        context of an Introduction for readers of the study's own field takes no more than they
+        need to be told (The Craft of Research, 16.5); a slot the record gives fewer, which no
+        slot next to it could take, what the record gives, never less than two (its shortfall
+        is recorded on the checkpoint, never filled with words)."""
+        low = patterns.SENTENCES[0]
+        held = next(
+            (s for s in getattr(self.skeletons.get(section_id), "slots", []) if s.name == slot),
+            None,
+        )
+        if held is not None and held.short is not None:
+            low = max(2, min(low, held.short))
+        peers = not self.story.get("reader", {}).get("field")
+        if slot == "context" and peers:
+            return max(2, min(low, self.ctx.settings.peer_context_sentences))
+        return low
+
+    def short(self) -> dict[tuple[str, str], int]:
+        """The slots the record gives fewer sentences than a body paragraph is planned with, by
+        section and slot, with what it gives."""
+        return {
+            (sid, s.name): s.short
+            for sid, sk in self.skeletons.items()
+            for s in sk.slots
+            if s.short is not None
+        }
 
     def editor(self, section_id: str) -> list[str]:
         return editor_comments(self.feedback, self.ctx, section_id) if self.feedback else []
@@ -292,6 +731,72 @@ class Planner:
             gaps += left
             self.done.append(sec["section_id"])
             self.show(out)
+        if note is None:
+            out, gaps = self.read_outline(out, gaps)
+        return out, gaps
+
+    def read_outline(self, out: list[dict], gaps: list[str]) -> tuple[list[dict], list[str]]:
+        """The whole plan read before a sentence is written: a paragraph that adds nothing is
+        cheapest to mend here. A section is planned again only if that breaks no more rules."""
+        self.outline_read = []
+        earlier: list[dict] = []
+        for n in range(1, OUTLINE_ROUNDS + 1):
+            self.ctx.checkpoint()
+            ids = {p["paragraph_id"] for p in out}
+
+            def known(r, final, ids=ids) -> list[str]:
+                bad = sorted(
+                    {x for f in r.findings for x in (f.paragraph_id, f.other) if x and x not in ids}
+                )
+                return [f"no such paragraph: {bad}"] if bad else []
+
+            read, _ = ask(
+                self.ctx,
+                f"outline-read-{n}",
+                role=self.ctx.settings.verify_model_role,
+                system=OUTLINE_READ,
+                task={
+                    "kind": "outline_read",
+                    "story": self.story,
+                    "paragraphs": outline_reading(out, self.frame),
+                    **({"earlier_findings": earlier} if earlier else {}),
+                },
+                schema=OutlineRead,
+                check=known,
+            )
+            found = [f for f in read.findings if f.paragraph_id in ids]
+            if not found:
+                break
+            by_section: dict[str, list] = {}
+            sections = {p["paragraph_id"]: p["section_id"] for p in out}
+            for f in found:
+                by_section.setdefault(sections[f.paragraph_id], []).append(f)
+            changed = []
+            for sid, mine in by_section.items():
+                sec = next(s for s in self.sections if s["section_id"] == sid)
+                before = [p for p in out if p["section_id"] == sid]
+                had = [g for g in gaps if g.startswith(f"{sid}: ") and not _authors(g)]
+                planned, left = self.section(
+                    sec,
+                    call=f"contracts-{sid}-read-{n}",
+                    revise=(before, [told_outline(f) for f in mine]),
+                )
+                now = [g for g in left if not _authors(g)]
+                if len(now) > len(had):
+                    continue
+                out = [*[p for p in out if p["section_id"] != sid], *planned]
+                out.sort(
+                    key=lambda p: [s["section_id"] for s in self.sections].index(p["section_id"])
+                )
+                gaps = [*[g for g in gaps if not g.startswith(f"{sid}: ")], *left]
+                changed.append(sid)
+            self.outline_read.append(
+                {"findings": [f.model_dump() for f in found], "planned_again": changed}
+            )
+            earlier = [f.model_dump() for f in found if sections[f.paragraph_id] in changed]
+            if not changed:
+                break
+            self.show(out)
         return out, gaps
 
     def show(self, out: list[dict], options: dict[str, Any] | None = None) -> None:
@@ -308,10 +813,10 @@ class Planner:
             },
         )
 
-    def card_inputs(self) -> tuple[dict[str, str], list[str], list[str], bool, int]:
+    def card_inputs(self) -> tuple[dict[str, str], list[str], list[str], bool, int, int]:
         """What the paragraphs' scorecard reads beside the tree: each statement's words, the
-        glossary, the key terms, whether the reader works in the study's own field, and the most
-        sentences of context such a reader is given."""
+        glossary, the key terms, whether the reader works in the study's own field, the most
+        sentences of context such a reader is given, and the most sources one bracket prints."""
         frame = self.frame
         return (
             {k: v.approved_text or v.text for k, v in frame.statements.items()},
@@ -319,6 +824,7 @@ class Planner:
             frame.key_terms,
             not self.story.get("reader", {}).get("field"),
             self.ctx.settings.peer_context_sentences,
+            frame.profile.cites_per_bracket,
         )
 
     def tree(self, out: list[dict]) -> ManuscriptTree:
@@ -336,6 +842,8 @@ class Planner:
             list(glossary(frame.evidence.pkg)["define"]),
             {k: v.type for k, v in frame.statements.items()},
             long_paragraph=self.ctx.settings.long_paragraph_sentences,
+            statement_spans={k: v.spans for k, v in frame.statements.items()},
+            core=frame.core_of,
         )
 
 
@@ -480,6 +988,8 @@ def paragraphs_card(
     key_terms: list[str] = (),
     peers: bool = False,
     peer_context: int = 2,
+    cites_per_bracket: int = 4,
+    short: dict[tuple[str, str], int] | None = None,
 ) -> Scorecard:
     """P4: every slot of the skeleton is planned, each point stands where its shape lets it,
     each paragraph carries only its section's statements, does something for the argument and
@@ -508,10 +1018,19 @@ def paragraphs_card(
         if peers and len(p.sentences) > peer_context
     ]
     rows += rows_from(slow, "opening-pace", "M", "The Craft of Research, 16.5")
+    planned = [
+        (f"{p.paragraph_id}.s{n}", x.cites)
+        for _, p in tree.paragraphs()
+        for n, x in enumerate(p.sentences, start=1)
+    ]
+    rows += rows_from(crowded_cite_problems(planned, cites_per_bracket), "cites-per-sentence", "M")
     for family, book in (
         ("slot-coverage", ""),
         ("shape-position", "Schimel, Writing Science, 11.1-11.2"),
         ("paragraph-anchors", ""),
+        ("pattern-slots", "The Craft of Research, 13.5"),
+        ("sentence-content", ""),
+        ("hypothesis-once", ""),
     ):
         mine = [g for g in gaps if _family(g) == family and not _authors(g)]
         rows += rows_from(mine, family, "H", book)
@@ -534,6 +1053,24 @@ def paragraphs_card(
         if p.state == "planned" and not any(x.terms for x in p.sentences)
     ]
     rows += rows_from(termless, "key-terms", "M", "The Craft of Research, 13.4, item 1")
+    counts = {
+        p.paragraph_id: len(p.sentences) for _, p in tree.paragraphs() if p.state == "planned"
+    }
+    rows += rows_from(
+        patterns.outside_target(counts), "paragraph-length", "M", "The Craft of Research, 13.5"
+    )
+    # What the record gives too little for a body paragraph is recorded, not filled with words.
+    rows += rows_from(
+        [
+            f"{p.paragraph_id}: the record gives it {n} sentences of its own, fewer than the three "
+            "a body paragraph develops its point in, and no paragraph next to it could take it"
+            for section, p in tree.paragraphs()
+            if (n := (short or {}).get((section.template, p.slot or ""))) is not None
+        ],
+        "short-by-record",
+        "M",
+        "The Craft of Research, 13.5",
+    )
     rows += rows_from([g for g in gaps if _authors(g)], "author-facts", "M")
     return Scorecard(checkpoint="P4", rows=rows)
 
@@ -643,10 +1180,21 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
     spec = frame.evidence.pkg.protocol.specification
     planned = [h for h in spec.hypotheses if h.status == "planned"]
     ids = {h.hypothesis_id for h in planned}
+    # Only the comparisons the argument locked set a prior result beside this study's.
+    locked = locked_comparisons(frame.statements, keys)
     task = {
         "kind": "synthesis",
         "atoms": [a.as_json() for a in atoms],
         "this_study": attributes_of_study(frame.evidence.pkg),
+        "locked_comparisons": [
+            {
+                "statement_id": sid,
+                "card_id": card,
+                "hypothesis_id": h,
+                "text": frame.statements[sid].approved_text or frame.statements[sid].text,
+            }
+            for (card, h), sid in locked.items()
+        ],
         "hypotheses": [
             {
                 "hypothesis_id": h.hypothesis_id,
@@ -672,11 +1220,12 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
         system=SYNTHESIS,
         task=task,
         schema=SynthesisPlan,
-        check=lambda plan, final: plan_problems(plan, atoms, keys, ids),
+        check=lambda plan, final: plan_problems(plan, atoms, keys, ids, locked),
     )
     kept: list = []
     for c in result.comparisons:
-        if not plan_problems(SynthesisPlan(comparisons=[*kept, c]), atoms, keys, ids):
+        c = c.model_copy(update={"statement_id": locked.get((c.card_id, c.hypothesis_id), "")})
+        if not plan_problems(SynthesisPlan(comparisons=[*kept, c]), atoms, keys, ids, locked):
             kept.append(c)
     return SynthesisPlan(comparisons=kept), [f"synthesis: {p}" for p in left]
 
@@ -688,6 +1237,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     planner = Planner(ctx, frame, feedback)
     define = list(glossary(frame.evidence.pkg)["define"])
 
+    def with_bank(card: Scorecard, tree: ManuscriptTree) -> Scorecard:
+        """With a Writing Bank snapshot, the bank's convergence checks on these paragraphs (logos
+        spec 11, WB-606 to WB-608)."""
+        planned = [ParagraphContract.model_validate(p) for p in contracts_in(tree)]
+        card.rows += bank_writing.plan_rows(ctx, planned)
+        return card
+
     def paragraph_options(note: str | None):
         out, gaps = planner.all(note)
         tree = planner.tree(out)
@@ -697,7 +1253,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     option_id="built",
                     label="The paragraphs as planned",
                     strategy="as planned" if note is None else "with your note",
-                    scorecard=paragraphs_card(tree, gaps, *planner.card_inputs()),
+                    scorecard=with_bank(
+                        paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short()),
+                        tree,
+                    ),
                 ),
                 (out, gaps, tree),
             )
@@ -726,7 +1285,12 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                         option_id=chr(ord("A") + n),
                         label=f"A Discussion with {name}",
                         strategy=name,
-                        scorecard=paragraphs_card(alt_tree, alt_gaps, *planner.card_inputs()),
+                        scorecard=with_bank(
+                            paragraphs_card(
+                                alt_tree, alt_gaps, *planner.card_inputs(), short=planner.short()
+                            ),
+                            alt_tree,
+                        ),
                         changed=[p["paragraph_id"] for p in planned],
                         kept=len(before) / max(len(before), len(planned)) if planned else 0.0,
                     ),
@@ -749,7 +1313,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         edited.sort(key=lambda p: order.index(p["section_id"]))
         tree = planner.tree(edited)
         tree.version = base_tree.version + 1
-        card = paragraphs_card(tree, gaps, *planner.card_inputs())
+        card = with_bank(
+            paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short()), tree
+        )
         card.rows += rows_from(refused, "edit-refused", "M")
         option = Option(
             option_id="edited",
@@ -862,6 +1428,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     return StepResult(
         outputs={
             MANUSCRIPT_TREE: tree.model_dump(mode="json"),
+            OUTLINE_READ_JSON: {"rounds": planner.outline_read},
             **({SYNTHESIS_PLAN: synthesis.model_dump(mode="json")} if synthesis else {}),
             **checkpoints.outputs(ctx, feedback, [p4, p5]),
         },

@@ -1,5 +1,6 @@
 import dataclasses
 import re
+from types import SimpleNamespace
 
 from logos_contract import ResearchCase
 from logos_contract.artifacts import ExperimentResultPackage
@@ -36,6 +37,7 @@ from logos_writing.story import (
     StoryChoice,
     StoryPlan,
     WarrantUse,
+    acknowledgments,
     argued,
     build_story,
     choice_problems,
@@ -47,6 +49,7 @@ from logos_writing.story import (
     reader_of,
     soft_reasons,
     term_candidates,
+    topic_terms,
 )
 
 from .support.data import case_dict, erp_bytes
@@ -165,7 +168,8 @@ def test_a_consequence_is_copied_from_a_premise_or_left_out_never_invented():
 def test_key_terms_come_from_the_candidates_code_offers():
     frame = _frame()
     candidates = term_candidates(frame, frame.statements, "C1")
-    assert "Recall at 20% flagged" in candidates
+    # A metric is offered as it reads inside a sentence.
+    assert "recall at 20% flagged" in candidates
     assert not {"students", "model", "prediction"} & {c.lower() for c in candidates}
     told = choice_problems(
         _choice(key_terms=["a great new idea"]),
@@ -205,7 +209,7 @@ def test_each_concept_of_the_problem_and_the_main_point_is_offered_under_one_nam
     assert not set(pieces) & set(candidates)
     assert not [c for c in candidates if "record" in c or "inputs" in c]
     # Metrics the problem and the main point do not speak of are reported, not followed.
-    assert candidates[0] == "Recall at 20% flagged"
+    assert candidates[0] == "recall at 20% flagged"
     assert not {"AUROC", "Brier score"} & set(candidates)
 
 
@@ -239,8 +243,8 @@ def test_a_piece_of_a_key_metric_s_name_is_never_offered_as_a_key_term():
         hypothesis_id="H1",
     )
     candidates = term_candidates(frame, frame.statements, "C1")
-    assert "Recall at 20% flagged" in candidates and "first-semester results" in candidates
-    assert [c for c in candidates if "flagged" in c.lower()] == ["Recall at 20% flagged"]
+    assert "recall at 20% flagged" in candidates and "first-semester results" in candidates
+    assert [c for c in candidates if "flagged" in c.lower()] == ["recall at 20% flagged"]
     # A phrase naming a model by its id is about that model; its concept has its own name.
     assert not [c for c in candidates if re.search(r"\bgb-e", c.lower())]
 
@@ -296,6 +300,31 @@ def test_every_concession_is_acknowledged_and_the_discussion_takes_three_at_most
     assert placed["F2.power"] == ("limitations", 5)  # a concession is granted in full
     assert placed["C1.alternative"][0] == "discussion"
     assert {o.item for o in story.omissions} >= {"C1.risks"}
+
+
+def test_an_objection_a_limitation_answers_with_its_own_check_is_said_there_once():
+    frame = _frame()
+    check = next(k for k in frame.ledger if k.endswith("-course"))
+    frame.statements["LIM-independence"] = Statement(
+        statement_id="LIM-independence",
+        type="limitation",
+        status="approved",
+        text="Students share courses; the course-level interval stayed above zero.",
+        keys=[check],
+    )
+    # v115: the course-level check answered a Discussion objection and was the Limitations'
+    # own paragraph too, so the paper said it twice.
+    exchanges = [
+        _x("C1", "independence", "closed_from_record", reply_grounds=["independence", check]),
+        _x("C1", "prespecified", "closed_from_record", reply_grounds=["lock"]),
+    ]
+    story = build_story(frame, CASE, _graph(), [], exchanges, _choice())
+    placed = {a.exchange_id for a in story.acknowledgments}
+    assert "C1.independence" not in placed
+    assert any(
+        o.item == "C1.independence" and o.reason == "said-elsewhere" for o in story.omissions
+    )
+    assert "C1.prespecified" in placed
 
 
 def test_the_warrant_of_the_main_point_is_stated_for_a_reader_from_another_field():
@@ -356,48 +385,63 @@ def test_the_role_point_is_the_main_point_alone():
     assert story_contract_problems("introduction", response, story) == []
 
 
-def test_the_conclusion_states_the_point_then_its_significance_and_ends_on_the_research_left_open():
+def test_the_conclusion_ends_on_what_the_study_learned_and_never_says_the_implication_again():
+    # v118's Conclusion closed on the implication, which the Discussion had just said: the
+    # implication is said once, in the Discussion with its conditions. v120 and v121 opened the
+    # Conclusion on the main point and ended on it again, so its last sentence could only repeat
+    # the first: the Conclusion gives the claims with their verdicts, the research it leaves
+    # open, then, once and last, what the study learned for its question.
     story = StoryNeeds(message="C1", significance="IMP1", further=["H3"])
+    types = {
+        "C1": "conclusion",
+        "F1": "finding",
+        "IMP1": "implication",
+        "H3": "hypothesis",
+        "Q1": "question",
+    }
     good = [
         _plan(
             "conclusion-1",
-            SentencePlan(role="point", statements=["C1"]),
-            SentencePlan(role="significance", statements=["IMP1"]),
+            SentencePlan(role="topic", statements=["F1"]),
             SentencePlan(role="further_research", statements=["H3"]),
+            SentencePlan(role="summary", statements=["C1", "Q1"]),
         )
     ]
-    assert story_contract_problems("conclusion", good, story) == []
-    backwards = [_plan("conclusion-1", *reversed(good[0].sentences))]
-    assert any("then" in p for p in story_contract_problems("conclusion", backwards, story))
-    # With research left open, the paper ends on it, never on its significance or a limit.
-    early = [
+    assert story_contract_problems("conclusion", good, story, types) == []
+    twice = [
         _plan(
             "conclusion-1",
             SentencePlan(role="point", statements=["C1"]),
+            *good[0].sentences[1:],
+        )
+    ]
+    told = story_contract_problems("conclusion", twice, story, types)
+    assert any("says the main point once, in its last sentence" in p for p in told)
+    v118 = [
+        _plan(
+            "conclusion-1",
+            SentencePlan(role="topic", statements=["F1"]),
             SentencePlan(role="further_research", statements=["H3"]),
             SentencePlan(role="significance", statements=["IMP1"]),
         )
     ]
-    assert any(
-        "last sentence is the specific research" in p
-        for p in story_contract_problems("conclusion", early, story)
-    )
-    limit = [
-        _plan(
-            "conclusion-1",
-            *good[0].sentences,
-            SentencePlan(role="qualification", statements=[]),
+    told = story_contract_problems("conclusion", v118, story, types)
+    assert any("no significance sentence" in p for p in told)
+    assert any("carries no implication (IMP1)" in p for p in told)
+    assert any("last sentence says what the study learned" in p for p in told)
+    # Ending on a limit or on the research left open is ending on a question.
+    for last in (
+        SentencePlan(role="qualification", statements=[]),
+        SentencePlan(role="further_research", statements=["H3"]),
+    ):
+        ends = [_plan("conclusion-1", *good[0].sentences[:1], last)]
+        assert any(
+            "never on a limit" in p for p in story_contract_problems("conclusion", ends, story)
         )
-    ]
-    assert any("never a limit" in p for p in story_contract_problems("conclusion", limit, story))
-    # With nothing left open, the significance is the last word.
+    # With nothing left open, the point and what was learned make the paragraph's two ends.
     closed = StoryNeeds(message="C1", significance="IMP1")
-    assert (
-        story_contract_problems(
-            "conclusion", [_plan("conclusion-1", *good[0].sentences[:2])], closed
-        )
-        == []
-    )
+    two_ends = [_plan("conclusion-1", good[0].sentences[0], good[0].sentences[2])]
+    assert story_contract_problems("conclusion", two_ends, closed, types) == []
 
 
 def test_a_consequence_sentence_keeps_its_span_and_names_no_one_else():
@@ -421,6 +465,37 @@ def test_a_consequence_sentence_keeps_its_span_and_names_no_one_else():
         role="consequence",
     )
     assert any("this study" in p for p in story_sentence_problems("introduction-1.s3", own, story))
+    # The condition says what is not known; a condition that is the decision again says one
+    # thing twice (the stored run: "Without knowing whether a first-semester early warning list
+    # can support that decision, the tutoring team cannot decide whether it can rely on such a
+    # list").
+    gapped = StoryNeeds(
+        condition="GAP1",
+        consequence="the tutoring team can rely on a first-semester early warning list",
+    )
+    gap = {
+        "GAP1": _st(
+            "GAP1",
+            "gap",
+            "Prior work reported that first-semester features improve dropout prediction; it is "
+            "not known whether the first-semester record adds to enrolment information for a "
+            "risk ranking at the team's contact capacity.",
+        )
+    }
+    twice = Sentence(
+        text="Without knowing whether a first-semester early warning list can support that "
+        "decision, the tutoring team cannot decide whether it can rely on such a list.",
+        role="consequence",
+    )
+    told = story_sentence_problems("introduction-3.s2", twice, gapped, gap)
+    assert any("says again" in p for p in told)
+    named = Sentence(
+        text="Without a test of whether the first-semester record adds to enrolment information "
+        "at that capacity, the tutoring team cannot decide whether to rely on a first-semester "
+        "early warning list.",
+        role="consequence",
+    )
+    assert story_sentence_problems("introduction-3.s2", named, gapped, gap) == []
 
 
 def test_a_story_sentence_says_the_statement_it_carries_not_something_else():
@@ -450,6 +525,11 @@ def test_a_story_sentence_says_the_statement_it_carries_not_something_else():
     vague = point.model_copy(update={"text": point.text.replace(" of {{A1}}", "")})
     told = story_sentence_problems("conclusion-1.s3", vague, story, statements)
     assert any("more specific" in p for p in told)
+    # Printed once in the section: the evidence sentence right after the point gives the mark,
+    # and the point names the result in words.
+    assert (
+        story_sentence_problems("conclusion-1.s3", vague, story, statements, shown_next=True) == []
+    )
     # The Introduction's point holds two key terms; a vague one does not.
     terms = ["first-semester results", "enrolment-only gradient boosting", "recall"]
     assert story_sentence_problems("introduction-5.s3", vague, story, statements, terms) == []
@@ -474,6 +554,17 @@ def test_a_story_sentence_says_the_statement_it_carries_not_something_else():
     assert any("never that" in p for p in story_sentence_problems("i-5.s2", announced, story))
     bare = Sentence(text="H3 was {{H3.verdict}}.", role="further_research", statements=["H3"])
     assert any("H3" in p for p in story_sentence_problems("c-1.s5", bare, story, statements))
+    # An open question is named by the label the Methods introduced it by.
+    open_q = Sentence(
+        text="Whether the gain holds when earlier cohorts train and later cohorts test was "
+        "deferred and remains open (H3).",
+        role="further_research",
+        statements=["H3"],
+    )
+    assert story_sentence_problems("c-1.s5", open_q, story, statements) == []
+    unnamed = open_q.model_copy(update={"text": open_q.text.replace(" (H3)", "")})
+    told = story_sentence_problems("c-1.s5", unnamed, story, statements)
+    assert any("by its label" in p for p in told)
 
 
 def test_the_introduction_states_one_problem():
@@ -685,10 +776,14 @@ def test_a_reader_who_knows_the_problem_is_given_neither_its_context_nor_its_cos
 
 
 def test_a_point_last_journal_has_the_introduction_launch_the_paper():
+    # By default the full Introduction then telegraphs the conclusions (Schimel, 7.3).
+    told = build_story(_frame(), CASE, _graph(), [], [], _choice())
+    assert (told.structure, told.problem.response) == ("telegraphed OCAR", "point")
+    # Straight OCAR frames the challenge at the end of the Introduction (Schimel, p. 31).
     frame = _frame()
-    frame.profile = GENERIC.model_copy(update={"point_position": "launch"})
+    frame.profile = GENERIC.model_copy(update={"structure": "OCAR"})
     story = build_story(frame, CASE, _graph(), [], [], _choice())
-    assert story.problem.response == "launch"
+    assert (story.structure, story.problem.response) == ("OCAR", "launch")
     needs = StoryNeeds(message="C1", response="launch")
     told = story_contract_problems(
         "introduction",
@@ -843,3 +938,650 @@ def test_a_gap_worded_from_a_deferred_hypothesis_is_that_hypothesis_s():
         "H3": ["cohort", "entry", "later", "test", "year"]
     }
     assert deferred_gap(asked_gap, asked, deferred) == {}
+
+
+def test_acknowledgments_in_a_row_open_with_different_words_of_their_level():
+    from logos_writing.story import ACK_OPENERS, ack_openers
+
+    levels = {"ACK-1": 3, "ACK-2": 3, "ACK-3": 5}
+    paragraphs = [
+        ("discussion-4", ["F1"]),
+        ("discussion-5", ["ACK-1"]),
+        ("discussion-6", ["ACK-2"]),
+        ("discussion-7", ["ACK-3", "F1"]),
+    ]
+    opens = ack_openers(paragraphs, levels)
+    # v91: two level-3 objections in a row both opened "Some evidence may suggest that".
+    assert set(opens) == {"discussion-5", "discussion-6", "discussion-7"}
+    assert opens["discussion-5"] != opens["discussion-6"]
+    assert {opens["discussion-5"], opens["discussion-6"]} <= set(ACK_OPENERS[3])
+    # A conceded objection opens with words of the full concession.
+    assert opens["discussion-7"] in ACK_OPENERS[5]
+
+
+def test_an_objection_with_no_evidence_behind_it_never_opens_on_some_evidence():
+    from logos_writing.story import ACK_OPENERS, EVIDENCE_OPENER, ack_openers
+
+    levels = {"ACK-1": 3, "ACK-2": 3}
+    paragraphs = [("discussion-5", ["ACK-1"]), ("discussion-6", ["ACK-2"])]
+    # v93: "Some evidence may suggest that the analysis was chosen after seeing the outcomes",
+    # for a reader's question no evidence pointed to.
+    opens = ack_openers(paragraphs, levels)
+    assert EVIDENCE_OPENER not in opens.values()
+    assert set(opens.values()) <= set(ACK_OPENERS[3])
+    assert ack_openers(paragraphs, levels, evidenced=["ACK-1"])["discussion-5"] == EVIDENCE_OPENER
+
+
+def test_the_warrant_of_a_claim_that_states_a_verdict_is_the_decision_rule_and_is_not_stated():
+    from logos_writing.argument import Statement, ToulminCard
+    from logos_writing.story import ReaderProfile, warrants
+
+    def claim(keys):
+        return Statement(
+            statement_id="C1", type="conclusion", status="approved", text="X.", keys=keys
+        )
+
+    card = ToulminCard(
+        claim_id="C1",
+        claim="X.",
+        data=["A1"],
+        warrant="When a positive difference holds across matched splits, the model performs "
+        "better within those splits.",
+        qualifier="here",
+    )
+    reader = ReaderProfile(field="education")
+    # v93, v94: a Discussion paragraph opened on the decision rule in other words; the Methods
+    # print it for each hypothesis, so the reader has it.
+    assert warrants([card], {"C1": claim(["A1", "H1.verdict"])}, {"C1"}, reader) == []
+    stated = warrants([card], {"C1": claim(["A1"])}, {"C1"}, reader)
+    assert [w.why for w in stated] == ["outside_field"]
+
+
+def test_an_objection_the_record_answers_is_said_as_the_doubt_behind_its_question():
+    from logos_writing.argument import DOUBTS, SCHEMES, WARRANT_QUESTIONS
+
+    asked = {q.cq_id for _, qs in SCHEMES.values() for q in qs} | {
+        q.cq_id for q in WARRANT_QUESTIONS
+    }
+    # v94: "Was the analysis fixed before the outcome data were seen?" came out as "It is easy
+    # to imagine that the analysis was fixed before outcomes were examined": its opposite.
+    assert asked <= set(DOUBTS)
+    assert DOUBTS["prespecified"] == "the analysis was chosen after the outcome data were seen"
+
+
+def test_the_words_that_only_name_the_topic_come_from_the_study_not_from_a_list():
+    spec = SimpleNamespace(
+        units=[SimpleNamespace(unit_id="rental", name="Rental")],
+        metrics=[SimpleNamespace(unit="share of trips"), SimpleNamespace(unit="score")],
+    )
+    assert topic_terms(spec) == {"rental", "rentals", "trip", "trips"}
+
+
+def test_objections_answered_by_the_same_limitation_are_one_threat_acknowledged_once():
+    # Three objections to the main point, each answered by the same limitation statement, are one
+    # threat: the paper acknowledges it once and keeps the others in that acknowledgment.
+    frame = _frame()
+    frame.statements["LIM-1"] = _st(
+        "LIM-1", "limitation", "The weather was observed, not forecast."
+    )
+    exchanges = [
+        _x("C1", "warrant_limited", "answered", reply="r1", reply_grounds=["LIM-1", "F1"]),
+        _x("C1", "warrant_competing", "answered", reply="r2", reply_grounds=["LIM-1"]),
+        _x("C1", "warrant_covers", "answered", reply="r3", reply_grounds=["LIM-1", "IMP1"]),
+    ]
+    acks, omitted = acknowledgments(exchanges, frame.statements, "C1", [], set())
+    kept = [a for a in acks if a.target == "C1"]
+    assert len(kept) == 1
+    assert sorted(kept[0].merged) == sorted(
+        x.exchange_id for x in exchanges if x.exchange_id != kept[0].exchange_id
+    )
+    assert {o.item for o in omitted if o.reason == "same-threat"} == set(kept[0].merged)
+
+
+def test_a_conceded_objection_is_never_merged_away():
+    frame = _frame()
+    frame.statements["LIM-1"] = _st(
+        "LIM-1", "limitation", "The weather was observed, not forecast."
+    )
+    exchanges = [
+        _x("C1", "warrant_limited", "answered", reply="r1", reply_grounds=["LIM-1"]),
+        _x(
+            "C1",
+            "warrant_covers",
+            "conceded",
+            qualifier="for observed weather",
+            reply_grounds=["LIM-1"],
+        ),
+    ]
+    acks, _ = acknowledgments(exchanges, frame.statements, "C1", [], set())
+    assert {a.exchange_id for a in acks} == {"C1.warrant_limited", "C1.warrant_covers"}
+
+
+def test_a_concession_the_methods_or_the_gap_s_own_scope_say_is_not_acknowledged_again():
+    from logos_writing.journal import settled_deviations
+
+    frame = _frame()
+    frame.statements["AS-same-split"] = _st("AS-same-split", "assumption", "Same split.")
+    frame.statements["GAP2"] = _st("GAP2", "gap", "Whether peaks differ remains open.")
+    settled = settled_deviations(frame.evidence.pkg)
+    assert settled == {"LIM-D1"}  # the rerun as planned left every verdict as it was
+    exchanges = [
+        # v118's F1.measure: answered by the one-hot rerun alone, which the Methods report once
+        # with "the verdicts did not change".
+        _x(
+            "F1",
+            "measure",
+            "conceded",
+            qualifier="across the reported implementations, including the one-hot rerun",
+            reply_grounds=["same-split", "D1", "D1.A1", "D1.A1.ci"],
+        ),
+        # v117's GAP2.counter: "within the selected sources reviewed", the scope code gives
+        # every gap.
+        _x("GAP2", "counter", "conceded", qualifier="within the selected sources reviewed"),
+        # An objection that also rests on another limit is the paper's to grant.
+        _x(
+            "F1",
+            "alternative",
+            "conceded",
+            qualifier="subject to the flagged-timing limitation",
+            reply_grounds=["F-early", "D1", "D1.A1"],
+        ),
+    ]
+    acks, omitted = acknowledgments(exchanges, frame.statements, "C1", [], set(), settled=settled)
+    said = {o.item: o.reason for o in omitted}
+    assert said == {"F1.measure": "said-elsewhere", "GAP2.counter": "said-elsewhere"}
+    (kept,) = acks
+    assert kept.exchange_id == "F1.alternative"
+    assert kept.rests_on == ["F-early", "D1", "D1.A1"]
+
+
+def test_an_acknowledgment_never_opens_with_it_is():
+    from logos_writing.craft import IT_THERE
+    from logos_writing.story import ACK_OPENERS, EVIDENCE_OPENER
+
+    # The paper's own style rule rejects a sentence that opens with "It is" or "There are": the
+    # opener the story picks for an objection may not be one the next check sends back.
+
+    for words in [*(w for level in ACK_OPENERS.values() for w in level), EVIDENCE_OPENER]:
+        assert not IT_THERE.match(words), words
+
+
+def test_the_conclusion_recalls_its_point_and_question_and_never_the_implication():
+    from logos_writing.paper import OutlineSection
+    from logos_writing.steps.contracts import recalls, story_recalls
+
+    frame = _frame()
+    frame.story = StoryNeeds(message="C1", significance="IMP1", further=["H3"])
+    # v118's Conclusion recalled IMP1 and ended on it, the Discussion's last sentence again.
+    assert story_recalls("conclusion", frame) == ["C1", "Q1", "H3"]
+    conclusion = OutlineSection(
+        section_id="conclusion", purpose="p", moves=["summary"], statements=[]
+    )
+    sections = [{"section_id": "discussion", "statements": ["C1", "F1", "IMP1"]}]
+    assert recalls(conclusion, sections, frame) == ["C1", "F1"]
+    # The Limitations close each paragraph on the claim it bounds, a granted objection's too.
+    frame.statements["ACK-F2.power"] = _st("ACK-F2.power", "acknowledgment", links_from=["F2"])
+    limitations = OutlineSection(
+        section_id="limitations", purpose="p", moves=["scope"], statements=["ACK-F2.power"]
+    )
+    assert recalls(limitations, sections, frame) == ["C1", "F2"]
+    # v117's Discussion planned its second claim in two sentences, the claim and its finding:
+    # the finding's robustness check, reported in the Results, may be said there in words.
+    frame.statements["F3"] = _st("F3", "finding", analysis_ids=["A3"])
+    frame.statements["R-A3"] = _st("R-A3", "note", analysis_ids=["A3"])
+    frame.statements["R-A9"] = _st("R-A9", "note", analysis_ids=["A9"])
+    discussion = OutlineSection(
+        section_id="discussion", purpose="p", moves=["answer"], statements=["C1"]
+    )
+    assert recalls(discussion, sections, frame) == []
+    assert recalls(discussion, sections, frame, ["C2", "F3"]) == ["R-A3"]
+    assert story_recalls("discussion", frame) == ["Q1"]
+
+
+def test_concessions_in_the_discussion_and_the_limitations_open_with_different_words():
+    from logos_writing.story import ACK_OPENERS, ack_openers
+
+    # v120: a Discussion paragraph and a Limitations paragraph both opened "It must be
+    # acknowledged that …": the openers were chosen section by section. Chosen over the paper
+    # in its order, the second concession takes the next words of its level.
+    levels = {"ACK-1": 5, "ACK-2": 5}
+    paragraphs = [
+        ("discussion-3", ["ACK-1"]),
+        ("discussion-4", ["F1"]),
+        ("limitations-1", ["LIM-1"]),
+        ("limitations-2", ["ACK-2"]),
+    ]
+    opens = ack_openers(paragraphs, levels)
+    assert opens["discussion-3"] != opens["limitations-2"]
+    assert {opens["discussion-3"], opens["limitations-2"]} <= set(ACK_OPENERS[5])
+
+
+def test_every_opener_code_chooses_is_read_as_an_acknowledgment():
+    from logos_writing.paper import ACKNOWLEDGES
+    from logos_writing.story import ACK_OPENERS, EVIDENCE_OPENER
+
+    # The rules on an objection's sentence (its answer said once, after "but") hold for every
+    # opener code hands the writer, not only some of them.
+    for words in [*(w for level in ACK_OPENERS.values() for w in level), EVIDENCE_OPENER]:
+        assert ACKNOWLEDGES.match(words.replace("…", "the model fails")), words
+
+
+def test_concessions_on_comparisons_with_one_source_raise_one_doubt_said_with_the_comparison():
+    # v120: CMP1, CMP2 and CMP3 all set results beside one source; each was conceded on its
+    # population in the same words, and the paper said it in the comparison paragraph, then in
+    # two Limitations paragraphs again.
+    frame = _frame()
+    for n, f in enumerate(("F1", "F2"), start=1):
+        frame.statements[f"CMP{n}"] = _st(
+            f"CMP{n}",
+            "comparison",
+            "Andika reported a gain, while this study found one.",
+            links_from=[f],
+            sources=["andika2025"],
+        )
+    frame.statements["LIM-condition-1"] = _st(
+        "LIM-condition-1",
+        "limitation",
+        "The study evaluates data from one institution and has no external dataset.",
+        obligations=["condition-1"],
+    )
+    q = "as contextual findings rather than population-matched results"
+    exchanges = [
+        _x(c, cq, "conceded", qualifier=q, reply_grounds=["LIM-condition-1", c])
+        for c in ("CMP1", "CMP2")
+        for cq in ("same_population", "same_setting")
+    ]
+    exchanges.append(
+        _x("C1", "subgroups", "conceded", qualifier="as an aggregate", reply_grounds=["F1"])
+    )
+    acks, omitted = acknowledgments(exchanges, frame.statements, "C1", [], set())
+    on = {a.exchange_id: a for a in acks if a.target.startswith("CMP")}
+    # One doubt about one source is one acknowledgment, whatever comparisons it is raised on.
+    assert set(on) == {"CMP1.same_population", "CMP1.same_setting"}
+    assert on["CMP1.same_population"].merged == ["CMP2.same_population"]
+    assert on["CMP1.same_setting"].merged == ["CMP2.same_setting"]
+    assert {o.item for o in omitted if o.reason == "same-threat"} == {
+        "CMP2.same_population",
+        "CMP2.same_setting",
+    }
+    # Said with the comparison, never as a limitation of its own, and outside the count of the
+    # Discussion's acknowledgment paragraphs.
+    assert {a.place for a in on.values()} == {"discussion"}
+    assert [a.exchange_id for a in acks if a.place == "discussion" and a.target == "C1"] == [
+        "C1.subgroups"
+    ]
+
+
+def test_an_objection_a_stated_limitation_answers_is_said_with_that_limitation_once():
+    # v120: "observed weather, not a forecast" and "one system" were answered by limitations the
+    # Limitations state, yet raised and answered again in a Discussion paragraph of their own.
+    frame = _frame()
+    frame.statements["LIM-condition-1"] = _st(
+        "LIM-condition-1",
+        "limitation",
+        "The study evaluates data from one institution and has no external dataset.",
+        obligations=["condition-1"],
+    )
+    exchanges = [
+        _x("C1", "subgroups", "conceded", qualifier="as an aggregate", reply_grounds=["F1"]),
+        _x(
+            "C1",
+            "representative",
+            "answered",
+            reply="One institution.",
+            reply_grounds=["LIM-condition-1", "C1"],
+        ),
+        _x("IMP1", "risks", "conceded", qualifier="unless", reply_grounds=["LIM-condition-1"]),
+    ]
+    acks, _ = acknowledgments(exchanges, frame.statements, "C1", [], set())
+    placed = {a.exchange_id: a.place for a in acks}
+    assert placed == {
+        "C1.subgroups": "discussion",
+        "C1.representative": "limitations",
+        "IMP1.risks": "limitations",
+    }
+    # It keeps its place among the Discussion's: the objections the paper would not answer
+    # anyway are not raised in its stead.
+    rep = next(a for a in acks if a.exchange_id == "C1.representative")
+    assert rep.rests_on == ["LIM-condition-1", "C1"]
+    # With every objection it would take answered by a stated limitation, the Discussion still
+    # acknowledges one (10.3), the first of them.
+    alone, _ = acknowledgments(exchanges[1:], frame.statements, "C1", [], set())
+    assert {a.exchange_id: a.place for a in alone} == {
+        "C1.representative": "discussion",
+        "IMP1.risks": "limitations",
+    }
+
+
+def test_a_key_term_candidate_is_one_noun_phrase_never_a_run_across_two():
+    from logos_writing.story import _grams
+
+    runs = _grams(
+        ["the", "gain", "gives", "students", "a", "gain", "at", "the", "end", "of", "term"]
+    )
+    assert "students a gain" not in runs and "gives students" in runs
+    assert "recall at 20%" in _grams(["recall", "at", "20%", "flagged"])
+    assert "can dropout" not in _grams(["how", "well", "can", "dropout", "be", "predicted"])
+
+
+def test_the_conclusion_ends_on_what_was_learned_not_on_what_someone_should_do():
+    story = StoryNeeds(message="C1")
+    # The stored run: the main point turned into advice at the end of the paper.
+    advice = Sentence(
+        text="These findings suggest that first-semester results improve the risk ranking, but "
+        "the team should assess performance on later data before relying on a warning list.",
+        role="summary",
+        statements=["C1", "Q1"],
+    )
+    told = story_sentence_problems("conclusion-1.s6", advice, story)
+    assert any("never on what someone" in p for p in told)
+    learned = Sentence(
+        text="First-semester results add to what enrolment data tell about which students "
+        "drop out.",
+        role="summary",
+        statements=["C1", "Q1"],
+    )
+    assert not any(
+        "never on what someone" in p
+        for p in story_sentence_problems("conclusion-1.s6", learned, story)
+    )
+
+
+def test_a_supported_gain_from_added_inputs_gets_a_possible_reason_worded_from_the_record():
+    from logos_writing.story import explanations, known_when
+
+    frame = _frame()
+    out = explanations(frame.evidence, frame.statements)
+    assert list(out) == ["EXP-A1"]
+    reason = out["EXP-A1"]
+    assert reason.type == "note" and reason.links_from == ["F1"] and reason.hypothesis_id is None
+    assert reason.text == (
+        "One possible reason for the difference GB-ES1 − GB-E is that GB-ES1 also uses "
+        "curricular units 1st sem (credited, enrolled, evaluations, approved, grade and without "
+        "evaluations), known at the end of semester 1, which no column known at enrolment holds; "
+        "the study did not test this reason."
+    )
+    # The finding the reason follows says which way it went; the reason claims no direction.
+    assert "better" not in reason.text and "higher" not in reason.text
+    assert known_when("in advance") == "known in advance"
+    assert known_when("during the hour") == "known during the hour"
+
+
+def test_no_possible_reason_is_given_where_the_models_differ_or_the_gain_is_not_shown():
+    from logos_writing.story import explanations
+
+    frame = _frame()
+    judgements = [
+        dataclasses.replace(j, verdict="not_shown") if j.hypothesis_id == "H1" else j
+        for j in frame.evidence.judgements
+    ]
+    evidence = dataclasses.replace(frame.evidence, judgements=judgements)
+    assert explanations(evidence, frame.statements) == {}
+
+
+def test_a_rewrite_keeps_the_sentence_code_writes_on_the_questions_left_open():
+    from logos_writing.paper import DraftParagraph, ParagraphContract, Sentence, SentencePlan
+    from logos_writing.steps.readback import as_code_wrote
+
+    frame = _frame()
+    plan = SentencePlan(role="further_research", statements=["H3"])
+    contract = ParagraphContract(
+        paragraph_id="conclusion-1", job="close", moves=["summary"], sentences=[plan]
+    )
+    code = frame.core_of(plan, "conclusion-1")
+    assert code and code.endswith("remains open.")
+    before = DraftParagraph(
+        paragraph_id="conclusion-1",
+        sentences=[
+            Sentence(text=code, role="further_research", origin="code", statements=["H3"]),
+        ],
+    )
+    # The writer, told the sentence says Methods again, gave the reason with it.
+    written = DraftParagraph(
+        paragraph_id="conclusion-1",
+        sentences=[
+            Sentence(
+                text="H3 was deferred because the data lack an entry year.",
+                role="further_research",
+                statements=["H3"],
+            )
+        ],
+    )
+    out = as_code_wrote(written, before, contract, frame)
+    assert [(s.text, s.origin) for s in out.sentences] == [(code, "code")]
+    assert frame.trusted(out.sentences[0])
+    # Given back word for word, code's sentence stays code's.
+    again = as_code_wrote(before, before, contract, frame)
+    assert again.sentences[0].origin == "code"
+
+
+def test_a_written_conclusion_that_opens_on_the_main_point_as_well_is_sent_back():
+    from logos_writing.paper import (
+        DraftParagraph,
+        ParagraphContract,
+        SectionDraft,
+        Sentence,
+        SentencePlan,
+        draft_problems,
+    )
+    from logos_writing.tokens import TypedNumbers
+
+    frame = dataclasses.replace(_frame(), allowed=TypedNumbers())
+    frame.story = StoryNeeds(message="C1", further=["H3"])
+    contract = ParagraphContract(
+        paragraph_id="conclusion-1",
+        job="close",
+        moves=["summary"],
+        sentences=[
+            SentencePlan(role="topic", statements=["F1"]),
+            SentencePlan(role="summary", statements=["C1"]),
+        ],
+    )
+    verdict = Sentence(text="GB-ES1 improved recall.", role="topic", statements=["F1"])
+    point = Sentence(text="The record improves the ranking.", role="summary", statements=["C1"])
+    rule = "says the main point once, in its last sentence"
+
+    def told(*sentences):
+        para = DraftParagraph(paragraph_id="conclusion-1", sentences=list(sentences))
+        return [p for p in draft_problems(SectionDraft(paragraphs=[para]), [contract], frame)]
+
+    assert not [p for p in told(verdict, point) if rule in p]
+    # Rewritten to open on the point and end on it again, as the whole-paper reading once did.
+    opened = point.model_copy(update={"role": "topic", "statements": ["C1", "Q1"]})
+    assert [p for p in told(opened, verdict, point) if rule in p]
+
+
+def test_a_rewrite_that_moves_the_sentence_code_writes_keeps_it_once_where_it_now_stands():
+    from logos_writing.paper import DraftParagraph, ParagraphContract, Sentence, SentencePlan
+    from logos_writing.steps.readback import as_code_wrote
+
+    frame = _frame()
+    topic = SentencePlan(role="topic", statements=["C1"])
+    open_ = SentencePlan(role="further_research", statements=["H3"])
+    contract = ParagraphContract(
+        paragraph_id="conclusion-1", job="close", moves=["summary"], sentences=[topic, open_]
+    )
+    code = frame.core_of(open_, "conclusion-1")
+    lead = "Code is what the study learned first."
+    close = "The study learned it within the tested splits."
+    before = DraftParagraph(
+        paragraph_id="conclusion-1",
+        sentences=[
+            Sentence(text=lead, role="topic", statements=["C1"]),
+            Sentence(text=code, role="further_research", origin="code", statements=["H3"]),
+            Sentence(text=close, role="summary", statements=["C1"]),
+        ],
+    )
+    # The writer, cutting a sentence elsewhere, gave code's sentence back word for word, later.
+    written = DraftParagraph(
+        paragraph_id="conclusion-1",
+        sentences=[
+            Sentence(text=lead, role="topic", statements=["C1"]),
+            Sentence(text=close, role="summary", statements=["C1"]),
+            Sentence(text=code, role="further_research", statements=["H3"]),
+        ],
+    )
+    out = as_code_wrote(written, before, contract, frame)
+    assert [s.text for s in out.sentences] == [lead, close, code]
+    assert out.sentences[2].origin == "code"
+    # A second sentence of the writer's on the same question goes, as when code places its own.
+    twice = written.model_copy(
+        update={
+            "sentences": [
+                *written.sentences,
+                Sentence(text="H3 is still open.", role="further_research", statements=["H3"]),
+            ]
+        }
+    )
+    assert [s.text for s in as_code_wrote(twice, before, contract, frame).sentences] == [
+        lead,
+        close,
+        code,
+    ]
+
+
+def test_the_role_point_is_planned_only_for_the_main_point_in_every_section():
+    story = StoryNeeds(message="C1")
+    answer = [
+        _plan(
+            "discussion-2",
+            SentencePlan(role="topic", statements=["ACK-F2.framing"]),
+            SentencePlan(role="point", statements=["ACK-F3.framing"]),
+        )
+    ]
+    told = story_contract_problems("discussion", answer, story)
+    assert told == [
+        "paragraph discussion-2: the role point is the paper's main point C1; plan this sentence, "
+        "which carries ACK-F3.framing, with the role of what it does here (topic, evidence, "
+        "qualification, summary)"
+    ]
+    main = [_plan("discussion-1", SentencePlan(role="point", statements=["C1"]))]
+    assert story_contract_problems("discussion", main, story) == []
+
+
+def test_what_an_analysis_added_on_the_explained_model_found_is_read_beside_the_reason():
+    from logos_writing.blueprint import Skeleton, Slot, bearing_on, explain
+    from logos_writing.story import explanations
+
+    frame = _frame()
+    frame.statements |= {
+        "LIM-F-early": _st(
+            "LIM-F-early",
+            "limitation",
+            "Some flagged dropouts sat no evaluation, so some flags may come late.",
+            keys=["A1", "A5"],
+        ),
+        "N-A4": _st("N-A4", "note", "Recall by course ranged widely.", keys=["A4-171"]),
+    }
+    frame.statements |= explanations(frame.evidence, frame.statements)
+    # The analysis added after the lock on the proposed model's flags bears on why its result
+    # came out so; a result by group the plan foresaw does not.
+    assert bearing_on("EXP-A1", frame) == ["LIM-F-early"]
+    out = Skeleton(
+        "discussion",
+        [
+            Slot("reason H1", ["reason"], ["F1"]),
+            Slot("implications", ["significance"], ["IMP1", "LIM-F-early"]),
+        ],
+    )
+    explain(out, [frame.statements["EXP-A1"]], frame)
+    assert [s.statements for s in out.slots] == [["F1", "EXP-A1", "LIM-F-early"], ["IMP1"]]
+
+
+def test_a_limitations_closing_made_of_its_openings_words_is_sent_back():
+    from logos_writing.paper import DraftParagraph, Sentence, closing_again_problems
+
+    frame = _frame()
+    frame.story = StoryNeeds(message="C1")
+    opening = Sentence(
+        text="The recall is limited to retained records from one institution, with no external "
+        "dataset.",
+        role="topic",
+        statements=["L1"],
+    )
+    again = Sentence(
+        text="That improvement in recall applies only to retained records at this institution.",
+        role="summary",
+        statements=["C1"],
+    )
+    own = Sentence(
+        text="The gain therefore speaks to students like those studied, not to other colleges.",
+        role="summary",
+        statements=["C1"],
+    )
+
+    def told(*sentences):
+        return closing_again_problems(
+            [DraftParagraph(paragraph_id="limitations-1", sentences=list(sentences))], frame
+        )
+
+    assert told(opening, again)
+    assert told(opening, own) == []
+
+
+def test_the_background_on_the_reviewed_studies_together_goes_to_the_literature_paragraph():
+    from logos_writing.blueprint import skeleton
+    from logos_writing.paper import OutlineSection
+    from logos_writing.sources import Source
+
+    frame = _frame()
+    keys = ["a2020", "b2021", "c2022"]
+    frame.sources = [
+        Source(key=k, citation=k, note="A prior study.", status="verified", card_id=f"card-{k}")
+        for k in keys
+    ]
+    frame.cards = [{"card_id": f"card-{k}"} for k in keys]
+    frame.statements |= {
+        "BG2": _st("BG2", "background", "The studies measured other things.", sources=keys[:2]),
+    }
+    section = OutlineSection(
+        section_id="introduction",
+        purpose="Pose the problem.",
+        moves=["territory", "niche", "occupy"],
+        statements=["BG2", "GAP1", "Q1"],
+    )
+    sk = skeleton(section, frame)
+    literature = next(s for s in sk.slots if s.name == "literature")
+    assert "BG2" in literature.statements
+    assert all("BG2" not in s.statements for s in sk.slots if s is not literature)
+
+
+def test_a_conceded_objection_whose_reply_only_says_it_again_is_answered_by_what_the_claim_grants():
+    # v128: "The record does not establish that Andika's estimate used this study's 3,630 resolved
+    # records. Andika reports the public dataset size; this analysis excludes still-enrolled
+    # students" answered an objection that said all of it, and the paper said the objection twice.
+    from types import SimpleNamespace as NS
+
+    from logos_writing.argument import Exchange
+    from logos_writing.story import answer_of
+
+    def ex(**more):
+        base = dict(
+            exchange_id="CMP1.same_population",
+            claim_id="CMP1",
+            cq_id="same_population",
+            critic="sources",
+            question="q",
+            challenge="Andika reports the public dataset of 4,424 students, whereas this "
+            "analysis excludes still-enrolled students and analyses 3,630 resolved records.",
+            reply="Andika reports the public dataset size; this analysis excludes still-enrolled "
+            "students and analyses 3,630 resolved records.",
+            outcome="conceded",
+            qualifier="without assuming identical retained populations",
+        )
+        return Exchange(**(base | more))
+
+    comparison = NS(type="comparison")
+    assert answer_of(ex(), comparison) == (
+        "The comparison is therefore read without assuming identical retained populations."
+    )
+    # A reply that argues from its own grounds stays; so does an answered one, and one whose
+    # qualifier prints a value.
+    argued = (
+        "The course-level bootstrap kept the interval above zero, so shared courses do not carry "
+        "the gain."
+    )
+    assert answer_of(ex(reply=argued), comparison) == argued
+    assert answer_of(ex(outcome="answered"), comparison) == ex().reply
+    assert answer_of(ex(qualifier="with differences up to {{A3.hi}}"), comparison) == ex().reply
+    assert answer_of(ex(), NS(type="gap")).startswith("The gap is therefore read")

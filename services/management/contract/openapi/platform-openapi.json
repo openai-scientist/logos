@@ -1963,6 +1963,33 @@
         "title": "ApiResponse[RunItem]",
         "type": "object"
       },
+      "ApiResponse_RunLedger_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RunLedger"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[RunLedger]",
+        "type": "object"
+      },
       "ApiResponse_RunPreview_": {
         "properties": {
           "data": {
@@ -2179,6 +2206,40 @@
         "title": "ApiResponse[TenantItem]",
         "type": "object"
       },
+      "ApiResponse_Union_VersionOut__NoneType__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[Union[VersionOut, NoneType]]",
+        "type": "object"
+      },
       "ApiResponse_UnreadCount_": {
         "properties": {
           "data": {
@@ -2339,6 +2400,33 @@
           "meta"
         ],
         "title": "ApiResponse[VerifyOut]",
+        "type": "object"
+      },
+      "ApiResponse_VersionOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/VersionOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[VersionOut]",
         "type": "object"
       },
       "ApiResponse_list_ActivityItem__": {
@@ -3643,6 +3731,37 @@
         "title": "ApiResponse[list[UserAdminItem]]",
         "type": "object"
       },
+      "ApiResponse_list_VersionItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/VersionItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[VersionItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_str__": {
         "properties": {
           "data": {
@@ -4337,6 +4456,465 @@
         "title": "BudgetIn",
         "type": "object"
       },
+      "BundleAsk": {
+        "description": "Analysis code run in the sandbox over the exploration rows of one table.\n\n``code`` defines ``analyze(frame) -> dict``; the frame holds the ``columns`` of the\nexploration rows only.",
+        "properties": {
+          "code": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          },
+          "commit_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha256"
+          },
+          "control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exposure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "folds": {
+            "default": 5,
+            "maximum": 10.0,
+            "minimum": 2.0,
+            "title": "Folds",
+            "type": "integer"
+          },
+          "max_unpacked_bytes": {
+            "default": 1500000000,
+            "minimum": 1.0,
+            "title": "Max Unpacked Bytes",
+            "type": "integer"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "purpose": {
+            "default": "explore",
+            "enum": [
+              "explore",
+              "search",
+              "confirm"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
+          "split": {
+            "$ref": "#/components/schemas/BundleSplit"
+          },
+          "split_mask_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Mask Sha256"
+          }
+        },
+        "required": [
+          "filename",
+          "code",
+          "columns",
+          "split"
+        ],
+        "title": "BundleAsk",
+        "type": "object"
+      },
+      "BundleControl": {
+        "description": "The negative control: ``k`` runs of the bundle with the ``exposure`` columns permuted.",
+        "properties": {
+          "alpha": {
+            "default": 0.05,
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "type": "number"
+          },
+          "exposure": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Exposure",
+            "type": "array"
+          },
+          "k": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "K",
+            "type": "integer"
+          },
+          "seed": {
+            "default": 0,
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exposure",
+          "k"
+        ],
+        "title": "BundleControl",
+        "type": "object"
+      },
+      "BundleDiagnostics": {
+        "description": "What the harness measured on the held-out folds of a search bundle. The harness computes\nevery field from the predictions the bundle's hooks gave; the bundle reports no score. A field\nthe bundle's hooks could not give is none.",
+        "properties": {
+          "converged": {
+            "title": "Converged",
+            "type": "boolean"
+          },
+          "exposure_cv_loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Cv Loss"
+          },
+          "fold_failures": {
+            "minimum": 0.0,
+            "title": "Fold Failures",
+            "type": "integer"
+          },
+          "folds": {
+            "minimum": 2.0,
+            "title": "Folds",
+            "type": "integer"
+          },
+          "not_applicable": {
+            "additionalProperties": {
+              "enum": [
+                "no_exposure",
+                "exposure_not_binary",
+                "no_covariate"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "exposure_cv_loss",
+                "overlap_outside_share",
+                "smd_max"
+              ]
+            },
+            "title": "Not Applicable",
+            "type": "object"
+          },
+          "outcome_cv_loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Cv Loss"
+          },
+          "overlap_outside_share": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Outside Share"
+          },
+          "smd_max": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smd Max"
+          }
+        },
+        "required": [
+          "converged",
+          "fold_failures",
+          "folds"
+        ],
+        "title": "BundleDiagnostics",
+        "type": "object"
+      },
+      "BundleError": {
+        "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; no other text of the bundle or the data leaves.",
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "module": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,60}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module"
+          },
+          "phase": {
+            "enum": [
+              "load",
+              "import",
+              "analyze",
+              "control"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "Error",
+              "BadOutput",
+              "undeclared_column",
+              "ArithmeticError",
+              "AssertionError",
+              "AttributeError",
+              "ConnectionError",
+              "FileNotFoundError",
+              "FloatingPointError",
+              "ImportError",
+              "IndentationError",
+              "IndexError",
+              "KeyError",
+              "LinAlgError",
+              "LookupError",
+              "MemoryError",
+              "MissingDataError",
+              "ModuleNotFoundError",
+              "NameError",
+              "NotImplementedError",
+              "OSError",
+              "OverflowError",
+              "PatsyError",
+              "PerfectSeparationError",
+              "PermissionError",
+              "RecursionError",
+              "RuntimeError",
+              "StopIteration",
+              "SyntaxError",
+              "SystemExit",
+              "TimeoutError",
+              "TypeError",
+              "UnboundLocalError",
+              "ValueError",
+              "ZeroDivisionError"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "phase"
+        ],
+        "title": "BundleError",
+        "type": "object"
+      },
+      "BundleEstimate": {
+        "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+        "properties": {
+          "ci90_high": {
+            "title": "Ci90 High",
+            "type": "number"
+          },
+          "ci90_low": {
+            "title": "Ci90 Low",
+            "type": "number"
+          },
+          "ci_high": {
+            "title": "Ci High",
+            "type": "number"
+          },
+          "ci_low": {
+            "title": "Ci Low",
+            "type": "number"
+          },
+          "n_used": {
+            "minimum": 0.0,
+            "title": "N Used",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "ci_low",
+          "ci_high",
+          "ci90_low",
+          "ci90_high",
+          "n_used"
+        ],
+        "title": "BundleEstimate",
+        "type": "object"
+      },
+      "BundleResult": {
+        "properties": {
+          "diagnostics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "n_rows": {
+            "minimum": 0.0,
+            "title": "N Rows",
+            "type": "integer"
+          },
+          "negative_control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NegativeControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "n_rows"
+        ],
+        "title": "BundleResult",
+        "type": "object"
+      },
+      "BundleSplit": {
+        "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
+        "properties": {
+          "fractions": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Fractions",
+            "type": "object"
+          },
+          "outcomes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          },
+          "unit_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Column"
+          }
+        },
+        "required": [
+          "fractions"
+        ],
+        "title": "BundleSplit",
+        "type": "object"
+      },
       "CaseDataset": {
         "description": "The dataset snapshot a case is bound to.",
         "properties": {
@@ -4453,6 +5031,43 @@
           "issue"
         ],
         "title": "Challenge",
+        "type": "object"
+      },
+      "Change": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "sentence_edited",
+              "sentence_added",
+              "sentence_removed",
+              "paragraph_added",
+              "paragraph_removed",
+              "paragraph_moved",
+              "section_moved",
+              "heading_edited",
+              "front_edited"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 400,
+            "title": "Note",
+            "type": "string"
+          },
+          "where": {
+            "maxLength": 200,
+            "title": "Where",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "where"
+        ],
+        "title": "Change",
         "type": "object"
       },
       "ChannelFlags": {
@@ -4656,6 +5271,37 @@
           "charter"
         ],
         "title": "CharterIn",
+        "type": "object"
+      },
+      "CheckIn": {
+        "additionalProperties": false,
+        "properties": {
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Order",
+            "type": "array"
+          },
+          "paper": {
+            "items": {
+              "$ref": "#/components/schemas/DocSection"
+            },
+            "maxItems": 30,
+            "title": "Paper",
+            "type": "array"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/DocSection"
+            },
+            "maxItems": 30,
+            "title": "Sections",
+            "type": "array"
+          }
+        },
+        "title": "CheckIn",
         "type": "object"
       },
       "Claim": {
@@ -7012,6 +7658,64 @@
         "title": "DecisiveQuestion",
         "type": "object"
       },
+      "DefaultIn": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Id"
+          },
+          "journal_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Journal Id"
+          }
+        },
+        "title": "DefaultIn",
+        "type": "object"
+      },
+      "DesignIn": {
+        "additionalProperties": false,
+        "properties": {
+          "design": {
+            "pattern": "^rd\\.[a-z0-9.-]{1,80}$",
+            "title": "Design",
+            "type": "string"
+          },
+          "evidence_type": {
+            "anyOf": [
+              {
+                "pattern": "^evt\\.[a-z0-9.-]{1,80}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Type"
+          }
+        },
+        "required": [
+          "design"
+        ],
+        "title": "DesignIn",
+        "type": "object"
+      },
       "Digest": {
         "additionalProperties": false,
         "properties": {
@@ -7111,6 +7815,214 @@
         "title": "DirectiveIn",
         "type": "object"
       },
+      "DocPaper": {
+        "additionalProperties": false,
+        "properties": {
+          "abstract": {
+            "maxLength": 8000,
+            "title": "Abstract",
+            "type": "string"
+          },
+          "back_matter": {
+            "items": {
+              "$ref": "#/components/schemas/DocSection"
+            },
+            "maxItems": 20,
+            "title": "Back Matter",
+            "type": "array"
+          },
+          "keywords": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Keywords",
+            "type": "array"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/DocSection"
+            },
+            "maxItems": 30,
+            "title": "Sections",
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 400,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "abstract",
+          "sections"
+        ],
+        "title": "DocPaper",
+        "type": "object"
+      },
+      "DocParagraph": {
+        "additionalProperties": false,
+        "properties": {
+          "paragraph_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Paragraph Id",
+            "type": "string"
+          },
+          "sentences": {
+            "items": {
+              "$ref": "#/components/schemas/DocSentence"
+            },
+            "maxItems": 60,
+            "title": "Sentences",
+            "type": "array"
+          }
+        },
+        "required": [
+          "paragraph_id",
+          "sentences"
+        ],
+        "title": "DocParagraph",
+        "type": "object"
+      },
+      "DocSection": {
+        "additionalProperties": false,
+        "properties": {
+          "heading": {
+            "maxLength": 200,
+            "title": "Heading",
+            "type": "string"
+          },
+          "paragraphs": {
+            "items": {
+              "$ref": "#/components/schemas/DocParagraph"
+            },
+            "maxItems": 120,
+            "title": "Paragraphs",
+            "type": "array"
+          },
+          "section_id": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Section Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "heading",
+          "paragraphs"
+        ],
+        "title": "DocSection",
+        "type": "object"
+      },
+      "DocSentence": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "default": "pending",
+            "maxLength": 20,
+            "title": "Check",
+            "type": "string"
+          },
+          "edited": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Edited"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "origin": {
+            "enum": [
+              "model",
+              "code",
+              "author",
+              "user"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "role": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Role",
+            "type": "string"
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Statements",
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "origin"
+        ],
+        "title": "DocSentence",
+        "type": "object"
+      },
+      "Edited": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "const": "user",
+            "default": "user",
+            "title": "By",
+            "type": "string"
+          },
+          "from_origin": {
+            "enum": [
+              "model",
+              "code",
+              "author",
+              "user"
+            ],
+            "title": "From Origin",
+            "type": "string"
+          },
+          "from_text": {
+            "maxLength": 4000,
+            "title": "From Text",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "at",
+          "from_text",
+          "from_origin"
+        ],
+        "title": "Edited",
+        "type": "object"
+      },
       "EmailCodeSignIn": {
         "properties": {
           "code": {
@@ -7204,7 +8116,8 @@
           "kind": {
             "enum": [
               "confirmatory",
-              "robustness"
+              "robustness",
+              "commit"
             ],
             "title": "Kind",
             "type": "string"
@@ -8053,6 +8966,28 @@
         "additionalProperties": false,
         "description": "One answer: the premise it holds under, the program that computed it, its verdict, the\nclaim that verdict allows and its estimate on the confirmation rows. ``selected`` is set only\nwhen the researcher's reply chose this answer of a conditional finding.",
         "properties": {
+          "ci90_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci90 High"
+          },
+          "ci90_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci90 Low"
+          },
           "ci_high": {
             "anyOf": [
               {
@@ -8148,7 +9083,7 @@
       },
       "FindingBound": {
         "additionalProperties": false,
-        "description": "What the interval of the answer a finding leads with rules out, from its locked numbers:\nevery effect below ``below`` and above ``above``, so a reader tells a tight null from an\ninterval that says little. ``margin`` is the smallest effect that matters, when the plan set\none.",
+        "description": "What the equivalence interval (level 90%) of the answer a finding leads with rules out, from\nits locked numbers: every effect below ``below`` and above ``above``, so a reader tells a tight\nnull from an interval that says little. ``margin`` is the smallest effect that matters, when\nthe plan set one. ``ruled_out`` are the sides (``above``, ``below``) on which an effect of the\nmargin or more is ruled out, and ``predicted`` the side the claim predicts.",
         "properties": {
           "above": {
             "title": "Above",
@@ -8157,6 +9092,21 @@
           "below": {
             "title": "Below",
             "type": "number"
+          },
+          "computations": {
+            "anyOf": [
+              {
+                "enum": [
+                  "computed once",
+                  "differs"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computations"
           },
           "margin": {
             "anyOf": [
@@ -8168,6 +9118,32 @@
               }
             ],
             "title": "Margin"
+          },
+          "predicted": {
+            "anyOf": [
+              {
+                "enum": [
+                  "above",
+                  "below"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted"
+          },
+          "ruled_out": {
+            "items": {
+              "enum": [
+                "above",
+                "below"
+              ],
+              "type": "string"
+            },
+            "title": "Ruled Out",
+            "type": "array"
           }
         },
         "required": [
@@ -8346,6 +9322,17 @@
             "title": "Run Ids",
             "type": "array"
           },
+          "same_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Question"
+          },
           "state": {
             "enum": [
               "fresh",
@@ -8379,6 +9366,17 @@
             "title": "Changes Claim",
             "type": "boolean"
           },
+          "settled_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled By"
+          },
           "source": {
             "enum": [
               "claim",
@@ -8390,6 +9388,17 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
           },
           "text": {
             "title": "Text",
@@ -8692,6 +9701,34 @@
           "owner"
         ],
         "title": "FindingStep",
+        "type": "object"
+      },
+      "FrameIn": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Context Id",
+            "type": "string"
+          },
+          "designs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DesignIn"
+            },
+            "title": "Designs",
+            "type": "object"
+          },
+          "journal_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Journal Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "journal_id",
+          "context_id"
+        ],
+        "title": "FrameIn",
         "type": "object"
       },
       "GateAnswerIn": {
@@ -9763,6 +10800,16 @@
       },
       "JobRequest": {
         "properties": {
+          "bundle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleAsk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dataset_version_id": {
             "title": "Dataset Version Id",
             "type": "string"
@@ -9779,7 +10826,8 @@
           "kind": {
             "enum": [
               "profile",
-              "table"
+              "table",
+              "bundle"
             ],
             "title": "Kind",
             "type": "string"
@@ -9825,6 +10873,36 @@
       },
       "JobResult": {
         "properties": {
+          "bundle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confirm_failure": {
+            "anyOf": [
+              {
+                "enum": [
+                  "code_error",
+                  "timeout",
+                  "not_converged",
+                  "mismatch",
+                  "firewall",
+                  "unavailable",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Failure"
+          },
           "environment": {
             "anyOf": [
               {
@@ -9850,10 +10928,50 @@
             ],
             "title": "Error"
           },
+          "not_computed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "missing_variable",
+                  "levels",
+                  "too_few_rows",
+                  "not_converged",
+                  "separation",
+                  "disclosure",
+                  "split_mismatch",
+                  "snapshot_changed",
+                  "unsupported",
+                  "error",
+                  "design_unsupported",
+                  "design_invalid",
+                  "undeclared_column",
+                  "sandbox_unavailable",
+                  "calibration_failed",
+                  "bundle_mismatch",
+                  "timeout"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Computed"
+          },
           "profile": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ProfileResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvelopeReceipt"
               },
               {
                 "type": "null"
@@ -9955,6 +11073,125 @@
           "state"
         ],
         "title": "JobState",
+        "type": "object"
+      },
+      "LedgerItem": {
+        "properties": {
+          "at": {
+            "default": "",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "enum": [
+              "code",
+              "agent",
+              "researcher"
+            ],
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fact",
+              "decision",
+              "open_question",
+              "limit",
+              "words",
+              "hypothesis",
+              "finding",
+              "question"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "handoff",
+              "event"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "enum": [
+              "data",
+              "document",
+              "student",
+              "agent"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stage": {
+            "default": "",
+            "title": "Stage",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "suggested",
+              "none"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "subject",
+          "source",
+          "state",
+          "by",
+          "origin"
+        ],
+        "title": "LedgerItem",
         "type": "object"
       },
       "LiveData": {
@@ -11465,6 +12702,24 @@
         "title": "MysqlConfig",
         "type": "object"
       },
+      "NegativeControl": {
+        "properties": {
+          "k": {
+            "title": "K",
+            "type": "integer"
+          },
+          "n_significant": {
+            "title": "N Significant",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "k",
+          "n_significant"
+        ],
+        "title": "NegativeControl",
+        "type": "object"
+      },
       "NextStepKind": {
         "enum": [
           "collect_more_data",
@@ -11923,11 +13178,29 @@
             "title": "Job Attempts",
             "type": "integer"
           },
+          "literature_included": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Literature Included"
+          },
           "next_research": {
             "items": {
               "$ref": "#/components/schemas/ResearchProposal"
             },
             "title": "Next Research",
+            "type": "array"
+          },
+          "open_orders": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Open Orders",
             "type": "array"
           },
           "platform_run_id": {
@@ -11946,6 +13219,11 @@
             "default": "pi.report/v1",
             "title": "Schema",
             "type": "string"
+          },
+          "summary_available": {
+            "default": true,
+            "title": "Summary Available",
+            "type": "boolean"
           },
           "text": {
             "title": "Text",
@@ -12612,6 +13890,24 @@
           "source"
         ],
         "title": "PreviewRequest",
+        "type": "object"
+      },
+      "PrintIn": {
+        "additionalProperties": false,
+        "properties": {
+          "texts": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2000,
+            "title": "Texts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "texts"
+        ],
+        "title": "PrintIn",
         "type": "object"
       },
       "PrivacySection": {
@@ -14068,6 +15364,21 @@
       },
       "Reference": {
         "properties": {
+          "by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "researcher",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
           "citation": {
             "maxLength": 500,
             "minLength": 3,
@@ -14078,6 +15389,15 @@
             "default": "",
             "maxLength": 500,
             "title": "Note",
+            "type": "string"
+          },
+          "role": {
+            "default": "literature",
+            "enum": [
+              "literature",
+              "data"
+            ],
+            "title": "Role",
             "type": "string"
           }
         },
@@ -15635,12 +16955,6 @@
             ],
             "title": "Review Mode"
           },
-          "sample_input": {
-            "default": false,
-            "description": "The run writes from the sample results (the student-dropout study), not from an experiment of its own. Sent on single-run reads; false in the run list.",
-            "title": "Sample Input",
-            "type": "boolean"
-          },
           "started_at": {
             "anyOf": [
               {
@@ -15704,6 +17018,33 @@
           "updated_at"
         ],
         "title": "RunItem",
+        "type": "object"
+      },
+      "RunLedger": {
+        "properties": {
+          "handoff_stage_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Stage Run Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LedgerItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RunLedger",
         "type": "object"
       },
       "RunPreview": {
@@ -15882,6 +17223,34 @@
           "revoked"
         ],
         "title": "RunnerItem",
+        "type": "object"
+      },
+      "SaveIn": {
+        "additionalProperties": false,
+        "properties": {
+          "base_n": {
+            "description": "The version the change was made from.",
+            "minimum": 0.0,
+            "title": "Base N",
+            "type": "integer"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "maxItems": 500,
+            "title": "Changes",
+            "type": "array"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/DocPaper"
+          }
+        },
+        "required": [
+          "base_n",
+          "paper"
+        ],
+        "title": "SaveIn",
         "type": "object"
       },
       "SearchHit": {
@@ -16990,6 +18359,20 @@
         "title": "Summary",
         "type": "object"
       },
+      "SwitchIn": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "SwitchIn",
+        "type": "object"
+      },
       "SystemFeatures": {
         "properties": {
           "dataset_pipeline": {
@@ -17164,7 +18547,12 @@
               "missing_by",
               "reliability",
               "estimate",
-              "partial_association"
+              "partial_association",
+              "leverage",
+              "residuals",
+              "influence",
+              "spread",
+              "form"
             ],
             "title": "Op",
             "type": "string"
@@ -18652,6 +20040,126 @@
           "mismatches"
         ],
         "title": "VerifyOut",
+        "type": "object"
+      },
+      "VersionItem": {
+        "properties": {
+          "base_n": {
+            "title": "Base N",
+            "type": "integer"
+          },
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "restored_from": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored From"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "n",
+          "base_n",
+          "restored_from",
+          "changes",
+          "user_id",
+          "created_at"
+        ],
+        "title": "VersionItem",
+        "type": "object"
+      },
+      "VersionOut": {
+        "properties": {
+          "base_n": {
+            "title": "Base N",
+            "type": "integer"
+          },
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "paper": {
+            "additionalProperties": true,
+            "title": "Paper",
+            "type": "object"
+          },
+          "restored_from": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored From"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "n",
+          "base_n",
+          "restored_from",
+          "changes",
+          "user_id",
+          "created_at",
+          "paper"
+        ],
+        "title": "VersionOut",
         "type": "object"
       },
       "VoteIn": {
@@ -21260,6 +22768,488 @@
         "summary": "Sign a user out everywhere at once",
         "tags": [
           "sessions"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/checks": {
+      "get": {
+        "description": "The kinds of convergence check the bank holds a writing plan to, each with its severity.",
+        "operationId": "get_checks_api_v1_admin_writing_bank_checks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Checks",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/default": {
+      "put": {
+        "operationId": "put_default_api_v1_admin_writing_bank_default_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefaultIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Put Default",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/journals": {
+      "get": {
+        "operationId": "list_journals_api_v1_admin_writing_bank_journals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Journals",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/journals/{journal_id}": {
+      "get": {
+        "operationId": "get_journal_api_v1_admin_writing_bank_journals__journal_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Journal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Journal",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/journals/{journal_id}/contexts/{context_id}": {
+      "get": {
+        "operationId": "get_context_api_v1_admin_writing_bank_journals__journal_id__contexts__context_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Journal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Context Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Context",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/journals/{journal_id}/contexts/{context_id}/settings": {
+      "put": {
+        "operationId": "put_context_settings_api_v1_admin_writing_bank_journals__journal_id__contexts__context_id__settings_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Journal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Context Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Put Context Settings",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/journals/{journal_id}/settings": {
+      "put": {
+        "operationId": "put_journal_settings_api_v1_admin_writing_bank_journals__journal_id__settings_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Journal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Put Journal Settings",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/library": {
+      "get": {
+        "operationId": "get_library_api_v1_admin_writing_bank_library_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Library",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/library/{collection}": {
+      "get": {
+        "operationId": "get_library_bank_api_v1_admin_writing_bank_library__collection__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z-]{0,39}$",
+              "title": "Collection",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Library Bank",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/library/{collection}/{entry_id}": {
+      "get": {
+        "description": "One bank entry in full, with every link the bank's knowledge graph gives it.",
+        "operationId": "get_library_entry_api_v1_admin_writing_bank_library__collection___entry_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z-]{0,39}$",
+              "title": "Collection",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Library Entry",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/refresh": {
+      "post": {
+        "operationId": "refresh_api_v1_admin_writing_bank_refresh_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Refresh",
+        "tags": [
+          "writing bank"
+        ]
+      }
+    },
+    "/api/v1/admin/writing-bank/status": {
+      "get": {
+        "operationId": "get_status_api_v1_admin_writing_bank_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Status",
+        "tags": [
+          "writing bank"
         ]
       }
     },
@@ -31384,6 +33374,774 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/runs/{run_id}/document": {
+      "get": {
+        "description": "The latest saved version, or null while the paper is as the engine wrote it.",
+        "operationId": "get_document_api_v1_projects__project_id__runs__run_id__document_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Union_VersionOut__NoneType__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "The paper as last saved",
+        "tags": [
+          "run document"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/document/check": {
+      "post": {
+        "description": "The engine scores each section sent on the rules its stage held it to and answers, by section, each rule that fails, where and why. Nothing is saved.",
+        "operationId": "check_sections_api_v1_projects__project_id__runs__run_id__document_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "Check sections of the paper as edited",
+        "tags": [
+          "run document"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/document/print": {
+      "post": {
+        "description": "The writing engine sets each text as the paper prints it (one spelling, the running case of each term, counts in the paper's number style) and gives the line the draft opens with. Nothing is saved or changed.",
+        "operationId": "print_view_api_v1_projects__project_id__runs__run_id__document_print_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "The paper's words as the printed paper sets them",
+        "tags": [
+          "run document"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/document/versions": {
+      "get": {
+        "operationId": "list_versions_api_v1_projects__project_id__runs__run_id__document_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_VersionItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "The saved versions of the paper, newest first",
+        "tags": [
+          "run document"
+        ]
+      },
+      "post": {
+        "description": "Saves a new version made from `base_n`. Answers 409 DOCUMENT_CHANGED when the paper was saved since then: read the latest version and apply the change to it.",
+        "operationId": "save_version_api_v1_projects__project_id__runs__run_id__document_versions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VersionOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "Save the paper as edited",
+        "tags": [
+          "run document"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/document/versions/{n}": {
+      "get": {
+        "operationId": "get_version_api_v1_projects__project_id__runs__run_id__document_versions__n__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "required": true,
+            "schema": {
+              "title": "N",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VersionOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "One saved version of the paper",
+        "tags": [
+          "run document"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/document/versions/{n}/restore": {
+      "post": {
+        "description": "Saves the paper of version `n` as a new version; no version is deleted.",
+        "operationId": "restore_version_api_v1_projects__project_id__runs__run_id__document_versions__n__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "required": true,
+            "schema": {
+              "title": "N",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VersionOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or run was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or already has a run"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The engine could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No research engine is configured on this server"
+          }
+        },
+        "summary": "Restore an earlier version of the paper",
+        "tags": [
+          "run document"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/runs/{run_id}/events": {
       "get": {
         "operationId": "get_run_events_api_v1_projects__project_id__runs__run_id__events_get",
@@ -31784,6 +34542,117 @@
         "summary": "Ask a question about the exploration rows of a run's table",
         "tags": [
           "run explorations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/ledger": {
+      "get": {
+        "description": "The lines of the latest stage hand-off's ledger, then the assumptions the agent made instead of asking (`origin: event`). Filter with `kind` and `by`. A line that rests on a confirmatory result (a claim, a next step, a selected answer) is left out until the run has been unsealed.",
+        "operationId": "list_run_ledger_api_v1_projects__project_id__runs__run_id__ledger_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fact",
+                    "decision",
+                    "open_question",
+                    "limit",
+                    "words",
+                    "hypothesis",
+                    "finding",
+                    "question"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "code",
+                    "agent",
+                    "researcher"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "By"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RunLedger_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run was not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List the research ledger of a run",
+        "tags": [
+          "runs"
         ]
       }
     },
@@ -34173,6 +37042,117 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/runs/{run_id}/writing-frame": {
+      "get": {
+        "operationId": "get_run_frame_api_v1_projects__project_id__runs__run_id__writing_frame_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The run's writing frame, and whether its writing waits for one",
+        "tags": [
+          "writing frame"
+        ]
+      },
+      "put": {
+        "description": "Takes a snapshot of the writing bank's current release for the chosen context and keeps it with the run (WB-105, WB-201). A writing stage that waited for the frame starts. Answers 409 WRITING_BANK_NOT_ENABLED for a context no admin offers, 409 WRITING_BANK_RELEASE_UNCHECKED for a release logos has not checked, and 409 WRITING_FRAME_LOCKED once the writing has started: the run keeps the frame it started on.",
+        "operationId": "put_run_frame_api_v1_projects__project_id__runs__run_id__writing_frame_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrameIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Confirm the journal and research context the run is written to",
+        "tags": [
+          "writing frame"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/settings": {
       "get": {
         "description": "Every section with defaults filled in. `capabilities` says which fields the Platform applies today; the rest are stored for the web app only.",
@@ -35741,6 +38721,179 @@
         "summary": "Update User Status",
         "tags": [
           "users"
+        ]
+      }
+    },
+    "/api/v1/writing-bank/journals": {
+      "get": {
+        "description": "Only what an admin enabled (WB-101), from the writing bank's current release.",
+        "operationId": "list_offered_api_v1_writing_bank_journals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The journals and research contexts a researcher may write to",
+        "tags": [
+          "writing frame"
+        ]
+      }
+    },
+    "/api/v1/writing-bank/journals/{journal_id}/contexts/{context_id}": {
+      "get": {
+        "operationId": "get_offered_context_api_v1_writing_bank_journals__journal_id__contexts__context_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Journal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Context Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "One offered research context in full, with its blueprint",
+        "tags": [
+          "writing frame"
+        ]
+      }
+    },
+    "/api/v1/writing-bank/library/{collection}": {
+      "get": {
+        "operationId": "get_library_bank_api_v1_writing_bank_library__collection__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z-]{0,39}$",
+              "title": "Collection",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Every entry of one bank, read only, to read an offered context's cards",
+        "tags": [
+          "writing frame"
+        ]
+      }
+    },
+    "/api/v1/writing-bank/library/{collection}/{entry_id}": {
+      "get": {
+        "operationId": "get_library_entry_api_v1_writing_bank_library__collection___entry_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z-]{0,39}$",
+              "title": "Collection",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "One bank entry in full, with its links, read only",
+        "tags": [
+          "writing frame"
         ]
       }
     }

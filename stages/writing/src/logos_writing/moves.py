@@ -141,7 +141,7 @@ RECIPES: tuple[MoveRecipe, ...] = (
         "hypotheses",
         "One hypothesis: its finding first, then the code's sentence with the numbers, then "
         f"what it means ({BOOTH}, 14.3: show readers how the evidence is relevant).",
-        ("This ⟨strength⟩ that {finding statement}.",),
+        ("This {result named} ⟨strength⟩ that {finding statement}.",),
         "Past",
         "the finding's",
         "None",
@@ -217,8 +217,9 @@ RECIPES: tuple[MoveRecipe, ...] = (
         (
             "The {design feature} {lets} {inference}.",
             "Although {objection}, …",
-            "Some evidence may suggest that …, but …",
-            "It must be acknowledged that …",
+            "Some evidence may suggest that ….",
+            "But {answer from its grounds}.",
+            "Admittedly, …",
             "But the evidence for {X} is thin: {grounds}.",
         ),
         "Present",

@@ -19,6 +19,7 @@ The revision passes, in Booth's order from the whole to the word (13.1): 2 the r
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,6 +65,25 @@ HYPE = re.compile(
     r"extremely)\b|\bthe first (study|paper|work|attempt|analysis|to)\b",
     re.I,
 )
+#: The one hype word a record's baseline may be named by (Writing Craft 6.8).
+STATE_OF_THE_ART = re.compile(r"\bstate-of-the-art\b", re.I)
+
+
+def hype_in(text: str, robustness: bool = False, names: Iterable[str] = ()) -> re.Match | None:
+    """The first word of ``text`` that dresses a result up. Two are the record's own words
+    (Writing Craft 6.8): "robust" of a sentence that reports a robustness analysis of the record
+    (``robustness``), and "state-of-the-art" inside the name of a treatment the record compares
+    (``names``)."""
+    for name in names:
+        if STATE_OF_THE_ART.search(name):
+            text = re.sub(re.escape(name), " ", text, flags=re.I)
+    for found in HYPE.finditer(text):
+        if robustness and found[0].lower() == "robust":
+            continue
+        return found
+    return None
+
+
 #: Words that dress a result that missed its decision rule as one that almost met it.
 NEAR_MISS = re.compile(
     r"\b(trend(s|ed)?|tendency|marginal(ly)?|approached|nearly|almost reached|"
@@ -76,6 +96,26 @@ SAMENESS = re.compile(
     r"\b(similar|comparable|equivalent|no difference|the same as)\b",
     re.I,
 )
+#: Words that deny what follows them in their clause ("cannot be treated as comparable").
+DENIES = re.compile(r"\b(not|cannot|never|neither|nor)\b[^,;:.]*$", re.I)
+#: The openers that state a view a reader might wrongly hold, which the next sentence answers
+#: ("A natural first reading is that no clear difference means no difference exists"): the
+#: words after them are the reader's, not the paper's claim.
+READER_VIEW = re.compile(
+    r"^\s*(?:a natural first reading is|it may seem|a reader may think|at first sight|"
+    r"others might object|some evidence may suggest)\b",
+    re.I,
+)
+
+
+def sameness_claimed(text: str) -> re.Match | None:
+    """The first word that claims two things are the same, unless its clause denies it ("cannot
+    be treated as comparable") or the sentence states a reader's view the paper answers."""
+    if READER_VIEW.match(text):
+        return None
+    return next((m for m in SAMENESS.finditer(text) if not DENIES.search(text[: m.start()])), None)
+
+
 STATISTICAL = re.compile(r"\bp\s*[<=>≤≥]\s*0?\.\d|\bstatistical(ly)?\b", re.I)
 CORRELATION = re.compile(r"\bcorrelat\w*", re.I)
 CONTRACTION = re.compile(
@@ -149,17 +189,25 @@ def hard_problems(
     claim: bool = False,
     question: bool = False,
     conclusion: bool = False,
+    robustness: bool = False,
+    names: Iterable[str] = (),
 ) -> list[str]:
     """What makes a sentence wrong, whatever its section. ``supported``: every hypothesis the
     sentence carries was supported; ``exploratory``: it carries an exploratory analysis;
+    ``robustness``: it carries or prints a robustness analysis of the record; ``names``: the
+    names of the treatments the record compares;
     ``claim``: it carries a statement or a result; ``question``: the sentence may ask the
     research question (the Introduction); ``conclusion``: it is in the Conclusion, which ends on
     what was learned, never on a call for more work."""
     text = _bare(sentence)
     out = []
+    booster = BOOSTER.search(text)
+    if booster:
+        out.append(f"“{booster[0]}”: a booster claims more certainty than any study gives; drop it")
+    hype = hype_in(text, robustness, names)
+    if hype:
+        out.append(f"“{hype[0]}”: say what was found, not how impressive it is; drop it")
     for pattern, why in (
-        (BOOSTER, "a booster claims more certainty than any study gives; drop it"),
-        (HYPE, "say what was found, not how impressive it is; drop it"),
         (
             NEAR_MISS,
             "a result that missed its decision rule is not “almost” met; say what the interval "
@@ -177,9 +225,9 @@ def hard_problems(
         out.append("no exclamation marks in a research article")
     if text.rstrip(" *_").endswith("?") and not question:
         out.append("no rhetorical questions; state the question as “whether …”")
-    if not equivalence and SAMENESS.search(text):
+    if not equivalence and (same := sameness_claimed(text)):
         out.append(
-            f"“{SAMENESS.search(text)[0]}” claims sameness, which needs an equivalence "
+            f"“{same[0]}” claims sameness, which needs an equivalence "
             "analysis; write “no clear difference” with its interval"
         )
     if not significant and STATISTICAL.search(text):
@@ -370,8 +418,22 @@ NOUN_OF = re.compile(r"\bthe [a-z]+(tion|ment|ence|ance|sion) of\b", re.I)
 DANGLING = re.compile(r"^(Using|After|By|Having|Based on)\b[^,]*,", re.I)
 PASSIVE_MAIN = re.compile(r"\b(was|were|is|are|been|being)\s+(\w+ly\s+)?\w+(ed|en)\b", re.I)
 IT_THERE = re.compile(r"^(It (is|was)|There (is|are|was|were))\b")
+#: A claim announced by its scope ("For PR-C, the results indicate that GB-C …"): the scope stands
+#: before the claim it bounds, and names one side of a comparison as if it were the subject.
+SCOPE_FIRST = re.compile(
+    r"^((?:for|within|in|across|under|among|at)\b[^,]{1,90}),\s*(?:the|these|our)\s+"
+    r"(?:results?|findings?|evidence|analys[ie]s|data|estimates?)\s+"
+    r"(?:suggests?|indicates?|shows?|supports?)\b",
+    re.I,
+)
+#: An opener that hides who acts behind "it" (“it can be concluded that”, “it must be
+#: acknowledged that”, “it is worth noting that”): wordy throat-clearing before the point.
 IMPERSONAL = re.compile(
-    r"\bit (can be|could be|is|was|may be) (concluded|suggested|argued|found|seen|shown) that\b",
+    r"\bit (?:(?:can|could|may|might|must|should) be|is|was) (?:concluded|suggested|argued|"
+    r"found|seen|shown|noted|acknowledged|emphasi[sz]ed|stressed|mentioned|observed|"
+    r"recogni[sz]ed|admitted|pointed out) that\b|"
+    r"\bit is (?:worth|important to|interesting to) (?:noting|mentioning|note|mention|stress|"
+    r"emphasi[sz]e|point out) that\b",
     re.I,
 )
 BARE_THIS = re.compile(
@@ -467,7 +529,54 @@ IDIOMS = re.compile(
     r"a wide range of|plays? a (key|crucial|vital|pivotal) role)\b",
     re.I,
 )
-WHICH_RESTRICTIVE = re.compile(r"[a-z] which\b")
+WHICH_RESTRICTIVE = re.compile(r"([a-z]+) which\b")
+#: Words after which "which" asks rather than defines ("cannot establish which model ranked
+#: higher", "of which", "on which"): no relative clause, so no comma is missing.
+WHICH_ASKS = {
+    "establish",
+    "determine",
+    "decide",
+    "show",
+    "shows",
+    "showed",
+    "know",
+    "known",
+    "tell",
+    "say",
+    "see",
+    "assess",
+    "test",
+    "tested",
+    "examine",
+    "identify",
+    "clarify",
+    "predict",
+    "explain",
+    "understand",
+    "ask",
+    "asked",
+    "indicate",
+    "reveal",
+    "learn",
+    "settle",
+    "about",
+    "of",
+    "in",
+    "on",
+    "by",
+    "for",
+    "from",
+    "to",
+    "with",
+    "at",
+    "under",
+    "into",
+    "through",
+    "during",
+    "between",
+    "among",
+    "whether",
+}
 WHILE_SINCE = re.compile(r"\b(while|since)\b", re.I)
 VAGUE = re.compile(
     r"\b(many|most|some|a large share|often|frequently|a great deal|a majority)\b", re.I
@@ -477,6 +586,13 @@ MEASURE_HEDGE = re.compile(r"\b(may|might|appears? to|seems? to|possibly)\b", re
 HEDGE = re.compile(
     r"\b(suggest(?:s|ed)?|(?:is|are|was|were) consistent with|may|might|could|points? to|"
     r"possibly|perhaps|appears? to|seems? to)\b",
+    re.I,
+)
+#: A claim verb and a modal in the clause it governs, however many commas set off an aside
+#: between them: "the results suggest that, for this setting, the model may help".
+UNDER_CLAIM = re.compile(
+    r"\b(?:suggest(?:s|ed)?|indicat(?:e|es|ed))\s+that\b"
+    r"(?:(?!\b(?:but|whereas|although|while|because)\b)[^;:.])*?\b(?:may|might|could)\b",
     re.I,
 )
 #: Where one clause ends and the next begins.
@@ -617,6 +733,50 @@ def _folded(text: str) -> str:
     return text
 
 
+#: Head nouns a writer swaps for one another under the same modifier: "first-semester records"
+#: for "first-semester results", "enrolment information" for "enrolment data".
+SWAPPED_HEADS = (
+    "data",
+    "records",
+    "record",
+    "information",
+    "results",
+    "features",
+    "variables",
+    "inputs",
+    "grades",
+    "marks",
+    "performance",
+    "scores",
+    "attributes",
+)
+
+
+def term_variants(text: str, terms: Iterable[str]) -> list[tuple[str, str]]:
+    """Variants of the key terms in a text, each with its term: the term's modifier before
+    another head noun ("first-semester records"), or the term run together with hyphens into a
+    modifier ("recall-at-20% gain"). A key term is locked; a variant reads as another thing."""
+    folded = _folded(text)
+    out: list[tuple[str, str]] = []
+    for term in terms:
+        words = _folded(term).split()
+        if len(words) < 2:
+            continue
+        *modifier, head = words
+        if head in SWAPPED_HEADS:
+            pattern = rf"\b{re.escape(' '.join(modifier))}\s+({'|'.join(SWAPPED_HEADS)})\b"
+            for m in re.finditer(pattern, folded):
+                if m[1] != head and m[0] not in out:
+                    out.append((m[0], term))
+        # Two words hyphenated before a noun are the term as a modifier ("enrolment-data
+        # models"); three or more run together are a new name.
+        if len(words) >= 3:
+            joined = re.escape("-".join(words[:3]))
+            for m in re.finditer(rf"(?<![\w-]){joined}[\w%-]*", folded):
+                out.append((m[0], term))
+    return list(dict.fromkeys(out))
+
+
 def has_term(text: str, term: str) -> bool:
     """The text uses the term: every content word of the term, in any form and either spelling,
     close together ("first-semester academic results" uses "first-semester results", "the
@@ -658,6 +818,7 @@ class Limits:
     an admin may change in the settings. Every rule they set is a soft one."""
 
     paragraph_sentences: tuple[int, int] = (3, 7)
+    paragraph_words_min: int = 80
     paragraph_words: int = 220
     one_paragraph_words: int = 250
     road_map_sentences: int = 2
@@ -673,6 +834,7 @@ class Limits:
                 settings.paragraph_sentences_min,
                 settings.paragraph_sentences_max,
             ),
+            paragraph_words_min=settings.paragraph_words_min,
             paragraph_words=settings.paragraph_words_max,
             one_paragraph_words=settings.one_paragraph_words_max,
             road_map_sentences=settings.road_map_sentences_max,
@@ -799,8 +961,17 @@ def sentence_issues(
         add(f"over {LONG} words: {'shorten it' if story else 'split it if it reads as two'}")
     if IT_THERE.match(plain(text)):
         add("opens with “It is” or “There is”: open with who or what acts")
+    scope = SCOPE_FIRST.match(plain(bare).strip())
+    if scope:
+        add(
+            f"“{scope[1]}, …” opens on the claim's scope: open on what the claim is about (“B had "
+            "a lower error than A …”) and set the scope after what it bounds"
+        )
     if IMPERSONAL.search(bare):
-        add(f"“{IMPERSONAL.search(bare)[0]}”: say who concludes (“We conclude that …”)")
+        add(
+            f"“{IMPERSONAL.search(bare)[0]}”: say who does it (“We conclude that …”, “We cannot "
+            "rule out that …”), or say the point itself"
+        )
     if NOUN_OF.search(bare) or (EMPTY_VERB.search(bare) and NOMINAL.search(bare)):
         found = NOUN_OF.search(bare) or EMPTY_VERB.search(bare)
         add(f"“{found[0]}”: make the action a verb (“evaluated”, not “conducted an evaluation of”)")
@@ -845,7 +1016,7 @@ def sentence_issues(
     idiom = IDIOMS.search(bare)
     if idiom:
         add(f"“{idiom[0]}” is an idiom: say it literally")
-    if WHICH_RESTRICTIVE.search(bare):
+    if any(m[1].lower() not in WHICH_ASKS for m in WHICH_RESTRICTIVE.finditer(bare)):
         add("“which” without a comma before it: use “that” for a defining clause")
     for m in WHILE_SINCE.finditer(bare):
         add(f"“{m[0]}” is for time; use “whereas” or “because”")
@@ -857,6 +1028,13 @@ def sentence_issues(
         if len(hedges) > 1:
             add(f"“{' … '.join(hedges)}” hedges one clause twice: keep one hedge a clause")
             break
+    else:
+        under = UNDER_CLAIM.search(bare)
+        if under:
+            add(
+                f"“{under[0].split()[0]} … {under[0].split()[-1]}” hedges one clause twice: the "
+                "claim verb is the hedge; keep one hedge a clause"
+            )
     for m in CITE.finditer(text):
         if len(m[1].split(";")) > cites_per_bracket:
             add(
@@ -1137,12 +1315,16 @@ def section_issues(
             ss for ss in body if not any(has_term(" ".join(t for _, t in ss), k) for k in key_terms)
         ]
         if body and len(body) - len(termless) < limits.key_term_share * len(body):
+            # The term is reminded where the paragraph lands its point, never put in the words it
+            # opens on: a paragraph opens on its own subject, and a term pressed into every
+            # opening makes each open alike.
             out += [
                 Issue(
-                    ss[0][0],
+                    ss[-1][0],
                     FLOW,
                     "the paragraph uses none of the paper's key terms "
-                    f"({', '.join(key_terms[:4])}): readers may think it wanders",
+                    f"({', '.join(key_terms[:4])}): readers may think it wanders; remind one "
+                    "where the paragraph states its point, not in its opening words",
                 )
                 for ss in termless
             ]
@@ -1169,14 +1351,18 @@ def paragraph_shape_issues(
     section_id: str,
     paragraphs: list[tuple[str, list[tuple[str, str]]]],
     limits: Limits = DEFAULT_LIMITS,
+    single_sentence: frozenset[str] = frozenset(),
 ) -> list[Issue]:
     """The paragraphs of one section as a reader meets them: each long enough to develop its idea
     and short enough to hold to it; no run of short ones; two in a row never open alike; an
     Introduction's road map in two sentences at most; a long section opens by saying how it is
-    laid out. ``paragraphs``: every sentence, the code's included."""
+    laid out. ``paragraphs``: every sentence, the code's included; ``single_sentence``: the
+    paragraphs their plan declares one sentence (a transition, a declaration, an enumeration),
+    which are not held to a body paragraph's length."""
     out: list[Issue] = []
     single = section_id == "conclusion" and len(paragraphs) == 1
     short = 0
+    low = limits.paragraph_sentences[0]
     for pid, ss in paragraphs:
         texts = [t for _, t in ss]
         if not texts or any("[[To be completed by the authors:" in t for t in texts):
@@ -1187,6 +1373,16 @@ def paragraph_shape_issues(
         if n > limits.paragraph_sentences[1] or w > most:
             out.append(
                 Issue(pid, REVERSE_OUTLINE, f"{n} sentences, {w} words: it may wander; split it")
+            )
+        elif pid not in single_sentence and (n < low or w < limits.paragraph_words_min):
+            out.append(
+                Issue(
+                    pid,
+                    REVERSE_OUTLINE,
+                    f"{n} sentence{'s' if n != 1 else ''}, {w} words: too short to develop its "
+                    f"point; a body paragraph takes {low}-{limits.paragraph_sentences[1]} "
+                    f"sentences, {limits.paragraph_words_min}-{most} words",
+                )
             )
         short = short + 1 if n < limits.paragraph_sentences[0] else 0
         if short == 3:
@@ -1236,7 +1432,7 @@ def class_label_issues(sid: str, text: str, labels: set[str]) -> list[Issue]:
             sid,
             SENTENCE,
             f"“{label}” is a class of the data; name the people for what happened to them "
-            "(“students who dropped out”)",
+            "(“those who …”), not by the class",
         )
         for label in sorted(labels)
         if re.search(rf"(?<=[a-z,;] ){re.escape(label)}\b", bare)
@@ -1274,6 +1470,96 @@ def opening_issues(sid: str, text: str, brief: str) -> list[Issue]:
     return out
 
 
+#: Words that point back to something said before ("have also been used"): a text's first
+#: sentence has nothing before it to point to.
+POINTS_BACK = re.compile(
+    r"\b(also|likewise|similarly|again|moreover|furthermore|additionally|in addition|as well)\b",
+    re.I,
+)
+#: Where a sentence's first clause ends: words after it may point within the sentence.
+FIRST_CLAUSE_END = re.compile(r",\s*(?:and|but|whereas|although)\b|;|\b(?:and|but)\s+also\b", re.I)
+#: A demonstrative a sentence opens on, after an adverbial word if any ("In this …", "These …").
+DEMONSTRATIVE_OPENING = re.compile(
+    r"^(?:(?:in|for|under|across|from|with|at|on|of|by|among|within|over|during)\s+)?"
+    r"(this|these|those|such|that)\b",
+    re.I,
+)
+#: What a demonstrative may name with nothing before it: the paper and its study.
+OWN_WORK = frozenset(["study", "paper", "article", "work", "research", "report", "evaluation"])
+#: Words of a demonstrative phrase that name nothing of their own ("that same dataset").
+NAMES_NOTHING = frozenset(["same", "very", "one", "two", "three", "first", "second", "last"])
+
+
+def _demonstrated(text: str) -> tuple[str, list[str], bool] | None:
+    """The demonstrative a sentence opens on, the words of the phrase it heads ("In this
+    exploratory analysis, …": exploratory, analysis) and whether an adverbial word comes before
+    it ("In this …"); None when it opens on none. The phrase ends at its comma or at its first
+    function word or verb."""
+    body = plain(_bare(text)).strip()
+    found = DEMONSTRATIVE_OPENING.match(body)
+    if not found:
+        return None
+    phrase = []
+    for w in body[found.end() :].split(",", 1)[0].split()[:6]:
+        word = w.strip(",;:.()").lower()
+        if not word or word in FUNCTION_WORDS or VERB.fullmatch(word):
+            break
+        phrase.append(word)
+    return found.group(1).lower(), phrase, found.group(0).lower() != found.group(1).lower()
+
+
+#: A demonstrative with the kind of thing a sentence would point back to: "that value", "these
+#: results". Singular with "this" and "that" (as a determiner, never "showed that results …"),
+#: plural with "these" and "those".
+EARLY_DEMONSTRATIVE = re.compile(
+    r"\b(?:that|this)\s+(?:value|gain|result|finding|effect|question|gap|difference|approach|"
+    r"benefit|contribution|improvement|relationship|pattern|change)\b|\b(?:these|those)\s+"
+    r"(?:values|gains|results|findings|effects|questions|gaps|differences|benefits|contributions|"
+    r"improvements|patterns|changes)\b",
+    re.I,
+)
+#: Words a sentence opens with before a demonstrative in it can point to something it said.
+EARLY_WORDS = 8
+
+
+def back_reference(text: str, before: str = "") -> str | None:
+    """The words with which a sentence points back to what nothing before it names, or None. A
+    section's first sentence (``before`` empty) has nothing to point back to: it opens on no
+    demonstrative but one naming the paper itself ("In this study"), and its first clause holds
+    no word that adds to what was said ("have also been used"). A later sentence that opens its
+    scope on a demonstrative ("In this exploratory analysis, …") names what the text before it
+    named; one that sums up the sentence before it ("These studies …") is left to the reader.
+    ``before``: the text a reader has read before it in its section."""
+    body = plain(_bare(text)).strip()
+    found = _demonstrated(text)
+    if not before.strip():
+        if found is not None and not (found[1] and found[1][-1] in OWN_WORK):
+            return " ".join([found[0], *found[1][:3]])
+        point = POINTS_BACK.search(FIRST_CLAUSE_END.split(body, maxsplit=1)[0])
+        if point:
+            return point.group(0)
+        # A thing named by a demonstrative in the first words, before the sentence has named
+        # anything it could be: "This study aimed to assess that value" (v128's abstract).
+        early = EARLY_DEMONSTRATIVE.search(body)
+        if early and len(body[: early.start()].split()) < EARLY_WORDS:
+            return early.group(0)
+        return None
+    if found is None or not found[2] or not found[1] or found[1][-1] in OWN_WORK:
+        return None
+    said = stems(_bare(before))
+    missing = [
+        w
+        for w in found[1]
+        if w not in SUMMING
+        and not all(
+            stems(part) <= said
+            for part in w.split("-")
+            if part not in FUNCTION_WORDS and part not in NAMES_NOTHING
+        )
+    ]
+    return " ".join([found[0], *missing]) if missing else None
+
+
 def discussion_openers(paragraphs: list[tuple[str, list[tuple[str, str]]]]) -> list[Issue]:
     """Each new paragraph of the Discussion says how it relates to the one before (12.1.3;
     13.4, item 3, asks it of each section)."""
@@ -1293,9 +1579,15 @@ def discussion_openers(paragraphs: list[tuple[str, list[tuple[str, str]]]]) -> l
 
 NEAR_REPEAT = 0.6
 NEAR_REPEAT_WORDS = 8
+#: Why a sentence is said twice when a later sentence, written by code from the record, says it.
+CODE_SAYS_IT = (
+    "says what a later sentence code writes from the record says: keep only what is your own "
+    "here (an objection ends on the objection), and leave the rest to"
+)
 
 
-def _content_words(text: str) -> set[str]:
+def content_words(text: str) -> set[str]:
+    """A sentence's content words, stemmed: what two sentences must share to say one thing."""
     return {stem(w) for w in re.findall(r"[a-z0-9@.-]+", text.lower()) if w not in FUNCTION_WORDS}
 
 
@@ -1320,7 +1612,7 @@ def near_repeats(sentences: list[tuple[str, str, bool]]) -> list[Issue]:
     seen: list[tuple[str, set[str], bool]] = []
     out = []
     for sid, text, code in sentences:
-        ws = _content_words(text)
+        ws = content_words(text)
         recent = seen[-2:]
         if 2 <= len(ws) < NEAR_REPEAT_WORDS and not code:
             twin = next((o for o, os, _ in reversed(recent) if ws <= os), None)
@@ -1386,6 +1678,24 @@ def near_repeats(sentences: list[tuple[str, str, bool]]) -> list[Issue]:
                         "to it in a few words",
                     )
                 )
+        # A sentence code writes that says what the writer's sentence before it in the same
+        # paragraph said (an objection's sentence that already gave the answer code prints
+        # next): code's sentence stays, so the writer's sentence says only what is its own.
+        # Code's Methods restate the Introduction's question and hypotheses by design.
+        if len(ws) >= NEAR_REPEAT_WORDS and code:
+            twin = next(
+                (
+                    other
+                    for other, os, by_code in seen
+                    if not by_code
+                    and other.rsplit(".s", 1)[0] == sid.rsplit(".s", 1)[0]
+                    and len(os) >= NEAR_REPEAT_WORDS
+                    and len(ws & os) / min(len(ws), len(os)) >= NEAR_REPEAT
+                ),
+                None,
+            )
+            if twin:
+                out.append(Issue(twin, CONSISTENCY, f"{CODE_SAYS_IT} {sid}"))
         seen.append((sid, ws, code))
     return out
 

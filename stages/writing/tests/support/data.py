@@ -13,6 +13,9 @@ from logos_writing.sources import doi_of
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 PLANTED_DOI = "10.1016/j.compedu.2023.904817"
+#: Works whose record carries a later year than the edition the case cites, as a reprint's
+#: does: the bootstrap book of 1993 is registered under its 1994 printing.
+REPRINTED = {"10.1201/9780429246593": 1994}
 #: The abstracts the fake Crossref gives the papers of the literature cards (test doubles).
 CARD_ABSTRACTS = {
     "10.1080/21568235.2020.1718520": (
@@ -49,8 +52,26 @@ CARDS = {
 }
 
 
-def cards_bytes() -> bytes:
-    return json.dumps(CARDS).encode()
+#: The cards with the gap the hypothesis stage found in them before the study, which its H1
+#: narrows (test double).
+CARDS_WITH_GAPS = {
+    **CARDS,
+    "gaps": [
+        {
+            "gap_id": "G2",
+            "text": (
+                "Prior studies found that predictions from the first semester alone were less "
+                "accurate; none compared first-semester records with enrolment data."
+            ),
+            "card_ids": ["card-kemper"],
+            "hypothesis_ids": ["H1"],
+        }
+    ],
+}
+
+
+def cards_bytes(gaps: bool = False) -> bytes:
+    return json.dumps(CARDS_WITH_GAPS if gaps else CARDS).encode()
 
 
 def erp_bytes() -> bytes:
@@ -77,11 +98,24 @@ def erp_silent_bytes() -> bytes:
 
 
 def erp_within_ceiling_bytes() -> bytes:
-    """The package with run t18 brought under the ceiling it states, so the ceiling holds."""
+    """The package, whose ceiling every run stays under: 146 flagged of 284 dropouts."""
+    return erp_bytes()
+
+
+#: The ceiling the first build of the package stated: 20% over the dropout rate, fractions and
+#: all, which run t18 (146 of 284 dropouts flagged) passes.
+FRACTIONAL_CEILING = 0.510908
+
+
+def erp_above_ceiling_bytes() -> bytes:
+    """The package as first built, with the ceiling run t18 passes: a source conflict."""
     doc = json.loads(erp_bytes())
-    for o in doc["results"]["observations"]:
-        if o["metric_id"] == "recall_at_20" and o["value"] is not None:
-            o["value"] = min(o["value"], 0.51)
+    for m in doc["protocol"]["specification"]["metrics"]:
+        if m["metric_id"] == "recall_at_20":
+            m["valid_max"] = FRACTIONAL_CEILING
+    for d in doc["results"]["descriptives"]:
+        if d["descriptive_id"] == "ceiling":
+            d["value"] = FRACTIONAL_CEILING
     return json.dumps(doc).encode()
 
 
@@ -131,6 +165,7 @@ class FakeSources:
             if doi == PLANTED_DOI or doi not in self.by_doi:
                 return httpx.Response(404, request=request)
             author, year, title = self.by_doi[doi]
+            year = REPRINTED.get(doi, year)
             work = {
                 "title": [title],
                 "author": [{"family": author, "given": "A."}, {"family": "Second", "given": "B."}],
@@ -175,6 +210,8 @@ class FakeSources:
             return httpx.Response(200, json={"data": {"attributes": attributes}}, request=request)
         if url == "https://api.crossref.org/works":
             return httpx.Response(200, json={"message": {"items": []}}, request=request)
+        if url.startswith("https://api.openalex.org/works/doi:"):
+            return httpx.Response(404, request=request)  # no abstract beyond Crossref's
         if url.startswith("https://api.openalex.org/works"):
             results = [
                 {
@@ -285,6 +322,13 @@ def f5_minimal_bytes() -> bytes:
             ],
         }
         for g in doc["quality"]["gates"]
+    ]
+    # With no deviation, nothing the record says names one.
+    for g in doc["quality"]["gates"]:
+        if "D1" in (g.get("rationale") or ""):
+            g["rationale"] = "The code was checked against the plan"
+    doc["quality"]["assurance"]["conditions"] = [
+        c for c in doc["quality"]["assurance"]["conditions"] if "D1" not in c
     ]
     return json.dumps(doc).encode()
 

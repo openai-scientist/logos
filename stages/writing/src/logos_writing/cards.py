@@ -9,16 +9,19 @@ such sentence has no quote: nothing the paper says may rest on it, and the autho
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
 from logos_contract.artifacts import EvidenceCard
 
 from logos_writing import style
-from logos_writing.sources import Source
+from logos_writing.sources import Source, short_authors
 
 #: The share of an atom's own words its quote must hold for the quote to say what it says.
 QUOTE_OVERLAP = 0.5
+#: A value a card's finding states: its quote must state it too.
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
 #: The fields of a card that become atoms, by the kind of atom they make.
 KINDS: dict[str, Literal["finding", "limitation", "data", "metrics"]] = {
     "findings": "finding",
@@ -56,14 +59,22 @@ def _words(text: str) -> set[str]:
     return style.stems(text) - style.stems(" ".join(style.FUNCTION_WORDS))
 
 
-def quote_for(text: str, abstract: str) -> str:
+def _values(text: str) -> set[str]:
+    return set(NUMBER.findall(re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)))
+
+
+def quote_for(text: str, abstract: str, result: bool = False) -> str:
     """The sentence of the abstract that holds most of the words of ``text``, as it stands; ""
-    when no sentence holds enough of them to say it."""
+    when no sentence holds enough of them to say it. A result (``result``) is said only by a
+    sentence that gives its values, however many of its words another shares."""
     own = _words(text)
     if not own or not abstract.strip():
         return ""
+    values = _values(text) if result else set()
     best, share = "", 0.0
     for sentence in style.split_sentences(abstract):
+        if not values <= _values(sentence):
+            continue
         held = len(own & _words(sentence)) / len(own)
         if held > share:
             best, share = sentence.strip(), held
@@ -80,9 +91,25 @@ def source_of(card: EvidenceCard, sources: list[Source]) -> Source | None:
     return next((s for s in verified if doi and s.doi.lower() == doi), None)
 
 
+def claims_of(text: str) -> list[str]:
+    """The claims of a card's text: its sentences, and within a sentence each clause a semicolon
+    joins outside brackets, for a card often joins two results in one sentence the source says
+    in two ("A achieves 0.70; adding B improves it to 0.79"), and a quote holds only one."""
+    out: list[str] = []
+    for sentence in style.split_sentences(text):
+        depth, start = 0, 0
+        for i, ch in enumerate(sentence):
+            depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(ch, 0)
+            if ch == ";" and depth == 0:
+                out.append(sentence[start:i])
+                start = i + 1
+        out.append(sentence[start:])
+    return [c.strip() for c in out if c.strip()]
+
+
 def card_atoms(cards: list[EvidenceCard], sources: list[Source]) -> list[CardAtom]:
-    """Every sentence of every card whose source is verified, with the source's own sentence
-    that says it."""
+    """Every claim of every card whose source is verified, with the source's own sentence that
+    says it."""
     out: list[CardAtom] = []
     for card in cards:
         source = source_of(card, sources)
@@ -90,7 +117,7 @@ def card_atoms(cards: list[EvidenceCard], sources: list[Source]) -> list[CardAto
             continue
         for field, kind in KINDS.items():
             told = getattr(card, field) or ""
-            for n, sentence in enumerate(style.split_sentences(told), start=1):
+            for n, sentence in enumerate(claims_of(told), start=1):
                 out.append(
                     CardAtom(
                         atom_id=f"CARD:{card.card_id}.{kind}{n}",
@@ -98,7 +125,7 @@ def card_atoms(cards: list[EvidenceCard], sources: list[Source]) -> list[CardAto
                         key=source.key,
                         kind=kind,
                         text=sentence.strip(),
-                        quote=quote_for(sentence, source.abstract),
+                        quote=quote_for(sentence, source.abstract, result=kind == "finding"),
                     )
                 )
     return out
@@ -118,9 +145,7 @@ def comparison_rows(atoms: list[CardAtom], sources: list[Source], pkg) -> list[l
         mine = [a for a in atoms if a.key == s.key and a.quoted]
         if not s.card_id or not mine:
             continue
-        who = (s.authors[0].split(",")[0] if s.authors else s.title) + (
-            " et al." if len(s.authors) > 1 else ""
-        )
+        who = short_authors(s)
 
         def said(kind: str, mine=mine) -> str:
             return " ".join(dict.fromkeys(a.quote for a in mine if a.kind == kind)) or NOT_REPORTED

@@ -16,6 +16,7 @@ from typing import Literal, get_args
 from pydantic import BaseModel, Field
 
 from logos_writing.argument import Exchange, Graph, Statement, ToulminCard
+from logos_writing.paper import known_part, own_words
 
 Role = Literal[
     "question",
@@ -38,6 +39,8 @@ ROLE_OF: dict[str, Role] = {
     "gap": "gap",
     "hypothesis": "hypothesis",
     "finding": "reason",
+    # A prior study's result set beside a finding: support from outside the study.
+    "comparison": "reason",
     "conclusion": "claim",
     "implication": "contribution",
     "limitation": "limitation",
@@ -111,11 +114,13 @@ def build_plan(
     ledger: set[str],
     known: set[str],
     cards_reached: bool,
+    readable: set[str] = frozenset(),
+    held_gaps: dict[str, str] | None = None,
 ) -> ArgumentPlan:
     """The plan from the locked statements, the Toulmin cards, the debate and the graph.
     ``ledger``: the keys of the evidence ledger. ``known``: every id of the record an item may
     rest on. ``cards_reached``: whether literature cards reached the run (without them no gap is
-    stated, so none is asked for)."""
+    stated, so none is asked for). ``held_gaps``: the gaps held back, each with why."""
     items: list[PlanItem] = []
     relations: list[PlanRelation] = []
     of_statement: dict[str, str] = {}
@@ -223,7 +228,7 @@ def build_plan(
         relations=relations,
     )
     plan.report = plan_report(
-        plan, graph, cards_reached, known | {x.exchange_id for x in exchanges}
+        plan, graph, cards_reached, known | {x.exchange_id for x in exchanges}, readable, held_gaps
     )
     return plan
 
@@ -234,6 +239,19 @@ class Decision(BaseModel):
     drop: bool = False
     text: str = ""
     negation: str = ""  # a reworded conclusion or implication, turned into its opposite
+    #: With a bank snapshot: the claim's bank claim type and the modifiers that apply to it, as
+    #: the researcher decides them where the record does not (logos spec 11, WB-402 ``person``).
+    claim_type: str = ""
+    modifiers: dict[str, bool] = Field(default_factory=dict)
+
+    def bank_only(self) -> bool:
+        """It decides only the bank reading: the part itself is neither kept nor changed by it."""
+        return (
+            bool(self.claim_type or self.modifiers)
+            and not self.drop
+            and not self.text.strip()
+            and not self.negation.strip()
+        )
 
 
 def drop_item(plan: ArgumentPlan, item_id: str) -> list[str]:
@@ -294,9 +312,17 @@ def apply_decisions(
 
 
 def plan_report(
-    plan: ArgumentPlan, graph: Graph, cards_reached: bool, known: set[str]
+    plan: ArgumentPlan,
+    graph: Graph,
+    cards_reached: bool,
+    known: set[str],
+    readable: set[str] = frozenset(),
+    held_gaps: dict[str, str] | None = None,
 ) -> list[RuleResult]:
-    """The checks of the plan, each by rule: what a researcher must see pass before the lock."""
+    """The checks of the plan, each by rule: what a researcher must see pass before the lock.
+    ``held_gaps``: the gaps held back, each with why. A gap held back after its repairs is a
+    known risk, not a broken plan: the authors state what prior studies leave open, as when no
+    literature reached the run."""
     live = [i for i in plan.items if i.status != "dropped"]
     rel = [r for r in plan.relations if r.status != "dropped"]
     by_role = {role: [i for i in live if i.role == role] for role in get_args(Role)}
@@ -356,12 +382,41 @@ def plan_report(
     )
     if cards_reached:
         unmotivated = not any(r.kind == "motivates" for r in rel)
+        if unmotivated and held_gaps:
+            why = "; ".join(f"{k}: {v}" for k, v in held_gaps.items())
+            out.append(
+                RuleResult(
+                    rule="gap-question",
+                    kind="M",
+                    passed=False,
+                    detail=f"the gap is held back ({why}): the authors state what prior studies "
+                    "leave open",
+                )
+            )
+        else:
+            out.append(
+                RuleResult(
+                    rule="gap-question",
+                    kind="H",
+                    passed=not unmotivated,
+                    detail="no gap motivates the question" if unmotivated else "",
+                )
+            )
+        # A gap that cites a study the run can read says what it found before what it leaves
+        # open (The Craft of Research, 16.2-16.3).
+        silent = [
+            i.item_id
+            for i in by_role["gap"]
+            if set(i.rests_on) & readable and len(own_words(known_part(i.text))) < 3
+        ]
         out.append(
             RuleResult(
-                rule="gap-question",
+                rule="gap-known",
                 kind="H",
-                passed=not unmotivated,
-                detail="no gap motivates the question" if unmotivated else "",
+                passed=not silent,
+                detail=f"{silent} say what is not known without what the cited studies found"
+                if silent
+                else "",
             )
         )
     else:
