@@ -30,6 +30,7 @@ from importlib import metadata
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET
+from logos_contract.actions import Presence
 from logos_engine import EngineSpec
 from logos_engine.context import RunContext
 from logos_engine.framing import RULE
@@ -45,6 +46,7 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 from logos_engine.harness.derive import Derive
+from logos_engine.harness.permissions import policy_for
 
 from logos_dataset import (
     confirmations,
@@ -368,11 +370,15 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_provenance``): the agent picks
     when to ask them. The times are owed: they set whether the pair may claim an order or only an
     association, so a present researcher is asked here, once and with the same question, when the
-    agent did not. An away researcher is asked nothing and the 0s and the source nobody asked are
-    published as the limit."""
+    agent did not. So are the 0s of an outcome that may be missing values: a stage that ended on
+    its time, its turns or its tokens before the agent asked still puts that question, which only
+    the researcher can answer and code builds alone. An away researcher is asked nothing and the 0s
+    and the source nobody asked are published as the limit."""
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # nothing for an away researcher or a column asked
+    if policy_for(ctx.request).presence is not Presence.away:
+        confirmations.ask_floor(ctx, ws)  # nothing for a column asked
     provenance_words.read_documents(ctx, ws)
     consequences.phrase(ctx, ws)
 
