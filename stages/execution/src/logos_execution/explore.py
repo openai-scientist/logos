@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from logos_execution import handoff, search, tree
 from logos_execution.data.results import FORK, program_result
 from logos_execution.data.tables import part_rows
-from logos_execution.names import ENGINE_KEY
+from logos_execution.names import ENGINE_KEY, TREE
 from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.render import results_md
 from logos_execution.report_words import say
@@ -80,7 +80,7 @@ from logos_execution.workspace import (
 
 NODE_ADDED = f"{ENGINE_KEY}.{EXPLORATION_NODE_ADDED}"
 TREE_FILE, TREE_MD_FILE = "research_tree.json", "research_tree.md"
-TREE_SCHEMA = f"{ENGINE_KEY}.research_tree/v1"
+TREE_SCHEMA = TREE
 TREE_MD_SCHEMA = f"{ENGINE_KEY}.research_tree_markdown/v1"
 SANDBOX_BUSY, DUPLICATE, NO_CODE_REASON = "sandbox_busy", "duplicate", "no_code"
 #: A node whose code could not run because no runner is online: the reason code, the node's error

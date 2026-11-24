@@ -4,7 +4,8 @@ import pytest
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.handoff import EvidenceBundle
 
-from logos_execution import handoff
+from logos_execution import handoff, names
+from logos_execution.report import result_package
 from logos_execution.workspace import lock_of, snapshot_of
 from tests.support import world
 
@@ -74,3 +75,40 @@ def test_table_one_lists_the_outcome_only_once_the_results_are_unsealed(done, tm
     _, blind = world.prepared(world.tampered(world.build(tmp_path)))
     assert blind.get("table_one")["hypotheses"]["H1"]["groups"]  # the table was made
     assert "outcome" not in _table_one_roles(blind)
+
+
+def test_a_confirm_round_states_the_search_that_chose_what_it_confirms(done):
+    ctx, ws = done
+    assert handoff.build_bundle(ws).research_tree is None  # no tree came: none is invented
+    assert "research_tree" not in (result_package.build_package(ws) or {})
+    explored = {
+        "schema": "logos.research_tree/v1",
+        "rows": {"part": "exploration", "n": 328},
+        "round": 1,
+        "nodes": [
+            {
+                "node_id": "n03",
+                "stage": "initial",
+                "kind": "draft",
+                "hypothesis_id": "H1",
+                "status": "chosen",
+                "estimate": {"value": 1.44, "ci_low": 0.49, "ci_high": 2.39, "n_used": 328},
+                "p_raw": 0.003,
+                "p_bh": 0.009,
+                "line": "own code",
+            }
+        ],
+        "counts": {"tried": 13, "good": 3, "buggy": 4, "dropped": 4, "open": 2, "chosen": 1},
+        "multiplicity": {"method": "BH", "tests": 9},
+    }
+    file = world._input(ws.ctx.inputs[0].path.parent, names.TREE, "tree.json", explored)
+    ctx.inputs.append(file)
+    try:
+        bundle = handoff.build_bundle(ws)
+        package = result_package.build_package(ws)
+    finally:
+        ctx.inputs.remove(file)
+    kept = bundle.research_tree.model_dump(mode="json", by_alias=True)
+    assert (kept["round"], kept["counts"]["tried"], kept["multiplicity"]["tests"]) == (1, 13, 9)
+    assert kept["nodes"][0]["estimate"]["value"] == 1.44
+    assert package["research_tree"] == kept

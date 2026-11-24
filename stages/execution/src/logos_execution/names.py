@@ -2,6 +2,7 @@
 
 from logos_contract import (
     EVIDENCE_RECORDS,
+    EXECUTION_RESEARCH_TREE,
     EXECUTION_RESULTS,
     EXPERIMENT_DESIGN_EXP_PLAN,
     PLATFORM_DATASET,
@@ -29,6 +30,10 @@ EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
 #: The literature base of the hypothesis stage, when the Platform sends it: the interpretation
 #: sets each main result against the evidence cards on its pair. The stage runs without it.
 LITERATURE = HANDOFF_SCHEMAS[LiteratureBase]
+
+#: The research tree of an explore round. The round it ends sends the findings back to the design
+#: stage; the Platform hands this file to the confirm round, which states it in its bundle.
+TREE = EXECUTION_RESEARCH_TREE
 
 BUNDLE = HANDOFF_SCHEMAS[EvidenceBundle]
 RECORDS = EVIDENCE_RECORDS

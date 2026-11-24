@@ -23,12 +23,13 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_force
 from logos_contract.handoff_finding import FindingReview, ResearchFinding
+from logos_contract.tree import ResearchTree
 from logos_engine import research_ledger
 from logos_engine.decisions import DecisionRefused, of_workspace, record
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, search, shape, table_one
+from logos_execution import names, programs, search, shape, table_one, tree
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
@@ -329,6 +330,10 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         # the reading the result package carries, checked against the same shape
         reading = Interpretation.model_validate(written).model_dump(mode="json")
         bundle = bundle.model_copy(update={"interpretation": reading})
+    if (explored := tree.explored_tree(ws)) is not None:
+        # the search of the explore round that chose what this round confirms: the result package
+        # and the pages state it beside the confirmation
+        bundle = bundle.model_copy(update={"research_tree": ResearchTree.model_validate(explored)})
     if ws.get("blind_end"):
         return bundle.model_copy(
             update={

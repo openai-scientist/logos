@@ -88,6 +88,8 @@ EXPERIMENT_DESIGN_EXP_PLAN = "experiment_design.exp_plan/v1"
 # stops before it ends keeps them.
 EXPERIMENT_DESIGN_DECISIONS = "experiment_design.decisions/v1"
 EXECUTION_RESULTS = "execution.results/v1"
+# The research tree file of an explore round, which the Platform hands to the round that confirms.
+EXECUTION_RESEARCH_TREE = "execution.research_tree/v1"
 EVIDENCE_RECORDS = "evidence.records/v1"
 # The story of a stage: its facts, decisions, limitations and figures, built by code.
 STAGE_STORY = "stage.story/v1"

@@ -227,6 +227,7 @@ def build_spec() -> EngineSpec:
             names.EXP_PLAN,
             names.DATASET_FILE,
             names.LITERATURE,
+            names.TREE,
         ],
         # the lock is read in a confirm round only; an explore round locks nothing
         required_input_schemas=[names.SNAPSHOT, names.PLAN],
