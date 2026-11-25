@@ -22,7 +22,7 @@ from logos_experiment_design import plan as plan_module
 from logos_experiment_design.chosen import lock_lines as chosen_lock_lines
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
-from logos_experiment_design.tools import described, folded, mediated
+from logos_experiment_design.tools import described, folded, mediated, teach_back
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
@@ -617,6 +617,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         "\n".join(risks.risk_lines(ws)),
         "\n".join([asked_head, *asked.lines(ws)]) if asked.held(ws) else "",
         "\n".join(folded.lines(ws)),
+        "\n".join(teach_back.lines(ws)),
         LOCK_NOTE,
         TEACH_BACK_ASK,
     ]
@@ -831,7 +832,11 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     if not said and not exploring(ws):
         return refuse(TEACH_BACK_MISSING)
     if said and not exploring(ws):
-        put(ws, "teach_back", {"text": said, "by": LOCKED_BY}, Actor.agent)
+        # the sentence is the researcher's: it is set against the plan, never rewritten or parsed
+        refusal, compared = teach_back.settle(ctx, ws, said)
+        if refusal:
+            return refuse(refusal)
+        put(ws, "teach_back", {"text": said, "by": LOCKED_BY, **compared}, Actor.agent)
     risks.record_gaps(ws)
     risks.record_missing(ws)
     ledger.approve_adjustments(ws)
