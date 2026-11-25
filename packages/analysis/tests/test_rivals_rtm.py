@@ -12,7 +12,9 @@ DICTIONARY = [
     {"column": "G3", **SCALE, "series": "grade", "occasion": 3},
     {"column": "G1", **SCALE, "series": "grade", "occasion": 1},
     {"column": "G2", **SCALE, "series": "grade", "occasion": 2},
-    {"column": "G_other_series", **SCALE, "series": "exam"},
+    {"column": "G_later", **SCALE, "series": "grade", "occasion": 4},
+    {"column": "G_no_occasion", **SCALE, "series": "grade"},
+    {"column": "G_other_series", **SCALE, "series": "exam", "occasion": 1},
     {"column": "G_no_series", **SCALE},
 ]
 NO_SERIES = [{k: v for k, v in r.items() if k not in ("series", "occasion")} for r in DICTIONARY]
@@ -29,6 +31,9 @@ NO_SERIES = [{k: v for k, v in r.items() if k not in ("series", "occasion")} for
         # grounded: none
         (["G_other_series"], [], []),
         (["G_no_series"], [], []),
+        # the series of the outcome with a larger occasion, or with none stated: not earlier
+        (["G_later"], [], []),
+        (["G_no_occasion"], [], []),
         ([], [], []),
     ],
 )

@@ -82,9 +82,10 @@ def rtm_proposals(
     after: Collection[str],
 ) -> list[dict[str, Any]]:
     """The regression-to-the-mean rivals code proposes for an exposure and its outcome: a column
-    that is another measure of the outcome (the same stated ``series`` in the dictionary; a column
-    with no series, or in another one, gives no proposal, whatever its measure, unit, group of
-    columns or concept) and is dated by a grounded order. ``before`` and ``after`` are the columns
+    that is an earlier measure of the outcome (the same stated ``series`` in the dictionary with a
+    smaller stated ``occasion``; a column with no series, in another one, or with an occasion
+    nobody stated, gives no proposal, whatever its measure, unit, group of columns or concept)
+    and is dated by a grounded order. ``before`` and ``after`` are the columns
     whose order with the exposure a decision record or the timeline settles. Before: the rival
     names the column and ``rtm_closed`` says when adjusting for it closes the rival. After: the
     column cannot be adjusted for, so the rival names none and keeps it as ``after_exposure``, a
@@ -93,8 +94,12 @@ def rtm_proposals(
     rows = {str(r.get("column")): r for r in dictionary}
 
     def same(outcome: str, column: str) -> bool:
-        series = str(rows[outcome].get("series") or "").strip().casefold()
-        return bool(series) and series == str(rows[column].get("series") or "").strip().casefold()
+        a, b = rows[outcome], rows[column]
+        series = str(a.get("series") or "").strip().casefold()
+        if not series or series != str(b.get("series") or "").strip().casefold():
+            return False
+        now, then = a.get("occasion"), b.get("occasion")
+        return all(isinstance(o, int) and o >= 1 for o in (now, then)) and then < now
 
     proposals: list[dict[str, Any]] = []
     for outcome in outcomes:
