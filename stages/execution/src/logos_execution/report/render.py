@@ -763,7 +763,18 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
     ledger = bundle.tried_ledger
     if not ledger:
         screened = any(d.get("kind") == "exposure_screen" for d in bundle.diagnostics)
-        lines += ["No subgroup procedure was tried." if screened else "Nothing was tried.", ""]
+        tree = bundle.research_tree
+        directions = (tree.counts.get("tried", 0) if tree is not None else 0) or 0
+        if screened:
+            none = "No subgroup procedure was tried."
+        elif directions:
+            none = (
+                "No subgroup procedure was tried after the unseal; the "
+                f"{directions} directions of the search are under the search section."
+            )
+        else:
+            none = "Nothing was tried."
+        lines += [none, ""]
     else:
         lines += [
             "Every procedure tried after the unseal, with its signal (the largest |z| of an "
@@ -922,10 +933,16 @@ def _prior_knowledge_step(plan: AnalysisPlan, records: Any = (), lang: str = "en
     prior = (plan.hypotheses[0].get("prior_knowledge") if plan.hypotheses else None) or {}
     prior = declared_prior(prior, records)
     status = prior.get("status")
+    asked_not = any(
+        g.get("kind") == "question_not_asked" and g.get("field") == "prior_knowledge"
+        for g in plan.open_gaps
+    )
     if status == "recorded":
         what = say("r_prior_recorded", lang)
     elif status == "none_seen":
         what = say("r_prior_none_seen", lang)
+    elif asked_not:
+        what = say("r_prior_not_asked", lang)
     else:
         what = say("r_prior_not_recorded", lang)
     return say("r_prior_step", lang, what=what)
@@ -944,12 +961,16 @@ def _main_rows(bundle: EvidenceBundle) -> int | None:
 
 
 def _split_step(
-    split: dict[str, Any] | None, lang: str = "en", main_rows: int | None = None
+    split: dict[str, Any] | None,
+    lang: str = "en",
+    main_rows: int | None = None,
+    computed: bool = True,
 ) -> str | None:
     """The split of the rows into the part used now and the rows kept back, with the counts the
     dataset stage recorded; none when the snapshot recorded no parts. ``main_rows`` is the rows
     the main analysis used: when the plan left rows of the part out, the line says so instead of
-    counting them as used."""
+    counting them as used. When no planned result was computed (``computed`` false) no planned
+    analysis used the confirmation rows, and the line says they are held."""
     parts = (split or {}).get("parts")
     if not split or not parts:
         return None
@@ -958,6 +979,14 @@ def _split_step(
         say("r_split_by_unit", lang, unit=unit) if split.get("method") == "by_unit" and unit else ""
     )
     used, kept = parts.get("confirmation", 0), parts.get("reserve", 0)
+    if not computed:
+        return say(
+            "r_split_held",
+            lang,
+            by_unit=by_unit,
+            explored=fmt(parts.get("exploration", 0)),
+            held=fmt(used),
+        )
     left_out = main_rows is not None and main_rows < used
     if not kept:
         key = "r_split_all_left_out" if left_out else "r_split_all"
@@ -986,13 +1015,16 @@ def _road_lines(
         (h.get("split_choice") or {}).get("kind") == "exploratory_all" for h in plan.hypotheses
     ):
         lines.append(say("r_road_exploratory_all", lang))
+    elif not bundle.confirmatory_results:
+        lines.append(say("r_road_no_confirmatory", lang))
     else:
         lines.append(say("r_road_blind", lang))
-    if step := _split_step(split, lang, _main_rows(bundle)):
+    computed = bool(bundle.confirmatory_results)
+    if step := _split_step(split, lang, _main_rows(bundle), computed):
         lines.append(step)
     family = len(plan.family_structure.get("order") or [])
-    if bundle.ended_blind:
-        pass  # no hypothesis was tested, so no line on the correction across a family
+    if not computed:
+        pass  # no planned hypothesis was tested, so no line on the correction across a family
     elif family > 1:
         lines.append(say("r_road_family", lang, family=fmt(family)))
     else:
