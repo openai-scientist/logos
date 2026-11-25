@@ -47,6 +47,7 @@ not the Platform Admin.
 | | Manager | Researcher | Reviewer |
 |---|---|---|---|
 | Read the project, its datasets, runs and artifacts | yes | yes | yes |
+| Read the Platform's limits that hold the project's runs (run budget, active runs, monthly tokens of one user) | yes | yes | yes |
 | Write a comment | yes | yes | **yes** |
 | Upload a dataset, import one from a connection | yes | yes | no |
 | Edit a dataset | yes | yes | no |

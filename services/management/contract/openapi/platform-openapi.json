@@ -1639,6 +1639,33 @@
         "title": "ApiResponse[PiOverview]",
         "type": "object"
       },
+      "ApiResponse_PlatformLimits_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PlatformLimits"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[PlatformLimits]",
+        "type": "object"
+      },
       "ApiResponse_PreviewData_": {
         "properties": {
           "data": {
@@ -1801,6 +1828,33 @@
         "title": "ApiResponse[ProjectSettingsData]",
         "type": "object"
       },
+      "ApiResponse_ProviderMetrics_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ProviderMetrics"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ProviderMetrics]",
+        "type": "object"
+      },
       "ApiResponse_PurgeOut_": {
         "properties": {
           "data": {
@@ -1961,6 +2015,33 @@
           "meta"
         ],
         "title": "ApiResponse[RunItem]",
+        "type": "object"
+      },
+      "ApiResponse_RunLedger_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RunLedger"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[RunLedger]",
         "type": "object"
       },
       "ApiResponse_RunPreview_": {
@@ -4335,6 +4416,465 @@
           "token_budget"
         ],
         "title": "BudgetIn",
+        "type": "object"
+      },
+      "BundleAsk": {
+        "description": "Analysis code run in the sandbox over the exploration rows of one table.\n\n``code`` defines ``analyze(frame) -> dict``; the frame holds the ``columns`` of the\nexploration rows only.",
+        "properties": {
+          "code": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          },
+          "commit_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha256"
+          },
+          "control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exposure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "folds": {
+            "default": 5,
+            "maximum": 10.0,
+            "minimum": 2.0,
+            "title": "Folds",
+            "type": "integer"
+          },
+          "max_unpacked_bytes": {
+            "default": 1500000000,
+            "minimum": 1.0,
+            "title": "Max Unpacked Bytes",
+            "type": "integer"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "purpose": {
+            "default": "explore",
+            "enum": [
+              "explore",
+              "search",
+              "confirm"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
+          "split": {
+            "$ref": "#/components/schemas/BundleSplit"
+          },
+          "split_mask_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Mask Sha256"
+          }
+        },
+        "required": [
+          "filename",
+          "code",
+          "columns",
+          "split"
+        ],
+        "title": "BundleAsk",
+        "type": "object"
+      },
+      "BundleControl": {
+        "description": "The negative control: ``k`` runs of the bundle with the ``exposure`` columns permuted.",
+        "properties": {
+          "alpha": {
+            "default": 0.05,
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "type": "number"
+          },
+          "exposure": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Exposure",
+            "type": "array"
+          },
+          "k": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "K",
+            "type": "integer"
+          },
+          "seed": {
+            "default": 0,
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exposure",
+          "k"
+        ],
+        "title": "BundleControl",
+        "type": "object"
+      },
+      "BundleDiagnostics": {
+        "description": "What the harness measured on the held-out folds of a search bundle. The harness computes\nevery field from the predictions the bundle's hooks gave; the bundle reports no score. A field\nthe bundle's hooks could not give is none.",
+        "properties": {
+          "converged": {
+            "title": "Converged",
+            "type": "boolean"
+          },
+          "exposure_cv_loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Cv Loss"
+          },
+          "fold_failures": {
+            "minimum": 0.0,
+            "title": "Fold Failures",
+            "type": "integer"
+          },
+          "folds": {
+            "minimum": 2.0,
+            "title": "Folds",
+            "type": "integer"
+          },
+          "not_applicable": {
+            "additionalProperties": {
+              "enum": [
+                "no_exposure",
+                "exposure_not_binary",
+                "no_covariate"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "exposure_cv_loss",
+                "overlap_outside_share",
+                "smd_max"
+              ]
+            },
+            "title": "Not Applicable",
+            "type": "object"
+          },
+          "outcome_cv_loss": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Cv Loss"
+          },
+          "overlap_outside_share": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Outside Share"
+          },
+          "smd_max": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smd Max"
+          }
+        },
+        "required": [
+          "converged",
+          "fold_failures",
+          "folds"
+        ],
+        "title": "BundleDiagnostics",
+        "type": "object"
+      },
+      "BundleError": {
+        "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; no other text of the bundle or the data leaves.",
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "module": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,60}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Module"
+          },
+          "phase": {
+            "enum": [
+              "load",
+              "import",
+              "analyze",
+              "control"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "Error",
+              "BadOutput",
+              "undeclared_column",
+              "ArithmeticError",
+              "AssertionError",
+              "AttributeError",
+              "ConnectionError",
+              "FileNotFoundError",
+              "FloatingPointError",
+              "ImportError",
+              "IndentationError",
+              "IndexError",
+              "KeyError",
+              "LinAlgError",
+              "LookupError",
+              "MemoryError",
+              "MissingDataError",
+              "ModuleNotFoundError",
+              "NameError",
+              "NotImplementedError",
+              "OSError",
+              "OverflowError",
+              "PatsyError",
+              "PerfectSeparationError",
+              "PermissionError",
+              "RecursionError",
+              "RuntimeError",
+              "StopIteration",
+              "SyntaxError",
+              "SystemExit",
+              "TimeoutError",
+              "TypeError",
+              "UnboundLocalError",
+              "ValueError",
+              "ZeroDivisionError"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "phase"
+        ],
+        "title": "BundleError",
+        "type": "object"
+      },
+      "BundleEstimate": {
+        "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+        "properties": {
+          "ci90_high": {
+            "title": "Ci90 High",
+            "type": "number"
+          },
+          "ci90_low": {
+            "title": "Ci90 Low",
+            "type": "number"
+          },
+          "ci_high": {
+            "title": "Ci High",
+            "type": "number"
+          },
+          "ci_low": {
+            "title": "Ci Low",
+            "type": "number"
+          },
+          "n_used": {
+            "minimum": 0.0,
+            "title": "N Used",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "ci_low",
+          "ci_high",
+          "ci90_low",
+          "ci90_high",
+          "n_used"
+        ],
+        "title": "BundleEstimate",
+        "type": "object"
+      },
+      "BundleResult": {
+        "properties": {
+          "diagnostics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "n_rows": {
+            "minimum": 0.0,
+            "title": "N Rows",
+            "type": "integer"
+          },
+          "negative_control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NegativeControl"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "n_rows"
+        ],
+        "title": "BundleResult",
+        "type": "object"
+      },
+      "BundleSplit": {
+        "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
+        "properties": {
+          "fractions": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Fractions",
+            "type": "object"
+          },
+          "outcomes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          },
+          "unit_column": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Column"
+          }
+        },
+        "required": [
+          "fractions"
+        ],
+        "title": "BundleSplit",
         "type": "object"
       },
       "CaseDataset": {
@@ -7204,7 +7744,8 @@
           "kind": {
             "enum": [
               "confirmatory",
-              "robustness"
+              "robustness",
+              "commit"
             ],
             "title": "Kind",
             "type": "string"
@@ -8053,6 +8594,28 @@
         "additionalProperties": false,
         "description": "One answer: the premise it holds under, the program that computed it, its verdict, the\nclaim that verdict allows and its estimate on the confirmation rows. ``selected`` is set only\nwhen the researcher's reply chose this answer of a conditional finding.",
         "properties": {
+          "ci90_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci90 High"
+          },
+          "ci90_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci90 Low"
+          },
           "ci_high": {
             "anyOf": [
               {
@@ -8148,7 +8711,7 @@
       },
       "FindingBound": {
         "additionalProperties": false,
-        "description": "What the interval of the answer a finding leads with rules out, from its locked numbers:\nevery effect below ``below`` and above ``above``, so a reader tells a tight null from an\ninterval that says little. ``margin`` is the smallest effect that matters, when the plan set\none.",
+        "description": "What the equivalence interval (level 90%) of the answer a finding leads with rules out, from\nits locked numbers: every effect below ``below`` and above ``above``, so a reader tells a tight\nnull from an interval that says little. ``margin`` is the smallest effect that matters, when\nthe plan set one. ``ruled_out`` are the sides (``above``, ``below``) on which an effect of the\nmargin or more is ruled out, and ``predicted`` the side the claim predicts.",
         "properties": {
           "above": {
             "title": "Above",
@@ -8157,6 +8720,21 @@
           "below": {
             "title": "Below",
             "type": "number"
+          },
+          "computations": {
+            "anyOf": [
+              {
+                "enum": [
+                  "computed once",
+                  "differs"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computations"
           },
           "margin": {
             "anyOf": [
@@ -8168,6 +8746,32 @@
               }
             ],
             "title": "Margin"
+          },
+          "predicted": {
+            "anyOf": [
+              {
+                "enum": [
+                  "above",
+                  "below"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted"
+          },
+          "ruled_out": {
+            "items": {
+              "enum": [
+                "above",
+                "below"
+              ],
+              "type": "string"
+            },
+            "title": "Ruled Out",
+            "type": "array"
           }
         },
         "required": [
@@ -8346,6 +8950,17 @@
             "title": "Run Ids",
             "type": "array"
           },
+          "same_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Question"
+          },
           "state": {
             "enum": [
               "fresh",
@@ -8379,6 +8994,17 @@
             "title": "Changes Claim",
             "type": "boolean"
           },
+          "settled_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled By"
+          },
           "source": {
             "enum": [
               "claim",
@@ -8390,6 +9016,17 @@
             ],
             "title": "Source",
             "type": "string"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
           },
           "text": {
             "title": "Text",
@@ -9763,6 +10400,16 @@
       },
       "JobRequest": {
         "properties": {
+          "bundle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleAsk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dataset_version_id": {
             "title": "Dataset Version Id",
             "type": "string"
@@ -9779,7 +10426,8 @@
           "kind": {
             "enum": [
               "profile",
-              "table"
+              "table",
+              "bundle"
             ],
             "title": "Kind",
             "type": "string"
@@ -9825,6 +10473,36 @@
       },
       "JobResult": {
         "properties": {
+          "bundle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confirm_failure": {
+            "anyOf": [
+              {
+                "enum": [
+                  "code_error",
+                  "timeout",
+                  "not_converged",
+                  "mismatch",
+                  "firewall",
+                  "unavailable",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Failure"
+          },
           "environment": {
             "anyOf": [
               {
@@ -9850,10 +10528,50 @@
             ],
             "title": "Error"
           },
+          "not_computed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "missing_variable",
+                  "levels",
+                  "too_few_rows",
+                  "not_converged",
+                  "separation",
+                  "disclosure",
+                  "split_mismatch",
+                  "snapshot_changed",
+                  "unsupported",
+                  "error",
+                  "design_unsupported",
+                  "design_invalid",
+                  "undeclared_column",
+                  "sandbox_unavailable",
+                  "calibration_failed",
+                  "bundle_mismatch",
+                  "timeout"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Computed"
+          },
           "profile": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ProfileResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvelopeReceipt"
               },
               {
                 "type": "null"
@@ -9955,6 +10673,125 @@
           "state"
         ],
         "title": "JobState",
+        "type": "object"
+      },
+      "LedgerItem": {
+        "properties": {
+          "at": {
+            "default": "",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "enum": [
+              "code",
+              "agent",
+              "researcher"
+            ],
+            "title": "By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fact",
+              "decision",
+              "open_question",
+              "limit",
+              "words",
+              "hypothesis",
+              "finding",
+              "question"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "handoff",
+              "event"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source": {
+            "enum": [
+              "data",
+              "document",
+              "student",
+              "agent"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stage": {
+            "default": "",
+            "title": "Stage",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "suggested",
+              "none"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "subject",
+          "source",
+          "state",
+          "by",
+          "origin"
+        ],
+        "title": "LedgerItem",
         "type": "object"
       },
       "LiveData": {
@@ -11465,6 +12302,24 @@
         "title": "MysqlConfig",
         "type": "object"
       },
+      "NegativeControl": {
+        "properties": {
+          "k": {
+            "title": "K",
+            "type": "integer"
+          },
+          "n_significant": {
+            "title": "N Significant",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "k",
+          "n_significant"
+        ],
+        "title": "NegativeControl",
+        "type": "object"
+      },
       "NextStepKind": {
         "enum": [
           "collect_more_data",
@@ -11923,11 +12778,29 @@
             "title": "Job Attempts",
             "type": "integer"
           },
+          "literature_included": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Literature Included"
+          },
           "next_research": {
             "items": {
               "$ref": "#/components/schemas/ResearchProposal"
             },
             "title": "Next Research",
+            "type": "array"
+          },
+          "open_orders": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Open Orders",
             "type": "array"
           },
           "platform_run_id": {
@@ -11946,6 +12819,11 @@
             "default": "pi.report/v1",
             "title": "Schema",
             "type": "string"
+          },
+          "summary_available": {
+            "default": true,
+            "title": "Summary Available",
+            "type": "boolean"
           },
           "text": {
             "title": "Text",
@@ -12181,6 +13059,45 @@
           "reachable"
         ],
         "title": "PipelineStageItem",
+        "type": "object"
+      },
+      "PlatformLimits": {
+        "description": "What a project's runs are held to, in tokens (input + output).",
+        "properties": {
+          "max_active_runs_per_user": {
+            "description": "Runs in progress (not finished or stopped) one user may have at once.",
+            "title": "Max Active Runs Per User",
+            "type": "integer"
+          },
+          "run_default_token_budget": {
+            "description": "The budget a new run starts with when it names none.",
+            "title": "Run Default Token Budget",
+            "type": "integer"
+          },
+          "run_max_token_budget": {
+            "description": "The most a run may have; a project setting above it is cut to it at admission.",
+            "title": "Run Max Token Budget",
+            "type": "integer"
+          },
+          "user_monthly_token_limit": {
+            "description": "Tokens one user's runs may use in a calendar month (UTC), over all projects.",
+            "title": "User Monthly Token Limit",
+            "type": "integer"
+          },
+          "version": {
+            "description": "The Platform settings version in force; 0 while the Platform runs on its defaults.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "run_default_token_budget",
+          "run_max_token_budget",
+          "max_active_runs_per_user",
+          "user_monthly_token_limit"
+        ],
+        "title": "PlatformLimits",
         "type": "object"
       },
       "PlatformRole": {
@@ -13085,6 +14002,38 @@
         "title": "ProjectItem",
         "type": "object"
       },
+      "ProjectManagerRef": {
+        "properties": {
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the avatar is served; null when the person has none.",
+            "title": "Avatar Url"
+          },
+          "display_name": {
+            "description": "The given name, or the part of the email before the @.",
+            "title": "Display Name",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "avatar_url"
+        ],
+        "title": "ProjectManagerRef",
+        "type": "object"
+      },
       "ProjectMemberCreate": {
         "properties": {
           "email": {
@@ -13435,6 +14384,14 @@
             ],
             "title": "Last Run At"
           },
+          "managers": {
+            "description": "The project's active Project Managers, the owner first and then by name. Who runs the project is operational metadata; no other member or role is listed.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectManagerRef"
+            },
+            "title": "Managers",
+            "type": "array"
+          },
           "project_id": {
             "title": "Project Id",
             "type": "string"
@@ -13474,7 +14431,8 @@
           "runs_by_status",
           "tokens_used",
           "token_budget",
-          "last_run_at"
+          "last_run_at",
+          "managers"
         ],
         "title": "ProjectUsageItem",
         "type": "object"
@@ -13517,6 +14475,109 @@
           }
         },
         "title": "PrometheusSecret",
+        "type": "object"
+      },
+      "ProviderMetrics": {
+        "properties": {
+          "average_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Latency Ms"
+          },
+          "by_capability": {
+            "items": {
+              "$ref": "#/components/schemas/RequestBreakdown"
+            },
+            "title": "By Capability",
+            "type": "array"
+          },
+          "by_model": {
+            "items": {
+              "$ref": "#/components/schemas/RequestBreakdown"
+            },
+            "title": "By Model",
+            "type": "array"
+          },
+          "by_provider": {
+            "items": {
+              "$ref": "#/components/schemas/RequestBreakdown"
+            },
+            "title": "By Provider",
+            "type": "array"
+          },
+          "failure_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Rate"
+          },
+          "observed_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed From"
+          },
+          "recent_requests": {
+            "items": {
+              "$ref": "#/components/schemas/RequestBucket"
+            },
+            "title": "Recent Requests",
+            "type": "array"
+          },
+          "reliability": {
+            "items": {
+              "$ref": "#/components/schemas/ReliabilityBucket"
+            },
+            "title": "Reliability",
+            "type": "array"
+          },
+          "requests_today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests Today"
+          },
+          "through": {
+            "format": "date-time",
+            "title": "Through",
+            "type": "string"
+          }
+        },
+        "required": [
+          "observed_from",
+          "through",
+          "requests_today",
+          "average_latency_ms",
+          "failure_rate",
+          "reliability",
+          "recent_requests",
+          "by_provider",
+          "by_model",
+          "by_capability"
+        ],
+        "title": "ProviderMetrics",
         "type": "object"
       },
       "PurgeOut": {
@@ -14068,6 +15129,21 @@
       },
       "Reference": {
         "properties": {
+          "by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "researcher",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
           "citation": {
             "maxLength": 500,
             "minLength": 3,
@@ -14078,6 +15154,15 @@
             "default": "",
             "maxLength": 500,
             "title": "Note",
+            "type": "string"
+          },
+          "role": {
+            "default": "literature",
+            "enum": [
+              "literature",
+              "data"
+            ],
+            "title": "Role",
             "type": "string"
           }
         },
@@ -14195,6 +15280,30 @@
         "title": "Refutation",
         "type": "object"
       },
+      "ReliabilityBucket": {
+        "properties": {
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "successful_requests": {
+            "title": "Successful Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "requests",
+          "successful_requests"
+        ],
+        "title": "ReliabilityBucket",
+        "type": "object"
+      },
       "RenameConnection": {
         "additionalProperties": false,
         "properties": {
@@ -14277,6 +15386,43 @@
           "confirmatory"
         ],
         "title": "ReportRecord",
+        "type": "object"
+      },
+      "RequestBreakdown": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "requests"
+        ],
+        "title": "RequestBreakdown",
+        "type": "object"
+      },
+      "RequestBucket": {
+        "properties": {
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "requests"
+        ],
+        "title": "RequestBucket",
         "type": "object"
       },
       "RerunIn": {
@@ -15704,6 +16850,33 @@
           "updated_at"
         ],
         "title": "RunItem",
+        "type": "object"
+      },
+      "RunLedger": {
+        "properties": {
+          "handoff_stage_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Stage Run Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LedgerItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RunLedger",
         "type": "object"
       },
       "RunPreview": {
@@ -17164,7 +18337,12 @@
               "missing_by",
               "reliability",
               "estimate",
-              "partial_association"
+              "partial_association",
+              "leverage",
+              "residuals",
+              "influence",
+              "spread",
+              "form"
             ],
             "title": "Op",
             "type": "string"
@@ -20838,6 +22016,38 @@
         "summary": "Platform Admin overview aggregates",
         "tags": [
           "admin-overview"
+        ]
+      }
+    },
+    "/api/v1/admin/providers/metrics": {
+      "get": {
+        "description": "Aggregates persisted upstream chat completion outcomes from the model gateway. Returns UTC day buckets for the last 14 calendar days and minute buckets for the last 30 completed minutes. Totals and breakdowns cover the current UTC day through the last completed minute. Missing buckets are unobserved; they do not imply zero traffic. HTTP 2xx is success; upstream non-2xx, timeouts, and network failures are failures. Admin connection probes and cancelled requests are excluded.",
+        "operationId": "get_provider_metrics_api_v1_admin_providers_metrics_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ProviderMetrics_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Observed model provider traffic",
+        "tags": [
+          "provider monitoring"
         ]
       }
     },
@@ -29403,6 +30613,60 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/platform-limits": {
+      "get": {
+        "description": "For any member of the project. Only the run budget, the active-run limit and the monthly limit of one user: the Platform's own totals and its operating settings stay with the Platform Admin. A non-member gets 404.",
+        "operationId": "read_platform_limits_api_v1_projects__project_id__platform_limits_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PlatformLimits_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The Platform's limits that apply to this project's runs",
+        "tags": [
+          "platform-limits"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/releases": {
       "get": {
         "operationId": "list_manifests_api_v1_projects__project_id__releases_get",
@@ -31784,6 +33048,117 @@
         "summary": "Ask a question about the exploration rows of a run's table",
         "tags": [
           "run explorations"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/ledger": {
+      "get": {
+        "description": "The lines of the latest stage hand-off's ledger, then the assumptions the agent made instead of asking (`origin: event`). Filter with `kind` and `by`. A line that rests on a confirmatory result (a claim, a next step, a selected answer) is left out until the run has been unsealed.",
+        "operationId": "list_run_ledger_api_v1_projects__project_id__runs__run_id__ledger_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fact",
+                    "decision",
+                    "open_question",
+                    "limit",
+                    "words",
+                    "hypothesis",
+                    "finding",
+                    "question"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "code",
+                    "agent",
+                    "researcher"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "By"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RunLedger_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The run was not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List the research ledger of a run",
+        "tags": [
+          "runs"
         ]
       }
     },

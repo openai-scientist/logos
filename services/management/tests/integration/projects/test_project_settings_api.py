@@ -3,7 +3,7 @@ import pytest
 from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, code, create_project
+from tests.helpers.projects import MISSING, PROJECTS, add_member, code, create_project
 
 
 @pytest.mark.asyncio
@@ -189,3 +189,79 @@ async def test_a_rollback_publishes_a_new_version_and_every_version_stays_readab
             await db.scalars(select(ApprovalPolicy.policy_version).order_by(ApprovalPolicy.version))
         ).all()
     assert policies == ["project-v6", "project-v7"]
+
+
+@pytest.mark.asyncio
+async def test_every_member_reads_the_platform_limits_and_nobody_else_does(
+    harness: Harness,
+) -> None:
+    async with (
+        harness.client() as manager_client,
+        harness.client() as researcher_client,
+        harness.client() as reviewer_client,
+        harness.client() as outsider_client,
+        harness.client() as admin_client,
+        harness.client() as anonymous_client,
+    ):
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        await login(harness, researcher_client, uid="researcher", email="researcher@example.com")
+        await login(harness, reviewer_client, uid="reviewer", email="reviewer@example.com")
+        await login(harness, outsider_client, uid="outsider", email="outsider@example.com")
+        admin = await login(harness, admin_client, uid="admin", email="admin@example.com")
+        await bootstrap_admin(
+            "admin@example.com", settings=harness.settings, session_factory=harness.factory
+        )
+        project = await create_project(manager_client, manager)
+        await add_member(
+            manager_client, manager, project["id"], "researcher@example.com", "researcher"
+        )
+        await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
+        url = f"{PROJECTS}/{project['id']}/platform-limits"
+
+        # On the defaults: version 0, and only the four limits a project's people need.
+        defaults = {
+            "version": 0,
+            "run_default_token_budget": 30_000_000,
+            "run_max_token_budget": 60_000_000,
+            "max_active_runs_per_user": 2,
+            "user_monthly_token_limit": 120_000_000,
+        }
+        for client in (manager_client, researcher_client, reviewer_client):
+            seen = await client.get(url)
+            assert seen.status_code == 200, seen.text
+            assert seen.json()["data"] == defaults
+
+        # Not a member: the project is not there. A Platform Admin who is not a member is outside.
+        assert code(await outsider_client.get(url)) == (404, "NOT_FOUND")
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
+        assert (await anonymous_client.get(url)).status_code == 401
+        assert code(await manager_client.get(f"{PROJECTS}/{MISSING}/platform-limits")) == (
+            404,
+            "NOT_FOUND",
+        )
+
+        # The values follow a change of the Platform settings, with the version that holds them.
+        changed = {
+            **(await admin_client.get("/api/v1/admin/settings")).json()["data"],
+            "run_default_token_budget": 10_000_000,
+            "run_max_token_budget": 20_000_000,
+            "max_active_runs_per_user": 4,
+            "user_monthly_token_limit": 50_000_000,
+            "platform_monthly_token_limit": 900_000_000,
+            "max_active_runs_total": 99,
+        }
+        saved = await admin_client.put(
+            "/api/v1/admin/settings", json=changed, headers=mutation_headers(admin["csrf_token"])
+        )
+        assert saved.status_code == 200, saved.text
+        for client in (manager_client, reviewer_client):
+            data = (await client.get(url)).json()["data"]
+            assert data == {
+                "version": 1,
+                "run_default_token_budget": 10_000_000,
+                "run_max_token_budget": 20_000_000,
+                "max_active_runs_per_user": 4,
+                "user_monthly_token_limit": 50_000_000,
+            }
+            # The Platform's own totals and operating settings are not part of the answer.
+            assert not {"platform_monthly_token_limit", "max_active_runs_total"} & data.keys()
