@@ -56,6 +56,7 @@ def add(
     dictionary: Collection[str],
     request_id: str = "",
     observable: str = "",
+    grounds: Collection[str] = (),
     entry: str,
 ) -> dict[str, Any]:
     """Check and record one rival of ``hid``; ``{"error": why}`` when nothing was written, else
@@ -87,7 +88,14 @@ def add(
     found = write(
         kind=RIVAL,
         subject=rival_subject(hid, words),
-        value={"kind": kind, "statement": words, "columns": named, "card_ids": []},
+        value={
+            "kind": kind,
+            "statement": words,
+            "columns": named,
+            "card_ids": [],
+            # what the rival rests on: card ids, finding ids, or "none stated"; never required
+            **({"grounds": g} if (g := [str(x) for x in grounds if str(x).strip()]) else {}),
+        },
         by=by,
         reason=f"{words} (predicts: {predicts})" if predicts else words,
         evidence_refs=refs,

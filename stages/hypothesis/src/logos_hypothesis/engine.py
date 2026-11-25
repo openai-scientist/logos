@@ -121,6 +121,7 @@ from logos_hypothesis.hypotheses import (
     DICTIONARY_COLUMNS,
     EXPLORATION_SCANS,
     GUARDS,
+    JUDGE_PRIOR_SUPPORT,
     PROPOSE,
     SELECT_SET,
     approve_handed_set,
@@ -165,7 +166,7 @@ READABLE = (
     "rivals", "gap_candidates", "gap_anatomy", "selected_set", "entry", "student_claim",
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "same_pair_requests", "risks_sent_back", "research_ledger",
-    "carried_answers", "covariate_roles_asked",
+    "carried_answers", "covariate_roles_asked", "prior_support",
 )  # fmt: skip
 
 
@@ -207,10 +208,10 @@ What you must keep:
   kind_of_person as the field's, and the table's own place or course in stratum, a comment that
   never excludes.
 - The earlier results of this file (the object "earlier_results"), when it exists, are unsealed:
-  decide what this run does with each claim (replicate it, sharpen it or ask a new question) and
-  never propose one again only because the review finds it again. A claim chosen after those
-  results is labelled exploratory by the design stage; the statement says what is true of the
-  people studied, never what kind of test this run is.
+  decide what this run does with the claims that bear on its question (replicate one, sharpen it
+  or ask a new question) and never propose one again only because the review finds it again. A
+  claim chosen after those results is labelled exploratory by the design stage; the statement
+  says what is true of the people studied, never what kind of test this run is.
 - The researcher's own claim (the object "student_claim", or a first hypothesis with origin
   student) is theirs: you never write, change or drop it. Read their question and the documents
   for what it asks, as the tools say.
@@ -542,6 +543,7 @@ ACTIONS = {
         PROPOSE,
         CHECK_PRIOR_ART,
         DICTIONARY_COLUMNS,
+        JUDGE_PRIOR_SUPPORT,
         STATE_CLAIM,
         RECORD_CLAIM,
         SELECT_GAPS,

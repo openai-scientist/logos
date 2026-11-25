@@ -364,6 +364,49 @@ class PopulationScope(ContractModel):
     confirmed: bool = False
 
 
+class PriorSupportFacts(ContractModel):
+    """What the stored cards of a hypothesis's cell show, counted by code from the evidence map and
+    the appraisals. Facts only: they say nothing of whether the prior work supports the claim."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    studies: int = Field(ge=0)
+    #: The certainty ceiling of the cell; None when it holds no study.
+    certainty: Literal["high", "moderate", "low", "very_low"] | None = None
+    #: How many appraised studies of the cell have the review's population, and how many do not.
+    population_match: int = Field(0, ge=0)
+    population_differs: int = Field(0, ge=0)
+    #: How the studies' directions on the good side of the outcome are spread: positive, negative,
+    #: null, mixed counts of cards.
+    directions: dict[str, int] = Field(default_factory=dict)
+    #: Whether the studies' directions disagree (more than one of positive, negative, null).
+    directions_disagree: bool = False
+    card_ids: list[str] = Field(default_factory=list)
+
+
+class PriorSupport(ContractModel):
+    """The prior support of a hypothesis: the facts code counted, and the agent's own judgement of
+    them. ``MapLabel.supported_prior`` is set only by a judgement of ``supported``."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    facts: PriorSupportFacts
+    judgement: Literal["supported", "mixed", "unsupported"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: The agent's reason, from the quality, relevance and consistency of the studies.
+    reason: str = Field(default="", exclude_if=lambda value: not value)
+    #: The cards the reason cites; each is a stored card.
+    cited_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+
+class HypothesisDifference(ContractModel):
+    """How a hypothesis differs scientifically from another one on the same columns."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    from_id: str = Field(min_length=1)
+    kind: Literal["direction", "mechanism", "population", "form"]
+    reason: str = Field(min_length=1)
+
+
 class HypothesisEntry(ContractModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     # Left out when unset, so a set saved without ids keeps the hash its lock pinned.
@@ -404,6 +447,13 @@ class HypothesisEntry(ContractModel):
     # its lock pinned.
     basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The facts of the prior work and the agent's judgement of them. Left out when unset.
+    prior_support: PriorSupport | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Set when this hypothesis shares its columns with another one and says how they differ. Left
+    #: out when unset.
+    difference: HypothesisDifference | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: The mechanism a theory hypothesis states, in one sentence.
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: What the researcher said the analysis is for, read from their words by code. Left out when
@@ -471,7 +521,19 @@ class HypothesisSet(HandoffObject):
             raise ValueError("a hypothesis set needs at least one hypothesis")
         # Two columns of one concept share a claim key and are two claims, so the columns decide;
         # a set saved before ``pair_key`` has only the claim key.
-        keys = [item.pair_key or item.claim_key for item in self.hypotheses]
+        # one that states how it differs from another hypothesis is a claim of its own.
+        keys = []
+        for item in self.hypotheses:
+            key = item.pair_key or item.claim_key
+            if item.difference is not None:
+                if item.difference.from_id == item.id:
+                    raise ValueError("a hypothesis differs from another one, not from itself")
+                if any(o is not item and o.claim_key == item.claim_key for o in self.hypotheses):
+                    raise ValueError(
+                        "a stated difference does not make a shared claim key distinct"
+                    )
+                key = f"{key}#{item.id}"
+            keys.append(key)
         if len(set(keys)) != len(keys):
             raise ValueError("claim keys must be distinct")
         ids = [item.id for item in self.hypotheses if item.id is not None]
@@ -651,9 +713,7 @@ class EvidenceBundle(HandoffObject):
     search: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: Every try of the search as a tree (``logos_contract.tree``). Left out when absent, for the
     #: same reason.
-    research_tree: ResearchTree | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    research_tree: ResearchTree | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PaperPack(HandoffObject):

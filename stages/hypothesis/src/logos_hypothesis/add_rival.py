@@ -48,6 +48,11 @@ class RivalArgs(BaseModel):
         description="What this rival predicts we would see in the data that the hypothesis does "
         "not, in one plain sentence.",
     )
+    grounds: list[str] = Field(
+        default_factory=list,
+        description="What the rival rests on: card ids, finding ids, or the words 'none stated'. "
+        "Optional.",
+    )
 
 
 def _write(ws: Workspace, **fields: Any) -> Any:
@@ -91,6 +96,7 @@ def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
         dictionary=snapshot_view.dictionary(ws.get("snapshot") or {}),
         request_id=args.request_id,
         observable=args.observable,
+        grounds=args.grounds,
         entry=ADD_RIVAL.name,
     )
     if "error" in done:

@@ -111,6 +111,15 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "as a replication. The hypothesis stays.",
         risk="The search can miss a paper, or find one that does not really test the same thing.",
     ),
+    "hypothesis.judge_prior_support": Checkpoint(
+        decides="Say whether the earlier studies of a hypothesis support it, citing cards.",
+        why="Code counts the studies, their certainty, their population and their direction; "
+        "whether that adds up to support is a judgement of quality and relevance.",
+        if_approved="The judgement and its reason are saved with the hypothesis, and the prior "
+        "support shows the facts beside it.",
+        risk="A judgement can lean on a study that does not fit your population; the facts stay "
+        "beside it so you can see that.",
+    ),
     "hypothesis.ask_again": Checkpoint(
         decides="Ask you again a question this run answered with your answer from an earlier run.",
         why="Your earlier answer was used so you were not asked twice; you said to change it.",
@@ -166,6 +175,7 @@ _LABELS_VI = {
     "hypothesis.record_gaps": "lưu và giải thích các khoảng trống bạn đã chọn",
     "hypothesis.propose": "đề xuất một giả thuyết trên một ô của bản đồ bằng chứng",
     "hypothesis.check_prior_art": "tìm bài đã kiểm định giả thuyết này",
+    "hypothesis.judge_prior_support": "nói các nghiên cứu trước có ủng hộ giả thuyết không",
     "hypothesis.ask_again": "hỏi lại bạn một câu đã trả lời ở lần chạy trước",
     "hypothesis.confirm_covariate_roles": "nói mỗi cột thứ ba là gì với yếu tố và kết quả",
     "hypothesis.add_rival": "thêm một giải thích đối lập của giả thuyết",

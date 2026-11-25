@@ -177,4 +177,4 @@ class HypothesisSettings(BaseModel):
     #: The task of the hypotheses and the set states the scientific objective (develop the question
     #: into hypotheses worth testing, the researcher's claim being one candidate) in place of the
     #: list of items to turn green. Off: the task is the list.
-    outcome_tasks: bool = False
+    outcome_tasks: bool = True

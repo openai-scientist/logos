@@ -17,7 +17,14 @@ from logos_contract import InteractionMode
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
 from logos_contract.artifacts.hypothesis import Construct, HypothesisVariables
-from logos_contract.handoff import ContributionType, HypothesisBasis, MapLabel
+from logos_contract.handoff import (
+    ContributionType,
+    HypothesisBasis,
+    HypothesisDifference,
+    MapLabel,
+    PriorSupport,
+    PriorSupportFacts,
+)
 from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_contract.words import CLAIM_TYPE_WORDS, CONTRIBUTION_WORDS, DIRECTION_WORDS
@@ -71,6 +78,12 @@ CHECK_PRIOR_ART = ActionType(name="hypothesis.check_prior_art", group=ActionGrou
 DICTIONARY_COLUMNS = ActionType(
     name="hypothesis.dictionary_columns", group=ActionGroup.read_compute
 )
+JUDGE_PRIOR_SUPPORT = ActionType(
+    name="hypothesis.judge_prior_support", group=ActionGroup.object_drafting
+)
+#: The agent's judgement of the prior work of each hypothesis: ``{id: {judgement, reason,
+#: card_ids}}``. The map label ``supported_prior`` is set only by a judgement of ``supported``.
+PRIOR_SUPPORT = "prior_support"
 SELECT_SET = "hypothesis.select_set"
 SELECT_SET_TOOL = "select_set"
 #: The origin of the claim the student stated before the review. No step drops it.
@@ -221,6 +234,13 @@ class ProposeArgs(BaseModel):
         "quoted as its source (draft_estimand.student_quote). You still write the statement, "
         "the columns and the prediction.",
     )
+    difference: HypothesisDifference | None = Field(
+        default=None,
+        description="Only for a second hypothesis on columns another hypothesis already uses: "
+        "from_id is that hypothesis, kind is how they differ (direction, mechanism, population "
+        "or form of the relation) and reason says it. Leave it out otherwise; proposing again "
+        "on the columns without it revises your own hypothesis.",
+    )
     scan_rank: int | None = Field(
         default=None,
         ge=1,
@@ -233,6 +253,23 @@ class ProposeArgs(BaseModel):
 
 class PriorArtArgs(BaseModel):
     hypothesis_id: str
+
+
+class SupportArgs(BaseModel):
+    hypothesis_id: str
+    judgement: Literal["supported", "mixed", "unsupported"] = Field(
+        description="Whether the earlier studies of the hypothesis's columns support it, judged "
+        "from their quality, their relevance to this population and the consistency of their "
+        "findings, not from their count."
+    )
+    reason: str = Field(
+        min_length=10,
+        description="Why, in one or two sentences, naming what in the cards makes the studies "
+        "strong or weak for this claim.",
+    )
+    card_ids: list[str] = Field(
+        min_length=1, description="The cards the judgement rests on, each a stored card."
+    )
 
 
 class Dropped(BaseModel):
@@ -289,19 +326,61 @@ _OFF_MAP = (
 _OFF_MAP_HINT = "; a hypothesis off the map needs basis question or theory"
 
 
-def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel:
+def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
     """Where the hypothesis sits on the evidence map, from its cell: no cell, a cell with no study,
-    a cell whose studies disagree or do not share the prediction, or a cell whose studies share it.
-    A label only."""
+    or a cell with studies. For a cell with studies the agent's judgement of them decides:
+    ``supported`` gives ``supported_prior`` and any other judgement gives ``contested``. Without a
+    judgement, studies that disagree or do not share the prediction give ``contested``, and
+    studies that agree give no label: a count never says the prior work supports the claim. A
+    label only."""
     cell = _cell(ws, h["exposure"], h["outcome"])
     if cell is None:
         return MapLabel.unmapped
     cell = cell_for_columns(cell, h.get("variables"))
     if not cell.study_count:
         return MapLabel.no_prior
+    judged = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"])
+    if judged:
+        return (
+            MapLabel.supported_prior if judged["judgement"] == "supported" else MapLabel.contested
+        )
     if GapType.conflicting in cell.gaps or not prediction_is_shared(cell, h.get("prediction")):
         return MapLabel.contested
-    return MapLabel.supported_prior
+    return None
+
+
+def prior_support_facts(ws: Workspace, h: dict[str, Any]) -> PriorSupportFacts | None:
+    """What the cards of the hypothesis's cell show, counted from the map and the appraisals;
+    ``None`` when the pair is not a cell of the map."""
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    if cell is None:
+        return None
+    cell = cell_for_columns(cell, h.get("variables"))
+    appraised = [a for a in ws.get("appraisals") or [] if a["card_id"] in cell.card_ids]
+    clear = [d for d in ("positive", "negative", "null") if cell.directions.get(d)]
+    return PriorSupportFacts(
+        studies=cell.study_count,
+        certainty=cell.certainty,
+        population_match=sum(1 for a in appraised if a["population_match"]),
+        population_differs=sum(1 for a in appraised if not a["population_match"]),
+        directions=dict(cell.directions),
+        directions_disagree=len(clear) > 1 or GapType.conflicting in cell.gaps,
+        card_ids=list(cell.card_ids),
+    )
+
+
+def prior_support(ws: Workspace, h: dict[str, Any]) -> PriorSupport | None:
+    """The facts of the prior work of ``h`` with the agent's judgement of them, when it made one."""
+    facts = prior_support_facts(ws, h)
+    if facts is None:
+        return None
+    said = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"]) or {}
+    return PriorSupport(
+        facts=facts,
+        judgement=said.get("judgement"),
+        reason=said.get("reason", ""),
+        cited_card_ids=list(said.get("card_ids") or []),
+    )
 
 
 def falling_is_good(ws: Workspace, h: dict[str, Any]) -> bool:
@@ -425,9 +504,10 @@ def with_student(ws: Workspace, ids: list[str]) -> list[str]:
 
 
 def _distinct_key(h: dict[str, Any]) -> str:
-    """What makes two hypotheses one claim: their columns. A hypothesis stored before the columns
-    had a key has only its claim key."""
-    return h.get("pair_key") or h["claim_key"]
+    """What makes two hypotheses one claim: their columns, unless one states how it differs from
+    another on the same columns. A hypothesis stored before the columns had a key has only its
+    claim key."""
+    return (h.get("pair_key") or h["claim_key"]) + ("#" + h["id"] if h.get("difference") else "")
 
 
 def with_pairs(
@@ -1096,7 +1176,25 @@ def _draft(
     if refusal := _column_risks(ws, stored, user):
         return {"error": refusal}
     same = next((h for h in found if _distinct_key(h) == stored["pair_key"]), None)
-    if same is not None:
+    if args.difference is not None:
+        # a second hypothesis on the columns of another: it names how they differ, and the
+        # hypothesis it differs from stays as it is, the researcher's own included
+        base = next((h for h in found if h["id"] == args.difference.from_id), None)
+        if base is None or (base.get("pair_key") or base["claim_key"]) != stored["pair_key"]:
+            return {
+                "error": f"{args.difference.from_id} is no hypothesis on {stored['pair_key']}; "
+                "name the hypothesis this one differs from, on the same columns"
+            }
+        if shared := next((h for h in found if h["claim_key"] == stored["claim_key"]), None):
+            return {
+                "error": f"{shared['id']} already has the claim key {stored['claim_key']}, and "
+                "records of the Platform, the design and the execution are kept under that key, so "
+                "a second hypothesis with it is refused. A different direction or different "
+                "columns is a hypothesis of its own; a different mechanism, population or form "
+                "of the same claim goes in with add_rival, with its grounds and what it predicts"
+            }
+        stored["difference"] = args.difference.model_dump(mode="json")
+    elif same is not None:
         if user or same.get("origin") in ("user", STUDENT):
             if args.request_id:
                 # the researcher's second claim on one pair is a rival of the first, not a
@@ -1149,6 +1247,9 @@ def record_hypothesis(
     revised = any(_is_revised(h, stored) for h in found)
     if revised:
         ws.put("hypotheses", [stored if _is_revised(h, stored) else h for h in found], actor)
+        if stored["id"] in (judged := ws.get(PRIOR_SUPPORT) or {}):
+            # the claim changed, so a judgement of the prior work of the old one no longer stands
+            ws.put(PRIOR_SUPPORT, {k: v for k, v in judged.items() if k != stored["id"]}, actor)
     else:
         ws.put("hypotheses", [*found, stored], actor)
     refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
@@ -1184,6 +1285,34 @@ async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         effects,
     )
     return record_hypothesis(ws, args, verdicts=verdicts)
+
+
+def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
+    """Store the agent's judgement of the prior work of a hypothesis. Code checks that the
+    hypothesis, its cell and the cited cards exist; it does not weigh what the judgement says."""
+    ws = current_workspace()
+    h = next((h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id), None)
+    if h is None:
+        return {"error": f"{args.hypothesis_id} is not a hypothesis"}
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    if cell is None or not cell_for_columns(cell, h.get("variables")).study_count:
+        return {"error": f"{h['id']} has no earlier study on the map, so there is nothing to judge"}
+    known = {c["card_id"] for c in ws.get("cards") or []}
+    if missing := [c for c in args.card_ids if c not in known]:
+        return {"error": f"{missing} are no stored cards; cite cards of the review"}
+    ws.update(
+        PRIOR_SUPPORT,
+        lambda held: {
+            **(held or {}),
+            h["id"]: {
+                "judgement": args.judgement,
+                "reason": " ".join(args.reason.split()),
+                "card_ids": list(dict.fromkeys(args.card_ids)),
+            },
+        },
+        Actor.agent,
+    )
+    return {"ok": True, "hypothesis_id": h["id"], "map_label": map_label(ws, h)}
 
 
 # -- prior art ----------------------------------------------------------------------------------
@@ -1368,12 +1497,14 @@ BASIS_WORDS = {
     HypothesisBasis.data: "the exploration rows of the table",
 }
 MAP_WORDS = {
-    MapLabel.supported_prior: "at least half of the earlier studies that show a direction point "
-    "the way it expects",
-    MapLabel.contested: "the earlier studies disagree, or fewer than half point the way it expects",
+    MapLabel.supported_prior: "the earlier studies are judged to support it",
+    MapLabel.contested: "the earlier studies disagree, are judged not to support it, or fewer "
+    "than half point the way it expects",
     MapLabel.no_prior: "none found",
     MapLabel.unmapped: "none looked at for these columns",
 }
+#: The studies of a cell agree with the prediction or show a direction, and nobody judged them.
+UNJUDGED_WORDS = "earlier studies exist, and their support for it is not judged"
 
 
 def map_words(ws: Workspace, h: dict[str, Any]) -> str:
@@ -1387,7 +1518,7 @@ def map_words(ws: Workspace, h: dict[str, Any]) -> str:
         and (why := not_read(cell_for_columns(cell, h.get("variables"))))
     ):
         return f"none found, and the search cannot show that none exists: {why}"
-    return MAP_WORDS[label]
+    return MAP_WORDS[label] if label is not None else UNJUDGED_WORDS
 
 
 #: What the selection says of the covariates: the design stage's code chooses them, whatever this
@@ -1926,6 +2057,16 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         _select_set,
         mutates=True,
     )
+    support = Tool(
+        "judge_prior_support",
+        "Say whether the earlier studies of a hypothesis's columns support it, with a reason that "
+        "cites cards. Code gives the facts (study count, certainty, population match, direction "
+        "of the studies, card ids) in the map; the judgement is yours. The map label "
+        "supported_prior is set only by a judgement of supported; without one it is never set.",
+        SupportArgs,
+        _judge_support,
+        mutates=True,
+    )
     columns = Tool(
         "dictionary_columns",
         "Every column of the dataset dictionary in one answer: column, type, role, meaning, "
@@ -1939,5 +2080,6 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         HarnessTool(columns, DICTIONARY_COLUMNS.name),
         HarnessTool(propose, PROPOSE.name),
         HarnessTool(prior_art, CHECK_PRIOR_ART.name),
+        HarnessTool(support, JUDGE_PRIOR_SUPPORT.name),
         HarnessTool(select, SELECT_SET, describe=describe_selection),
     ]
