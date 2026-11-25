@@ -261,6 +261,7 @@ def _robustness(
                 "estimate": result.get("estimate"),
                 "p": verdict["p"],
                 "se_method": result.get("se_method"),
+                **({"design": result["design"]} if result.get("design") else {}),
                 **({"not_computed": result["not_computed"]} if result.get("not_computed") else {}),
             }
         )

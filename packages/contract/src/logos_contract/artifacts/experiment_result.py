@@ -162,6 +162,19 @@ class MetricDefinition(_Open):
     valid_max: Number | None
 
 
+class PlanRival(_Open):
+    """An explanation that competes with a hypothesis, as the plan holds it, whoever put it
+    forward (``by``: the researcher, an agent or code; None when the hypothesis stage named it).
+    ``handled`` says whether the plan tells it from the hypothesis and ``settled_by`` how."""
+
+    kind: str
+    statement: str = Field(min_length=1)
+    by: str | None = None
+    columns: list[str] = Field(default_factory=list)
+    handled: bool | None = None
+    settled_by: str | None = None
+
+
 class HypothesisPlan(_Open):
     hypothesis_id: str = Field(min_length=1)
     statement: str
@@ -169,6 +182,8 @@ class HypothesisPlan(_Open):
     status: Literal["planned", "deferred"]  # a deferred hypothesis keeps its reason, never dropped
     reason: str | None
     metric_ids: list[str]
+    #: Every rival explanation the plan holds for the hypothesis. Left out when it holds none.
+    rivals: list[PlanRival] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class DecisionRule(_Open):
@@ -202,6 +217,34 @@ class AnalysisPlan(_Open):
     reference: str | None = None
 
 
+class MergedColumn(_Open):
+    """A column whose rare levels the data card merged, and the label the card gives the merge.
+    The members and their counts are withheld by the card, so they are not named here."""
+
+    hypothesis_id: str = Field(min_length=1)
+    variable: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
+class MergeRule(_Open):
+    """How rare levels were merged: a level with fewer than ``min_cell`` rows is merged into one
+    label, so a checker with the file reproduces the merge from the rule."""
+
+    rule: Literal["levels_below_min_cell_merged"]
+    min_cell: int = Field(ge=1)
+    columns: list[MergedColumn]
+
+
+class ResearcherRequest(_Open):
+    """A request of the researcher kept in the research ledger (``kind`` open_question), copied as
+    the ledger holds it: its id, the researcher's words and its state."""
+
+    id: str = Field(min_length=1)
+    kind: str
+    quote: str | None = None
+    state: str | None = None
+
+
 class Specification(_Open):
     ees_id: str = Field(min_length=1)
     version: int = Field(ge=1)
@@ -224,6 +267,12 @@ class Specification(_Open):
     decision_rule: str
     exclusion_rule: str
     prior_knowledge: list[str]  # what the team knew of the data before the lock
+    #: How rare levels were merged. Left out when the data card merged none.
+    merge_rule: MergeRule | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The researcher's requests the ledger holds. Left out when it holds none.
+    researcher_requests: list[ResearcherRequest] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class ProtocolLock(_Open):
@@ -422,6 +471,54 @@ class RowCount(_Open):
     meaning: str = Field(min_length=1)
 
 
+class VariableEntry(_Open):
+    """How one variable entered the fitted model: ``numeric`` is one column of the values;
+    ``indicators`` is one 0/1 column for each of ``levels`` against ``reference``, the level left
+    out. Read from the design the estimate was fitted on."""
+
+    role: Literal["exposure", "covariate"]
+    variable: str = Field(min_length=1)
+    entry: Literal["numeric", "indicators"]
+    levels: list[str] = Field(default_factory=list)
+    reference: str | None = None
+
+
+class ProgramTransform(_Open):
+    """One transform a locked program runs before its estimate. ``learns`` is true when it learns
+    a value (a bound, a mean) from the rows."""
+
+    kind: str
+    variables: list[str]
+    levels: list[str] = Field(default_factory=list)
+    into: str | None = None
+    learns: bool
+
+
+class ProgramConfig(_Open):
+    """The configuration of a locked program, copied from the replication package: what a checker
+    needs to run the estimate again on the data file."""
+
+    experiment_id: str = Field(min_length=1)
+    family: str | None = None
+    method_version: int | None = None
+    outcome: list[str] = Field(default_factory=list)
+    exposure: list[str] = Field(default_factory=list)
+    reference_level: str | None = None
+    event_level: str | None = None
+    covariates: list[str] = Field(default_factory=list)
+    rows: str | None = None
+    #: The row filters: ``variable`` with ``levels``, or ``min`` and ``max``.
+    population: list[dict[str, Any]] = Field(default_factory=list)
+    transforms: list[ProgramTransform] = Field(default_factory=list)
+    drop_rows: list[dict[str, Any]] = Field(default_factory=list)
+    complete_on: list[str] = Field(default_factory=list)
+    alpha: float | None = None
+    sesoi: float | None = None
+    sesoi_source: str | None = None
+    program_sha256: str | None = None
+    computation_sha256: str | None = None
+
+
 class Comparison(_Open):
     """One estimate of an analysis, traceable to the runs behind it.
 
@@ -457,6 +554,13 @@ class Comparison(_Open):
     n_by_group: list[GroupRows] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The population ``n_used`` counts, in words: the part of the table, then each filter.
     n_population: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The covariates this estimate adjusts for, in the order the program names them. Left out
+    #: when the producer holds no program for it.
+    covariates: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The locked program that computed this estimate, copied from the replication package.
+    program: ProgramConfig | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: How each variable entered the fitted model. Left out for a family that fits no design.
+    design: list[VariableEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Check(_Open):
