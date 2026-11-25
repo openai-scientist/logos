@@ -21,7 +21,7 @@ from logos_analysis.program import (
     significant,
 )
 from logos_analysis.registry import CI_LEVEL, Analysis, NotComputedError, diagnose
-from logos_analysis.registry.regression import exposure_t, se_method
+from logos_analysis.registry.regression import exposure_t, fitted_design, se_method
 from logos_analysis.sensitivity import unmeasured_confounding
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
 from logos_contract.jobs import Estimate
@@ -344,6 +344,14 @@ def program_result(
         else:
             result["estimate"] = rounded(found.model_dump(mode="json"))
             result["fallback"] = fallback_used(run)
+            # how each variable entered the fit, from the design the estimate was fitted on; absent
+            # for a family that fits none
+            if (
+                fitted := fitted_design(
+                    analysis, AnalysisFamily(result["fallback"] or program.family)
+                )
+            ) is not None:
+                result["design"] = fitted
             if run.merged:
                 result["separation_merged"] = list(run.merged)
             result["se_method"] = se_method(

@@ -69,6 +69,8 @@ class _Design:
 
     x: pd.DataFrame
     exposure_columns: list[str]
+    #: How each variable entered the model, in column order (see ``fitted_design``).
+    entries: tuple[dict[str, object], ...] = ()
 
 
 def _is_numeric(series: pd.Series) -> bool:
@@ -106,17 +108,24 @@ def _design(analysis: Analysis, *, multi_level_exposure: bool = False) -> _Desig
     if analysis.frame.empty:
         raise NotComputedError("too_few_rows")
     exposure = _column(analysis, row.exposure[0])
+    entries: list[dict[str, object]] = []
     if _is_numeric(exposure):
         columns = pd.DataFrame({_EXPOSURE: exposure.astype(float)})
+        entries.append(_entry("exposure", row.exposure[0], "numeric", [], None))
     elif multi_level_exposure:
         columns = _dummies(analysis, row.exposure[0], exposure, _EXPOSURE)
         if columns.empty:
             raise NotComputedError("levels")
+        entries.append(_indicator_entry("exposure", row.exposure[0], analysis, exposure))
     else:
         levels = sorted(exposure.unique())
         if len(levels) != 2 or row.reference_level not in levels:
             raise NotComputedError("levels")
         columns = pd.DataFrame({_EXPOSURE: (exposure != row.reference_level).astype(float)})
+        other = [level for level in levels if level != row.reference_level]
+        entries.append(
+            _entry("exposure", row.exposure[0], "indicators", other, row.reference_level)
+        )
     parts = [columns]
     constant: list[str] = []
     for name in row.covariates:
@@ -126,12 +135,55 @@ def _design(analysis: Analysis, *, multi_level_exposure: bool = False) -> _Desig
             continue
         if _is_numeric(covariate):
             part = pd.DataFrame({f"cov:{name}": covariate.astype(float)})
+            entries.append(_entry("covariate", name, "numeric", [], None))
         else:
             part = _dummies(analysis, name, covariate, f"cov:{name}")
+            entries.append(_indicator_entry("covariate", name, analysis, covariate))
         parts.append(part)
     if constant:
         raise ConstantCovariateError(constant)
-    return _Design(pd.concat(parts, axis=1), list(columns.columns))
+    return _Design(pd.concat(parts, axis=1), list(columns.columns), tuple(entries))
+
+
+def _entry(
+    role: str, variable: str, entry: str, levels: list[str], reference: str | None
+) -> dict[str, object]:
+    return {
+        "role": role,
+        "variable": variable,
+        "entry": entry,
+        "levels": levels,
+        "reference": reference,
+    }
+
+
+def _indicator_entry(
+    role: str, variable: str, analysis: Analysis, series: pd.Series
+) -> dict[str, object]:
+    """The indicator levels fitted and the level left out, which is the first level seen."""
+    levels = _ordered_levels(analysis, variable, series)
+    return _entry(role, variable, "indicators", levels[1:], levels[0])
+
+
+def fitted_design(analysis: Analysis, family: AnalysisFamily) -> list[dict[str, object]] | None:
+    """How each variable of the regression of ``family`` entered the fit: the exposure first, then
+    the covariates in the plan's order. A ``numeric`` entry is one column; an ``indicators`` entry
+    is one 0/1 column per fitted level against ``reference``. None for a family that fits no
+    design, or when the rows give no design."""
+    if family not in (
+        AnalysisFamily.linear_regression,
+        AnalysisFamily.logistic_regression,
+        AnalysisFamily.ordinal_regression,
+        AnalysisFamily.multinomial_regression,
+    ):
+        return None
+    try:
+        design = _design(
+            analysis, multi_level_exposure=family == AnalysisFamily.multinomial_regression
+        )
+    except NotComputedError:
+        return None
+    return [dict(e) for e in design.entries]
 
 
 def _event(analysis: Analysis, outcome: pd.Series) -> pd.Series:
