@@ -66,6 +66,7 @@ from logos_hypothesis.hypotheses import (
     falling_is_good,
     handover_selection,
     map_label,
+    prior_support,
 )
 from logos_hypothesis.inquiry import inquiry_of
 
@@ -227,6 +228,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         new_reason=RESEARCHER_REASON if by_researcher else None,
         basis=h.get("basis"),
         map_label=map_label(ws, h),
+        prior_support=prior_support(ws, h),
+        difference=h.get("difference"),
         mechanism=ledger.value_of(ledger.held(ws), MECHANISM, h["id"]),
         population=population_of(ws),
     )
@@ -731,6 +734,8 @@ def _entry(
         ),
         basis=h.get("basis"),
         map_label=map_label(ws, h),
+        prior_support=prior_support(ws, h),
+        difference=h.get("difference"),
         mechanism=ledger.value_of(records, MECHANISM, h["id"]),
         intent=(ws.get(study_intent.KEY) or {}).get("intent"),
         exploration=ExplorationTrace(**h["exploration"]) if h.get("exploration") else None,

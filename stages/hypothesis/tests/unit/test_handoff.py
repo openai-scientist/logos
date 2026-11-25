@@ -2,14 +2,17 @@
 
 from typing import Any
 
+import pytest
 from logos_contract.artifacts.hypothesis import EvidenceArtifact, HypothesesArtifact
 from logos_contract.handoff import (
     DatasetSnapshot,
     HypothesisSet,
+    MapLabel,
     content_hash,
 )
 from logos_contract.handoff_decisions import role_subject
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, bound_workspace
+from pydantic import ValidationError
 
 from logos_hypothesis import gaps, ledger
 from logos_hypothesis.evidence.evidence_map import build_map
@@ -35,7 +38,7 @@ from logos_hypothesis.handoff import (
     build_hypothesis_set,
     build_literature_base,
 )
-from logos_hypothesis.hypotheses import ProposeArgs, record_hypothesis
+from logos_hypothesis.hypotheses import ProposeArgs, SupportArgs, _judge_support, record_hypothesis
 
 PROTOCOL = Protocol(
     version=2,
@@ -474,3 +477,67 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert refused is None
     reached = build_hypothesis_set(ws).hypotheses[0].confounders
     assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]
+
+
+def _agreeing_mismatched() -> Workspace:
+    """One study, positive, of a population that is not the review's: the old count alone made
+    this ``supported_prior``."""
+    ws = workspace()
+    cards, appraisals = (
+        CARDS[:1],
+        [a.model_copy(update={"population_match": False}) for a in APPRAISALS[:1]],
+    )
+    ws.put("cards", [c.model_dump(mode="json") for c in cards], Actor.code)
+    ws.put("appraisals", [a.model_dump(mode="json") for a in appraisals], Actor.code)
+    built = build_map(PROTOCOL, cards, appraisals, SNAPSHOT)
+    ws.put("evidence_map", built.model_dump(mode="json"), Actor.code)
+    assert "id" in record_hypothesis(ws, args(card_ids=["card-p-1"]))
+    return ws
+
+
+def _entry(ws: Workspace):
+    return build_hypothesis_set(selected(ws, ["H1"], "H1")).hypotheses[0]
+
+
+def test_prior_support_is_set_only_by_a_judgement_that_cites_stored_cards():
+    ws = _agreeing_mismatched()
+    entry = _entry(ws)
+    assert entry.map_label is None  # the count alone never says supported
+    facts = entry.prior_support.facts
+    assert (facts.studies, facts.population_match, facts.population_differs) == (1, 0, 1)
+    assert facts.card_ids == ["card-p-1"] and entry.prior_support.judgement is None
+    with bound_workspace(ws):
+        refused = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement="supported", reason="the study fits the claim",
+            card_ids=["card-none"]))  # fmt: skip
+        assert "error" in refused and _entry(ws).map_label is None
+        said = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement="supported", reason="the study fits the claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+    assert "error" not in said
+    entry = _entry(ws)
+    assert entry.map_label == MapLabel.supported_prior
+    assert entry.prior_support.judgement == "supported"
+    assert entry.prior_support.cited_card_ids == ["card-p-1"]
+
+
+def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
+    ws = workspace()
+    assert "id" in record_hypothesis(ws, args(), Actor.user)
+    before = ws.get("hypotheses")[0]
+    other = {"prediction": "< 0", "statement": "Remote developers report lower job satisfaction."}
+    assert "error" in record_hypothesis(ws, args(**other), Actor.agent)  # no difference stated
+    refused = args(**other, difference={"from_id": "H9", "kind": "direction", "reason": "opposite"})
+    assert "error" in record_hypothesis(ws, refused, Actor.agent)  # positive control
+    said = {"from_id": "H1", "kind": "direction", "reason": "the studies point both ways"}
+    assert record_hypothesis(ws, args(**other, difference=said), Actor.agent)["id"] == "H2"
+    first, second = ws.get("hypotheses")
+    assert first == before and second["difference"]["from_id"] == "H1"
+    result = build_hypothesis_set(selected(ws, ["H1", "H2"], "H1"))
+    HypothesisSet.model_validate(result.model_dump(mode="json"))
+    assert result.hypotheses[1].difference.kind == "direction"
+    # without the difference the same two claims are not a valid set
+    plain = result.model_dump(mode="json")
+    del plain["hypotheses"][1]["difference"]
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(plain)
