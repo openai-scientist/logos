@@ -57,6 +57,9 @@ class ScreeningArgs(BaseModel):
     identifiers: list[str] = []  # columns that name a row or a unit and are no measurement
     # columns whose values hold several answers or free text: their values name no group of rows
     not_groups: list[str] = []
+    # columns someone stated group rows (units sharing a context): the only candidates of the
+    # cluster check
+    groupings: list[str] = []
     min_cell: int = Field(ge=1)
     threads: int = Field(1, ge=1)  # checks that run side by side; the findings do not depend on it
     max_levels: int = Field(ge=2)  # most levels of a column read as categories
@@ -168,7 +171,17 @@ class Skip:
     reason: str
 
 
-Found = Hit | Skip
+@dataclass(frozen=True)
+class Clear:
+    """A check that read ``columns`` and found nothing: the counts it read and the largest value of
+    its statistic. It is no finding; it says that the absence of one is a reading, not a gap."""
+
+    columns: list[str]
+    counts: dict[str, int | None]
+    statistic: dict[str, Any] | None = None
+
+
+Found = Hit | Skip | Clear
 
 
 @dataclass(frozen=True)

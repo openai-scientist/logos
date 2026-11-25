@@ -140,6 +140,11 @@ class PairFacts:
     analysis_unit: str | None
     skipped_checks: Sequence[Mapping[str, Any]] | None
     ordered: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    # the groups the cluster check read and found no resemblance in (``columns``, ``counts``,
+    # ``statistic``): a reading of the table, which no finding is
+    read_clear: Sequence[Mapping[str, Any]] = ()
+    # the columns someone stated group rows: the only groups the cluster check reads
+    groupings: Sequence[str] = ()
     # the tier of each column on the timeline, relative to the exposure (the researcher's word
     # once confirmed, else a proposal)
     times: Mapping[str, Claim] = field(default_factory=dict)
@@ -731,6 +736,24 @@ def _covered(facts: PairFacts) -> set[str]:
     return {facts.analysis_unit, *finer}
 
 
+def _unsettled(facts: PairFacts, covered: set[str]) -> str | None:
+    """Why a grouping someone stated is neither covered by the analysis nor read clear, or None
+    when each is. A group the check skipped is named with its reason, and a group it never
+    reported on is named as not read."""
+    clear = {c for r in facts.read_clear for c in (r.get("columns") or [])[:1]}
+    why = {
+        s["columns"][0]: s.get("reason", "skipped")
+        for s in facts.skipped_checks or []
+        if s["check_id"] == "cluster_icc" and s.get("columns")
+    }
+    left = [g for g in facts.groupings if g not in covered and g not in clear]
+    if not left:
+        return None
+    return "; ".join(
+        f"{g} was not read as a group of rows ({why.get(g, 'not_read')})" for g in left
+    )
+
+
 def _cluster(
     exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
 ) -> PairDimension:
@@ -759,9 +782,13 @@ def _cluster(
         return PairDimension(status="limited", reason=reason)
     blind = _not_judged(("cluster_icc",), (exposure,), facts) or _icc_blind_to(exposure, facts)
     if not units:
-        return (
-            PairDimension(status="unknown", reason=blind) if blind else PairDimension(status="ok")
-        )
+        if blind:
+            return PairDimension(status="unknown", reason=blind)
+        if not facts.groupings:
+            return PairDimension(status="unknown", reason="no grouping of rows is stated")
+        if left := _unsettled(facts, covered):
+            return PairDimension(status="unknown", reason=left)
+        return PairDimension(status="ok")
     if facts.analysis_unit is None:
         reason = f"rows repeat a unit ({', '.join(units)}) with too few units to cluster by"
         return PairDimension(status="limited", reason=reason)
@@ -770,6 +797,8 @@ def _cluster(
         return PairDimension(status="limited", reason=reason)
     if blind:
         return PairDimension(status="unknown", reason=blind)
+    if left := _unsettled(facts, covered):
+        return PairDimension(status="unknown", reason=left)
     return PairDimension(
         status="ok", reason=f"a linear or logistic regression clusters by {facts.analysis_unit}"
     )

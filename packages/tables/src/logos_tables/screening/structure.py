@@ -17,6 +17,7 @@ from logos_tables.screening.model import (
     DECIMALS,
     NOT_READ,
     TOO_FEW_ROWS,
+    Clear,
     Found,
     Hit,
     Skip,
@@ -30,6 +31,7 @@ _SORTED_BY = 0.999  # a rank correlation with the row order this high means the 
 _NOT_MEASURED = "not_measured"
 _NO_COVARIATES = "no_covariates"
 _TOO_FEW_UNITS = "too_few_units"  # a column of fewer units than the check reads
+_TOO_FEW_ROWS_PER_UNIT = "too_few_rows_per_unit"  # fewer than two rows a unit: no ICC to read
 _MANY_LEVELS = "many_levels"  # a covariate of more levels than the model reads
 
 
@@ -77,13 +79,16 @@ def _icc_of(values: np.ndarray, codes: np.ndarray) -> float | None:
 
 
 def cluster_icc(table: Table) -> list[Found]:
-    """Each column of categories or names with at least ``cluster_min_units`` units and two rows per
-    unit on average, in which a measured column has an intraclass correlation of at least
-    ``cluster_icc_min``. A column with one value per unit describes the unit and repeats nothing,
-    so it is not counted, and a column of ``not_groups`` names no group. The check reads the
-    numeric measured columns and, level by level, the categorical exposures, each with its largest
-    correlation: for each such group it names the outcomes and the categorical columns it did not
-    read, so that no finding on them does not read as no clustering."""
+    """Each column of ``groupings``, which someone stated groups rows, with at least
+    ``cluster_min_units`` units and two rows per unit on average, in which a measured column has
+    an intraclass correlation of at least ``cluster_icc_min``. A column with one value per unit
+    describes the unit and repeats nothing, so it is not counted, and a column of ``not_groups``
+    names no group. The check reads the numeric measured columns and, level by level, the
+    categorical exposures, each with its largest correlation: for each such group it names the
+    outcomes and the categorical columns it did not read, so that no finding on them does not
+    read as no clustering. A group that was read and resembles nothing is a ``Clear`` with its
+    counts and largest correlation, and one with fewer than two rows a unit, or fewer than
+    ``cluster_min_units`` units, is a skip with that reason."""
     a = table.args
     frame = table.frame
     found: list[Found] = []
@@ -91,7 +96,7 @@ def cluster_icc(table: Table) -> list[Found]:
         column: [frame[column].to_numpy(dtype=float)] for column in table.numeric
     }
     measures.update(_level_indicators(table))
-    for group in [*table.categorical, *a.identifiers]:
+    for group in dict.fromkeys(a.groupings):
         if group in a.not_groups:
             continue
         cells = frame[group].astype(str).where(frame[group].notna())
@@ -101,11 +106,13 @@ def cluster_icc(table: Table) -> list[Found]:
             found.append(Skip([group], _TOO_FEW_UNITS))
             continue
         if rows < 2 * units:
+            found.append(Skip([group], _TOO_FEW_ROWS_PER_UNIT))
             continue
         unread = [c for c in [*a.outcomes, *table.categorical] if c != group and c not in measures]
         if unread:
             found.append(Skip([group, *unread], NOT_READ))
         shares: list[tuple[float, str]] = []
+        read: list[float] = []
         codes, _ = pd.factorize(cells)
         for column, indicators in measures.items():
             if column == group:
@@ -114,13 +121,19 @@ def cluster_icc(table: Table) -> list[Found]:
                 share for values in indicators if (share := _icc_of(values, codes)) is not None
             ]
             kept_shares = [share for share in within if share < _ATTRIBUTE_OF_UNIT]
+            if kept_shares:
+                read.append(max(kept_shares))
             if kept_shares and (largest := max(kept_shares)) >= a.cluster_icc_min:
                 shares.append((largest, column))
+        counts = {"n_units": units, "n_rows": rows}
         if shares:
             ranked = sorted(shares, reverse=True)
             statistic = {"name": "icc", "value": _rounded(ranked[0][0])}
-            counts = {"n_units": units, "n_rows": rows}
             found.append(Hit([group, *(c for _, c in ranked)], counts, statistic))
+        elif read:
+            found.append(Clear([group], counts, {"name": "icc", "value": _rounded(max(read))}))
+        else:
+            found.append(Skip([group], NOT_READ))
     return found
 
 

@@ -108,6 +108,19 @@ def test_a_time_quote_that_is_not_in_the_documents_is_refused(state):
     assert row_of(ws, "RemoteWork").get("time_axis") is None
 
 
+def test_a_series_and_an_occasion_are_stored_marked_model_and_published_on_the_row(state):
+    ctx, ws = state
+    one_row(ctx, ws, column="JobSat", series="quantity", occasion=2)
+    row = row_of(ws, "JobSat")
+    assert (row["series"], row["occasion"]) == ("quantity", 2)
+    assert row["source_marks"]["series"] == row["source_marks"]["occasion"] == "model"
+    published = {r["column"]: r for r in build_snapshot(ws).dictionary}["JobSat"]
+    assert (published["series"], published["occasion"]) == ("quantity", 2)
+    # control: an occasion is a positive integer
+    with pytest.raises(ValueError, match="occasion"):
+        one_row(ctx, ws, column="JobSat", occasion=0)
+
+
 def test_only_confirmed_claims_order_columns_and_the_snapshot_publishes_them(state):
     ctx, ws = state
     mapped(ctx, ws)

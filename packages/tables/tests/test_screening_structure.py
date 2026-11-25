@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -31,10 +32,53 @@ def not_applicable(frame, check_id, **more):
 
 def test_the_icc_of_a_column_repeated_within_units_matches_anova_in_r():
     numeric = ["clustered", "free", "attribute"]
-    [hit] = findings(CLUSTER, "cluster_icc", numeric=numeric, identifiers=["unit"])
+    [hit] = findings(CLUSTER, "cluster_icc", numeric=numeric, groupings=["unit"])
     assert hit["columns"] == ["unit", "clustered"]  # the attribute is one value per unit
     assert hit["statistic"]["value"] == pytest.approx(REFERENCE["cluster"]["icc"], abs=1e-6)
     assert hit["counts"] == {"n_units": 80, "n_rows": 400}
+
+
+def _units(n_units: int, per_unit: int) -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    return pd.DataFrame(
+        {"unit": np.repeat(np.arange(n_units), per_unit), "v": rng.normal(size=n_units * per_unit)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("n_units", "per_unit", "ended"),
+    [
+        (30, 1, "too_few_rows_per_unit"),  # one row each: no resemblance within a unit to read
+        (5, 4, "too_few_units"),
+        (40, 5, "read_clear"),  # independent rows: read, and nothing resembles
+    ],
+)
+def test_a_group_that_is_no_finding_ends_as_a_reading_or_a_reason(n_units, per_unit, ended):
+    answer = screening(_units(n_units, per_unit), build(numeric=["v"], groupings=["unit"]))
+    answer = answer["screening"]
+    assert not [f for f in answer["findings"] if f["check_id"] == "cluster_icc"]
+    reasons = [s["reason"] for s in answer["not_applicable"] if s["check_id"] == "cluster_icc"]
+    cleared = [f for f in answer["read_clear"] if f["check_id"] == "cluster_icc"]
+    if ended == "read_clear":
+        assert reasons == []
+        [clear] = cleared
+        assert clear["columns"] == ["unit"]
+        assert clear["counts"] == {"n_units": n_units, "n_rows": n_units * per_unit}
+        assert clear["statistic"]["name"] == "icc" and clear["statistic"]["value"] < 0.1
+    else:
+        assert reasons == [ended] and cleared == []
+
+
+def test_a_categorical_is_a_group_only_when_it_is_stated():
+    rng = np.random.default_rng(3)
+    levels = np.repeat(np.arange(40), 5)
+    frame = pd.DataFrame(
+        {"kind": [f"k{i}" for i in levels], "v": levels + rng.normal(scale=0.1, size=200)}
+    )
+    unstated = findings(frame, "cluster_icc", numeric=["v"])
+    stated = findings(frame, "cluster_icc", numeric=["v"], groupings=["kind"])  # positive control
+    assert unstated == []
+    assert [f["columns"] for f in stated] == [["kind", "v"]]
 
 
 def test_the_ks_distance_and_p_value_match_r():

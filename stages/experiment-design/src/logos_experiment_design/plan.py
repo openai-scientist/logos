@@ -410,26 +410,17 @@ def rivals_of(
 
 
 def _earlier_measures(ws: Workspace, h: dict[str, Any]) -> list[dict[str, Any]]:
-    """The regression-to-the-mean rivals of ``h``: a column in the outcome's measurement group,
-    on its measure and unit, with a grounded order with the exposure (``timeline_of``)."""
+    """The regression-to-the-mean rivals of ``h``: a column in the outcome's stated series (the
+    dictionary), with a grounded order with the exposure (``timeline_of``)."""
     exposure = list(h.get("exposure") or [])
     timeline = timeline_of(ws)
     rows = list(variables_of(ws).values())
-    # the measurement series the researcher confirmed for the source (the dataset stage's
-    # ``measurement_groups``); a table with none gives no proposal
-    groups = [
-        g.get("columns") or []
-        for s in (ws.get("snapshot") or {}).get("sources") or []
-        if (s.get("attributes") or {}).get("confirmed")
-        for g in s["attributes"].get("measurement_groups") or []
-    ]
     before = {r["column"] for r in rows if dated_before(timeline, r["column"], exposure)}
     after = {r["column"] for r in rows if timeline.after_any(r["column"], exposure)}
     return rtm_proposals(
         rows,
         exposure,
         list(h.get("outcome") or []),
-        groups=groups,
         before=before,
         after=after - before,
     )

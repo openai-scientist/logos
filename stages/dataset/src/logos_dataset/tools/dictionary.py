@@ -346,6 +346,20 @@ class SetRowArgs(BaseModel):
         "proposal until the researcher confirms it.",
     )
     key_scope: Literal["within_source", "across_sources"] | None = None
+    series: str | None = Field(
+        None,
+        description="A short label shared by the columns that measure one quantity on different "
+        "occasions. Give it only to columns you know measure the same quantity; leave it out "
+        "when you do not know.",
+    )
+    occasion: int | None = Field(
+        None,
+        ge=1,
+        description="With a series: the order of this column's measurement within the series, "
+        "1 for the first. Give it only when the documentation or the researcher states which "
+        "was measured first; the position of a column in the file and its name say nothing "
+        "about it.",
+    )
     reason: str = Field(
         "",
         description="Why you read the meaning, role or time axis of this entry so, in one "
@@ -354,7 +368,7 @@ class SetRowArgs(BaseModel):
     )
 
 
-_ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
+_ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope", "series", "occasion")
 _RULES = ("min", "max", "levels", "unique")
 
 
@@ -469,7 +483,8 @@ class SetRowsArgs(BaseModel):
 
 _ROW_SUMMARY = (
     "Set attributes of dictionary rows, one entry per column: meaning, type, unit, role, time "
-    "axis, a valid range or levels or uniqueness (with rule_source) and the scope of a key. Send "
+    "axis, a valid range or levels or uniqueness (with rule_source), the scope of a key, and the "
+    "series and occasion of a column that measures one quantity on several occasions. Send "
     "every column of the item in one call; the contract status names the columns left. Each entry "
     "is checked on its own: the accepted ones are stored, each refused one comes back with its "
     "reason. A rule is run at once as a data check."
@@ -817,6 +832,9 @@ def _row_line(entry: SetRowArgs) -> str:
         parts.append("every value occurs once")
     if entry.key_scope:
         parts.append(f"key {entry.key_scope.replace('_', ' ')}")
+    if entry.series:
+        place = f", occasion {entry.occasion}" if entry.occasion else ""
+        parts.append(f"measures the quantity {entry.series.strip()}{place}")
     if entry.rule_source:
         parts.append(f"source: {_SOURCES[entry.rule_source]}")
     return f"{entry.column}: {', '.join(parts)}"
@@ -1025,6 +1043,14 @@ class AttributesArgs(BaseModel):
     represents: Literal["yes", "no", "unknown"] = Field(
         "unknown", description="Whether the sample represents the larger set."
     )
+    groupings: list[str] = Field(
+        default_factory=list,
+        description="Dictionary columns that group rows: rows with the same value share a "
+        "context (units observed within the same larger unit, such as members of one household "
+        "or one site), so they may resemble each other more than other rows do. Name a column "
+        "only when the documentation, the researcher or the structure of the data says it groups "
+        "rows; a column that merely holds categories is not one. Leave empty when none is known.",
+    )
     source: AttributeSource = Field(description="Where these statements come from.")
     quote: str | None = Field(
         None,
@@ -1032,7 +1058,9 @@ class AttributesArgs(BaseModel):
         "them, copied from read_document. With source researcher: their own typed words that "
         "state them, copied exactly.",
     )
-    stated: list[Literal["measurement", "design", "sampling", "larger_set", "represents"]] = Field(
+    stated: list[
+        Literal["measurement", "design", "sampling", "larger_set", "represents", "groupings"]
+    ] = Field(
         default_factory=list,
         description="With source researcher: the statements their quoted words state. Only these "
         "are recorded as theirs; the others stay your reading, to confirm.",
@@ -1044,7 +1072,8 @@ _ATTRIBUTES_SUMMARY = (
     "measurement_groups when columns were made in different ways), its design and its sampling "
     "(convenience when the people were those within reach), the larger set the sample is drawn "
     "from (empty only for a census) and whether the sample represents it (yes, no or unknown; a "
-    "self-selected or convenience sample is never yes), with where the statements come from. When "
+    "self-selected or convenience sample is never yes), the columns that group rows when "
+    "something states them, with where the statements come from. When "
     "the researcher typed them, use source researcher with their words copied exactly and the "
     "statements those words state: those are recorded as theirs, not as your reading. The "
     "fitness verdict reads them."
@@ -1101,6 +1130,13 @@ def _groups(call: _Attributes) -> str | None:
     return None
 
 
+def _groupings(call: _Attributes) -> str | None:
+    known = {r["column"] for r in dictionary_of(call.ws)}
+    if unknown := sorted({c for c in call.args.groupings if c not in known}):
+        return f"these columns are not in the dictionary: {', '.join(unknown)}"
+    return None
+
+
 def _attributes_typed(call: _Attributes) -> str | None:
     if call.args.source != "researcher":
         return None
@@ -1141,6 +1177,11 @@ ATTRIBUTES_RULES = (
         "name each column once, in columns of the dictionary, and keep the whole table "
         "self_report while a group is",
     ),
+    ToolRule(
+        "Each grouping is a column of the dictionary.",
+        _groupings,
+        "name columns of the dictionary",
+    ),
 )
 
 
@@ -1153,7 +1194,11 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if args.source == "researcher":
         evidence = {"quote": (args.quote or "").strip(), "locator": "the researcher's own words"}
     groups = [g.model_dump() for g in args.measurement_groups]
-    regrouped = groups != ((ws.get("source_attributes") or {}).get("measurement_groups") or [])
+    before = ws.get("source_attributes") or {}
+    groupings = list(dict.fromkeys(args.groupings))
+    regrouped = groups != (before.get("measurement_groups") or []) or groupings != (
+        before.get("groupings") or []
+    )
     stated = {
         "measurement": args.measurement,
         "measurement_groups": groups,
@@ -1161,6 +1206,7 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "sampling": args.sampling,
         "larger_set": args.larger_set.strip(),
         "represents": args.represents,
+        "groupings": groupings,
     }
     # code cannot tell whether a passage states these, so they stay the agent's reading and are
     # confirmed again; where it says they come from is shown to the researcher with the passage.
@@ -1172,9 +1218,11 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "source_attributes",
         {
             **stated,
-            "source_marks": {k: "researcher" if k in own else "model" for k in ATTRIBUTE_KEYS},
+            "source_marks": {
+                k: "researcher" if k in own else "model" for k in (*ATTRIBUTE_KEYS, "groupings")
+            },
             "stated_from": args.source,
-            "confirmed": own == set(ATTRIBUTE_KEYS),
+            "confirmed": own - {"groupings"} == set(ATTRIBUTE_KEYS),
             **({"evidence": evidence} if evidence else {}),
         },
     )
@@ -1259,6 +1307,11 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
             f"Larger group: {stored.get('larger_set') or 'none stated'}.",
             "Sample stands for that group: "
             f"{_REPRESENTS.get(stored.get('represents'), stored.get('represents'))}.",
+            *(
+                [f"Columns that group rows: {', '.join(stored['groupings'])}."]
+                if stored.get("groupings")
+                else []
+            ),
             f"These come from {origin}. They are a proposal until you confirm them.",
             *([f'The passage cited: "{passage}"'] if passage else []),
             *how_to_answer,
@@ -1279,7 +1332,9 @@ def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str,
     confirmed = {
         **stored,
         "confirmed": not open_,
-        "source_marks": {k: "model" if k in open_ else "researcher" for k in ATTRIBUTE_KEYS},
+        "source_marks": {
+            k: "model" if k in open_ else "researcher" for k in (*ATTRIBUTE_KEYS, "groupings")
+        },
     }
     put(ws, "source_attributes", confirmed, Actor.user)
     return confirmed, open_

@@ -4,6 +4,7 @@ model's answer and auto mode confirm nothing."""
 import pytest
 from logos_contract.artifacts import PROJECT_VIEWS, carried_from
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
+from logos_engine.harness import Actor
 
 from logos_experiment_design import ledger
 from logos_experiment_design.plan import assemble, plan_program_hashes, program_hashes
@@ -498,3 +499,17 @@ def test_a_column_the_dataset_proposed_after_the_exposure_stays_out_of_the_wide_
     assert "EdLevel" in adjustment.wide_set(ws, program)  # positive control: nothing places it
     world._reclaim(ws, {"EdLevel": {"value": "after", "source": "model", "status": "proposed"}})
     assert "EdLevel" not in adjustment.wide_set(ws, program)
+
+
+@pytest.mark.parametrize(
+    ("design", "expected"),
+    [("cross_section", 1), (None, 0)],  # the second row is the control: the same group, no fact
+)
+def test_columns_made_in_different_ways_are_no_fact_about_when_one_was_fixed(
+    placed, design, expected
+):
+    """A measurement group says how columns were made, not when: only the design is a fact."""
+    _, ws = placed
+    attributes = {"design": design, "measurement_groups": [{"columns": ["Age", "WorkExp"]}]}
+    ws.update("snapshot", lambda _: {"sources": [{"attributes": attributes}]}, Actor.code)
+    assert len(ledger.order_facts(ws, "WorkExp")) == expected

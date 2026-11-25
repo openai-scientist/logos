@@ -83,6 +83,31 @@ def test_shuffling_the_outcome_changes_no_finding_and_shuffling_a_column_does(
     assert (findings_of(ws) != before) is changes
 
 
+@pytest.mark.parametrize(
+    ("file_order", "occasions", "expected"),
+    [
+        # the stated occasions order the series, whatever the order of the file
+        (["a", "b", "c"], {"a": 1, "b": 2, "c": 3}, ["a", "b"]),
+        (["c", "b", "a"], {"a": 1, "b": 2, "c": 3}, ["a", "b"]),
+        # control: the same columns in one series with no occasion are no earlier measure
+        (["a", "b", "c"], {}, []),
+        (["c", "b", "a"], {}, []),
+    ],
+)
+def test_earlier_columns_are_those_of_the_series_with_a_smaller_stated_occasion(
+    tmp_path, file_order, occasions, expected
+):
+    frame = pd.DataFrame({name: np.arange(20.0) for name in file_order})
+    _, ws = _prepared(tmp_path, frame)
+    rows = [
+        {**r, "series": "quantity", **({"occasion": occasions[r["column"]]} if occasions else {})}
+        for r in ws.get("dictionary")
+    ]
+    put(ws, "dictionary", rows)
+    found = screen.earlier_columns(ws, ["c"])
+    assert {k: sorted(v) for k, v in found.items()} == ({"c": expected} if expected else {})
+
+
 def test_a_screening_that_found_every_check_applicable_is_an_empty_list_not_none(tmp_path):
     _, ws = prepared(tmp_path)
     screen.record(ws, {"screening": {"findings": [], "not_applicable": []}})
