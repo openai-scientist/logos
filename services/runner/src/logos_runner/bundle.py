@@ -18,6 +18,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_contract import JobRequest, JobResult
 from logos_contract.jobs import BundleErrorType, BundleResult, NotComputed
@@ -37,7 +38,9 @@ from logos_runner import __version__
 from logos_runner.datasets import file_sha256
 from logos_runner.firewall import known_module
 
-_ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
+#: Most distinct values of an exposure column whose values count as levels.
+_MAX_LEVELS = 20
+_ERROR_TYPES =frozenset(typing.get_args(BundleErrorType))
 #: The harness's word for a key that is not a column of the frame.
 _UNDECLARED = "undeclared_column"
 _SANDBOX_CODES: dict[str, NotComputed] = {
@@ -104,6 +107,8 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     n_rows = len(part)
     if n_rows == 0:
         return _not_computed("too_few_rows")
+    if purpose != "search" and _small_exposure_level(part, ask, control, ask.min_cell):
+        return _not_computed("disclosure")
     parquet = BytesIO()
     part.to_parquet(parquet, index=False)
     seconds = request.limits.max_seconds - (time.monotonic() - started)
@@ -118,12 +123,34 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         if purpose == "search"
         else None,
     )
-    return _result(sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose)
+    return _result(
+        sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose, ask.min_cell
+    )
 
 
-def _result(found: dict | SandboxError, n_rows: int, purpose: str = "explore") -> JobResult:
+def _small_exposure_level(part: Any, ask: Any, control: Any, min_cell: int) -> bool:
+    """Whether a level of the exposure has fewer than ``min_cell`` rows in the part handed over.
+    The runner counts them itself, in the rows it gives the code. A column with more than
+    ``_MAX_LEVELS`` distinct values (a measured exposure) has no levels to count."""
+    names = [*([ask.exposure] if ask.exposure else []), *(control.exposure if control else [])]
+    for name in dict.fromkeys(names):
+        if name not in part.columns:
+            continue
+        column = part[name].dropna()
+        if pd.api.types.is_numeric_dtype(column) and column.nunique() > _MAX_LEVELS:
+            continue
+        if (column.value_counts() < min_cell).any():
+            return True
+    return False
+
+
+def _result(
+    found: dict | SandboxError, n_rows: int, purpose: str = "explore", min_cell: int = 5
+) -> JobResult:
     """The job result of what the sandbox gave, read as untrusted. A search gives diagnostics and
-    never an estimate, whatever the container wrote; the other purposes give an estimate."""
+    never an estimate, whatever the container wrote; the other purposes give an estimate. An
+    estimate whose own ``n_used`` is below ``min_cell`` is withheld; its larger ``n_used`` is the
+    code's statement, which the result marks as such."""
     if isinstance(found, SandboxError):
         return _not_computed(_SANDBOX_CODES[found.kind])
     error = found.get("error")
@@ -149,6 +176,9 @@ def _result(found: dict | SandboxError, n_rows: int, purpose: str = "explore") -
         return JobResult(status="done", bundle=result, runner_version=__version__)
     if result.estimate is None or result.estimate.n_used > n_rows:
         return _not_computed("error")
+    if result.estimate.n_used < min_cell:
+        return _not_computed("disclosure")
+    result.support = "stated_by_code"
     return JobResult(status="done", bundle=result, runner_version=__version__)
 
 
