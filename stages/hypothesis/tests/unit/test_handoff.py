@@ -445,6 +445,19 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     summary = first.literature_summary
     assert summary is not None and summary["prediction"] == "> 0"
     assert sum(summary["counts"].values()) == len(summary["card_ids"])
+    # the cards the set cites travel with it, under their ids; a card no hypothesis cites does not
+    held = ws.get("cards")
+    assert "card-p-3" not in [c["card_id"] for c in result.evidence_cards]
+    ws.put("cards", [*held, Card(card_id="card-p-3", record_id="p-3").model_dump(mode="json")],
+           Actor.code)  # fmt: skip
+    assert "card-p-3" in [c["card_id"] for c in ws.get("cards")]  # positive control
+    result = build_hypothesis_set(ws)
+    assert [(c["card_id"], c["title"], c["year"]) for c in result.evidence_cards] == [
+        ("card-p-1", "Alpha {study}", 2020),
+        ("card-p-2", "Beta study", 0),
+    ]
+    assert result.evidence_cards[0]["population"]["value"] == "developers"
+    assert result.evidence_cards[0]["effects"][0]["quote"] == "were related"
     base = build_literature_base(ws)
     assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
                              base.id: content_hash(base)}  # fmt: skip

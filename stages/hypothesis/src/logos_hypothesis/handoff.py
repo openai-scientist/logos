@@ -739,6 +739,35 @@ def _entry(
     )
 
 
+def _cited_cards(
+    ws: Workspace, entries: list[HypothesisEntry], records: list[Decision]
+) -> list[dict[str, Any]]:
+    """The cards the set cites, as the literature base holds them, trimmed to what a design reads:
+    the study (title, year), its design and population, and each effect with its quote."""
+    ids: set[str] = set()
+    for e in entries:
+        ids.update(i for step in e.evidence_trail for i in step.get("card_ids") or [])
+        ids.update((e.prior_effect_range or {}).get("card_ids") or [])
+        ids.update((e.sesoi_suggestion or {}).get("card_ids") or [])
+    refs = [ref for d in records for ref in d.evidence_refs]
+    ids.update(ref.removeprefix("card:") for ref in refs if ref.startswith("card:"))
+    studies = {r["record_id"]: r for r in ws.get("records") or []}
+    kept = ("exposure", "outcome", "measure", "value", "ci_low", "ci_high", "direction", "quote")
+    return [
+        {
+            "card_id": c["card_id"],
+            "record_id": c["record_id"],
+            "title": studies.get(c["record_id"], {}).get("title", ""),
+            "year": studies.get(c["record_id"], {}).get("year", 0),
+            "design": c.get("design") or {},
+            "population": c.get("population") or {},
+            "effects": [{k: e.get(k) for k in kept} for e in c.get("effects") or []],
+        }
+        for c in ws.get("cards") or []
+        if c["card_id"] in ids
+    ]
+
+
 def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
     """The set of ``_handed_over``, its failed checks recorded as gaps; ``None`` with no
     hypothesis."""
@@ -749,21 +778,16 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
     base = build_literature_base(ws)
     appraisals = ws.get("appraisals") or []
     records = ledger.held(ws)
+    entries = [
+        _entry(ws, by_id[i], selection["primary"], ws.get("cards") or [], appraisals, records)
+        for i in selection["ids"]
+    ]
     return HypothesisSet(
         id=HYPOTHESIS_SET_ID,
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
-        hypotheses=[
-            _entry(
-                ws,
-                by_id[i],
-                selection["primary"],
-                ws.get("cards") or [],
-                appraisals,
-                records,
-            )
-            for i in selection["ids"]
-        ],
+        hypotheses=entries,
+        evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
         decisions=records,
         ledger=research_ledger.carry(
