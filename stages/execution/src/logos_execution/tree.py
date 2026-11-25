@@ -56,6 +56,8 @@ _WORDS = {
         "idea": "idea not run (the node cap was reached)",
         "outranked": "higher held-out error than {by}",
         "no_fit": "no held-out fit was computed for it",
+        "outside_bounds": "held-out fit computed but held back by the locked bound on "
+        "{measure}: {value} against {limit}",
         "above": "does not pass the false discovery level",
         "status": {
             GOOD: "kept",
@@ -87,6 +89,8 @@ _WORDS = {
         "idea": "ý tưởng chưa chạy (đã hết số nút cho phép)",
         "outranked": "sai số trên hàng giữ lại cao hơn {by}",
         "no_fit": "chưa tính được độ khớp trên hàng giữ lại cho nút này",
+        "outside_bounds": "đã tính độ khớp trên hàng giữ lại nhưng bị giữ lại bởi ngưỡng đã khóa "
+        "của {measure}: {value} so với {limit}",
         "above": "không qua mức kiểm soát khám phá sai",
         "status": {
             GOOD: "giữ",
@@ -252,6 +256,9 @@ def bh_adjust(p_values: list[float]) -> list[float]:
 #: all fail (``partial_fit``), as an anchor and not as a winner.
 HELD_OUT_FIT, PLANNED_ANALYSIS, PARTIAL_FIT = "held_out_fit", "planned_analysis", "partial_fit"
 NO_FIT = "no_held_out_fit"
+#: The reason of a node whose held-out fit was computed but exceeds a locked bound; the measure
+#: follows the colon.
+OUTSIDE_BOUNDS = "outside_bounds"
 
 
 def _fit_diagnostics(node: dict[str, Any]) -> dict[str, Any]:
@@ -265,6 +272,35 @@ def has_fit(node: dict[str, Any], settings: Any) -> bool:
     return search.eligible(
         {"status": fit.get("status"), "diagnostics": fit.get("diagnostics")}, settings
     )
+
+
+def _bounds(settings: Any) -> dict[str, float]:
+    """The locked bounds a held-out fit must stay inside, by the measure they limit."""
+    return {
+        "overlap_outside_share": settings.search_max_overlap_outside,
+        "smd_max": settings.search_max_smd,
+    }
+
+
+def _held_back_by(node: dict[str, Any], settings: Any) -> str | None:
+    """The first locked bound a computed held-out fit exceeds: the node scored, every fold fitted,
+    the loss is a number and a balance measure was computed above its bound. None when the fit is
+    inside the bounds or was not computed."""
+    fit = node.get("fit") or {}
+    diag = _fit_diagnostics(node)
+    if (
+        fit.get("status") != "scored"
+        or not diag.get("converged")
+        or diag.get("fold_failures")
+        or diag.get("outcome_cv_loss") is None
+    ):
+        return None
+    for measure, limit in _bounds(settings).items():
+        value = diag.get(measure)
+        computed = search._measure_state(diag, measure) == "computed"
+        if computed and value is not None and value > limit:
+            return measure
+    return None
 
 
 def _folds_all_failed(node: dict[str, Any]) -> bool:
@@ -388,7 +424,9 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                 elif ranked:  # a held-out loss ranks prediction, not the estimand: it stays kept
                     reason = f"outranked:{top[0]}"
                 else:  # no node has a held-out fit to rank by: no best node, and the line says so
-                    reason = NO_FIT
+                    held = _held_back_by(node, settings)
+                    held = _held_back_by(node, settings)
+                    reason = f"{OUTSIDE_BOUNDS}:{held}" if held else NO_FIT
             elif node["approach"] == REGISTRY:
                 reason = "baseline"
             elif node["stage"] == EXPLORE:
@@ -416,7 +454,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
             }
         )
     for public, node in zip(out, nodes, strict=True):
-        public["line"] = line_of(public, node, found["language"])
+        public["line"] = line_of(public, node, found["language"], _bounds(settings))
     return out
 
 
@@ -424,7 +462,12 @@ def _number(value: Any) -> str:
     return f"{value:.3g}" if isinstance(value, float) else str(value)
 
 
-def line_of(public: dict[str, Any], node: dict[str, Any], language: str) -> str:
+def line_of(
+    public: dict[str, Any],
+    node: dict[str, Any],
+    language: str,
+    bounds: dict[str, float] | None = None,
+) -> str:
     """The one plain sentence of a node: its hypothesis, how it computes and what it found. Every
     number in it is a computed value; the model's note joins it only when it holds no digit."""
     w = words(language)
@@ -454,6 +497,12 @@ def line_of(public: dict[str, Any], node: dict[str, Any], language: str) -> str:
         text += f"; {w['above']}"
     elif reason == NO_FIT:
         text += f"; {w['no_fit']}"
+    elif reason.startswith(f"{OUTSIDE_BOUNDS}:"):
+        measure = reason.split(":", 1)[1]
+        value = _fit_diagnostics(node).get(measure)
+        text += "; " + w["outside_bounds"].format(
+            measure=measure, value=_number(value), limit=_number((bounds or {}).get(measure))
+        )
     note = (node.get("note") or "").strip()
     if note and not any(c.isdigit() for c in note):
         text += f" ({note[:120]})"
