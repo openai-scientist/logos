@@ -62,8 +62,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         why="A claim you fix before the review is a confirmatory test. The review adds the claims "
         "it finds in the literature beside yours.",
         if_approved="Your claim, or the claim the review proposes and you approve, joins the "
-        "review as the first hypothesis. It is marked as yours only when you stated it. No step removes "
-        "it.",
+        "review as the first hypothesis. It is marked as yours only when you stated it. No step "
+        "removes it.",
         risk="A column that is a key, is measured after the outcome or repeats the outcome makes "
         "a weak claim. The checks show this, and the claim stays until you choose otherwise.",
         otherwise="Skip: the review proposes the claims itself and records that you stated none.",
