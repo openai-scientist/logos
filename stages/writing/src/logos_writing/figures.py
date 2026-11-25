@@ -1105,7 +1105,8 @@ class _Null(_Panel):
         ax = fig.add_axes(self.frame(top + TITLE_H, 1.7, 0.7, TEXT_W - 1.0, total))
         for r in self.bins:
             lo, hi = float(r["bin_low"]), float(r["bin_high"])
-            ax.bar((lo + hi) / 2, float(r["count"]), width=(hi - lo) * 0.94, color=GREY, lw=0)
+            height = float(r[self.figure.y.field])
+            ax.bar((lo + hi) / 2, height, width=(hi - lo) * 0.94, color=GREY, lw=0)
         seen = _num(self.observed, "observed")
         if seen is not None:
             ax.axvline(seen, color=ORANGE, lw=1.6)

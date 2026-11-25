@@ -1,13 +1,13 @@
-"""S3: a small count is blocked unless its object declares a unit that is not rows."""
+"""S3: a count between 1 and min_cell - 1 is blocked; no label in the artifact exempts it."""
 
 import pytest
 
 from logos_engine.disclosure import small_cells
 
 
-def _null(unit):
-    bins = [{"bin_low": i, "bin_high": i + 1, "count": i + 1} for i in range(4)]
-    return {"observed": 1.0, "bins": bins, **({"unit": unit} if unit else {})}
+def _null(tally):
+    bins = [{"bin_low": i, "bin_high": i + 1, tally: i + 1} for i in range(4)]
+    return {"observed": 1.0, "bins": bins}
 
 
 def _figure(unit):
@@ -20,12 +20,12 @@ def _figure(unit):
 @pytest.mark.parametrize(
     ("obj", "found"),
     [
-        ({"null": _null("permutations")}, False),
-        ({"null": _null(None)}, True),
-        ({"null": _null("rows")}, True),
-        (_figure("permutations"), False),
+        ({"unit": "permutations", "count": 3}, True),  # a label inside the artifact exempts nothing
+        ({"null": {**_null("count"), "unit": "permutations"}}, True),
+        (_figure("permutations"), True),
         (_figure(None), True),
+        ({"null": _null("permutations")}, False),  # positive control: its own key is no cell
     ],
 )
-def test_a_count_of_permutations_is_not_a_small_cell_but_an_undeclared_one_is(obj, found):
+def test_a_small_count_is_flagged_whatever_the_artifact_says_it_counts(obj, found):
     assert bool(small_cells(obj, 5)) is found
