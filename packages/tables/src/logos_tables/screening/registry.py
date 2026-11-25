@@ -283,7 +283,7 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     could not judge and why."""
     a = ScreeningArgs.model_validate(args)
     paired = {name for p in a.positivity for name in (p.exposure, *p.covariates)}
-    named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *paired}
+    named = {*a.numeric, *a.outcomes, *a.identifiers, *a.dates, *a.groupings, *paired}
     if not named <= {str(c) for c in frame.columns}:
         return {"error": UNKNOWN_COLUMN}
     if a.rows is not None and a.rows.unit_column not in (None, *map(str, frame.columns)):

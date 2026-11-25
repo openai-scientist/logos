@@ -34,6 +34,7 @@ from logos_dataset.workspace import (
     put_findings,
     question_rows,
     sources_of,
+    survey_design,
 )
 
 #: The name of the derived object of the stage that records the screening (``mapping.SCREENING``).
@@ -130,6 +131,7 @@ def screening_call(
     question_columns: Sequence[str] = (),
     rows: Mapping[str, Any] | None = None,
     earlier: Mapping[str, Sequence[str]] | None = None,
+    groupings: Sequence[str] = (),
 ) -> TableCall:
     """The call of the operation, with its thresholds from ``settings``. ``no_value_names`` are the
     columns whose values may not leave: no check names one of their levels. With ``rows`` the
@@ -141,6 +143,7 @@ def screening_call(
         dates=dates,
         identifiers=identifiers,
         not_groups=list(not_groups),
+        groupings=list(groupings),
         missing_codes={column: list(codes) for column, codes in missing_codes.items()},
         outcomes=list(outcomes),
         earlier={outcome: list(columns) for outcome, columns in (earlier or {}).items()},
@@ -156,6 +159,15 @@ def screening_call(
         threads=settings.screening_threads,
         **{name: getattr(settings, name) for name in _SAME_NAME},
     )
+
+
+def groupings_of(ws: Workspace) -> list[str]:
+    """The columns someone stated group rows: those of the source attributes (the agent's reading
+    until confirmed) and the cluster the researcher named in the survey design. None is guessed
+    from a name or from the values."""
+    stated = (ws.get("source_attributes") or {}).get("groupings") or []
+    cluster = survey_design(ws).get("cluster")
+    return list(dict.fromkeys([*stated, *([cluster] if cluster else [])]))
 
 
 def earlier_columns(ws: Workspace, outcomes: Sequence[str]) -> dict[str, list[str]]:
@@ -510,6 +522,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         ),
         exploration_rows(ws),
         earlier_columns(ws, outcomes),
+        [c for c in groupings_of(ws) if c in present],
     )
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings

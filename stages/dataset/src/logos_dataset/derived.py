@@ -1247,6 +1247,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
         analysis_unit=analysis_unit(ws),
         skipped_checks=screen.skipped_for_pairs(ws),
         read_clear=ws.get(screen.READ_CLEAR) or [],
+        groupings=screen.groupings_of(ws),
         ordered=confirmations.confirmed_orders(ws),
         times=timeline.columns if (timeline := timeline_of(ws)) else {},
     )

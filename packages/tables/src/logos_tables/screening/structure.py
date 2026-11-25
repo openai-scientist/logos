@@ -79,15 +79,16 @@ def _icc_of(values: np.ndarray, codes: np.ndarray) -> float | None:
 
 
 def cluster_icc(table: Table) -> list[Found]:
-    """Each column of categories or names with at least ``cluster_min_units`` units and two rows per
-    unit on average, in which a measured column has an intraclass correlation of at least
-    ``cluster_icc_min``. A column with one value per unit describes the unit and repeats nothing,
-    so it is not counted, and a column of ``not_groups`` names no group. The check reads the
-    numeric measured columns and, level by level, the categorical exposures, each with its largest
-    correlation: for each such group it names the outcomes and the categorical columns it did not
-    read, so that no finding on them does not read as no clustering. A group that was read and
-    resembles nothing is a ``Clear`` with its counts and largest correlation, and one with fewer
-    than two rows a unit, or fewer than ``cluster_min_units`` units, is a skip with that reason."""
+    """Each column of ``groupings``, which someone stated groups rows, with at least
+    ``cluster_min_units`` units and two rows per unit on average, in which a measured column has
+    an intraclass correlation of at least ``cluster_icc_min``. A column with one value per unit
+    describes the unit and repeats nothing, so it is not counted, and a column of ``not_groups``
+    names no group. The check reads the numeric measured columns and, level by level, the
+    categorical exposures, each with its largest correlation: for each such group it names the
+    outcomes and the categorical columns it did not read, so that no finding on them does not
+    read as no clustering. A group that was read and resembles nothing is a ``Clear`` with its
+    counts and largest correlation, and one with fewer than two rows a unit, or fewer than
+    ``cluster_min_units`` units, is a skip with that reason."""
     a = table.args
     frame = table.frame
     found: list[Found] = []
@@ -95,7 +96,7 @@ def cluster_icc(table: Table) -> list[Found]:
         column: [frame[column].to_numpy(dtype=float)] for column in table.numeric
     }
     measures.update(_level_indicators(table))
-    for group in [*table.categorical, *a.identifiers]:
+    for group in dict.fromkeys(a.groupings):
         if group in a.not_groups:
             continue
         cells = frame[group].astype(str).where(frame[group].notna())

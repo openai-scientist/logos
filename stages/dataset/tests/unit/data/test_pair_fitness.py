@@ -72,6 +72,7 @@ def _facts(**changes) -> PairFacts:
         analysis_unit=None,
         skipped_checks=[],
         read_clear=[{"columns": ["g"], "counts": {"n_units": 40, "n_rows": 200}}],
+        groupings=["g"],
     )
     return replace(base, **changes)
 
@@ -110,7 +111,8 @@ def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
     ("changes", "status", "reason"),
     [
         ({}, "ok", ""),  # positive control: a group was read and nothing resembled
-        ({"read_clear": []}, "unknown", "no column was read as a group"),
+        ({"groupings": []}, "unknown", "no grouping of rows is stated"),
+        ({"read_clear": []}, "unknown", "g was not read as a group of rows (not_read)"),
         (
             {
                 "read_clear": [],
@@ -119,12 +121,22 @@ def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
                 ],
             },
             "unknown",
-            "g could not be read",
+            "g was not read as a group of rows (too_few_rows_per_unit)",
+        ),
+        (
+            {  # the analysis unit covers the stated group that was not read
+                "read_clear": [],
+                "groupings": ["u"],
+                "repeated": [{"column": "u", "n_units": 50, "n_rows": 1000}],
+                "analysis_unit": "u",
+            },
+            "ok",
+            "",
         ),
     ],
-    ids=["read clear", "none read", "not checkable"],
+    ids=["read clear", "none stated", "none read", "not checkable", "covered"],
 )
-def test_the_cluster_dimension_is_ok_only_when_a_group_was_read(changes, status, reason):
+def test_the_cluster_dimension_is_ok_only_when_a_stated_group_was_read(changes, status, reason):
     pair = _one(_facts(**changes))
     assert pair.cluster.status == status and reason in pair.cluster.reason
 
