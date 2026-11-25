@@ -66,6 +66,11 @@ def _n(value: Any, lang: str = "en") -> str:
         return _t("f_not_computed", lang)
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, str):
+        try:
+            float(value)
+        except ValueError:  # a fact code states in words (a precision sentence) stays as written
+            return value
     return f"{float(value):.3g}" if abs(float(value)) < 1000 else f"{float(value):,.0f}"
 
 
