@@ -490,7 +490,7 @@ READABLE = (
     "variables", "waivers",
     "outcome_floors", "floor_choices",
     "family_menu", "first_answers", "lock_reminded", "teach_back", "round",
-    "tried_designs", "workbench",
+    "tried_designs", "workbench", "research_ledger",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
 )  # fmt: skip
 
