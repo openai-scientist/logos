@@ -1185,6 +1185,14 @@ def _draft(
                 "error": f"{args.difference.from_id} is no hypothesis on {stored['pair_key']}; "
                 "name the hypothesis this one differs from, on the same columns"
             }
+        if shared := next((h for h in found if h["claim_key"] == stored["claim_key"]), None):
+            return {
+                "error": f"{shared['id']} already has the claim key {stored['claim_key']}, and "
+                "records of the Platform, the design and the execution are kept under that key, so "
+                "a second hypothesis with it is refused. A different direction or different "
+                "columns is a hypothesis of its own; a different mechanism, population or form "
+                "of the same claim goes in with add_rival, with its grounds and what it predicts"
+            }
         stored["difference"] = args.difference.model_dump(mode="json")
     elif same is not None:
         if user or same.get("origin") in ("user", STUDENT):

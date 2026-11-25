@@ -529,6 +529,13 @@ def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stay
     assert "error" in record_hypothesis(ws, args(**other), Actor.agent)  # no difference stated
     refused = args(**other, difference={"from_id": "H9", "kind": "direction", "reason": "opposite"})
     assert "error" in record_hypothesis(ws, refused, Actor.agent)  # positive control
+    mechanism = {"from_id": "H1", "kind": "mechanism", "reason": "another path to the same sign"}
+    same_key = args(
+        statement="Remote work lifts satisfaction through autonomy.", difference=mechanism
+    )
+    refusal = record_hypothesis(ws, same_key, Actor.agent)
+    assert "claim key" in refusal["error"] and "add_rival" in refusal["error"]
+    assert len(ws.get("hypotheses")) == 1
     said = {"from_id": "H1", "kind": "direction", "reason": "the studies point both ways"}
     assert record_hypothesis(ws, args(**other, difference=said), Actor.agent)["id"] == "H2"
     first, second = ws.get("hypotheses")
@@ -536,6 +543,11 @@ def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stay
     result = build_hypothesis_set(selected(ws, ["H1", "H2"], "H1"))
     HypothesisSet.model_validate(result.model_dump(mode="json"))
     assert result.hypotheses[1].difference.kind == "direction"
+    # a stated difference never makes one claim key distinct
+    twin = result.model_dump(mode="json")
+    twin["hypotheses"][1]["claim_key"] = twin["hypotheses"][0]["claim_key"]
+    with pytest.raises(ValidationError):
+        HypothesisSet.model_validate(twin)
     # without the difference the same two claims are not a valid set
     plain = result.model_dump(mode="json")
     del plain["hypotheses"][1]["difference"]

@@ -528,6 +528,10 @@ class HypothesisSet(HandoffObject):
             if item.difference is not None:
                 if item.difference.from_id == item.id:
                     raise ValueError("a hypothesis differs from another one, not from itself")
+                if any(o is not item and o.claim_key == item.claim_key for o in self.hypotheses):
+                    raise ValueError(
+                        "a stated difference does not make a shared claim key distinct"
+                    )
                 key = f"{key}#{item.id}"
             keys.append(key)
         if len(set(keys)) != len(keys):
