@@ -263,3 +263,17 @@ def test_the_hand_off_carries_the_origin_student():
     assert entry.origin is Origin.student and entry.primary and entry.id == "H1"
     artifact = build_hypotheses(ws).hypotheses
     assert [h.origin for h in artifact] == ["student", "literature"]
+
+
+def test_a_claim_the_review_proposed_and_the_student_approved_is_not_handed_over_as_theirs():
+    ws = workspace()
+    ws.put(KEY, {"status": "stated", **CLAIM, "proposed_by": "agent"}, Actor.user)
+    name, _ = claim_call(ws)  # type: ignore[misc]
+    tool = next(ht.tool for ht in student_tools() if ht.tool.name == name)
+    with bound_workspace(ws):
+        tool.run(None, tool.args())  # type: ignore[arg-type]
+    agent_claim(ws)
+    # the researcher's approval keeps it in the set, but its origin is the agent's
+    assert "error" not in select(ws, ["H2"], "H1", [])
+    [first, *_] = build_hypothesis_set(ws).hypotheses  # type: ignore[union-attr]
+    assert first.id == "H1" and first.origin is Origin.model and first.primary
