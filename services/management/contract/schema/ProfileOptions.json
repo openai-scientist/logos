@@ -3,7 +3,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "exploration_fraction": {
-      "default": 0.5,
+      "default": 0.3,
       "exclusiveMaximum": 1,
       "exclusiveMinimum": 0,
       "title": "Exploration Fraction",

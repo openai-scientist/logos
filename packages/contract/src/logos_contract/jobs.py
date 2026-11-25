@@ -103,7 +103,7 @@ class ProfileOptions(ContractModel):
     text_codes_max: int = Field(5, ge=0)
     numeric_share: float = Field(0.98, gt=0, le=1)
     ordinal_max_levels: int = Field(11, ge=2)
-    exploration_fraction: float = Field(0.5, gt=0, lt=1)
+    exploration_fraction: float = Field(0.3, gt=0, lt=1)
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
 
 
