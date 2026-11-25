@@ -338,6 +338,9 @@ class HarnessSpec:
     #: The outputs (names of ``outputs``) the researcher can open while that question is open:
     #: each is built and delivered before it is asked, so what they accept can be read first.
     review_reads: tuple[str, ...] = ()
+    #: The limits that hold on the stage's table, one line each, which the agent's account of the
+    #: stage is written from (with ``outcome_tasks`` on); code's own limits still follow it.
+    stage_review_limits: Callable[[Workspace], list[str]] | None = None
     #: What a researcher's own words may settle at a question of this stage, from the workspace
     #: (``logos_engine.statements.Frame``); None, or a function that returns None, reads nothing.
     #: Words typed when refusing a call are read into candidate records, shown back to the
@@ -1111,6 +1114,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     split_note=h.split_note,
                     on_approved=h.on_stage_approved,
                     owes=h.stage_review_owes,
+                    limits=h.stage_review_limits,
                     account=(
                         account_writer(
                             ctx,

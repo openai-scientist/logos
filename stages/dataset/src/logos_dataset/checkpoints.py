@@ -218,6 +218,15 @@ _WORDS: dict[str, Checkpoint] = {
         risk="A relation can come from chance or from how the people were chosen; a lead is "
         "never a finding.",
     ),
+    "dataset.scan_relations": Checkpoint(
+        decides="See how the columns of your question relate to the others.",
+        why="A difference between groups or a column that repeats another is worth knowing "
+        "before leads and questions are chosen.",
+        if_approved="Code computes the relations on the exploration rows only; nothing is "
+        "recorded and your question is not changed.",
+        risk="A relation on exploration rows can come from chance; it is read as a hint, never "
+        "as a finding.",
+    ),
     "dataset.read_sample": Checkpoint(
         decides="Look at a few rows of public data to see how the cells are written.",
         why="Only public data that are already on the platform may be read this way; any "
@@ -375,6 +384,7 @@ HEADERS: dict[str, str] = {
     "dataset.group_labels": "Groups",
     "dataset.propose_variant": "Variants",
     "dataset.record_leads": "Leads",
+    "dataset.scan_relations": "Relations",
     "dataset.read_sample": "Sample",
     "dataset.undo_kind_fix": "Undo",
     "dataset.encode_order": "Order",
@@ -423,6 +433,7 @@ _LABELS_VI = {
     "dataset.group_labels": "đề xuất nhóm cho nhiều nhãn của một cột",
     "dataset.propose_variant": "đưa ra các biến thể câu hỏi mà nhiều dòng hơn trả lời được",
     "dataset.record_leads": "ghi lại những gì dữ liệu cho thấy có liên quan đến câu hỏi của bạn",
+    "dataset.scan_relations": "xem các cột liên quan với nhau ra sao trên các dòng khám phá",
     "dataset.read_sample": "xem vài dòng dữ liệu công khai để biết các ô được viết ra sao",
     "dataset.encode_order": "mã hóa các nhãn chữ có thứ tự của một cột thành số",
     "dataset.undo_kind_fix": "hoàn tác một thay đổi mã đã làm trên giá trị của một cột",
