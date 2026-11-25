@@ -1019,15 +1019,22 @@ def _decide_times(
     for column in open_:
         ledger.left_open(ws, column, "the documentation gives no passage that dates this column")
     if rest:
-        placed = [f"{i['column']} {i['tier']}" for i in rest if i["tier"] != "unknown"]
         said = []
-        if placed:
+        proposed = [i for i in rest if i["tier"] != "unknown"]
+        cited = [f"{i['column']} {i['tier']}" for i in proposed if i["quote"]]
+        uncited = [f"{i['column']} {i['tier']}" for i in proposed if not i["quote"]]
+        if cited:
             said.append(
-                f"the documents' own passages place {short_list(placed)} (a proposal, not "
+                f"the documents' own passages place {short_list(cited)} (a proposal, not "
                 "confirmed by you)"
             )
+        if uncited:
+            said.append(
+                f"no document passage dates {short_list(uncited)}; the stage's own reading "
+                "proposes it (not confirmed by you)"
+            )
         if open_:
-            said.append(f"the documents leave {short_list(open_)} open, so the time stays a limit")
+            said.append(f"no document passage dates {short_list(open_)}, so the time stays a limit")
         ws.note_decided(
             f"Timing: {'; '.join(said)}. To set a time yourself, name the column and before, "
             "concurrent, after or unknown in your note."
