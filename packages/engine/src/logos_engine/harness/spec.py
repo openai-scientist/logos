@@ -912,7 +912,6 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 journal,
                 policy_for(ctx.request),
                 ctx.step_key,
-                lambda typed: requests.open_objections(ws, typed, ctx.engine_key),
             )
         )
         ws = Workspace(ctx, journal)
@@ -992,7 +991,6 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                 journal,
                 policy_for(ctx.request),
                 ctx.step_key,
-                lambda typed: requests.open_objections(ws, typed, ctx.engine_key),
             )
         )
         state = journal.state

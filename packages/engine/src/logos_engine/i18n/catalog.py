@@ -487,10 +487,6 @@ def _vietnamese() -> Catalog:
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
         choose(CHOOSE_TAIL, '".'),
         _line(requests.LABEL, "Các yêu cầu của bạn và tình trạng từng yêu cầu:"),
-        _line(
-            requests.BIND_LABEL,
-            "Tôi hiểu yêu cầu của bạn là các bản ghi sau (nếu sai, hãy nói với tôi):",
-        ),
         _tail(state + re.escape(requests.STILL_OPEN) + "$", "vẫn còn mở"),
         _tail(state + re.escape(requests.NOT_DONE_BUDGET) + "$", NOT_DONE_BUDGET_VI),
         (
@@ -499,14 +495,6 @@ def _vietnamese() -> Catalog:
         ),
         _tail(state + re.escape(requests.DECLINED_WORDS), "đã từ chối: "),
         _tail(state + re.escape(requests.ALREADY_RECORDED), "đã có ("),
-        (
-            re.compile(
-                state + re.escape(requests.PARTLY_DONE) + r"(\d+/\d+)"
-                + re.escape(requests.CONFIRMED_BY_YOU) + "$",
-                re.M,
-            ),
-            lambda m: f"xong một phần ({m[1]} bạn đã xác nhận)",
-        ),
     ]  # fmt: skip
     headers = {
         "Import": "Nhập dữ liệu",

@@ -231,65 +231,82 @@ def _records(made: tuple[str | None, str | None]) -> list[dict]:
     ]
 
 
-def _bound(ws, before=(None, None)):
-    """A request made when the ledger holds ``before``, bound to the two subjects."""
+@pytest.mark.parametrize(
+    ("before", "after", "cited", "shown", "state"),
+    [
+        # the researcher's own record made after the request: shown, and citing it records it
+        (
+            (None, None),
+            ("researcher", "agent"),
+            "researcher-source",
+            ["researcher-source"],
+            "declined",
+        ),  # noqa: E501
+        # controls: the agent's record, a record made before the request, or none: not shown and
+        # a citation of it leaves the request open
+        ((None, None), ("researcher", "agent"), "agent-citation", ["researcher-source"], "open"),
+        (("researcher", None), ("researcher", None), "researcher-source", [], "open"),
+        ((None, None), (None, None), "researcher-source", [], "open"),
+    ],
+)
+def test_a_request_is_recorded_only_by_citing_the_researchers_record_made_after_it(
+    ws, before, after, cited, shown, state
+):
     ws.put("decisions", _records(before), Actor.code)
     [request] = requests.add(ws, [NOTE], "toy")
-    requests.bind(ws, request["id"], [{"kind": "origin_part", "subject": s} for s in SUBJECTS])
-    return request
-
-
-@pytest.mark.parametrize(
-    ("before", "after", "state", "answered"),
-    [
-        # every bound item has the researcher's own record made after the request: closed
-        ((None, None), ("researcher", "researcher"), "done", [True, True]),
-        # one of two: still open, and the match says which
-        ((None, None), ("researcher", None), "open", [True, False]),
-        # controls: the agent's records, or the researcher's made before the request, close nothing
-        ((None, None), ("agent", "agent"), "open", [False, False]),
-        (("researcher", "researcher"), ("researcher", "researcher"), "open", [False, False]),
-    ],
-)
-def test_a_bound_request_closes_only_when_every_item_has_the_researchers_record_after_it(
-    ws, before, after, state, answered
-):
-    _bound(ws, before)
     ws.put("decisions", _records(after), Actor.code)
-    requests.settle(ws)
-    [held] = requests.held(ws)
-    assert held["state"] == state
-    assert requests.matched(held, requests._records(ws)) == answered
+    [seen] = requests.agent_view(ws, {"requests": requests.held(ws)})["requests"]
+    assert [r["id"] for r in seen["researcher_records"]] == shown
+    assert "baseline" not in seen
+    requests.answer(ws, [], request["id"], "recorded", reason=RECORDED_WHY, record=cited)
+    assert [r["state"] for r in requests.held(ws)] == [state]
 
 
 @pytest.mark.parametrize(
-    ("outcome", "reason", "state"),
+    ("outcome", "reason", "record", "expected"),
     [
-        ("done", "", "open"),  # a bound request never closes by the agent's say-so
-        ("declined", "the file holds no such source", "declined"),  # control: a reason is allowed
+        ("open", "", "", ("open", None, None)),
+        (
+            "declined",
+            "the table holds no such column",
+            "",
+            ("declined", "the table holds no such column", None),
+        ),  # noqa: E501
+        (
+            "recorded",
+            "the source is the researcher's own record",
+            "researcher-source",
+            ("recorded", "the source is the researcher's own record", "researcher-source"),
+        ),
     ],
 )
-def test_the_agent_cannot_mark_a_bound_request_done(ws, outcome, reason, state):
-    request = _bound(ws)
-    did = [_entry("toy.draft_greeting", Outcome.done, affected=["greeting"])]
-    requests.answer(ws, did, request["id"], outcome, "draft_greeting", reason)
-    assert [r["state"] for r in requests.held(ws)] == [state]
+def test_every_request_reaches_the_ledger_with_its_words_state_and_reason(
+    ws, outcome, reason, record, expected
+):
+    from logos_engine import research_ledger
+
+    [request] = requests.add(ws, [NOTE], "toy")
+    ws.put("decisions", _records(("researcher", None)), Actor.code)
+    if outcome != "open":
+        requests.answer(ws, [], request["id"], outcome, reason=reason, record=record)
+    found = [e for e in research_ledger.entries(ws) if e.subject == f"request:{request['id']}"]
+    assert [
+        (e.kind, e.quote, e.by, e.request_state, e.request_reason, e.request_entry) for e in found
+    ] == [("open_question", NOTE, "researcher", *expected)]
 
 
 @pytest.mark.parametrize(
     ("text", "state"),
     [
         ("I meant Q1 when I asked", "open"),  # the researcher names it: reopened
-        ("something else", "done"),  # control: no id named, it stays closed
+        ("something else", "declined"),  # control: no id named, it stays closed
     ],
 )
 def test_a_researcher_reopens_a_closed_request_by_naming_it(ws, text, state):
-    _bound(ws)
-    ws.put("decisions", _records(("researcher", "researcher")), Actor.code)
-    requests.settle(ws)
-    assert [r["state"] for r in requests.held(ws)] == ["done"]
+    [request] = requests.add(ws, [NOTE], "toy")
+    requests.answer(ws, [], request["id"], "declined", reason=DECLINED_WHY)
+    assert [r["state"] for r in requests.held(ws)] == ["declined"]
     requests.reopen(ws, text)
-    requests.settle(ws)  # the records predate the reopen: they close nothing again
     assert [r["state"] for r in requests.held(ws)] == [state]
 
 
@@ -377,6 +394,18 @@ RUN_NOTE = (
     "(4) Em thấy lần chạy trước trên tệp này (2836d4c9) đã cho kết quả ngược dự đoán; em hiểu "
     "lần này là phân tích khám phá."
 )
+#: A second recorded note: a time statement, a question asked as causal, and a competing
+#: hypothesis in the student's own sentence, none of it behind a fixed prefix.
+OWN_WORDS_NOTE = (
+    "Em giữ H1 là giả thuyết chính, nhưng có mấy điều muốn đổi. (1) G1: sau. G2: sau. "
+    "Em hiểu studytime là cột trung gian: học thêm làm thay đổi thời gian tự học, nên em đặt "
+    "studytime đo SAU paid (studytime: sau) và không điều chỉnh theo studytime. "
+    "(2) Câu hỏi của em là học thêm có TÁC ĐỘNG lên G3 không (câu hỏi nhân quả); em hiểu dữ liệu "
+    "quan sát chỉ cho thấy liên hệ, nhưng muốn câu hỏi được ghi đúng là câu hỏi về tác động. "
+    "(3) Em muốn thêm giả thuyết đối lập H2 thành một giả thuyết riêng: học sinh yếu hơn mới "
+    "chọn đi học thêm, nên nhóm học thêm có thể có G3 thấp hơn dù lớp học thêm có ích. "
+    "(4) Em hiểu lần này là phân tích khám phá."
+)
 RUN_PREFACE = "Em giữ H1 là giả thuyết chính, nhưng có mấy điều muốn đổi."
 RUN_FRAGMENTS = (
     "nên không điều chỉnh theo studytime",
@@ -405,6 +434,16 @@ HELD_ORDER = {
         (
             RUN_NOTE,
             [("request", q) for q in RUN_FRAGMENTS],
+            False,
+            [],
+            None,
+            4,
+            [RUN_PREFACE],
+        ),
+        # a competing hypothesis typed as a plain sentence is a request as typed, like the rest
+        (
+            OWN_WORDS_NOTE,
+            [("request", q) for q in ("đo SAU paid", "TÁC ĐỘNG lên G3", "đối lập H2", "khám phá")],
             False,
             [],
             None,
@@ -469,9 +508,10 @@ def test_a_request_is_a_whole_unit_and_words_not_placed_alone_open_no_gate(
         parts = [p for p in statements.units(note) if note[p[0] : p[1]].startswith("(")]
         assert told["requests"] == [" ".join(note[a:b].split()) for a, b in parts]
     assert told.get("not_placed", []) == unplaced
+    # the words stay verbatim in the request store: no prefix of the line decides what is kept
+    assert [r["quote"] for r in requests.held(ws)] == told.get("requests", [])
     if owed and unplaced == [LONE_UNIT]:
-        lines = [e for e in researcher_additions.entries(ws) if e.subject == "addition:unplaced"]
-        assert [(e.kind, e.quote) for e in lines] == [("open_question", LONE_UNIT)]
+        assert LONE_UNIT in researcher_additions.words(ws)
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,8 @@ from logos_hypothesis.engine import build_harness
 RANGE_MAX = "4217.5"
 FINDING_SHARE = "0.6183"
 PAIR_EVENTS = "37 events"
+TIMING_REASON = "no column says which came first"
+MDE = 0.4417
 ORDER_TEXT = "usually lower than"
 
 
@@ -56,18 +58,45 @@ def _snapshot() -> dict[str, Any]:
             {"check_id": "order_candidate", "columns": ["remote", "pay"], "note": ORDER_TEXT},
         ],
         "pair_fitness": [
-            {"exposure": "remote", "sample_strength": {"reason": PAIR_EVENTS, "status": "limited"}}
+            {
+                "exposure": "remote",
+                "outcome": "pay",
+                "timing": {"status": "unknown", "reason": TIMING_REASON},
+                "sample_strength": {"reason": PAIR_EVENTS, "status": "limited"},
+                "claim_ceiling": "association",
+                "mde": MDE,
+            }
         ],
         "data_checks": [{"kind": LEAKAGE_FLAG, "columns": ["bonus"]}],
     }
 
 
-@pytest.mark.parametrize("planted", [RANGE_MAX, FINDING_SHARE, PAIR_EVENTS, ORDER_TEXT])
+@pytest.mark.parametrize("planted", [RANGE_MAX, FINDING_SHARE, ORDER_TEXT, str(MDE)])
 def test_a_statistic_in_the_snapshot_does_not_reach_the_view(planted):
     snapshot = _snapshot()
     assert planted in json.dumps(snapshot)  # positive control: the matcher finds it when present
     assert planted not in json.dumps(snapshot_view.agent_view(None, snapshot))
 
 
+def test_the_view_holds_each_dimension_of_a_pair_and_its_ceiling_and_no_finding():
+    view = snapshot_view.agent_view(None, _snapshot())
+    assert view["pair_fitness"] == [
+        {
+            "exposure": "remote",
+            "outcome": "pay",
+            "claim_ceiling": "association",
+            "timing": {"status": "unknown", "reason": TIMING_REASON},
+            "sample_strength": {"status": "limited", "reason": PAIR_EVENTS},
+        }
+    ]
+    assert "findings" not in view
+
+
 def test_the_engine_shows_a_model_the_view_and_not_the_stored_snapshot():
     assert build_harness().agent_views["snapshot"] is snapshot_view.agent_view
+
+
+def test_the_agent_reads_only_objects_that_have_a_view():
+    spec = build_harness()
+    assert spec.views_only
+    assert {"question", "research_ledger", "cards", "brief"} <= set(spec.agent_views)

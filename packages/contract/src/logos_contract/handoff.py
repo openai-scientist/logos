@@ -457,6 +457,13 @@ class HypothesisSet(HandoffObject):
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The cards the set cites (``evidence_trail``, ``prior_effect_range``, ``sesoi_suggestion``
+    #: and the ``card:`` refs of ``decisions``), copied from the literature base under the same
+    #: ids: title, year, design, population and each effect as the card states it with its quote.
+    #: Left out when empty, so a set saved without it keeps its hash.
+    evidence_cards: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_set(self) -> Self:

@@ -24,9 +24,9 @@ from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
 from logos_contract.jobs import BundleAsk, BundleSplit, JobLimits
-from logos_engine import EnvelopeRefused, RunContext
+from logos_engine import EnvelopeRefused, RunContext, research_ledger
 from logos_engine.context import RunInterrupted
-from logos_engine.harness import Workspace
+from logos_engine.harness import Workspace, requests
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 
@@ -181,34 +181,21 @@ def _depth(ws: Workspace, node: dict[str, Any]) -> int:
     return depth
 
 
-APPROACH_SUBJECT = "addition:approach"
-
-
 def researcher_approaches(ws: Workspace) -> list[dict[str, Any]]:
-    """The approach lines the researcher typed, each one candidate to try: the entries of the
-    research ledger whose subject starts with ``addition:approach``, by the researcher. A ledger
-    that cannot be read, or holds none, gives none."""
-    try:
-        from logos_engine import research_ledger
-
-        found = list(research_ledger.entries(ws))
-    except (ImportError, AttributeError, TypeError, ValueError, KeyError):
-        return []
+    """What the researcher asked this stage to do, each request a candidate approach to try:
+    its id as ``subject``, their words as typed as ``text``, and whether an approach carries it
+    out already (``tried``). The requests are the one record of their words. A request an
+    earlier stage left open comes with the ledger it handed over, its entry id as ``subject``."""
     tried = {n.get("researcher_line") for n in nodes_of(ws)}
-    lines = []
-    for entry in found:
-        get = entry.get if isinstance(entry, dict) else lambda k, e=entry: getattr(e, k, None)
-        subject, by = str(get("subject") or ""), str(get("by") or "")
-        if not subject.startswith(APPROACH_SUBJECT) or by.lower() not in ("researcher", "user"):
-            continue
-        lines.append(
-            {
-                "subject": subject,
-                "text": str(get("quote") or ""),
-                "tried": subject in tried,
-            }
-        )
-    return lines
+    asked = [(r["id"], r["quote"]) for r in requests.held(ws)]
+    asked += [
+        (e["id"], e["quote"])
+        for e in ws.get(research_ledger.OBJECT) or []
+        if e.get("kind") == "open_question"
+        and e.get("request_state") == requests.OPEN
+        and e.get("quote")
+    ]
+    return [{"subject": s, "text": q, "tried": s in tried} for s, q in asked]
 
 
 # -- ranking -------------------------------------------------------------------------------------

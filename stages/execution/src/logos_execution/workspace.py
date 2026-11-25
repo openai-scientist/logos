@@ -124,6 +124,7 @@ AGENT_VIEWS = {
             "replication",
             "replicator",
             "ledger",
+            "research_ledger",
             "candidates",
             "post_hoc",
             "rival_tests",

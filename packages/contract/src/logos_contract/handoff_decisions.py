@@ -607,6 +607,12 @@ class LedgerEntry(ContractModel):
     computation_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: For a ``finding``: the envelope entries that hold those computations' results.
     envelope_refs: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For an ``open_question`` that is a request of the researcher: where it stands (``open``,
+    #: ``done``, ``recorded`` or ``declined``), the reason the agent gave for declining or
+    #: recording it, and the action that did it or the id of the record that holds it.
+    request_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    request_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    request_entry: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: How strong a status is, for the record in force.

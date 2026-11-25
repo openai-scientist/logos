@@ -724,8 +724,8 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         told["requests"] = list(shown.requests)
         told["open_requests"] = [{"id": r["id"], "quote": r["quote"]} for r in asked.open_of(ws)]
         told["next"] = (
-            "bind each open request to the records it asks for with bind_request, then close "
-            "each with answer_request: done, or declined with why"
+            "close each open request with answer_request: done, recorded (citing one of its "
+            "researcher_records), or declined with why"
         )
     return told
 

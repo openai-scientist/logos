@@ -180,3 +180,61 @@ def test_a_hypothesis_without_a_test_level_is_unsealed_and_not_judged_with_the_r
     assert published["H2"]["assessment"]["value"] == "inconclusive"
     assert "no test level (alpha)" in published["H2"]["assessment"]["reason"]
     assert published["H1"]["assessment"]["value"] != "inconclusive"
+
+
+def test_the_approaches_offered_are_this_stages_requests_and_those_an_earlier_stage_left_open(
+    sealed,
+):
+    from logos_engine.harness import Actor, requests
+
+    from logos_execution import search
+
+    _, ws = sealed
+
+    def line(rid: str, state: str) -> dict:
+        return {
+            "id": f"request:experiment_design:{rid}",
+            "kind": "open_question",
+            "subject": f"request:{rid}",
+            "source": "student",
+            "state": "none",
+            "by": "researcher",
+            "quote": f"words of {rid}",
+            "request_state": state,
+        }
+
+    ws.put("research_ledger", [line("Q1", "open"), line("Q2", "declined")], Actor.code)
+    requests.add(ws, ["try a ridge fit"], "execution")
+    offered = {a["text"]: a["subject"] for a in search.researcher_approaches(ws)}
+    # the open one of the earlier stage and this stage's own; the declined one is not offered
+    assert offered == {
+        "words of Q1": "request:experiment_design:Q1",
+        "try a ridge fit": "Q1",
+    }
+
+
+def test_the_engineer_reads_the_research_ledger_an_earlier_stage_carried(sealed):
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine.harness import Actor
+    from logos_engine.harness.loop import _agent_value
+
+    from logos_execution.workspace import AGENT_VIEWS
+
+    _, ws = sealed
+    carried = [
+        {
+            "id": "request:experiment_design:Q1",
+            "kind": "open_question",
+            "subject": "request:Q1",
+            "source": "student",
+            "state": "none",
+            "by": "researcher",
+            "quote": "try a ridge fit",
+            "request_state": "open",
+        }
+    ]
+    ws.put("research_ledger", carried, Actor.code)
+    spec = SimpleNamespace(hidden=frozenset(), views_only=True, agent_views=AGENT_VIEWS)
+    assert json.loads(json.dumps(_agent_value(spec, ws, "research_ledger"))) == carried

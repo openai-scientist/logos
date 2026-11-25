@@ -572,7 +572,6 @@ async def ask_stage_review(
     left_asked = left_done = False  # the question came again, once, after a request was left open
 
     while not review.closed:
-        requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
         shown_before = set(ws.get(DECIDED_SHOWN) or [])
         fresh = [x for x in state.decided if x not in shown_before]
@@ -739,7 +738,6 @@ async def ask_stage_review(
             review.closed = True
             settle_once()
         journal.save()
-    requests.settle(ws)
     if requests.open_of(ws) or requests.unfinished(ws):
         # what the researcher asked and the stage did not close is a blocking finding of the
         # stage: the Platform carries it forward as an obligation

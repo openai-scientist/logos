@@ -140,7 +140,6 @@ BUILTIN_TOOLS = (
     "contract_status",
     "cannot_repair",
     "answer_request",
-    "bind_request",
     *PROJECT_TOOL_NAMES,
 )
 _LOOKS = ("read_object", "contract_status")  # the builtins that change nothing and need no item
@@ -270,7 +269,6 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
             ),
             *looks,
             request_tool(pipeline.entries),
-            bind_tool(),
             *project_tools(),
         ]
     )
@@ -299,7 +297,8 @@ class _OneAnswer(BaseModel):
     )
     record: str = Field(
         default="",
-        description="For recorded: the id of the ledger record that already holds the request.",
+        description="For recorded: the id of one of the request's researcher_records, the "
+        "researcher's own confirmed record made after it that holds what it asks for.",
     )
 
 
@@ -335,40 +334,10 @@ def request_tool(entries: Callable[[], Sequence[Any]]) -> Tool[Any]:
         "answer_request",
         "Close requests the researcher made, one in the fields of the call or several in "
         "`answers`: done, naming the tool you called after it that changed the work; declined, "
-        "with the reason the researcher will read; or recorded, citing the id of the ledger "
-        "record that already holds what the request asks for. Every open request must be closed "
-        "before the stage is accepted.",
+        "with the reason the researcher will read; or recorded, citing the id of a "
+        "researcher record shown with the request that holds what it asks for. Every open "
+        "request must be closed before the stage is accepted.",
         _AnswerRequestArgs,
-        run,
-        mutates=True,
-    )
-
-
-class _BoundItem(BaseModel):
-    kind: str = Field(description="The kind of the record, as the ledger of decisions names it.")
-    subject: str = Field(description="What the record is about, as the ledger names it.")
-
-
-class _BindRequestArgs(BaseModel):
-    id: str = Field(description="The id of the researcher's request, from the request list.")
-    items: list[_BoundItem] = Field(
-        description="Every record the request asks for; one note may ask for several."
-    )
-
-
-def bind_tool() -> Tool[Any]:
-    """The tool that says which records a request of the researcher asks for (``requests.bind``)."""
-
-    def run(ctx: Any, args: _BindRequestArgs) -> dict[str, Any]:
-        return requests.bind(current_workspace(), args.id, [i.model_dump() for i in args.items])
-
-    return Tool(
-        "bind_request",
-        "Say which records of the ledger a request of the researcher asks for, each as a kind and "
-        "a subject. The researcher reads your reading and can correct it. Code closes the request "
-        "only when the researcher has made every one of those records themselves after it; a "
-        "request you cannot bind stays open.",
-        _BindRequestArgs,
         run,
         mutates=True,
     )
@@ -784,7 +753,7 @@ def _agent_value(spec: "HarnessSpec", ws: Workspace, name: str) -> Any:
     None when the object is not written or the agent may not read it."""
     value = ws.get(name) if _may_read(spec, name) else None
     view = spec.agent_views.get(name) or (
-        (lambda _ws, held: requests.agent_view(held)) if name == requests.REQUESTS else None
+        requests.agent_view if name == requests.REQUESTS else None
     )
     return value if value is None or view is None else view(ws, value)
 
@@ -1780,7 +1749,7 @@ async def _repairs_once(
                     ),
                     task=pending["task"],
                     frame_results=True,
-                    tools=[*wrapped_now(), *builtins, request_tool(pipeline.entries), bind_tool()],
+                    tools=[*wrapped_now(), *builtins, request_tool(pipeline.entries)],
                     finish=Finish(
                         Repaired,
                         _accepted(

@@ -37,7 +37,7 @@ from logos_contract.handoff_decisions import (
     LedgerEntry,
 )
 
-from logos_engine import decisions, researcher_additions
+from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace, requests
 from logos_engine.harness.stage_review import (
     AGENT_CHANGES,
@@ -201,22 +201,36 @@ def _agent_changes(ws: Workspace) -> list[LedgerEntry]:
     ]
 
 
+def _request_entry(r: Mapping[str, Any]) -> LedgerEntry:
+    """One request of the researcher as a line: their words as typed, where it stands, why the
+    agent declined or recorded it, and what did it."""
+    state, reason, by_what = str(r["state"]), str(r.get("reason") or ""), str(r.get("entry") or "")
+    if state == requests.DECLINED and reason.startswith(requests.ALREADY_RECORDED):
+        state = requests.RECORDED
+        cited, _, reason = reason.removeprefix(requests.ALREADY_RECORDED).partition("): ")
+        by_what = cited
+    stage = str(r.get("stage") or "")
+    return LedgerEntry(
+        id=f"request:{stage}:{r['id']}",
+        kind="open_question",
+        subject=f"request:{r['id']}",
+        value=r["quote"],
+        source="student",
+        state="none",
+        by="researcher",
+        at=str(r.get("at") or ""),
+        quote=r["quote"],
+        stage=stage,
+        request_state=state,
+        request_reason=reason or None,
+        request_entry=by_what or None,
+    )
+
+
 def _open_questions(ws: Workspace) -> list[LedgerEntry]:
-    return [
-        LedgerEntry(
-            id=f"request:{r['id']}",
-            kind="open_question",
-            subject=f"request:{r['id']}",
-            value=r["quote"],
-            source="student",
-            state="none",
-            by="researcher",
-            at=str(r.get("at") or ""),
-            quote=r["quote"],
-            stage=str(r.get("stage") or ""),
-        )
-        for r in requests.open_of(ws)
-    ]
+    """Every request of the stage, closed or not: an entry of the same id is the present state,
+    so a later round updates it and none is written twice."""
+    return [_request_entry(r) for r in requests.held(ws)]
 
 
 def _limits(ws: Workspace, given: Sequence[Mapping[str, Any]]) -> list[LedgerEntry]:
@@ -345,7 +359,6 @@ def entries(
     own = [
         *_from_decisions(decisions.of_workspace(ws)),
         *_words(ws),
-        *researcher_additions.entries(ws),
         *_answers(ws),
         *_agent_changes(ws),
         *_open_questions(ws),

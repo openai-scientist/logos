@@ -55,8 +55,8 @@ class TryArgs(BaseModel):
     )
     researcher_line: str | None = Field(
         None,
-        description="The subject of one of the researcher's approach lines (object search, "
-        "researcher_approaches) that this code carries out. Try each such line once.",
+        description="The subject (request id) of one of the researcher's requests (object search, "
+        "researcher_approaches) that this code carries out. Try each such request once.",
     )
 
 
