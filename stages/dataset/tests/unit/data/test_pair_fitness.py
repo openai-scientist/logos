@@ -71,6 +71,7 @@ def _facts(**changes) -> PairFacts:
         time_columns=[],
         analysis_unit=None,
         skipped_checks=[],
+        read_clear=[{"columns": ["g"], "counts": {"n_units": 40, "n_rows": 200}}],
     )
     return replace(base, **changes)
 
@@ -103,6 +104,29 @@ def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
     assert getattr(pair, dimension).status == "unknown"
     assert reason in getattr(pair, dimension).reason and check_id in getattr(pair, dimension).reason
     assert pair.claim_ceiling == "association"
+
+
+@pytest.mark.parametrize(
+    ("changes", "status", "reason"),
+    [
+        ({}, "ok", ""),  # positive control: a group was read and nothing resembled
+        ({"read_clear": []}, "unknown", "no column was read as a group"),
+        (
+            {
+                "read_clear": [],
+                "skipped_checks": [
+                    {"check_id": "cluster_icc", "columns": ["g"], "reason": "too_few_rows_per_unit"}
+                ],
+            },
+            "unknown",
+            "g could not be read",
+        ),
+    ],
+    ids=["read clear", "none read", "not checkable"],
+)
+def test_the_cluster_dimension_is_ok_only_when_a_group_was_read(changes, status, reason):
+    pair = _one(_facts(**changes))
+    assert pair.cluster.status == status and reason in pair.cluster.reason
 
 
 @pytest.mark.parametrize("dimension", ["positivity", "cluster", "measurement", "missing"])

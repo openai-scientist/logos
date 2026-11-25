@@ -140,6 +140,9 @@ class PairFacts:
     analysis_unit: str | None
     skipped_checks: Sequence[Mapping[str, Any]] | None
     ordered: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    # the groups the cluster check read and found no resemblance in (``columns``, ``counts``,
+    # ``statistic``): a reading of the table, which no finding is
+    read_clear: Sequence[Mapping[str, Any]] = ()
     # the tier of each column on the timeline, relative to the exposure (the researcher's word
     # once confirmed, else a proposal)
     times: Mapping[str, Claim] = field(default_factory=dict)
@@ -731,6 +734,23 @@ def _covered(facts: PairFacts) -> set[str]:
     return {facts.analysis_unit, *finer}
 
 
+#: The reasons the cluster check gives for a group it could not read.
+_UNCHECKABLE = ("too_few_units", "too_few_rows_per_unit")
+
+
+def _unchecked_groups(facts: PairFacts) -> list[str]:
+    """The groups the cluster check could not read, in the order it skipped them."""
+    skipped = facts.skipped_checks or []
+    return list(
+        dict.fromkeys(
+            c
+            for s in skipped
+            if s["check_id"] == "cluster_icc" and s.get("reason") in _UNCHECKABLE
+            for c in (s.get("columns") or [])[:1]
+        )
+    )
+
+
 def _cluster(
     exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
 ) -> PairDimension:
@@ -759,9 +779,19 @@ def _cluster(
         return PairDimension(status="limited", reason=reason)
     blind = _not_judged(("cluster_icc",), (exposure,), facts) or _icc_blind_to(exposure, facts)
     if not units:
-        return (
-            PairDimension(status="unknown", reason=blind) if blind else PairDimension(status="ok")
-        )
+        if blind:
+            return PairDimension(status="unknown", reason=blind)
+        if facts.read_clear:
+            return PairDimension(status="ok")
+        unchecked = _unchecked_groups(facts)
+        if unchecked:
+            reason = (
+                f"{', '.join(unchecked)} could not be read for rows that resemble each other: "
+                "too few units or too few rows in each"
+            )
+        else:
+            reason = "no column was read as a group of rows, so nothing shows whether rows resemble"
+        return PairDimension(status="unknown", reason=reason)
     if facts.analysis_unit is None:
         reason = f"rows repeat a unit ({', '.join(units)}) with too few units to cluster by"
         return PairDimension(status="limited", reason=reason)

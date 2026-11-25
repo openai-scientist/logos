@@ -34,6 +34,7 @@ from logos_tables.screening.model import (
     PLAUSIBILITY,
     Answer,
     Check,
+    Clear,
     Found,
     Hit,
     ScreeningArgs,
@@ -244,7 +245,7 @@ def _results(check: Check, view: Table) -> list[Found]:
         return [Skip([], CHECK_FAILED)]
     return [
         Skip(item.columns, NOT_FINITE)
-        if isinstance(item, Hit) and not _all_finite(item.statistic)
+        if isinstance(item, Hit | Clear) and not _all_finite(item.statistic)
         else item
         for item in found
     ]
@@ -255,7 +256,7 @@ def _all_finite(statistic: Answer | None) -> bool:
     return all(math.isfinite(v) for v in numbers)
 
 
-def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
+def _entry(check: Check, hit: Hit | Clear, min_cell: int) -> Answer:
     rows = {k: v for k, v in hit.counts.items() if k not in NOT_ROWS}
     entry = {
         "check_id": check.id,
@@ -265,7 +266,8 @@ def _entry(check: Check, hit: Hit, min_cell: int) -> Answer:
         "counts": {**hit.counts, **suppress_together(rows, min_cell)},
         "statistic": hit.statistic,
     }
-    return {**entry, "levels": hit.levels} if hit.levels else entry
+    levels = hit.levels if isinstance(hit, Hit) else []
+    return {**entry, "levels": levels} if levels else entry
 
 
 def _readable_rows(typed: pd.DataFrame, raw: pd.DataFrame, a: ScreeningArgs) -> pd.DataFrame:
@@ -292,6 +294,7 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     skipped += gate_skips
     shapes_failed = bool(skipped)
     findings: list[Answer] = []
+    read_clear: list[Answer] = []  # what a check read and found nothing in: no finding, no gap
     running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]
 
     readable = _readable_rows(typed, frame, a)
@@ -328,6 +331,8 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
                 skipped.append(
                     {"check_id": check.id, "columns": item.columns, "reason": item.reason}
                 )
+            elif isinstance(item, Clear):
+                read_clear.append(_entry(check, item, a.min_cell))
             else:
                 findings.append(_entry(check, item, a.min_cell))
     shapes = [{"column": c, "kind": kind} for c, kind in single.shapes.items()]
@@ -336,6 +341,7 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
             "rows": len(typed),
             "shapes": shapes,
             "findings": findings,
+            "read_clear": read_clear,
             "not_applicable": skipped,
         }
     }

@@ -955,6 +955,7 @@ _CARD_OBJECTS = (
     "anomalies",
     "findings",
     screen.SKIPPED_CHECKS,
+    screen.READ_CLEAR,
 )
 
 #: The prelude as units of the harness scheduler. The quality answer comes first, because the first

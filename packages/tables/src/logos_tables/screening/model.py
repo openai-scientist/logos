@@ -168,7 +168,17 @@ class Skip:
     reason: str
 
 
-Found = Hit | Skip
+@dataclass(frozen=True)
+class Clear:
+    """A check that read ``columns`` and found nothing: the counts it read and the largest value of
+    its statistic. It is no finding; it says that the absence of one is a reading, not a gap."""
+
+    columns: list[str]
+    counts: dict[str, int | None]
+    statistic: dict[str, Any] | None = None
+
+
+Found = Hit | Skip | Clear
 
 
 @dataclass(frozen=True)

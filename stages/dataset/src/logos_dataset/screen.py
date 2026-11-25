@@ -42,6 +42,8 @@ DERIVED = "screening"
 PREFIX = "screen:"
 #: The workspace object of the checks that could not judge; None until a screening has answered.
 SKIPPED_CHECKS = "skipped_checks"
+#: The workspace object of the checks that read a group and found nothing: a reading, not a gap.
+READ_CLEAR = "read_clear"
 #: The workspace object that names what the last answered screening read; None when none answered.
 SCREENED_INPUTS = "screened_inputs"
 #: What ``SCREENED_INPUTS`` starts with while a screening is due; what the last screening read
@@ -284,6 +286,7 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     skipped = [_not_run(reason)] if reason is not None else screened["not_applicable"]
     kept = [s for s in ws.get(SKIPPED_CHECKS) or [] if s["check_id"] in MEASUREMENT_ANOMALIES]
     put(ws, SKIPPED_CHECKS, [*skipped, *kept], Actor.code)
+    put(ws, READ_CLEAR, screened.get("read_clear", []), Actor.code)
     _put_card_gap(ws, card_gaps(answer))
 
 
