@@ -89,7 +89,7 @@ class BankParity(ContractModel):
 PARITY_PASSED: tuple[BankParity, ...] = (
     BankParity(
         release="2026.11.11",
-        bankCommit="8805c0e1ef76f6aa1081f956d1007a164d1ccb5d",
+        bankCommit="50ba65b3b4aeb97c50c43b4c038a73ceb0bc776e",
         cases=8585,
     ),
 )
