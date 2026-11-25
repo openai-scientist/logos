@@ -129,14 +129,17 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
 
 def _small_exposure_level(part: Any, ask: Any, control: Any, min_cell: int) -> bool:
     """Whether a level of the exposure has fewer than ``min_cell`` rows in the part handed over.
-    The runner counts them itself, in the rows it gives the code. A column with more than
-    ``_MAX_LEVELS`` distinct values (a measured exposure) has no levels to count."""
+    The runner counts them itself, in the rows it gives the code. A column whose every value is a
+    number and that has more than ``_MAX_LEVELS`` distinct values (a measured exposure) has no
+    levels to count; the file's values arrive as text, so a number is told by its value, not by
+    the column's type."""
     names = [*([ask.exposure] if ask.exposure else []), *(control.exposure if control else [])]
     for name in dict.fromkeys(names):
         if name not in part.columns:
             continue
         column = part[name].dropna()
-        if pd.api.types.is_numeric_dtype(column) and column.nunique() > _MAX_LEVELS:
+        numbers = pd.to_numeric(column, errors="coerce")
+        if numbers.notna().all() and numbers.nunique() > _MAX_LEVELS:
             continue
         if (column.value_counts() < min_cell).any():
             return True

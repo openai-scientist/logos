@@ -227,6 +227,8 @@ def smallest_level(path, sha256) -> int:
 DISCLOSURE = [
     pytest.param("group", 1, None, "disclosure", id="exposure_level_below_min_cell"),
     pytest.param("group", 0, None, None, id="every_level_at_min_cell"),
+    # the file's numbers arrive as text: a measured exposure still has no levels to count
+    pytest.param("age", None, None, None, id="measured_exposure_read_as_text"),
     pytest.param(None, None, 4, "disclosure", id="own_support_below_min_cell"),
     pytest.param(None, None, 5, None, id="own_support_at_min_cell"),
 ]
