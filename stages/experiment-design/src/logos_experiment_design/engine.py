@@ -67,8 +67,9 @@ def _version() -> str:
 
 
 #: The time limits are measured on the saved runs (median active time 415 s, longest 881 s, longest
-#: wait for an answer 415 s); they are held while the run's ``enforce_budgets`` setting is on.
-BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=300)
+#: wait for an answer 415 s); they are held while the run's ``enforce_budgets`` setting is on. The
+#: lock task is 60% of the design work: a live run stopped it on time three times at 300 s.
+BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=900)
 
 
 def _gaps(ws) -> list[str]:

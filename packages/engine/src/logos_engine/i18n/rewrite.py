@@ -64,7 +64,14 @@ class _Pair:
     """A rewrite beside the question it rewrites, for the rules to read."""
 
     def __init__(self, source: dict[str, Any], said: _Said, catalog: Catalog) -> None:
-        self.source, self.said, self.catalog = source, said, catalog
+        # an option the model was not asked about (the catalog holds it) is not read
+        ids = {o["id"] for o in source["options"]}
+        kept = [o for o in said.options if o.id in ids]
+        self.source, self.said, self.catalog = (
+            source,
+            said.model_copy(update={"options": kept}),
+            catalog,
+        )
 
     def texts(self) -> tuple[list[str], list[str]]:
         s, r = self.source, self.said
@@ -281,6 +288,77 @@ def _script(p: _Pair) -> str | None:
     return f"write only in {NAMES[p.catalog.language]}, with no letters of another script ({shown})"
 
 
+def _line_ok(source: dict[str, Any], before: str, after: str, catalog: Catalog) -> bool:
+    """Whether one translated text keeps what its own source holds (every number, each marker, the
+    binding sentence, the script): a text that fails is shown as the source, the others are kept."""
+    if not before.strip():
+        return True
+    pair = _Pair(
+        {**source, "question": before, "options": []},
+        _Said(header="h", question=after, options=[]),
+        catalog,
+    )
+    return bool(after.strip()) and not any(
+        rule(pair) for rule in (_script, _numbers, _markers, _binding, _short)
+    )
+
+
+def _cut(header: str, source: str) -> str:
+    """The topic label cut at a word boundary when it is over the limit; the source label when it
+    is empty or has no boundary to cut at."""
+    said = " ".join(header.split())
+    if 1 <= len(said) <= HEADER_MAX:
+        return said
+    head = said[: HEADER_MAX + 1]
+    return head.rsplit(" ", 1)[0].strip() if " " in head else source
+
+
+def _said_word(catalog: Catalog, text: str) -> str:
+    return catalog.phrases.get(text, text)
+
+
+def _known(catalog: Catalog, text: str) -> bool:
+    """A text the catalog holds, as a source phrase or already in the run's language."""
+    return not text.strip() or text in catalog.phrases or text in catalog.phrases.values()
+
+
+def _built(
+    source: dict[str, Any],
+    options: list[AskOption],
+    said: list[_Option],
+    skipped: set[str],
+    catalog: Catalog,
+) -> list[AskOption]:
+    """The options with, for each text, the rewrite when it keeps its numbers and markers and the
+    source (in the catalog's words) when it does not or when the model was never asked."""
+    given = {o.id: o for o in said}
+    words = {w["id"]: w for w in source["options"]}
+    built = []
+    for o in options:
+        label = o.label.removesuffix(RECOMMENDED_MARK)
+        own = _Option(
+            id=o.id,
+            label=_said_word(catalog, label),
+            description=_said_word(catalog, o.description),
+        )
+        if o.id in skipped or o.id not in given or o.id not in words:
+            built.append(own)
+            continue
+        s, w = given[o.id], words[o.id]
+        built.append(
+            _Option(
+                id=o.id,
+                label=s.label if _line_ok(source, w["label"], s.label, catalog) else own.label,
+                description=(
+                    s.description
+                    if _line_ok(source, w["description"], s.description, catalog)
+                    else own.description
+                ),
+            )
+        )
+    return _marked(options, built, catalog)
+
+
 def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
     return (
         ToolRule("Write only in the student's language, in Latin letters: no Cyrillic, Chinese, "
@@ -421,6 +499,13 @@ class Rewriting:
         fixed = self.catalog.fixed
         protected, held = _protect(question, columns, fixed=fixed)
         background, _ = _protect(why, columns, held, fixed)
+        # an option the catalog already holds in the run's language is not sent to the model
+        skipped = {
+            o.id
+            for o in options
+            if _known(self.catalog, o.label.removesuffix(RECOMMENDED_MARK))
+            and _known(self.catalog, o.description)
+        }
         words = [
             {
                 "id": o.id,
@@ -429,6 +514,7 @@ class Rewriting:
                 "description": _protect(o.description, columns, held, fixed)[0],
             }
             for o in options
+            if o.id not in skipped
         ]
         source: dict[str, Any] = {
             "header": header,
@@ -446,8 +532,11 @@ class Rewriting:
             source["binding"] = binding
         digest = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()[:16]
 
+        last: list[_Said] = []
+
         def check(said: _Said, trace: Any) -> list[str]:
             pair = _Pair(source, said, self.catalog)
+            last[:] = [said]
             found = ((rule, rule.check(pair)) for rule in self.rules)
             return [f"{problem} ({rule.fix})" for rule, problem in found if problem]
 
@@ -461,22 +550,36 @@ class Rewriting:
             repairs=2,
             key=f"ask-{self.catalog.language}:{digest}",
         )
-        said = None if result is None else result.output
+        # The rules read the rewrite as a whole while the call repairs it; when it never passes,
+        # the last try is read line by line: a line that keeps its numbers and markers is used and
+        # a line that does not stays as the source, so one bad line never costs the others.
+        said = result.output if result is not None else (last[0] if last else None)
+        if said is not None and _ids(_Pair(source, said, self.catalog)):
+            said = None
         if said is None:
-            framed = await self._framed(ctx, source, options, digest)
+            framed = await self._framed(ctx, source, options, digest, skipped)
             if framed is not None:
                 return _restored(framed, held)
             return self.catalog.shown(question, options, why, header)
         other = self.catalog.option(OTHER)
-        shown = Shown(
-            said.question.strip(),
-            [*_marked(options, said.options, self.catalog), other],
-            said.header.strip(),
-        )
+        built = _built(source, options, said.options, skipped, self.catalog)
+        said_header = _cut(said.header, header)
+        title = self.catalog.headers.get(header) or said_header
+        if _line_ok(source, source["question"], said.question, self.catalog):
+            return _restored(Shown(said.question.strip(), [*built, other], title), held)
+        framed = await self._framed(ctx, source, options, digest, skipped)
+        if framed is not None:
+            return _restored(framed, held)
+        shown = Shown(self.catalog.text(source["question"]), [*built, other], title)
         return _restored(shown, held)
 
     async def _framed(
-        self, ctx: Any, source: dict[str, Any], options: list[AskOption], digest: str
+        self,
+        ctx: Any,
+        source: dict[str, Any],
+        options: list[AskOption],
+        digest: str,
+        skipped: set[str],
     ) -> Shown | None:
         """The second try, when the whole rewrite gave nothing: only the sentences on the lines of
         the frame, and the options, are translated; the data block stays as code wrote it. The
@@ -497,9 +600,12 @@ class Rewriting:
         }
         joined = {**source, "question": "\n".join(texts)}
 
+        last: list[_Frame] = []
+
         def check(said: _Frame, trace: Any) -> list[str]:
             if len(said.lines) != len(texts) or any("\n" in line for line in said.lines):
                 return ["write each line on its own, the same number of lines as given"]
+            last[:] = [said]
             pair = _Pair(joined, _as_said(said), self.catalog)
             checked = ((rule, rule.check(pair)) for rule in self.rules)
             return [f"{problem} ({rule.fix})" for rule, problem in checked if problem]
@@ -514,10 +620,12 @@ class Rewriting:
             repairs=2,
             key=f"ask-{self.catalog.language}:frame:{digest}",
         )
-        said = None if result is None else result.output
-        if said is None:
+        said = result.output if result is not None else (last[0] if last else None)
+        if said is None or _ids(_Pair(joined, _as_said(said), self.catalog)):
             return None
-        for (i, label, _), line in zip(found, said.lines, strict=True):
-            rows[i] = f"{label}: {line.strip()}"
-        shown = _marked(options, said.options, self.catalog)
-        return self.catalog.shown("\n".join(rows), shown, "", said.header.strip())
+        for (i, label, text), line in zip(found, said.lines, strict=True):
+            if _line_ok(source, text, line, self.catalog):
+                rows[i] = f"{label}: {line.strip()}"
+        shown = _built(source, options, said.options, skipped, self.catalog)
+        title = self.catalog.headers.get(source["header"]) or _cut(said.header, source["header"])
+        return self.catalog.shown("\n".join(rows), shown, "", title)
