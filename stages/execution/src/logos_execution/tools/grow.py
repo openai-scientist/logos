@@ -51,11 +51,18 @@ class ForkNote(BaseModel):
 
 class GrowArgs(BaseModel):
     stage: Literal["initial", "tune", "explore", "robust", "end"] = Field(
-        description="The stage to grow. A stage opens when the one before it is finished: "
-        "initial drafts approaches for each hypothesis, tune improves the one with the lowest "
-        "held-out error, explore follows directions (a subgroup, a modifier, another outcome), "
-        "robust forks the planned analysis for sensitivity. 'end' ends the tree now; a stage "
-        "left unfinished is a limit the package states."
+        description="The operation to run, in any order: initial drafts approaches for the "
+        "hypothesis with the fewest nodes, tune improves the one with the lowest held-out "
+        "error (needs a node that ran), explore follows directions (a subgroup, a modifier, "
+        "another outcome), robust forks the planned analysis for sensitivity (needs a node that "
+        "ran). 'end' ends the tree now; a stage with no node is a limit the package states."
+    )
+    repair: list[str] = Field(
+        default_factory=list,
+        description="Nodes of this stage that failed (a buggy leaf with its code and error) and "
+        "that you choose to repair now, each with its parent's code and the error in the "
+        "prompt. A node you leave is not repaired: say why in reason. One that cannot be "
+        "repaired (already repaired, no code, depth reached) is skipped and named in the result.",
     )
     nodes: int | None = Field(
         None,
@@ -73,7 +80,8 @@ class GrowArgs(BaseModel):
     reason: str = Field(
         "",
         max_length=200,
-        description="With stage 'end': why the tree ends here, in plain words with no digit.",
+        description="Why you chose this step (with 'end': why the tree ends here), in plain "
+        "words with no digit.",
     )
     forks: list[ForkNote] = Field(
         default_factory=list,
@@ -102,17 +110,18 @@ def _precheck(args: GrowArgs) -> str | None:
             return f"{note.node_id} is not a node of the tree"
         if reason := number_refusal(ws, note.reason):
             return reason
+    if args.reason and (reason := number_refusal(ws, args.reason)):
+        return reason
     if args.stage == END:
-        return number_refusal(ws, args.reason) if args.reason else None
+        return None
     if args.directions and args.stage != tree.EXPLORE:
         return "directions belong to the explore stage"
     found = tree.state(ws)
     if not found["rows"]:
         return "the tree has no rows to read yet"
-    before = tree.STAGES[: tree.STAGES.index(args.stage)]
-    if open_ := [s for s in before if not (found["stages"].get(s) or {}).get("done")]:
-        return f"grow {open_[0]} first: it has not finished (or end the tree)"
-    return None
+    from logos_execution import explore  # explore imports the tools, so it loads when called
+
+    return explore.missing_input(ws, args.stage)
 
 
 INQUIRIES = "inquiries"
@@ -155,7 +164,9 @@ def _grow(ctx: RunContext, args: GrowArgs) -> dict[str, Any]:
     cap = limits_of(ws).tree_nodes_per_call
     most = min(args.nodes or cap, cap)
     before = len(tree.state(ws)["nodes"])
-    done = explore.grow_stage(ctx, ws, args.stage, most)
+    allowed = explore.repairable(ws, args.stage)
+    skipped = [r for r in args.repair if r not in allowed]
+    done = explore.grow_stage(ctx, ws, args.stage, most, [r for r in args.repair if r in allowed])
     _keep_inquiries(ws)
     resolved = tree.resolved(ws)
     made = [
@@ -169,12 +180,14 @@ def _grow(ctx: RunContext, args: GrowArgs) -> dict[str, Any]:
         "made": made,
         "stage_done": done,
         "tree_ended": ended,
+        **({"not_repairable": skipped} if skipped else {}),
         "next": (
             "propose the findings to confirm with choose_findings"
             if ended
-            else f"call grow_tree again for {args.stage}"
-            if not done
-            else "read the object tree, then grow the next stage or end the tree"
+            else "no step is possible for this stage now: read the object tree, grow another "
+            "operation or end the tree"
+            if not made and not done
+            else "read the object tree, then choose the next operation or end the tree"
         ),
     }
 
@@ -185,7 +198,8 @@ def grow_tools() -> list[HarnessTool]:
             Tool(
                 "grow_tree",
                 "Grow the experiment tree of an explore round on the exploration rows, a few nodes "
-                "at a time, and steer it: pick the stage, give your own directions for the "
+                "at a time, and steer it: pick the operation in any order, name the failed nodes "
+                "to repair, give your own directions for the "
                 "explore stage, read the object tree between calls, and end the tree when "
                 "more nodes would not help. Code writes and runs each node, counts every test and "
                 "adjusts p over the whole tree; code ranks a hypothesis's nodes by held-out "

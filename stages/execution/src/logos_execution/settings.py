@@ -63,10 +63,10 @@ class ExecutionSettings(BaseModel):
     # a loss within this share of the best counts as a tie, which the earliest approach wins
     search_loss_tolerance: float = Field(0.01, ge=0, le=1)
     # The experiment tree of an explore round (exploration rows only, nothing is unsealed). Each
-    # stage has a hard cap of nodes that beats every other check, so each stage ends: initial
-    # drafts the approaches of each hypothesis, tune improves the best node, explore follows
-    # directions (modifiers, subgroups, other outcomes), robust forks the best nodes for
-    # sensitivity. A debug try counts as a node of its stage. At 0 a stage runs no node.
+    # stage has a cap of nodes that is a budget, not an order: initial drafts approaches,
+    # tune improves the best node, explore follows directions (modifiers, subgroups, other
+    # outcomes), robust forks the best nodes for sensitivity. A debug try counts as a node of its
+    # stage. At 0 a stage runs no node.
     tree_initial_max_nodes: int = Field(9, ge=0)
     tree_tune_max_nodes: int = Field(6, ge=0)
     tree_explore_max_nodes: int = Field(8, ge=0)
@@ -74,13 +74,7 @@ class ExecutionSettings(BaseModel):
     # the most nodes one grow_tree call makes: the Engineer reads the tree between calls and steers
     # the next one, so a call stays short
     tree_nodes_per_call: int = Field(3, ge=1)
-    # approaches drafted for each hypothesis before the initial stage may end on one good node
-    tree_drafts_per_hypothesis: int = Field(3, ge=1)
-    # the chance that a step debugs a buggy leaf instead of growing the tree, and how many debug
-    # tries in a row one lineage gets
-    tree_debug_probability: float = Field(0.5, ge=0, le=1)
+    # how many debug tries in a row one lineage gets
     tree_max_debug_depth: int = Field(3, ge=0)
     # an explore node is kept only when its Benjamini-Hochberg p over the whole tree is under this
     tree_keep_fdr: float = Field(0.05, gt=0, lt=1)
-    # the seed of the coin that picks a debug step, so a rerun of the stage follows the same path
-    tree_seed: int = Field(0, ge=0)

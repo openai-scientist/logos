@@ -1,25 +1,25 @@
 """The experiment tree of an explore round: on the exploration rows alone, a tree of analyses for
 each hypothesis of the plan grows and nothing is unsealed. The Engineer steers it with
-``grow_tree`` (``tools/grow.py``): it picks the stage to grow next, how many nodes a call makes,
-the directions of the explore stage, and when to end the tree; code makes every node, counts every
-test and keeps the caps, so what a node reads is still the exploration rows only.
+``grow_tree`` (``tools/grow.py``): it picks the operation to run next in any order, how many nodes
+a call makes, the buggy nodes to repair, the directions of the explore stage, and when to end the
+tree; code makes every node, counts every test and keeps the caps, so what a node reads is still
+the exploration rows only.
 
-Four stages, each with a hard node cap (settings ``tree_*_max_nodes``) that beats every other
-check, so each stage ends. ``initial`` drafts approaches for each hypothesis (the plan's program
-through the registry first, then analysis code a model writes) until a hypothesis has a node that
-ran; ``tune`` improves the node of each hypothesis with the lowest held-out error; ``explore``
-follows directions (a modifier, a subgroup, another outcome); ``robust`` forks the planned
-analysis of each hypothesis for sensitivity (the node with the lowest held-out error when the plan
-did not run).
+Four stages, each with a node cap (settings ``tree_*_max_nodes``) that is a budget only; the one
+dependency is on input: tune and robust need a node that ran. ``initial`` drafts approaches for
+the hypothesis with the fewest nodes (the plan's program through the registry first, then
+analysis code a model writes); ``tune`` improves the node of a hypothesis with the lowest
+held-out error; ``explore`` follows directions (a modifier, a subgroup, another outcome);
+``robust`` forks the planned analysis of a hypothesis for sensitivity (the node with the lowest
+held-out error when the plan did not run).
 
 A node that crashes, times out, is refused or has no estimate is a buggy node that keeps its error
-type and phase. A step debugs a buggy leaf with the chance ``tree_debug_probability`` up to
-``tree_max_debug_depth`` tries in a row, with the parent code and the error in the prompt; a
-hypothesis with no node that ran gets another draft. Every model step has a fixed fallback: a
-standard linear model for a draft, a sensitivity variant or a subgroup direction, a buggy node
-when no code comes back for a repair or an improvement. The node with the lowest held-out error
-(``tree.best_choice``) is where a tune step builds; the model never picks it and never sees an
-estimate or a p-value.
+type and phase. The Engineer repairs the ones it names, up to ``tree_max_debug_depth`` tries in a
+row, with the parent code and the error in the prompt; a buggy node it leaves stays as it is.
+Every model step has a fixed fallback: a standard linear model for a draft, a sensitivity variant
+or a subgroup direction, a buggy node when no code comes back for a repair or an improvement. The
+node with the lowest held-out error (``tree.best_choice``) is where a tune step builds; the model
+never picks it and never sees an estimate or a p-value.
 
 Every estimate is the runner's (analysis code) or the registry's (the plan's program). A p-value
 the runner does not return is derived by code from the 95% interval. Every test is counted and the
@@ -32,7 +32,6 @@ import ast
 import hashlib
 import json
 import math
-import random
 from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment
@@ -64,6 +63,7 @@ from logos_execution.tree import (
     IMPROVE,
     INITIAL,
     REGISTRY,
+    ROBUST,
     ROBUSTNESS,
     STAGES,
     TEMPLATE,
@@ -746,16 +746,28 @@ def _buggy_leaves(found: dict[str, Any], stage: str, depth_cap: int) -> list[dic
     ]
 
 
-def _coin(ws: Workspace, stage: str, count: int) -> random.Random:
-    return random.Random(f"{limits_of(ws).tree_seed}:{stage}:{count}")
+def repairable(ws: Workspace, stage: str) -> set[str]:
+    """The ids of the buggy nodes of a stage the Engineer may still repair."""
+    leaves = _buggy_leaves(tree.state(ws), stage, limits_of(ws).tree_max_debug_depth)
+    return {n["node_id"] for n in leaves}
 
 
-def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
-    """The next step of a stage, or None when the stage has nothing more to do."""
+def missing_input(ws: Workspace, stage: str) -> str | None:
+    """Why a stage cannot start yet: tune improves, and robust forks, a node that ran."""
     found, settings = tree.state(ws), limits_of(ws)
     hypotheses = [h["id"] for h in plan_of(ws).hypotheses]
-    rng = _coin(ws, stage, len(found["nodes"]))
-    debug = rng.random() < settings.tree_debug_probability
+    if stage == TUNE and not any(tree.best_of(found, h, settings) for h in hypotheses):
+        return "tune improves a node that ran with a held-out fit: draft first"
+    if stage == ROBUST and not any(tree.robust_anchor(found, h, settings) for h in hypotheses):
+        return "robust forks a node that ran: draft first"
+    return None
+
+
+def _next(ws: Workspace, stage: str, repairs: list[str]) -> dict[str, Any] | None:
+    """The next step of a stage, or None when no step is possible now. A repair is a buggy leaf
+    the Engineer named; code never picks one."""
+    found, settings = tree.state(ws), limits_of(ws)
+    hypotheses = [h["id"] for h in plan_of(ws).hypotheses]
     leaves = _buggy_leaves(found, stage, settings.tree_max_debug_depth)
     if _no_runner(found):  # only the registry's own draft of each hypothesis can still run
         if stage != INITIAL:
@@ -766,12 +778,9 @@ def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
                 return {"op": DRAFT, "hid": hid, "variant": 0}
         return None
 
-    def repair(hid: str | None = None) -> dict[str, Any] | None:
-        pool = [n for n in leaves if hid is None or n["hypothesis_id"] == hid]
-        if not (debug and pool):
-            return None
-        leaf = rng.choice(pool)
-        return {"op": DEBUG, "hid": leaf["hypothesis_id"], "parent": leaf["node_id"]}
+    for node_id in repairs:
+        if leaf := next((n for n in leaves if n["node_id"] == node_id), None):
+            return {"op": DEBUG, "hid": leaf["hypothesis_id"], "parent": leaf["node_id"]}
 
     mine = [n for n in found["nodes"] if n["stage"] == stage]
     if stage == INITIAL:
@@ -779,18 +788,10 @@ def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
         for hid in hypotheses:
             nodes = [n for n in mine if n["hypothesis_id"] == hid]
             drafts = sum(n["kind"] == DRAFT for n in nodes)
-            ok = any(n["ok"] for n in nodes)
-            if drafts < settings.tree_drafts_per_hypothesis or not ok:
-                needy.append((len(nodes), hid, drafts, ok))
-        if not needy:
-            return None
-        _, hid, drafts, ok = min(needy)
-        if drafts >= settings.tree_drafts_per_hypothesis and not ok and (step := repair(hid)):
-            return step
+            needy.append((any(n["ok"] for n in nodes), len(nodes), hid, drafts))
+        _, _, hid, drafts = min(needy)
         return {"op": DRAFT, "hid": hid, "variant": drafts}
     if stage == TUNE:
-        if step := repair():
-            return step
         best = {
             hid: b for hid in hypotheses if (b := tree.best_of(found, hid, settings)) is not None
         }
@@ -799,8 +800,6 @@ def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
         hid = min(best, key=lambda h: (sum(n["hypothesis_id"] == h for n in mine), h))
         return {"op": IMPROVE, "hid": hid, "parent": best[hid]["node_id"]}
     if stage == EXPLORE:
-        if step := repair():
-            return step
         waiting = next((n for n in mine if not n["ran"]), None)
         if waiting is None:
             return None
@@ -808,8 +807,6 @@ def _next(ws: Workspace, stage: str) -> dict[str, Any] | None:
     targets = [b for h in hypotheses if (b := tree.robust_anchor(found, h, settings)) is not None]
     if not targets:
         return None
-    if step := repair():
-        return step
     share = math.ceil(limits_of(ws).tree_robust_max_nodes / len(targets))
     counts = {
         t["node_id"]: sum(n["parent_id"] == t["node_id"] and n["kind"] == ROBUSTNESS for n in mine)
@@ -1000,10 +997,12 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
 # -- the stages ----------------------------------------------------------------------------------
 
 
-def _run_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
-    """Make the nodes of a stage until it has nothing more to do or reaches its cap, or until this
-    call has made ``most``. Whether the stage is done: a finished stage is marked, and a call that
-    stopped at ``most`` leaves it open for the next."""
+def _run_stage(
+    ctx: RunContext, ws: Workspace, stage: str, most: int, repairs: list[str]
+) -> bool:
+    """Make up to ``most`` nodes of a stage, or until no step is possible or its cap is reached.
+    Whether the stage is done: only its cap, a budget, finishes it; a stage with no step possible
+    now stays open for the Engineer to come back to."""
     found = tree.state(ws)
     if (found["stages"].get(stage) or {}).get("done"):
         return True
@@ -1012,33 +1011,34 @@ def _run_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
         cap = 0  # the researcher's question only: no direction beyond it is followed
     if stage == EXPLORE and not _no_runner(found):
         _propose(ctx, ws, cap)
-    reason = None
     made = 0
     while True:
         ctx.checkpoint()
         spent = sum(n["stage"] == stage and n["ran"] for n in tree.state(ws)["nodes"])
-        action = _next(ws, stage)
+        action = _next(ws, stage, repairs)
         if action is None:
-            break
+            return False
         if spent >= cap:
+            found = tree.state(ws)
             reason = f"stopped at the cap of {cap} nodes with work left"
-            break
+            found["stages"][stage] = {"done": True, "reason": reason}
+            tree.save(ws, found)
+            return True
         if made >= most:
             return False
         _make(ctx, ws, stage, action)
         made += 1
-    found = tree.state(ws)
-    found["stages"][stage] = {"done": True, "reason": reason}
-    tree.save(ws, found)
-    return True
 
 
-def grow_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
-    """One call of ``grow_tree``: up to ``most`` nodes of ``stage``; the tree ends when its last
-    stage is done. A stage that raises ends there with its reason, as a failed node does, and never
-    raises into the Engineer's turn. Whether the stage is done."""
+def grow_stage(
+    ctx: RunContext, ws: Workspace, stage: str, most: int, repairs: list[str] | None = None
+) -> bool:
+    """One call of ``grow_tree``: up to ``most`` nodes of ``stage``, repairing the buggy leaves the
+    Engineer named in ``repairs``; the tree ends when every stage has spent its cap. A stage that
+    raises ends there with its reason, as a failed node does, and never raises into the
+    Engineer's turn. Whether the stage is done."""
     try:
-        done = _run_stage(ctx, ws, stage, most)
+        done = _run_stage(ctx, ws, stage, most, repairs or [])
     except RunInterrupted:
         raise
     except Exception as error:  # noqa: BLE001  # a stage that raises ends with its reason
@@ -1052,14 +1052,16 @@ def grow_stage(ctx: RunContext, ws: Workspace, stage: str, most: int) -> bool:
 
 
 def end_tree(ws: Workspace, reason: str = "") -> None:
-    """Mark the tree ended. A stage not finished ends with the words that the Engineer ended the
-    tree, so the package states the limit."""
+    """Mark the tree ended. The stages that made no node are a limit the package states, with the
+    Engineer's reason; a stage that made nodes was the Engineer's to stop."""
     found = tree.state(ws)
-    why = "the Engineer ended the tree before this stage finished"
-    why += f": {reason}" if reason else ""
+    unrun = [s for s in STAGES if not any(n["stage"] == s for n in found["nodes"])]
+    if unrun:
+        why = f"the Engineer ended the tree with no node in: {', '.join(unrun)}"
+        found["limits"].append(f"{why}: {reason}" if reason else why)
     for stage in STAGES:
         if not (found["stages"].get(stage) or {}).get("done"):
-            found["stages"][stage] = {"done": True, "reason": why}
+            found["stages"][stage] = {"done": True, "reason": None}
     found["ended"] = now()
     tree.save(ws, found)
 
