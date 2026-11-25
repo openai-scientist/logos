@@ -699,6 +699,8 @@ def ask[M: BaseModel](
             repairs=ctx.settings.repairs,
             max_tokens=ctx.settings.call_max_tokens,
         )
+        for output, problems in result.rejected:  # a replay: what the check rejected live
+            best.offer(output, problems)
         if result.error is not None or result.output is not None:
             break
     answer = _settle(name, result, left, best)
@@ -732,6 +734,8 @@ async def ask_async[M: BaseModel](
             repairs=ctx.settings.repairs,
             max_tokens=ctx.settings.call_max_tokens,
         )
+        for output, problems in result.rejected:  # a replay: what the check rejected live
+            best.offer(output, problems)
         if result.error is not None or result.output is not None:
             break
     answer = _settle(name, result, left, best)
