@@ -19,7 +19,6 @@ from ..ask_text import agent_text_problems
 from ..context import RunContext
 from .contract import Workspace
 from .loop import current_tools
-from .stage_review import ACCOUNT_CHARS
 
 _LOOKS = ("read_object", "contract_status")
 
@@ -28,13 +27,15 @@ class Account(BaseModel):
     account: str = Field(min_length=20)
 
 
-def _task(facts: str, language: str) -> str:
+def _task(facts: str, language: str, room: int) -> str:
     return (
         "The stage is ending and the researcher will read your account first. Write it yourself, "
-        f"in {language}, in at most {ACCOUNT_CHARS} characters: what you did, what you are unsure "
-        "of, what you recommend and why. Say it as a colleague would; do not list tool names or "
-        "ids. Every number must be one you read in an object of the workspace. Code lists the "
-        "unfinished items and the open problems after your account, so do not repeat them.\n"
+        f"in {language}, in at most {room} characters (the gate shows no more, and code's limits "
+        "follow your account): what you did, what you found, what you are unsure of, what you "
+        "recommend and why. Say it as a colleague would; do not list tool names or ids. Every "
+        "number must be one you read in an object of the workspace. Code lists the unfinished "
+        "items and the open problems after your account, so do not repeat them; weigh the "
+        "limits of the table in your words.\n"
         f"What code knows:\n{facts or '- nothing to add'}"
     )
 
@@ -42,11 +43,11 @@ def _task(facts: str, language: str) -> str:
 def writer(
     ctx: RunContext, ws: Workspace, system: str, name: str
 ) -> Callable[[str], Awaitable[str]]:
-    """The function ``ask_stage_review`` takes as ``account``: facts in, the agent's words out, or
-    an empty text when the agent wrote none that passes."""
+    """The function ``ask_stage_review`` takes as ``account``: the facts and the room the gate
+    leaves in, the agent's words out, or an empty text when the agent wrote none that passes."""
     rounds = 0
 
-    async def account(facts: str) -> str:
+    async def account(facts: str, room: int) -> str:
         nonlocal rounds
         rounds += 1
         held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
@@ -54,8 +55,8 @@ def writer(
 
         def check(out: Account, trace: object) -> list[str]:
             found = agent_text_problems([out.account], held, language=language)
-            if len(out.account) > ACCOUNT_CHARS:
-                found.append(f"write at most {ACCOUNT_CHARS} characters, not {len(out.account)}")
+            if len(out.account) > room:
+                found.append(f"write at most {room} characters, not {len(out.account)}")
             return found
 
         result = await run_agent(
@@ -63,7 +64,7 @@ def writer(
             f"{name}-account-{rounds}",
             role="stage",
             system=f"{system}\n\nYou now write your account of the stage for the researcher.",
-            task=_task(facts, NAMES.get(language, language)),
+            task=_task(facts, NAMES.get(language, language), room),
             tools=[t for t in current_tools() if t.name in _LOOKS],
             finish=Finish(Account, check),
             limits=AgentLimits(max_turns=6, max_tokens=max(1, int(0.05 * ctx.budget.remaining))),
