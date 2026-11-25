@@ -346,6 +346,20 @@ class SetRowArgs(BaseModel):
         "proposal until the researcher confirms it.",
     )
     key_scope: Literal["within_source", "across_sources"] | None = None
+    series: str | None = Field(
+        None,
+        description="A short label shared by the columns that measure one quantity on different "
+        "occasions. Give it only to columns you know measure the same quantity; leave it out "
+        "when you do not know.",
+    )
+    occasion: int | None = Field(
+        None,
+        ge=1,
+        description="With a series: the order of this column's measurement within the series, "
+        "1 for the first. Give it only when the documentation or the researcher states which "
+        "was measured first; the position of a column in the file and its name say nothing "
+        "about it.",
+    )
     reason: str = Field(
         "",
         description="Why you read the meaning, role or time axis of this entry so, in one "
@@ -354,7 +368,7 @@ class SetRowArgs(BaseModel):
     )
 
 
-_ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
+_ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope", "series", "occasion")
 _RULES = ("min", "max", "levels", "unique")
 
 
@@ -469,7 +483,8 @@ class SetRowsArgs(BaseModel):
 
 _ROW_SUMMARY = (
     "Set attributes of dictionary rows, one entry per column: meaning, type, unit, role, time "
-    "axis, a valid range or levels or uniqueness (with rule_source) and the scope of a key. Send "
+    "axis, a valid range or levels or uniqueness (with rule_source), the scope of a key, and the "
+    "series and occasion of a column that measures one quantity on several occasions. Send "
     "every column of the item in one call; the contract status names the columns left. Each entry "
     "is checked on its own: the accepted ones are stored, each refused one comes back with its "
     "reason. A rule is run at once as a data check."
@@ -817,6 +832,9 @@ def _row_line(entry: SetRowArgs) -> str:
         parts.append("every value occurs once")
     if entry.key_scope:
         parts.append(f"key {entry.key_scope.replace('_', ' ')}")
+    if entry.series:
+        place = f", occasion {entry.occasion}" if entry.occasion else ""
+        parts.append(f"measures the quantity {entry.series.strip()}{place}")
     if entry.rule_source:
         parts.append(f"source: {_SOURCES[entry.rule_source]}")
     return f"{entry.column}: {', '.join(parts)}"
