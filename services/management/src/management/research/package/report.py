@@ -99,6 +99,12 @@ EVALUE_LEAD = (
 )
 EVALUE_HEADER = ["Comparison", "Scale", "E-value of the estimate", "E-value of the interval limit"]
 CONDITIONS_LEAD = "Conditions of the assurance level the result package states:"
+#: Where a power the result package leaves empty was measured instead.
+DESIGNED_POWER = "measured by the design stage on simulated tables before the lock"
+#: The heading of the limits every hypothesis shares, said once before the hypotheses.
+SHARED_LIMITS = "Limits that hold for every hypothesis, the most consequential first:"
+#: What a later list says of the lines it leaves out because a list above states them.
+SAID_ABOVE = "{n} more already stated above under the limits."
 NEXT_STEPS_LEAD = "What to do next, as the result package lists it:"
 NEXT_STEP_WHY = "why"
 NEXT_STEP_TEST = "test"
@@ -195,8 +201,10 @@ class _Builder:
         pkg: Mapping[str, Any],
         answers: Sequence[Mapping[str, Any]],
         premises: Sequence[SettledPremise] = (),
+        case: Mapping[str, Any] | None = None,
     ):
         self.objects, self.pkg, self.answers = objects, pkg, answers
+        self.case = as_dict(case)
         self.bundle = get(objects, BUNDLE)
         self.report = Report()
         self.summary = list(pkg.get("summary") or [])
@@ -236,18 +244,61 @@ class _Builder:
                 "p", f"{EXPLORATORY_LABEL}: every claim, figure and table below explores the data."
             )
         r.add("h", 2, "1. The question and the answer")
+        self._objective()
         if not self.findings:
             r.add("p", NO_FINDING)
             return
         for hid, finding in self.findings.items():
             if len(self.findings) > 1:
-                r.add("h", 3, f"{hid}. {MODEL}{self.hypothesis(hid).get('statement')}")
+                r.add("h", 3, f"{hid}. {_statement(self.hypothesis(hid))}")
             screen = first_screen(finding)
             if finding.selection is not None:
                 # where the order that selects the answer was stated, and when
                 screen.insert(2, ("The order", finding.selection.reason))
             r.add("cover", screen)
             self.place(fig.specification_figure(self.objects, self.hypothesis(hid)))
+
+    def _objective(self) -> None:
+        """What the researcher set out to answer, in their words, and what each hypothesis tests
+        with the state of its claim: a reader sees at once which part of the question a result
+        answers."""
+        r = self.report
+        problem = as_dict(self.case.get("problem")).get("text")
+        intent = as_dict(self.case.get("intent")).get("text")
+        limits = [str(c) for c in as_list(self.case.get("constraints")) if c]
+        if problem:
+            r.add("p", f"**What the study set out to answer.** {problem}")
+        if intent:
+            r.add("p", f"**What the answer is for.** {intent}")
+        if limits:
+            r.add("p", "**What the researcher set as bounds:**")
+            r.add("ul", limits)
+        rows = []
+        for h in plan_hypotheses(self.objects):
+            verdict = main_verdict(self.bundle, main_id(h))
+            claim = as_dict(verdict.get("assessment")).get("value")
+            rows.append(
+                (
+                    h.get("id"),
+                    _statement(h),
+                    plain(h.get("claim_type")) if h.get("claim_type") else "not recorded",
+                    plain(verdict.get("verdict")) if verdict.get("verdict") else "not computed",
+                    plain(claim) if claim else "not assessed",
+                )
+            )
+        if rows:
+            self.table(
+                [
+                    "Hypothesis",
+                    "What it tests",
+                    "Kind of claim",
+                    "Verdict of its rule",
+                    "Its claim",
+                ],
+                rows,
+                "The hypotheses that test the question: the verdict their locked rule reached, "
+                "and how far the claim stands beside it.",
+            )
 
     def done(self) -> None:
         r = self.report
@@ -397,11 +448,13 @@ class _Builder:
             )
             if len(self.summary) > 1:
                 r.add("h", 3, str(hid))
+            se = result.get("se_method")
             r.add(
                 "p",
                 f"Main estimate on the confirmation rows, planned design: {num(row['estimate'])}, "
                 f"95% interval {interval(row['ci_low'], row['ci_high'])}, p {num(row['p'])}, "
-                f"{num(row['rows_used'])} rows, margin {num(row['margin'])}.",
+                f"{num(row['rows_used'])} rows, margin {num(row['margin'])}."
+                + (f" Its standard errors: {_SE_WORDS.get(se, se)}." if se else ""),
             )
             self.place(fig.lock_figure(self.objects, hypothesis))
             self.place(fig.shape_figure(self.objects, hypothesis))
@@ -507,6 +560,8 @@ class _Builder:
         package = as_dict(get(self.objects, RESULT))
         trust = as_dict(as_dict(as_dict(package.get("quality")).get("trust")).get(hid))
         if trust:
+            power = trust.get("power_at_sesoi")
+            designed = designed_power(self.objects, hid) if power is None else None
             self.report.add("p", TRUST_LEAD)
             self.table(
                 TRUST_HEADER,
@@ -515,7 +570,7 @@ class _Builder:
                         num(trust.get("specifications")),
                         num(trust.get("same_sign")),
                         num(trust.get("exclude_zero")),
-                        num(trust.get("power_at_sesoi")),
+                        num(power) if designed is None else f"{num(designed)} ({DESIGNED_POWER})",
                         ", ".join(as_list(trust.get("failed_checks"))) or "none",
                     )
                 ],
@@ -603,15 +658,31 @@ class _Builder:
     def meaning(self) -> None:
         r = self.report
         r.add("h", 2, "4. What it means")
+        own = {hid: [x.text for x in f.limits] for hid, f in self.findings.items()}
+        shared = (
+            [t for t in next(iter(own.values())) if all(t in mine for mine in own.values())]
+            if len(own) > 1
+            else []
+        )
+        if shared:
+            r.add("p", SHARED_LIMITS)
+            r.add("ul", shared)
+        stated = set(shared)
         for hid, finding in self.findings.items():
             if len(self.findings) > 1:
                 r.add("h", 3, str(hid))
             if sizes := _size_lines(finding):
                 r.add("p", "The size on a practical scale:")
                 r.add("ul", sizes)
-            if finding.limits:
-                r.add("p", "Limits, each once, the most consequential first:")
-                r.add("ul", [x.text for x in finding.limits])
+            if alone := [t for t in own[hid] if t not in shared]:
+                r.add(
+                    "p",
+                    f"Limits of {hid} alone, the most consequential first:"
+                    if shared
+                    else "Limits, each once, the most consequential first:",
+                )
+                r.add("ul", alone)
+                stated.update(alone)
             if finding.reviews:
                 self.table(
                     ["Stage", "Severity", "What the reviewer raised", "What was done"],
@@ -631,11 +702,14 @@ class _Builder:
         if not questions:
             r.add("p", NOT_HELD)
         for owner in _OWNER_ORDER:
-            mine = [
+            asked = [
                 q["question"].removeprefix(QUESTION_LEAD[owner])
                 for q in questions
                 if q["owner"] == owner
             ]
+            mine = [q for q in asked if q not in stated]
+            if len(mine) < len(asked):
+                mine.append(SAID_ABOVE.format(n=len(asked) - len(mine)))
             if mine:
                 r.add(
                     "p",
@@ -665,8 +739,13 @@ class _Builder:
         if conditions := as_list(
             as_dict(as_dict(package.get("quality")).get("assurance")).get("conditions")
         ):
+            new = [str(c) for c in conditions if str(c) not in stated]
+            records = as_list(get(self.objects, SNAPSHOT).get("limit_records"))
+            lines = _grouped(new, [x for x in records if isinstance(x, dict)])
+            if len(new) < len(conditions):
+                lines.append(SAID_ABOVE.format(n=len(conditions) - len(new)))
             r.add("p", CONDITIONS_LEAD)
-            r.add("ul", [str(c) for c in conditions])
+            r.add("ul", lines)
         if steps := [
             s
             for s in as_list(as_dict(package.get("results")).get("next_steps"))
@@ -821,6 +900,17 @@ class _Builder:
         r.add("h", 2, "6. The data and who decided what")
         if not snapshot:
             r.add("p", NOT_HELD)
+        given = [x for x in as_list(self.case.get("references")) if isinstance(x, dict)]
+        if given:
+            r.add("p", "References the researcher gave with the question, in their words:")
+            r.add(
+                "ul",
+                [
+                    f"{x.get('citation')}" + (f" ({x.get('note')})" if x.get("note") else "")
+                    for x in given
+                    if x.get("citation")
+                ],
+            )
         for source in as_list(snapshot.get("sources")):
             attrs = as_dict(source.get("attributes"))
             r.add(
@@ -1114,6 +1204,57 @@ class _Builder:
         r.add("ul", files + [f"{g} (made from the members above)" for g in generated])
 
 
+#: How the interval of a result was computed, by the ``se_method`` the result records.
+_SE_WORDS = {
+    "model": "from the fitted model, rows read as independent",
+    "hc3": "robust to unequal variance (HC3)",
+    "cluster": "clustered by the unit the rows repeat",
+}
+
+
+#: The origins of a hypothesis whose sentence code set from the researcher's own claim: no model
+#: wrote it, so it is not marked as a model's.
+_STATED_BY_RESEARCHER = ("student", "user")
+
+
+def _statement(hypothesis: Mapping[str, Any]) -> str:
+    """The hypothesis as the plan states it, marked as a model's words only when a model wrote
+    them."""
+    text = str(hypothesis.get("statement") or "")
+    return text if hypothesis.get("origin") in _STATED_BY_RESEARCHER else f"{MODEL}{text}"
+
+
+def designed_power(objects: Mapping[str, Any], hid: Any) -> Any:
+    """The power at the smallest effect of interest that the design stage measured on simulated
+    tables for ``hid``, or None when it measured none."""
+    diagnosis = as_dict(as_dict(get(objects, PLAN).get("design_diagnosis")).get("hypotheses"))
+    return as_dict(as_dict(diagnosis.get(hid)).get("power")).get("value")
+
+
+def _grouped(lines: Sequence[str], records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """``lines`` with each set of two or more lines that limit records of one kind and rule
+    state shown once: the first line, then the subjects of the others. A line no record states
+    stays as it is."""
+    of_text = {str(r.get("text")): r for r in records if r.get("text")}
+    groups: dict[tuple[Any, Any], list[str]] = {}
+    for line in lines:
+        record = of_text.get(line)
+        if record is not None:
+            groups.setdefault((record.get("kind"), record.get("rule")), []).append(line)
+    out: list[str] = []
+    for line in lines:
+        record = of_text.get(line)
+        group = (
+            groups.get((record.get("kind"), record.get("rule")), []) if record is not None else []
+        )
+        if len(group) < 2:
+            out.append(line)
+        elif line == group[0]:
+            others = "; ".join(str(of_text[x].get("subject")) for x in group[1:])
+            out.append(f"{line}; the same holds for {len(group) - 1} more: {others}")
+    return out
+
+
 def _spec_state(row: Mapping[str, Any]) -> str:
     if row.get("not_computed"):
         return f"not computed: {row['not_computed']}"
@@ -1125,8 +1266,9 @@ def build(
     pkg: Mapping[str, Any],
     answers: Sequence[Mapping[str, Any]] = (),
     premises: Sequence[SettledPremise] = (),
+    case: Mapping[str, Any] | None = None,
 ) -> Report:
-    builder = _Builder(objects, pkg, answers, premises)
+    builder = _Builder(objects, pkg, answers, premises, case)
     builder.cover()
     builder.done()
     builder.results()

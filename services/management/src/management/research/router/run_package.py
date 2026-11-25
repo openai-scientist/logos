@@ -27,9 +27,11 @@ from management.research.orchestrator import start_manuscript_run
 from management.research.package import (
     figure_files,
     manifest,
+    package_readme,
     references_bib,
     report_html,
     report_md,
+    table_files,
 )
 from management.research.package.finding import (
     asked_columns,
@@ -136,19 +138,24 @@ async def get_report(
     store: FileStore = Depends(get_file_store),
 ) -> Response:
     objects, built, _, said = await _built(db, store, project_id, run_id, principal)
+    run = await get_run(db, project_id, run_id)
     if report_format == "html":
-        return Response(report_html(objects, built, **said), media_type="text/html; charset=utf-8")
-    text = report_md(objects, built, **said)
+        return Response(
+            report_html(objects, built, **said, case=run.research_case),
+            media_type="text/html; charset=utf-8",
+        )
+    text = report_md(objects, built, **said, case=run.research_case)
     if not original:
-        text = await translate(db, request.app.state, await get_run(db, project_id, run_id), text)
+        text = await translate(db, request.app.state, run, text)
     return Response(text, media_type="text/markdown; charset=utf-8")
 
 
 @router.get(
     "/export",
     summary="Download a run's research package as a zip",
-    description="The manifest, the report as Markdown and as HTML, its figures, the references "
-    "and the member files. No dataset file.",
+    description="The manifest, the report as Markdown and as HTML, its figures, the references, "
+    "the results and checks as CSV, the exploration record, the reporting checklist, the second "
+    "computation as source, a README and the member files. No dataset file.",
     response_class=Response,
     responses={200: {"content": {"application/zip": {}}}, **NOT_FOUND},
 )
@@ -161,6 +168,7 @@ async def export_package(
 ) -> Response:
     objects, built, blobs, said = await _built(db, store, project_id, run_id, principal)
     ensure_labelled(objects, built, said)
+    case = (await get_run(db, project_id, run_id)).research_case
     stamped = {**built, "generated_at": datetime.now(UTC).isoformat()}
     record_audit(
         db,
@@ -174,13 +182,16 @@ async def export_package(
     spool = io.BytesIO()
     with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("research_package.json", json.dumps(stamped, ensure_ascii=False, indent=2))
-        archive.writestr("research_report.md", report_md(objects, built, **said))
-        archive.writestr("report.html", report_html(objects, built, **said))
+        archive.writestr("research_report.md", report_md(objects, built, **said, case=case))
+        archive.writestr("report.html", report_html(objects, built, **said, case=case))
         archive.writestr("references.bib", references_bib(objects))
         for path, drawing in sorted(figure_files(objects, built, **said).items()):
             archive.writestr(path, drawing)
+        for path, text in sorted(table_files(objects).items()):
+            archive.writestr(path, text)
         for path, body in sorted(blobs.items()):
             archive.writestr(path, body)
+        archive.writestr("README.md", package_readme(archive.namelist()))
     body = spool.getvalue()
     return Response(
         body,
