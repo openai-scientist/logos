@@ -373,6 +373,10 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     build.build_hypothesis(ctx, ws, hypothesis, family)
     program = mapping(ws, "programs").get(hid) or {}
     left = placed_before_left_out(ws, hid, columns)
+    # a recorded common cause the set leaves out is the chooser's decision, with the reason given
+    # for the column, and the plan states it as a limit
+    causes = ledger.left_out_causes(ws, hid, program.get("covariates") or [])
+    ledger.record_left_out(ws, hid, program.get("covariates") or [], who["by"])
     outcome = (hypothesis.get("outcome") or [""])[0]
     kept_out = {
         c: why
@@ -389,7 +393,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         note="the plan now adjusts for exactly these columns; a rival whose column is left "
         "out stays open and the claim says so",
         **({"against_timing": _against_timing(left)} if left else {}),
+        **({"common_cause_left_out": _left_out_words(causes)} if causes else {}),
         **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
+    )
+
+
+def _left_out_words(causes: dict[str, str]) -> str:
+    """What the plan holds of the recorded common causes the set leaves out."""
+    return (
+        f"{', '.join(causes)} {'is' if len(causes) == 1 else 'are'} recorded as a common cause and "
+        "the set leaves it out: your reason for the column is kept as the decision, and the plan "
+        "states the cause as an open limit. To adjust for it, call set_adjustment again with it "
+        "in covariates."
     )
 
 

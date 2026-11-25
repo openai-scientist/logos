@@ -648,6 +648,59 @@ def left_out_by_researcher(ws: Workspace, hid: str) -> dict[str, Decision]:
     return found
 
 
+def recorded_common_causes(ws: Workspace, hid: str) -> list[str]:
+    """The columns of the table that any record in force (the researcher's or an agent's) calls a
+    common cause of a pair of ``hid``, in dictionary order."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    return [
+        column
+        for column in variables_of(ws)
+        if column not in ends and any(r.value == "common_cause" for r in _roles(ws, hid, column))
+    ]
+
+
+def left_out_causes(ws: Workspace, hid: str, adjusted: Sequence[str]) -> dict[str, str]:
+    """Each recorded common cause of ``hid`` that the set ``adjusted`` leaves out, with the reason
+    it was left out: the decision recorded on the column (the researcher's or the agent's), else
+    the reason the agent gave for the column's role when it chose the set; empty when none was
+    given. Code never adds the column: the set is the agent's or the researcher's to choose."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    held = records(ws)
+    roles = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("roles") or {}
+    found = {}
+    for column in recorded_common_causes(ws, hid):
+        if column in adjusted:
+            continue
+        decision = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        said = decision.reason if decision is not None and decision.value == LEFT_OUT else ""
+        found[column] = (said or (roles.get(column) or {}).get("reason") or "").strip()
+    return found
+
+
+def record_left_out(ws: Workspace, hid: str, adjusted: Sequence[str], by: str) -> list[str]:
+    """Write, for each recorded common cause the set leaves out, a decision on the column with the
+    reason given for it, as ``by`` (the one who chose the set); a decision the researcher already
+    holds on the column stays. The columns written."""
+    held = records(ws)
+    written = []
+    for column, reason in left_out_causes(ws, hid, adjusted).items():
+        current = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        if not reason or (current is not None and current.value == LEFT_OUT):
+            continue
+        if write(
+            ws,
+            kind=ADJUSTMENT_SET,
+            subject=left_out_subject(hid, column),
+            value=LEFT_OUT,
+            by=by,
+            reason=reason,
+        ):
+            written.append(column)
+    return written
+
+
 def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
     """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
     the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each

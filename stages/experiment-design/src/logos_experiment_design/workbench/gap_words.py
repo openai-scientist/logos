@@ -77,6 +77,21 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: giả thuyết đối thủ '{statement}' là {kind}, không phải yếu tố gây nhiễu: thiết "
         "kế không điều chỉnh theo {columns}, nên ước lượng giữ con đường đó",
     ),
+    "common_cause_left_out": (
+        "{hid}: {column} is recorded as a common cause of {exposure} and {outcome}, and the set "
+        "leaves it out ({reason}), so the estimate may carry its confounding; this stays a limit",
+        "{hid}: {column} được ghi là nguyên nhân chung của {exposure} và {outcome}, còn bộ điều "
+        "chỉnh để nó ra ngoài ({reason}), nên ước lượng có thể mang nhiễu của nó; đây vẫn là một "
+        "giới hạn",
+    ),
+    "common_cause_left_out_unexplained": (
+        "{hid}: {column} is recorded as a common cause of {exposure} and {outcome}, and the set "
+        "leaves it out with no reason recorded, so the estimate may carry its confounding; this "
+        "stays a limit",
+        "{hid}: {column} được ghi là nguyên nhân chung của {exposure} và {outcome}, còn bộ điều "
+        "chỉnh để nó ra ngoài mà không ghi lý do, nên ước lượng có thể mang nhiễu của nó; đây "
+        "vẫn là một giới hạn",
+    ),
     "diagram_not_built": (
         "{hid}: no causal diagram ({error}), so the claim stays an association",
         "{hid}: chưa có sơ đồ nhân quả ({error}), nên kết luận vẫn chỉ là một mối liên quan",
@@ -257,6 +272,7 @@ KIND_LABELS = {
     "rival_without_column": "giả thuyết đối thủ không có cột",
     "rival_column_barred": "cột của giả thuyết đối thủ bị chặn",
     "rival_not_adjusted": "giả thuyết đối thủ chưa điều chỉnh",
+    "common_cause_left_out": "nguyên nhân chung bị để ngoài bộ điều chỉnh",
     DIAGRAM_GAPS[0]: "chưa có sơ đồ nhân quả",
     DIAGRAM_GAPS[1]: "sơ đồ nhân quả không đứng vững",
     "sesoi_not_set": "chưa đặt ngưỡng tác động",
