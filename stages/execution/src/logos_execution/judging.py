@@ -268,7 +268,11 @@ def _label_unconfirmed(plan: Any, hid: str) -> bool:
     """True when the main program of ``hid`` adjusts for covariates and the plan leaves their
     timing label unconfirmed."""
     covariates = (hypothesis_of(plan, hid) or {}).get("program", {}).get("covariates")
-    return bool(covariates) and (plan.robustness.get(hid) or {}).get("timing_confirmed") is False
+    entry = plan.robustness.get(hid) or {}
+    # a timing the researcher answered but the plan does not follow leaves the label unconfirmed
+    return bool(covariates) and (
+        entry.get("timing_confirmed") is False or bool(entry.get("timing_plan_differs"))
+    )
 
 
 def _timing_fork_disagrees(

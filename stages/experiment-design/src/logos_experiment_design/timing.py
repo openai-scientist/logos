@@ -8,6 +8,7 @@ researcher's recorded reply (``tools.timing``) settles the order."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from itertools import combinations, product
 from typing import Any, NamedTuple
 
@@ -484,16 +485,26 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
 
 def timing_of(ws: Workspace, hid: str) -> tuple[bool, str]:
     """Whether the timing of the planned set of ``hid`` is confirmed, and by whom. It is confirmed
-    when the plan matches the researcher's answer on every column of the wide set that the screen
-    found related to the exposure and the timeline does not place; or when the timeline places
-    every column of a planned set that is not empty. A tier a model proposed confirms nothing."""
+    when the researcher answered every column of the wide set that the screen found related to the
+    exposure and the timeline does not place (a column the plan does not match is named apart by
+    ``plan_differs``, so an answer is never read as not given); or when the timeline places every
+    column of a planned set that is not empty. A tier a model proposed confirms nothing."""
     impact = impact_of(ws, hid)
     if impact:
-        return (True, RESEARCHER) if set(impact) <= settled(ws, hid) else (False, NOT_CONFIRMED)
+        answered = set(words_of(ws, hid))
+        return (True, RESEARCHER) if set(impact) <= answered else (False, NOT_CONFIRMED)
     planned = planned_set(ws, hid)
     if planned and all(_given(ws, hid, name) for name in planned):
         return True, TIMELINE
     return False, NOT_CONFIRMED
+
+
+def plan_differs(ws: Workspace, hid: str) -> list[str]:
+    """The columns related to the exposure of ``hid`` that the researcher answered and that the
+    plan does not match as it stands: a column placed before the exposure that the plan does not
+    adjust for, or one the exposure could have changed that it still adjusts for."""
+    done = settled(ws, hid)
+    return sorted(c for c in impact_of(ws, hid) if c in words_of(ws, hid) and c not in done)
 
 
 def _order_confirmed(ws: Workspace, hypothesis: dict[str, Any]) -> bool:
@@ -759,7 +770,8 @@ def _unmatched_lines(ws: Workspace, hid: str) -> list[dict[str, str]]:
         else:
             reason = (
                 "The agent's diagram or program holds the column on the other side of the answer, "
-                "and code does not move it, so its timing is not confirmed."
+                "and code does not move it, so the plan does not follow the researcher's answer "
+                "for it."
             )
         lines.append(
             {
@@ -837,6 +849,8 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     return {
         "timing_confirmed": confirmed,
         "timing_source": source,
+        # absent when the plan matches every answer, so such a plan keeps its hash
+        **({"timing_plan_differs": differs} if (differs := plan_differs(ws, hid)) else {}),
         **({"timing_carried": carried} if carried else {}),
         # the researcher's word for each column they placed against the exposure, so the next
         # stage reads their answer and not only the dictionary; left out when they gave none
@@ -888,6 +902,13 @@ def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
-def timing_words(confirmed: bool, source: str) -> str:
-    """The sentence the plan prints for the timing status of one hypothesis."""
-    return CONFIRMED_NOTES[source] if confirmed and source in CONFIRMED_NOTES else UNCONFIRMED_NOTE
+def timing_words(confirmed: bool, source: str, differs: Sequence[str] = ()) -> str:
+    """The sentence the plan prints for the timing status of one hypothesis; ``differs`` are the
+    answered columns the plan does not match."""
+    note = CONFIRMED_NOTES[source] if confirmed and source in CONFIRMED_NOTES else UNCONFIRMED_NOTE
+    if differs:
+        note += (
+            f" The plan does not match the researcher's answer for {', '.join(differs)}, so a "
+            "comparison design holds it the researcher's way."
+        )
+    return note

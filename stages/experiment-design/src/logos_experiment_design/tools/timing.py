@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import product
-from typing import Any
+from typing import Any, NamedTuple
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
@@ -410,39 +410,74 @@ def _read(params: dict[str, Any], names: list[str]) -> tuple[dict[str, str], str
     return {c: words.get(c, UNKNOWN) for c in names}, ""
 
 
+class TypedReading(NamedTuple):
+    """What a typed reply came to: the order read for each line with the words that state it,
+    the lines the researcher said they cannot place with their words (both as the researcher
+    confirmed them), and, when none of it was recorded, why the reply stays unread."""
+
+    found: dict[str, tuple[str, str]]
+    opened: dict[str, str]
+    unread: str
+
+
 def read_typed_reply(
     ctx: RunContext, ws: Workspace, listed: list[Ranked], text: str
 ) -> dict[str, tuple[str, str]]:
+    """The word a researcher's typed reply states for each listed line and the words of the reply
+    that state it (``read_typed``)."""
+    return read_typed(ctx, ws, listed, text).found
+
+
+def read_typed(ctx: RunContext, ws: Workspace, listed: list[Ranked], text: str) -> TypedReading:
     """The word a researcher's typed reply states for each listed line and the words of the reply
     that state it, as the researcher confirmed them: the engine's one reader of a researcher's
     words (``logos_engine.statements``) reads the orders, shows each back in one line, and keeps
     them only on the researcher's yes. Every line takes the order the reply states of its column,
     relative to the exposure; a line on the order of an exposure and its outcome takes what the
-    reply states of the outcome. Any other line, a reading not confirmed, or a call that fails,
-    stays unanswered."""
+    reply states of the outcome. A column they say they cannot place, on the same yes, is theirs
+    as ``unknown``. A reply that came to nothing recorded (no frame to read it against, nothing
+    read, a reading not confirmed, or a call that fails) is flagged with its reason, never
+    answered in the researcher's name; any other line stays unanswered."""
+    empty = TypedReading({}, {}, "")
     frame = ledger.statement_frame(ws)
-    if frame is None or not text.strip() or not listed:
-        return {}
+    if not text.strip() or not listed:
+        return empty
+    if frame is None:
+        return TypedReading({}, {}, "there is no column list to read the reply against")
     # the question asks about the exposures of the listed lines only
     asked = {
         e for item in listed for h in item.hypotheses for e in hypothesis_of(ws, h)["exposure"]
     }
     frame = replace(frame, kinds=(COLUMN_TIME,), pairs=[p for p in frame.pairs if p[0] in asked])
-    confirmed, _ = statements.confirm(
+    reading = statements.read(ctx, text, frame)
+    confirmed, shown = statements.confirm(
         ctx,
         "timing-words",
-        statements.read(ctx, text, frame),
+        reading,
         frame,
         of_workspace(ws, frame.upstream(ws)),
     )
     said = {s.subject: s for s in confirmed}
+    # the columns they said they cannot place were shown beside the lines they confirmed
+    cannot = dict(shown.open) if confirmed else {}
     orders = {item.column for item in open_orders(ws)}
     found: dict[str, tuple[str, str]] = {}
+    opened: dict[str, str] = {}
     for item in listed:
         name = _order_pair(ws, item)[1] if item.column in orders else item.column
         if (s := said.get(name)) is not None:
             found[item.column] = (BEFORE if s.value == "before" else AFTER, s.quote)
-    return found
+        elif name in cannot:
+            opened[item.column] = cannot[name]
+    if found or opened:
+        return TypedReading(found, opened, "")
+    if not reading:
+        why = "the reading found no order of a listed column in it"
+    elif not confirmed:
+        why = "what was read from it was not confirmed as yours"
+    else:
+        why = "what was confirmed from it places none of the listed columns"
+    return TypedReading({}, {}, why)
 
 
 def _ask(
@@ -523,13 +558,17 @@ def _ask(
         if answer.option_id != ANSWER:
             # typed words about the orders are read column by column, never collapsed to unknown
             text = answer.text.strip()
-            read = read_typed_reply(ctx, ws, listed, text)
-            if read:
-                ws.put(TYPED, {**(ws.get(TYPED) or {}), **read}, Actor.code)
+            typed = read_typed(ctx, ws, listed, text)
+            read = typed.found
+            if read or typed.opened:
+                held = {**read, **{c: (UNKNOWN, q) for c, q in typed.opened.items()}}
+                ws.put(TYPED, {**(ws.get(TYPED) or {}), **held}, Actor.code)
             words = {c: read[c][0] if c in read else UNKNOWN for c in names}
             declined = answer.option_id == DECLINE
             said = {c for c in names if words[c] == UNKNOWN} if declined else set()
-            return "researcher", words, text, "", said
+            # a column they said they cannot place is their word, with the words they typed
+            said |= set(typed.opened)
+            return "researcher", words, text, typed.unread, said
         words, refusal = _read(answer.params, [*names, *kept])
         if not refusal:
             # a carried column the researcher did not name keeps their earlier answer
@@ -756,8 +795,8 @@ def _record(
     added: dict[str, list[str]] = {}
     by_researcher = False
 
-    def keep(item: Ranked, kind: str, why: str) -> None:
-        lines.append(_line(kind, item.column, item.hypotheses, "", why))
+    def keep(item: Ranked, kind: str, why: str, **flag: str) -> None:
+        lines.append(_line(kind, item.column, item.hypotheses, "", why) | flag)
 
     # An order and a column that a verdict can flip on are always listed; the budget bounds the
     # other columns.
@@ -829,7 +868,20 @@ def _record(
     # an earlier answer of "unknown" was the researcher's own: they could not tell then either
     unsure |= {c for c, a in carried.items() if _word(a.word) == UNKNOWN}
     unread = f"the answer could not be read ({refusal})" if refusal else ""
-    not_known = text or unread or "the researcher did not know"
+    typed_words = ws.get(TYPED) or {}
+
+    def not_said(column: str) -> str:
+        """The reason line of a column that has no order of the researcher's, from what happened
+        to what they typed: it is never put as their not saying when the reply was typed."""
+        said = typed_words.get(column)
+        if said is not None and said[0] == UNKNOWN:
+            return f'The researcher said they cannot place it: "{said[1]}"'
+        if text and refusal:
+            return f"The typed reply was not read into an order for it ({refusal}): {text}"
+        if text:
+            return f"The typed reply states no order for it: {text}"
+        return f"The researcher did not say: {unread or 'the researcher did not know'}"
+
     for item in orders:
         if whose[item.column] != "researcher":
             answers[item.column] = {"by": by, "choice": "no_researcher"}
@@ -851,7 +903,7 @@ def _record(
             why = (
                 "The researcher said the outcome came before the exposure."
                 if word == BEFORE
-                else f"The researcher did not say: {not_known}"
+                else not_said(item.column)
             )
         lines.append(
             _line(
@@ -861,6 +913,11 @@ def _record(
                 f"Held the claim at an association at most: the order {item.column} is not "
                 "confirmed.",
                 why,
+            )
+            | (
+                {"unread": refusal}
+                if text and refusal and answers[item.column]["choice"] == UNKNOWN
+                else {}
             )
         )
     for item in ranked:
@@ -882,9 +939,21 @@ def _record(
         word = words[item.column]
         if word == UNKNOWN:
             said = "" if item.column in carried else text
-            answers[item.column] = {"by": "researcher", "choice": "unknown", "text": said}
-            why = "in their earlier answer" if item.column in carried else not_known
-            keep(item, "unknown", f"The researcher did not say: {why}")
+            answers[item.column] = {
+                "by": "researcher",
+                "choice": "unknown",
+                "text": said,
+                # the typed reply came to no answer for it: flagged, with why, never "did not say"
+                **({"unread": refusal} if said and refusal else {}),
+            }
+            keep(
+                item,
+                "unknown",
+                "The researcher did not say: in their earlier answer"
+                if item.column in carried
+                else not_said(item.column),
+                **({"unread": refusal} if said and refusal else {}),
+            )
             continue
         if item.column in named:
             # the design is built again from the recorded order, which decides the adjustment

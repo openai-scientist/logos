@@ -97,6 +97,14 @@ def build_story(ws: Workspace) -> StageStory:
                 "a column may have been measured after the exposure.",
                 f"robustness:{hid}",
             )
+        if differs := entry.get("timing_plan_differs"):
+            name = b.fact(f"h.{hid}.id", hid, f"hypothesis:{hid}")
+            b.limitation(
+                Validity.internal,
+                f"For {name} the plan does not match the researcher's answer on when "
+                f"{', '.join(differs)} was measured, so the main estimate does not follow it.",
+                f"robustness:{hid}",
+            )
         for line in entry.get("code_decided") or []:
             b.code_decided(
                 CODE_DECIDED,
