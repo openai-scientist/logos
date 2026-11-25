@@ -404,6 +404,107 @@ def test_the_verdict_of_each_hypothesis_is_the_one_the_bundle_judged(done):
     assert all(v.reason for v in package.results.verdicts)
 
 
+def test_each_comparison_carries_what_a_checker_needs_to_compute_its_estimate_again(done):
+    ctx, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    package = built(ws)
+    assert check_result_package(package) == []
+    found = {c.comparison_id: c.model_dump(mode="json") for c in package.results.comparisons}
+    locked = {p["experiment_id"]: p for p in bundle.replication_package["programs"]}
+    assert set(found) <= set(locked)
+    # the confirmatory linear regression: the locked program copied, how each column entered
+    main, program = found["H1-main"], locked["H1-main"]["program"]
+    assert program["family"] == "linear_regression"
+    copied = ("family", "method_version", "outcome", "exposure", "reference_level", "covariates")
+    assert {k: main["program"].get(k) for k in copied} == {k: program.get(k) for k in copied}
+    assert main["program"]["program_sha256"] == locked["H1-main"]["program_sha256"]
+    assert main["program"]["computation_sha256"] == locked["H1-main"]["computation_sha256"]
+    assert main["covariates"] == program["covariates"] == ["age"]
+    assert main["design"] == [
+        {"role": "exposure", "variable": "group", "entry": "indicators", "levels": ["b"],
+         "reference": "a"},
+        {"role": "covariate", "variable": "age", "entry": "numeric", "levels": [],
+         "reference": None},
+    ]  # fmt: skip
+    # a family that fits no design states none; every comparison names its covariates
+    assert "design" not in found["H2-main"]
+    assert all(c["covariates"] == locked[i]["program"]["covariates"] for i, c in found.items())
+
+    # a fork with its own adjustment set, and a transform that learns a value and one that does not
+    def changed(program: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **program,
+            "covariates": ["age", "extra"],
+            "method_version": 6,
+            "transforms": [
+                {"kind": "log", "variables": ["age"], "levels": [], "into": None},
+                {"kind": "zscore", "variables": ["extra"], "levels": [], "into": None},
+            ],
+        }
+
+    programs = [
+        {**p, "program": changed(p["program"])} if p["experiment_id"] == "H1-fork-1" else p
+        for p in bundle.replication_package["programs"]
+    ]
+    wide = bundle.model_copy(
+        update={"replication_package": {**bundle.replication_package, "programs": programs}}
+    )
+    fork = {c.comparison_id: c for c in built(ws, bundle=wide).results.comparisons}["H1-fork-1"]
+    assert fork.covariates == ["age", "extra"]
+    assert fork.program.method_version == 6
+    assert [(t.kind, t.learns) for t in fork.program.transforms] == [
+        ("log", False),
+        ("zscore", True),
+    ]
+
+    # a rival of the researcher and a request in the ledger reach the package, nothing filtered
+    rivals = [
+        {"kind": "confounder", "statement": "the researcher's own words", "by": "researcher",
+         "columns": ["age"], "handled": True, "settled_by": "age is adjusted for"},
+        {"kind": "selection", "statement": "who stayed in the sample", "columns": [],
+         "handled": False},
+    ]  # fmt: skip
+    hypotheses = [{**plan.hypotheses[0], "rivals": rivals}, *plan.hypotheses[1:]]
+    asked = {"id": "open_question:q#1", "kind": "open_question", "subject": "open_question:q",
+             "value": None, "source": "researcher", "state": "none", "by": "researcher",
+             "quote": "check the second school too"}  # fmt: skip
+    spec = built(
+        ws,
+        plan=plan.model_copy(update={"hypotheses": hypotheses}),
+        bundle=bundle.model_copy(update={"ledger": [asked]}),
+    ).protocol.specification
+    stated = {r.statement: r.model_dump(mode="json") for r in spec.hypotheses[0].rivals}
+    assert stated["the researcher's own words"] == {
+        "kind": "confounder", "statement": "the researcher's own words", "by": "researcher",
+        "columns": ["age"], "handled": True, "settled_by": "age is adjusted for",
+    }  # fmt: skip
+    assert stated["who stayed in the sample"]["handled"] is False
+    assert [(r.id, r.quote) for r in spec.researcher_requests] == [
+        ("open_question:q#1", "check the second school too")
+    ]
+    assert spec.merge_rule is None
+
+
+def test_a_merged_level_is_stated_by_its_rule_and_its_card_label_and_names_no_member(done):
+    from logos_contract.artifacts.dataset import ValueLabel
+
+    ctx, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    cards = {h: card.model_copy(deep=True) for h, card in cards_of(ctx, ws).items()}
+    label = "<2 levels below min_cell>"
+    cards["H1"].variable("group").values.append(ValueLabel(value=label, count=None))
+    package = result_package(plan, lock, snapshot, bundle, record, cards=cards)
+    rule = package.protocol.specification.merge_rule.model_dump(mode="json")
+    assert rule == {
+        "rule": "levels_below_min_cell_merged",
+        "min_cell": cards["H1"].min_cell,
+        "columns": [{"hypothesis_id": "H1", "variable": "group", "label": label}],
+    }
+    # positive control: a card that merged nothing states no rule
+    plain = result_package(plan, lock, snapshot, bundle, record, cards=cards_of(ctx, ws))
+    assert plain.protocol.specification.merge_rule is None
+
+
 def test_no_data_row_is_in_the_package(done):
     _, ws = done
     values = {float(v) for v in world.make_frame()["y"].tolist()}

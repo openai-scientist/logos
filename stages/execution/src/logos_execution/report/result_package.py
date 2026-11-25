@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from logos_analysis.frame import card_bounds
+from logos_analysis.frame import card_bounds, merged_label
 from logos_analysis.program import outcome_sources
 from logos_analysis.registry.contract import CONTRACTS, differs_in_outcome_units
 from logos_analysis.registry.core import CI_LEVEL
@@ -494,6 +494,70 @@ def _preprocessing(
     ]
 
 
+_PROGRAM_FIELDS = (
+    "family",
+    "method_version",
+    "outcome",
+    "exposure",
+    "reference_level",
+    "event_level",
+    "covariates",
+    "rows",
+    "population",
+    "drop_rows",
+    "complete_on",
+    "alpha",
+    "sesoi",
+    "sesoi_source",
+)
+
+
+def _program_config(entry: Mapping[str, Any], card: DataCard | None) -> dict[str, Any]:
+    """The configuration of a locked program, copied from its entry of the replication package.
+    Each transform says whether it learns a value from the rows."""
+    program = entry["program"]
+    return {
+        "experiment_id": entry["experiment_id"],
+        **{name: program[name] for name in _PROGRAM_FIELDS if program.get(name) is not None},
+        "transforms": [
+            {
+                "kind": t["kind"],
+                "variables": list(t.get("variables") or []),
+                "levels": list(t.get("levels") or []),
+                "into": t.get("into"),
+                "learns": any(_learns(str(t["kind"]), v, card) for v in t.get("variables") or []),
+            }
+            for t in program.get("transforms") or []
+        ],
+        "program_sha256": entry.get("program_sha256"),
+        "computation_sha256": entry.get("computation_sha256"),
+    }
+
+
+def _merge_rule(plan: AnalysisPlan, cards: Mapping[str, DataCard] | None) -> dict[str, Any] | None:
+    """The rule by which rare levels were merged and the label the card gives each merged column,
+    for the columns the programs read. None when the cards merged nothing. The levels merged and
+    their counts are withheld by the card and not named."""
+    found: list[dict[str, str]] = []
+    threshold: int | None = None
+    for h in plan.hypotheses:
+        card = (cards or {}).get(h["id"])
+        if card is None:
+            continue
+        program = h["program"]
+        for column in dict.fromkeys(
+            [*(program.get("exposure") or []), *(program.get("covariates") or [])]
+        ):
+            variable = card.variable(column)
+            label = merged_label(variable) if variable is not None else None
+            if label is not None:
+                threshold = card.min_cell if threshold is None else min(threshold, card.min_cell)
+                found.append({"hypothesis_id": h["id"], "variable": column, "label": label})
+    if not found or threshold is None:
+        return None
+    return {"rule": "levels_below_min_cell_merged", "min_cell": threshold, "columns": found}
+
+
 def _known_at(snapshot: DatasetSnapshot, columns: Sequence[str], lang: str = "en") -> str | None:
     """When the columns became known, from the timeline's confirmed tiers: the tier when they
     share one, else the tiers in order from the earliest to the latest. None when the timeline
@@ -761,6 +825,7 @@ def _specification(
     cards: Mapping[str, DataCard] | None = None,
     searched: Sequence[Mapping[str, Any]] = (),
     records: Sequence[Decision] = (),
+    requests: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     lang = missing.language
     planned = plan.hypotheses
@@ -854,6 +919,18 @@ def _specification(
                     else None
                 ),
                 "metric_ids": [metric_id],
+                # every rival the plan holds, whoever put it forward
+                "rivals": [
+                    {
+                        "kind": r.get("kind"),
+                        "statement": r.get("statement"),
+                        "by": r.get("by"),
+                        "columns": list(r.get("columns") or []),
+                        "handled": r.get("handled"),
+                        "settled_by": r.get("settled_by"),
+                    }
+                    for r in h.get("rivals") or []
+                ],
             }
         )
         decision = None
@@ -968,6 +1045,8 @@ def _specification(
         "exclusion_rule": "; ".join(exclusions),
         "prior_knowledge": prior,
         **({"outcome": outcome} if outcome is not None else {}),
+        **({"merge_rule": rule} if (rule := _merge_rule(plan, cards)) is not None else {}),
+        **({"researcher_requests": asked} if (asked := list(requests)) else {}),
         # every family is fitted as locked: nothing is tuned on the data
         "tuning": "none",
         "preprocessing": _preprocessing(plan, cards, lang),
@@ -1532,6 +1611,13 @@ def result_package(
         cards,
         searched=bundle.search,
         records=bundle.decisions,
+        requests=[
+            e
+            for e in (
+                x if isinstance(x, Mapping) else x.model_dump(mode="json") for x in bundle.ledger
+            )
+            if e.get("kind") == "open_question"
+        ],
     )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)
@@ -1648,6 +1734,31 @@ def result_package(
     }
     comparisons: list[dict[str, Any]] = []
     failed: dict[str, dict[str, Any]] = {}
+    locked = {p["experiment_id"]: p for p in bundle.replication_package.get("programs") or []}
+    fitted = {
+        r["experiment_id"]: r["design"]
+        for r in (*bundle.confirmatory_results, *bundle.robustness)
+        if r.get("experiment_id") and r.get("design")
+    }
+    lead_program = {h["id"]: h["program"]["experiment_id"] for h in plan.hypotheses}
+
+    def program_facts(entry_id: str, hid: str) -> dict[str, Any]:
+        """What a checker needs to compute the estimate of ``entry_id`` again: its locked program,
+        its covariates and how each variable entered the fit. A comparison with no program of its
+        own (a fork on other rows) reads the covariates of the program it forks."""
+        own = locked.get(entry_id)
+        source = own or locked.get(lead_program.get(hid, ""))
+        return {
+            **(
+                {"program": _program_config(own, (cards or {}).get(hid))} if own is not None else {}
+            ),
+            **(
+                {"covariates": list(source["program"].get("covariates") or [])}
+                if source is not None
+                else {}
+            ),
+            **({"design": fitted[entry_id]} if entry_id in fitted else {}),
+        }
 
     def comparison(
         entry_id: str,
@@ -1682,6 +1793,7 @@ def result_package(
                 "per_seed": None,
                 "note": note,
                 **comparison_rows(entry_id, estimate, role == "primary", flows, groups),
+                **program_facts(entry_id, hid),
             }
         )
 
