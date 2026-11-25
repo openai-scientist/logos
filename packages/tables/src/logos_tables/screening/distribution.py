@@ -137,15 +137,17 @@ def floor_ceiling(table: Table) -> list[Found]:
     2007, J Clin Epidemiol, after McHorney and Tarlov 1995); an observed end only stands in for
     that score. A zero already reported as zero inflation is not reported again.
 
-    An outcome is reported at each end it holds and at a zero inside its range whatever its share
-    and number of levels: a few rows at an end of the outcome change what it can show."""
+    An outcome with more than two distinct values is reported at each end it holds and at a zero
+    inside its range whatever its share and number of levels: a few rows at an end of the outcome
+    change what it can show. A column of two values or fewer is never read: it is two groups."""
     a = table.args
     found: list[Found] = []
     for column in table.numeric:
         values = _filled(table, column)
         outcome = column in a.outcomes
-        if not outcome and len(np.unique(values)) < a.floor_ceiling_min_levels:
-            continue
+        levels = len(np.unique(values))
+        if levels <= 2 or (not outcome and levels < a.floor_ceiling_min_levels):
+            continue  # two values are two groups: a share at an end says nothing of a scale
         low, high = a.bounds.get(column, (float(values.min()), float(values.max())))
         for name, end in (("floor_share", low), ("ceiling_share", high)):
             if name == "floor_share" and end == 0 and table.shapes.get(column) == ZERO_INFLATED:

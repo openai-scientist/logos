@@ -287,7 +287,7 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if log.orders:  # a proposal: the researcher is asked it when it would move a ceiling
         held_orders = ws.get(confirmations.ORDER_PROPOSALS) or {}
         put(ws, confirmations.ORDER_PROPOSALS, {**held_orders, **log.orders}, Actor.agent)
-    derived.refresh_order_candidates(ctx, ws)
+    derived.refresh_cross_rules(ctx, ws)
     # the draft of the question map is written once, here: when the last columns are described
     from logos_dataset import mapping  # a late import: mapping reads the tools of the question
 
@@ -884,7 +884,7 @@ def _set_dictionary_row(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if stored:
         put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
         if reorder:
-            derived.refresh_order_candidates(ctx, ws)
+            derived.refresh_cross_rules(ctx, ws)
         if ruled:
             derived.run_checks(ctx, ws)
             for item in stored:

@@ -371,52 +371,6 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     return requests + column_kinds.sensitivity(ws)
 
 
-def refresh_order_candidates(ctx: RunContext, ws: Workspace) -> None:
-    """Find the pairs of numeric columns that share a unit and are almost always in one order, and
-    store each as an anomaly. Call it after a unit, a type or a role changes."""
-    groups: dict[str, list[str]] = {}
-    outcomes = set(declared_outcomes(ws))  # an outcome is not read in order with another column
-    for row in dictionary_of(ws):
-        unit = str(row.get("unit") or "").strip().lower()
-        if (
-            unit
-            and row.get("type") == "numeric"
-            and row.get("role") != "key"
-            and row["column"] not in outcomes
-        ):
-            groups.setdefault(unit, []).append(row["column"])
-    limits = limits_of(ws)
-    found = tables.ask_one(
-        ctx,
-        ws,
-        PRIMARY,
-        "order_candidates",
-        groups={u: c for u, c in groups.items() if len(c) > 1},
-        min_cell=limits.min_cell,
-        violation_max=limits.order_violation_max,
-        ordinal_max_levels=limits.ordinal_max_levels,
-    )["candidates"]
-    put_anomalies(
-        ws,
-        [
-            {
-                "id": f"order:{c['lo']}+{c['hi']}",
-                "kind": "order_candidate",
-                "columns": [c["lo"], c["hi"]],
-                "counts": {"failing": c["violations"], "rows_checked": c["rows"]},
-                "text": f"{c['lo']} is usually lower than {c['hi']}: "
-                f"{_held(c['violations'], c['rows'], limits.min_cell)} have {c['lo']} higher. "
-                "The usual order may hint which of the two was recorded first; it is a hint for "
-                "timing, not a check",
-                "source": "code",
-            }
-            for c in found
-        ],
-        drop_prefix="order:",
-    )
-    refresh_cross_rules(ctx, ws)
-
-
 def cross_entries(ws: Workspace) -> list[dict[str, Any]]:
     """The data checks of the rules the table suggests. A rule is a candidate (source mark ``data``)
     until the researcher confirms it with ``confirm_rule``; a model never makes one effective."""
