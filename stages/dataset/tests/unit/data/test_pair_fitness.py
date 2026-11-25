@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from logos_contract.handoff_dataset import Finding
 
 from logos_dataset.data.pair_fitness import (
     PairFacts,
@@ -213,3 +214,45 @@ def test_a_small_count_is_not_written_in_a_reason():
     strength = _one(_facts(variables=variables)).sample_strength.reason
     assert "under 2.5 events" in strength and "1.5" not in strength
     assert "fewer than 5 of 1000" in _one(_facts(complete={("x", "y"): 997})).missing.reason
+
+
+def _finding(check_id: str, columns: list[str], statistic: str) -> Finding:
+    return Finding(
+        id=f"{check_id}:{columns}:{statistic}",
+        check_id=check_id,
+        category="plausibility",
+        columns=columns,
+        statistic={"name": statistic, "value": 0.3},
+    )
+
+
+@pytest.mark.parametrize(
+    ("findings", "reasons"),
+    [
+        # both ends of a scale on one column are two findings and one reason
+        (
+            [
+                _finding("floor_ceiling", ["y"], "floor_share"),
+                _finding("floor_ceiling", ["y"], "ceiling_share"),
+            ],
+            ["check floor_ceiling reports a problem with y"],
+        ),
+        # control: another check or another column is its own reason
+        (
+            [
+                _finding("floor_ceiling", ["y"], "floor_share"),
+                _finding("floor_ceiling", ["x"], "floor_share"),
+                _finding("leakage", ["y", "x"], "share"),
+            ],
+            [
+                "check floor_ceiling reports a problem with y",
+                "check floor_ceiling reports a problem with x",
+                "check leakage reports a problem with y, x",
+            ],
+        ),
+    ],
+    ids=["both_ends", "distinct"],
+)
+def test_a_measurement_problem_is_one_reason_per_check_and_columns(findings, reasons):
+    said = _one(_facts(findings=findings)).measurement.reason
+    assert said.split("; ") == reasons

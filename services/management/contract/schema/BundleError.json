@@ -1,8 +1,26 @@
 {
   "$id": "urn:research-contract:BundleError",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; no other text of the bundle or the data leaves.",
+  "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; a search bundle that lacks a hook adds the hook's name from the closed list of\nfour; no other text of the bundle or the data leaves.",
   "properties": {
+    "hook": {
+      "anyOf": [
+        {
+          "enum": [
+            "fit_outcome",
+            "predict_outcome",
+            "fit_exposure",
+            "predict_exposure"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Hook"
+    },
     "line": {
       "anyOf": [
         {

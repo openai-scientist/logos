@@ -461,10 +461,15 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
         and r["coverage"] in ("exact", "derived")
         and r.get("coverage_by") != "researcher"
     ]
+    # one reason per check and columns: a check that reports both ends of a scale on one column
+    # gives two findings of it
     reasons += [
-        f"check {f.check_id} reports a problem with {', '.join(f.columns)}"
-        for f in facts.findings
-        if f.check_id in _MEASUREMENT_CHECKS and _touches(f, exposure, outcome)
+        f"check {check_id} reports a problem with {', '.join(columns)}"
+        for check_id, columns in dict.fromkeys(
+            (f.check_id, tuple(f.columns))
+            for f in facts.findings
+            if f.check_id in _MEASUREMENT_CHECKS and _touches(f, exposure, outcome)
+        )
     ]
     if reasons:
         return PairDimension(status="limited", reason="; ".join(reasons))

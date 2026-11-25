@@ -67,6 +67,17 @@ def tried(ws, own_code_fit):
                 {"overlap_outside_share": "indeterminate", "smd_max": "computed"},
             )
         ),
+        # a fit computed but outside a locked bound is not "no fit": the reason names the bound
+        (
+            {
+                **FITTED,
+                "overlap_outside_share": 0.59,
+                "smd_max": 0.34,
+                "status": {"overlap_outside_share": "computed", "smd_max": "computed"},
+            },
+            None,
+            ["baseline", "outside_bounds:overlap_outside_share"],
+        ),
         # control: the same balance computed inside the bounds is eligible
         (
             {

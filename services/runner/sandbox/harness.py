@@ -307,7 +307,20 @@ def run(data: bytes, scratch: Path) -> dict:
         if search:
             # A search bundle is scored, never run for an estimate: ``analyze`` is not called.
             phase = "analyze"
-            result["diagnostics"] = diagnose(module, frame, search)
+            wanted = ["fit_outcome", "predict_outcome"]
+            if search.get("exposure") is not None:
+                wanted += ["fit_exposure", "predict_exposure"]
+            for hook in wanted:
+                if not hasattr(module, hook):  # named before scoring, so the repair can add it
+                    result["error"] = {
+                        "type": "AttributeError",
+                        "line": None,
+                        "phase": phase,
+                        "hook": hook,
+                    }
+                    break
+            else:
+                result["diagnostics"] = diagnose(module, frame, search)
             return result
         analyze = module.analyze
         phase = "analyze"

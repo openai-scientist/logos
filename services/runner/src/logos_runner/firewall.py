@@ -142,6 +142,8 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
             raise FirewallError("a bundle failure names a module but is not an import failure")
         if known_module(found.error.module) is None:
             raise FirewallError("a bundle failure names a module that is not on the closed list")
+    if found.error is not None and found.error.hook and found.error.type != "AttributeError":
+        raise FirewallError("a bundle failure names a hook but is not a missing attribute")
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:
