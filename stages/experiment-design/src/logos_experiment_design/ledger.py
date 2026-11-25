@@ -278,7 +278,7 @@ def statement_frame(ws: Workspace) -> statements.Frame:
             for h in hypotheses
             if len(h["exposure"]) == len(h["outcome"]) == 1
         },
-        facts=lambda column: order_facts(ws, list(dict.fromkeys(e for e, _ in pairs)), column),
+        facts=lambda column: order_facts(ws, column),
         recorded=_margins_recorded,
     )
 
@@ -291,21 +291,14 @@ def _margins_recorded(ctx: Any, ws: Workspace, written: Sequence[Any]) -> None:
         margin.sync(ctx, ws, hid)
 
 
-def order_facts(ws: Workspace, exposures: Sequence[str], column: str) -> list[str]:
+def order_facts(ws: Workspace, column: str) -> list[str]:
     """What the dataset stage recorded that bears on when ``column`` was fixed against the
-    ``exposures``: one cross-section, the same questionnaire as an exposure, a timeline that holds
-    it as concurrent. Each is a reason the table cannot show which came first."""
+    exposures: one cross-section, a timeline that holds it as concurrent. Each is a reason the
+    table cannot show which came first."""
     sources = [s.get("attributes") or {} for s in (ws.get("snapshot") or {}).get("sources") or []]
     found = []
     if any(a.get("design") == "cross_section" for a in sources):
         found.append("the table is one cross-section: each column was recorded once")
-    for e in exposures:
-        if any(
-            column in (g.get("columns") or []) and e in (g.get("columns") or [])
-            for a in sources
-            for g in a.get("measurement_groups") or []
-        ):
-            found.append(f"{column} and {e} were recorded in the same questionnaire")
     claim = dataset_timeline(ws).columns.get(column)
     if claim is not None and claim.value == "concurrent":
         found.append(f"the dataset timeline holds {column} as recorded at the same time")

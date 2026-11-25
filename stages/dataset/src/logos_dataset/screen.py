@@ -28,6 +28,7 @@ from logos_dataset.workspace import (
     PRIMARY,
     columns_of,
     declared_outcomes,
+    dictionary_of,
     outcome_column,
     put,
     put_anomalies,
@@ -171,23 +172,32 @@ def groupings_of(ws: Workspace) -> list[str]:
 
 
 def earlier_columns(ws: Workspace, outcomes: Sequence[str]) -> dict[str, list[str]]:
-    """For each outcome, the columns of its measurement group that come before it in the file: the
-    agent's statement of columns made the same way. None is guessed from a name."""
+    """For each outcome, the columns of its series with a smaller stated occasion: the columns
+    someone stated measure the same quantity earlier. The order is the stated occasion only; the
+    position in the file, a name or the way a column was made says nothing, so a column without
+    a series and an occasion has none."""
     order = columns_of(ws)
-    groups = (ws.get("source_attributes") or {}).get("measurement_groups") or []
+    rows = {r["column"]: r for r in dictionary_of(ws)}
+
+    def place(column: str) -> tuple[str, int] | None:
+        row = rows.get(column) or {}
+        series, occasion = str(row.get("series") or "").strip(), row.get("occasion")
+        if column in order and series and isinstance(occasion, int) and occasion >= 1:
+            return series, occasion
+        return None
+
     found: dict[str, list[str]] = {}
     for outcome in outcomes:
-        if outcome not in order:
+        here = place(outcome)
+        if here is None:
             continue
         before = [
             c
-            for group in groups
-            if outcome in group["columns"]
-            for c in group["columns"]
-            if c in order and order.index(c) < order.index(outcome)
+            for c in order
+            if c != outcome and (there := place(c)) and there[0] == here[0] and there[1] < here[1]
         ]
         if before:
-            found[outcome] = list(dict.fromkeys(before))
+            found[outcome] = before
     return found
 
 

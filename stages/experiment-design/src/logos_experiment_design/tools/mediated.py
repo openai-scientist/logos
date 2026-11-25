@@ -22,9 +22,8 @@ KEEP, REMOVE = "keep", "remove"
 
 def facts(ws: Workspace, hid: str, column: str) -> list[str]:
     """What the dataset stage recorded that bears on when ``column`` was fixed against the
-    exposure of ``hid``: one cross-section, the same questionnaire as the exposure, a timeline
-    that holds it as concurrent."""
-    return ledger.order_facts(ws, (hypothesis_of(ws, hid) or {}).get("exposure") or [], column)
+    exposure of ``hid``: one cross-section, a timeline that holds it as concurrent."""
+    return ledger.order_facts(ws, column)
 
 
 def _ask(ws: Workspace, hid: str, column: str) -> Ask:
