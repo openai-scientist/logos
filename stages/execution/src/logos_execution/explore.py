@@ -122,6 +122,11 @@ Answer by calling finish with note (one sentence with no digit: what this code d
 code (the whole program, no markdown fence) and extra_columns (the columns of the table beyond the
 program's own that the code reads; empty when it reads none).
 
+The task lists must_define: every function in it has to be in the code, or the answer is sent
+back. A draft, a repair and an improvement are scored on held-out folds first, with the hooks, and
+only then run for the estimate with analyze; a repair or an improvement of an approach that ran
+keeps all of them, even when it changes only the estimate.
+
 The task says what to write: a new approach (differ in kind from the approaches tried: the model
 class of the outcome or exposure model, the handling of the covariates), a repair of code that
 failed (the task gives the code and the error type and phase), an improvement of code that ran (the
@@ -150,8 +155,34 @@ class DirectionList(BaseModel):
     directions: list[Direction] = []
 
 
-def _check_code(answer: CodeAnswer, trace: Any) -> list[str]:
-    return [] if "def analyze" in answer.code else ["the code must define analyze(frame)"]
+def required_functions(program: dict[str, Any], scored: bool) -> list[str]:
+    """The functions the code must define: ``analyze`` always, and when the sandbox scores the
+    code first (``scored``) the outcome hooks, and the exposure hooks when the program has an
+    exposure."""
+    names: list[str] = []
+    if scored:
+        names += ["fit_outcome", "predict_outcome"]
+        if search._first(program.get("exposure")) is not None:
+            names += ["fit_exposure", "predict_exposure"]
+    return [*names, "analyze"]
+
+
+def _defined(code: str) -> set[str]:
+    try:
+        parsed = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return set()
+    return {
+        n.name for n in ast.walk(parsed) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+
+
+def _check_code(required: list[str]):
+    def check(answer: CodeAnswer, trace: Any) -> list[str]:
+        have = _defined(answer.code)
+        return [f"the code must define {name}" for name in required if name not in have]
+
+    return check
 
 
 def _unfenced(code: str) -> str:
@@ -551,9 +582,13 @@ def _tried(found: dict[str, Any], hid: str | None) -> list[dict[str, Any]]:
     return rows[-_TRIED_SHOWN:]
 
 
-def _ask_code(ctx: RunContext, ws: Workspace, key: str, task: dict[str, Any]) -> CodeAnswer | None:
-    """One model call for code; None when no answer passes, so the caller's fallback stands."""
+def _ask_code(
+    ctx: RunContext, ws: Workspace, key: str, task: dict[str, Any], required: list[str]
+) -> CodeAnswer | None:
+    """One model call for code; None when no answer passes, so the caller's fallback stands. The
+    answer must define the ``required`` functions, which the task names."""
     task["language"] = NAMES.get(ctx.language, "English")
+    task["must_define"] = required
     try:
         result = call_blocking(
             ctx,
@@ -561,7 +596,7 @@ def _ask_code(ctx: RunContext, ws: Workspace, key: str, task: dict[str, Any]) ->
             system=CODE_PROSE,
             role="stage",
             task=json.dumps(task, ensure_ascii=False, default=str),
-            finish=Finish(CodeAnswer, _check_code),
+            finish=Finish(CodeAnswer, _check_code(required)),
             repairs=1,
             key=f"tree-{key}",
         )
@@ -636,6 +671,7 @@ def _node_with_code(
         ws,
         node["node_id"],
         _task(ws, found, op, hid, parent=parent, direction=node["direction"], number=number),
+        required_functions(_hypothesis(ws, hid)["program"], node["stage"] in (INITIAL, TUNE)),
     )
     if answer is not None:
         known = _columns_known(ws)
