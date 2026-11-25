@@ -211,3 +211,30 @@ def test_the_approaches_offered_are_this_stages_requests_and_those_an_earlier_st
         "words of Q1": "request:experiment_design:Q1",
         "try a ridge fit": "Q1",
     }
+
+
+def test_the_engineer_reads_the_research_ledger_an_earlier_stage_carried(sealed):
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine.harness import Actor
+    from logos_engine.harness.loop import _agent_value
+
+    from logos_execution.workspace import AGENT_VIEWS
+
+    _, ws = sealed
+    carried = [
+        {
+            "id": "request:experiment_design:Q1",
+            "kind": "open_question",
+            "subject": "request:Q1",
+            "source": "student",
+            "state": "none",
+            "by": "researcher",
+            "quote": "try a ridge fit",
+            "request_state": "open",
+        }
+    ]
+    ws.put("research_ledger", carried, Actor.code)
+    spec = SimpleNamespace(hidden=frozenset(), views_only=True, agent_views=AGENT_VIEWS)
+    assert json.loads(json.dumps(_agent_value(spec, ws, "research_ledger"))) == carried

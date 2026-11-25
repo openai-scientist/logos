@@ -563,6 +563,7 @@ BEFORE_THE_UNSEAL = [
     "lock_check",
     "deviations",
     "envelope_log",
+    "research_ledger",
 ]
 
 
