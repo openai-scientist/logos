@@ -80,3 +80,27 @@ def test_verdicts_round_trip_and_resolve():
     pkg = ExperimentResultPackage.model_validate(doc)
     assert check_result_package(pkg) == []
     assert pkg.model_dump(mode="json", by_alias=True, exclude_unset=True) == doc
+
+
+def _computed(analysis_id: str, code_id: str) -> Callable[[Doc], None]:
+    """The first comparison, moved to an analysis and computed by code, with no run."""
+
+    def change(doc: Doc) -> None:
+        c = doc["results"]["comparisons"][0]
+        c.update(analysis_id=analysis_id, run_ids=[], excluded=[], computed_by=code_id)
+
+    return change
+
+
+def test_an_added_analysis_computed_by_named_code_needs_no_run():
+    assert _problems(_computed("A5", "run_all")) == []
+
+
+def test_a_locked_analysis_is_never_computed_outside_the_matrix():
+    found = _problems(_computed("A1", "run_all"))
+    assert any("only an analysis added after the lock may be" in p for p in found)
+
+
+def test_the_code_that_computed_an_estimate_is_one_the_package_names():
+    found = _problems(_computed("A5", "no_such_code"))
+    assert any("no_such_code" in p for p in found)

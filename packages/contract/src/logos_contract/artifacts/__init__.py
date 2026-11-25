@@ -133,6 +133,7 @@ from .story import (
 )
 from .writing_bank import (
     FRAME_COLLECTIONS,
+    FRAME_OPTIONAL,
     PLATFORM_WRITING_BANK_FRAME,
     BankParity,
     BankRelease,
@@ -163,6 +164,7 @@ __all__ = [
     "carried_from",
     "carried_ref",
     "FRAME_COLLECTIONS",
+    "FRAME_OPTIONAL",
     "PLATFORM_WRITING_BANK_FRAME",
     "BankParity",
     "BankRelease",

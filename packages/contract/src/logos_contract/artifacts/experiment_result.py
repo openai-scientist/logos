@@ -103,6 +103,9 @@ class Classification(_Open):
         ]
     ]
     templates: list[str]  # experiment templates combined, e.g. predictive evaluation + benchmark
+    #: The study's design among the Writing Bank's designs (``rd.*``), as the plan chose it before
+    #: the lock; left out when the plan chose none.
+    design: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ExperimentalUnit(_Open):
@@ -428,6 +431,10 @@ class Comparison(_Open):
     marginal_effect: MarginalEffect | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: For an analysis added after the lock and computed outside the locked matrix: the code
+    #: (``provenance.code``) that computed it, which then stands in for its runs. Left out for an
+    #: estimate a run of the matrix computed.
+    computed_by: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Check(_Open):
@@ -1119,13 +1126,24 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         known(where, "analysis", [d.analysis_id], analyses)
         known(where, "metric", [d.metric_id], metrics)
         known(where, "run", list(d.run_ids), runs)
+    added = {a.analysis_id for a in res.added_analyses}
+    code_ids = {k.code_id for k in pkg.provenance.code}
     for c in res.comparisons:
         where = f"comparison {c.comparison_id}"
         known(where, "analysis", [c.analysis_id], analyses)
         known(where, "metric", [c.metric_id], metrics)
         known(where, "treatment", [c.target_treatment_id, c.control_treatment_id], treatments)
         known(where, "run", [*c.run_ids, *(e.run_id for e in c.excluded)], runs)
-        if not c.run_ids:
+        if c.computed_by is not None:
+            # Only an analysis added after the lock is computed outside the locked matrix, and
+            # the code that computed it is named, so the estimate stays traceable.
+            if c.analysis_id not in added:
+                problems.append(
+                    f"{where} is computed outside the matrix, which only an analysis added "
+                    "after the lock may be"
+                )
+            known(where, "code", [c.computed_by], code_ids)
+        elif not c.run_ids:
             problems.append(f"{where} names no runs")
         both = [e.run_id for e in c.excluded if e.run_id in c.run_ids]
         if both:
