@@ -20,7 +20,7 @@ from typing import Any
 
 from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_contract import JobRequest, JobResult
-from logos_contract.jobs import BundleErrorType, BundleResult, NotComputed
+from logos_contract.jobs import BundleErrorType, BundleHook, BundleResult, NotComputed
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import read_dataset
@@ -38,6 +38,7 @@ from logos_runner.datasets import file_sha256
 from logos_runner.firewall import known_module
 
 _ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
+_HOOKS = frozenset(typing.get_args(BundleHook))
 #: The harness's word for a key that is not a column of the frame.
 _UNDECLARED = "undeclared_column"
 _SANDBOX_CODES: dict[str, NotComputed] = {
@@ -168,4 +169,6 @@ def _failure(error: Any) -> dict[str, Any] | None:
     failure = {"type": kind, "line": line, "phase": phase}
     if kind in ("ImportError", "ModuleNotFoundError") and isinstance(error.get("module"), str):
         failure["module"] = known_module(error["module"])
+    if kind == "AttributeError" and error.get("hook") in _HOOKS:
+        failure["hook"] = error["hook"]
     return failure

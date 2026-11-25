@@ -5,6 +5,7 @@ stand-in that records the rows it was handed, so these rows need no container.""
 from __future__ import annotations
 
 import hashlib
+import json
 import tarfile
 from io import BytesIO
 
@@ -124,12 +125,12 @@ def test_a_search_bundle_returns_diagnostics_and_no_estimate(dataset):
     assert explored.bundle.estimate is not None and explored.bundle.diagnostics is None
 
 
-def run_in_harness(code: str, tmp_path) -> dict:
+def run_in_harness(code: str, tmp_path, params: dict | None = None) -> dict:
     """What the sandbox image's harness returns for ``code``, run in process as it runs there."""
     inputs = {
         "bundle.py": code.encode(),
         "input.parquet": pd.DataFrame({"age": [1.0, 2.0]}).to_parquet(),
-        "params.json": b"{}",
+        "params.json": json.dumps(params or {}).encode(),
     }
     packed = BytesIO()
     with tarfile.open(fileobj=packed, mode="w") as tar:
@@ -174,3 +175,43 @@ def test_a_failed_import_names_its_module_only_from_the_closed_list(
     )
     with pytest.raises(FirewallError):
         check(forged, ask_for(path, sha256))
+
+
+HOOKS = (
+    "def fit_outcome(train):\n    return float(train['age'].mean())\n"
+    "def predict_outcome(model, test):\n    return [model] * len(test)\n"
+    "def fit_exposure(train):\n    return 0.5\n"
+    "def predict_exposure(model, test):\n    return [model] * len(test)\n"
+)
+SEARCH = {
+    "outcome": "age",
+    "exposure": "age",
+    "folds": 2,
+    "seed": 1,
+    "overlap_bounds": [0.05, 0.95],
+}
+
+
+@pytest.mark.parametrize(
+    ("code", "hook"),
+    [
+        (HOOKS.replace("def fit_exposure", "def fit_other"), "fit_exposure"),
+        (HOOKS.replace("def predict_outcome", "def predict_other"), "predict_outcome"),
+        (HOOKS, None),  # control: a bundle with all four hooks is scored
+    ],
+    ids=["no_fit_exposure", "no_predict_outcome", "all_hooks"],
+)
+def test_a_search_bundle_without_a_hook_names_it_through_bundle(dataset, tmp_path, code, hook):
+    path, sha256, _ = dataset
+    request = ask_for(path, sha256, purpose="search", outcome="y", exposure="age")
+    found = bundle(request, path, Recording(run_in_harness(code, tmp_path, {"search": SEARCH})))
+    check(found, request)
+    if hook is None:
+        assert found.status == "done" and found.bundle.diagnostics.folds == 2
+    else:
+        assert found.bundle.error.type == "AttributeError"
+        assert (found.bundle.error.hook, found.bundle.error.phase) == (hook, "analyze")
+    # a hook name off the closed list never leaves
+    forged = {"type": "AttributeError", "phase": "analyze", "hook": "cell_x"}
+    made_up = _result({"error": forged}, 2)
+    assert made_up.bundle.error.hook is None

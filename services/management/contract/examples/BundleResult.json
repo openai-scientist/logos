@@ -1,6 +1,7 @@
 {
   "diagnostics": null,
   "error": {
+    "hook": null,
     "line": 2,
     "module": null,
     "phase": "analyze",

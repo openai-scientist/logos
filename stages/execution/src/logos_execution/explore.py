@@ -328,6 +328,8 @@ def _error_text(error: dict[str, Any], scoring: bool = False) -> str:
     text = f"{error.get('type')} in the {phase} phase"
     if isinstance(line := error.get("line"), int):
         text += f" at line {line} of the code"
+    if hook := error.get("hook"):
+        return f"{text} (the code defines no {hook} function)"
     missing = error.get("type") == "ModuleNotFoundError"
     if module := error.get("module"):
         text += f" (module {module} {'is not in the sandbox image' if missing else 'failed'})"
