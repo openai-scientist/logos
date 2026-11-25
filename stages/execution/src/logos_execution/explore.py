@@ -330,6 +330,10 @@ def _error_text(error: dict[str, Any]) -> str:
     return text
 
 
+#: The registry diagnostics that leave no usable estimate when they are bad.
+UNUSABLE_CHECKS = ("not_converged", "separation")
+
+
 def _fail(node: dict[str, Any], text: str, reason: str | None = None) -> None:
     node.update(ok=False, error=text, reason=reason)
 
@@ -367,10 +371,17 @@ def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     if estimate is None:
         _fail(node, "not computed by the registry")
         return
-    flagged = sum(
-        bool(d.get("bad")) for d in result.get("diagnostics") or [] if isinstance(d, dict)
-    )
-    node["diagnostics"] = {"flagged": flagged}
+    bad = [
+        str(d.get("check"))
+        for d in result.get("diagnostics") or []
+        if isinstance(d, dict) and d.get("bad")
+    ]
+    node["diagnostics"] = {"flagged": len(bad)}
+    # a fit that did not converge or separated gives no estimate to read; other flagged checks
+    # only qualify one
+    if unusable := next((c for c in bad if c in UNUSABLE_CHECKS), None):
+        _fail(node, f"unusable estimate: {unusable}", f"unusable_estimate:{unusable}")
+        return
     _record_estimate(node, estimate, estimate.get("p_value"))
 
 

@@ -78,8 +78,18 @@ def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_
     [named] = [f for f in found if f["check_id"] == "outcome_zero_missing"]
     assert named["columns"] == ["last", "first"]
     assert named["counts"]["n_zero"] == 12
-    bare = call(numeric=["first", "last"], outcomes=["last"])  # control: no earlier column
+    bare = call(numeric=["first", "last"], outcomes=["last"])  # no earlier column: not judged
     assert "last" not in hits("outcome_zero_missing", frame, bare)
+    skipped = [
+        s for s in answer(frame, bare)["not_applicable"] if s["check_id"] == "outcome_zero_missing"
+    ]
+    assert skipped == [
+        {"check_id": "outcome_zero_missing", "columns": ["last"], "reason": "no_earlier_measure"}
+    ]
+    clean = pd.DataFrame({"first": first, "last": first})  # control: judged, and nothing found
+    result = answer(clean, args)
+    assert not [f for f in result["findings"] if f["check_id"] == "outcome_zero_missing"]
+    assert not [s for s in result["not_applicable"] if s["check_id"] == "outcome_zero_missing"]
 
 
 def test_the_whipple_index_matches_r_and_finds_only_the_heaped_column():

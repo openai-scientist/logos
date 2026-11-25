@@ -29,6 +29,7 @@ _ATTRIBUTE_OF_UNIT = 1 - 1e-9  # a share this high means the column is one value
 _SORTED_BY = 0.999  # a rank correlation with the row order this high means the file is sorted on it
 _NOT_MEASURED = "not_measured"
 _NO_COVARIATES = "no_covariates"
+_TOO_FEW_UNITS = "too_few_units"  # a column of fewer units than the check reads
 _MANY_LEVELS = "many_levels"  # a covariate of more levels than the model reads
 
 
@@ -96,7 +97,10 @@ def cluster_icc(table: Table) -> list[Found]:
         cells = frame[group].astype(str).where(frame[group].notna())
         rows = int(cells.notna().sum())
         units = int(cells.nunique())
-        if units < a.cluster_min_units or rows < 2 * units:
+        if units < a.cluster_min_units:
+            found.append(Skip([group], _TOO_FEW_UNITS))
+            continue
+        if rows < 2 * units:
             continue
         unread = [c for c in [*a.outcomes, *table.categorical] if c != group and c not in measures]
         if unread:

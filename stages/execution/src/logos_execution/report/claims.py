@@ -262,20 +262,57 @@ def ceiling_notes(claim_type: str, ceiling: str | None) -> list[str]:
     return [f"the {claim_type} claim can go only as far as {_CEILING_WORDS[ceiling]}"]
 
 
-def _pair_limits(pair: PairFitness) -> list[str]:
-    """The reason of each side of ``pair`` that is not ``ok``."""
-    sides = (getattr(pair, name) for name in _PAIR_LIMITS)
-    return [side.reason for side in sides if side.status != "ok" and side.reason]
+def computed_strength(estimate: Mapping[str, Any] | None) -> str | None:
+    """The rows per parameter of a computed model, from its own numbers: its rows (``n_used``) over
+    its parameters (``n_used`` less ``residual_df``). None without both counts."""
+    n_used = (estimate or {}).get("n_used")
+    residual = (estimate or {}).get("residual_df")
+    if not isinstance(n_used, int) or not isinstance(residual, int) or n_used - residual < 1:
+        return None
+    parameters = n_used - residual
+    return (
+        f"{n_used / parameters:.1f} complete rows per parameter of the computed model "
+        f"({n_used} rows, {parameters} parameters)"
+    )
 
 
-def data_limits(snapshot: DatasetSnapshot, plan: AnalysisPlan | None = None) -> list[str]:
+def _pair_limits(pair: PairFitness, strength: bool = True) -> list[str]:
+    """The reason of each side of ``pair`` that is not ``ok``; ``strength`` False leaves out the
+    sample strength, which a computed model supersedes."""
+    sides = (n for n in _PAIR_LIMITS if strength or n != "sample_strength")
+    return [
+        side.reason
+        for side in (getattr(pair, name) for name in sides)
+        if side.status != "ok" and side.reason
+    ]
+
+
+def data_limits(
+    snapshot: DatasetSnapshot,
+    plan: AnalysisPlan | None = None,
+    computed: Sequence[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = (),
+) -> list[str]:
     """The limits of the data as notes for a grade: the dataset stage's limits of the whole table
     and its reasons for each pair, each shown once in the results. A snapshot whose pairs hold on
     every side and whose table has no limit has none; one that states neither limits nor pairs
-    assessed nothing, and says so, because no limit must not read as clean."""
+    assessed nothing, and says so, because no limit must not read as clean. ``computed`` holds the
+    program and the estimate of each main result computed: for its pair the dataset stage's sample
+    strength, counted before any covariate was chosen, gives way to the model's own rows per
+    parameter."""
     if not snapshot.table_limits and not snapshot.pair_fitness:
         return [DATA_LIMITS_NOT_ASSESSED]
-    of_pairs = (r for pair in snapshot.pair_fitness for r in _pair_limits(pair))
+    covered = {
+        (e, o)
+        for program, estimate in computed
+        if computed_strength(estimate)
+        for e in program.get("exposure") or []
+        for o in program.get("outcome") or []
+    }
+    of_pairs = (
+        r
+        for pair in snapshot.pair_fitness
+        for r in _pair_limits(pair, (pair.exposure, pair.outcome) not in covered)
+    )
     found = [*snapshot.table_limits, *of_pairs]
     if plan is not None:
         # a limit that a later record settles (the plan's covariates, a confirmed measurement)
@@ -289,6 +326,7 @@ def data_limits(snapshot: DatasetSnapshot, plan: AnalysisPlan | None = None) -> 
                 found,
             )
         ]
+    found += [s for _, estimate in computed if (s := computed_strength(estimate))]
     return list(dict.fromkeys(found))
 
 

@@ -357,7 +357,6 @@ def judge_results(
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
-    limits = data_limits(snapshot, plan)
     declared_plan = with_declared_prior(plan, of_workspace(ws, plan.decisions))
     unmet = {
         v["hypothesis_id"]: failed_musts(
@@ -482,7 +481,9 @@ def judge_results(
             if verdict["experiment_id"] in mains
             else (),
             notes=[
-                *limits,
+                *data_limits(
+                    snapshot, plan, [(hypothesis.get("program") or {}, result.get("estimate"))]
+                ),
                 *assumption_notes(snapshot, hypothesis),
                 *_assumed(plan, verdict, forks),
                 *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),

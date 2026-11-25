@@ -132,7 +132,7 @@ TABLE_WORDS = frozenset(
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
-        "no_predictors",
+        "no_predictors", "no_earlier_measure", "too_few_core_columns", "too_few_units",
         "gated_missing", "gated_share", "n_closed", "break_off", "stopped_share", "n_stopped",
         "blank_kinds", "n_not_asked", "n_left_blank", "completers", "completers_effect",
         "n_filled",

@@ -2191,7 +2191,12 @@ def result_package(
             "achieved": assurance_level(plan, bundle),
             "unmet": [],
             "conditions": [
-                *_conditions(plan, snapshot, lang),
+                *_conditions(
+                    plan,
+                    snapshot,
+                    lang,
+                    {r["experiment_id"]: r for r in bundle.confirmatory_results},
+                ),
                 *([independence_words()] if any("second_path" in v for v in verdicts) else []),
             ],
         },
@@ -2237,8 +2242,18 @@ def _failure(
     }
 
 
-def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot, lang: str = "en") -> list[str]:
-    found = data_limits(snapshot, plan)
+def _conditions(
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    lang: str = "en",
+    results: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[str]:
+    computed = [
+        (h["program"], r.get("estimate"))
+        for h in plan.hypotheses
+        if (r := (results or {}).get(h["program"].get("experiment_id")))
+    ]
+    found = data_limits(snapshot, plan, computed)
     for h in plan.hypotheses:
         hid = h["id"]
 

@@ -579,11 +579,18 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
     the number of tests and the header sentence."""
     tree = research_tree(ws)
     language = state(ws)["language"]
-    baseline = {n["node_id"] for n in state(ws)["nodes"] if n["approach"] == REGISTRY}
+    stored = {n["node_id"]: n for n in state(ws)["nodes"]}
+    baseline = {i for i, n in stored.items() if n["approach"] == REGISTRY}
+    settings = limits_of(ws)
+    # a node whose held-out fit is outside the locked bounds stays in the tree with its state but
+    # is not offered for confirmation
     kept = [
         n
         for n in tree["nodes"]
-        if n["status"] in (GOOD, CHOSEN) and n["stage"] != ROBUST and n["estimate"] is not None
+        if n["status"] in (GOOD, CHOSEN)
+        and n["stage"] != ROBUST
+        and n["estimate"] is not None
+        and (not stored[n["node_id"]].get("fit") or has_fit(stored[n["node_id"]], settings))
     ]
     kept.sort(key=lambda n: n["node_id"] not in baseline)  # the baselines first, tree order kept
     return {

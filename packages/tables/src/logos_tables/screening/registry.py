@@ -44,6 +44,7 @@ from logos_tables.screening.model import (
 
 _SHAPES = "shapes"  # the name under ``not_applicable`` of a failed reading of the shapes
 MANY_LEVELS = "many_levels"  # a column of more levels than a check can read
+_NO_EARLIER_MEASURE = "no_earlier_measure"  # an outcome with no column that measures it earlier
 GATED_MISSING = "gated_missing"  # the check of the levels of a column at which another is empty
 
 
@@ -123,9 +124,12 @@ def _outcome_zero_missing(table: Table) -> list[Found]:
             continue
         values = pd.to_numeric(frame[outcome], errors="coerce")
         filled = int(values.notna().sum())
-        for column in a.earlier.get(outcome, []):
-            if column not in frame.columns or column == outcome:
-                continue
+        earlier = [c for c in a.earlier.get(outcome, []) if c in frame.columns and c != outcome]
+        if not earlier:
+            # with no earlier measure the check read nothing: that is not "found none"
+            found.append(Skip([outcome], _NO_EARLIER_MEASURE))
+            continue
+        for column in earlier:
             before = pd.to_numeric(frame[column], errors="coerce")
             zero_after_positive = int(((values == 0) & (before > 0)).sum())
             if zero_after_positive:

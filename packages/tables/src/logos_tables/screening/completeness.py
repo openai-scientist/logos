@@ -48,6 +48,7 @@ _NOT_ESTIMABLE = "not_estimable"  # a covariance matrix is singular or the itera
 _NO_PATTERNS = "no_missing_pattern"
 _TOO_FEW_COLUMNS = "too_few_columns"  # fewer than two numeric columns that vary, cells missing
 _TOO_MANY_COLUMNS = "too_many_columns"  # columns with missing cells past the limit of the test
+_TOO_FEW_CORE_COLUMNS = "too_few_core_columns"  # too few columns most rows answer to see a stop
 _NO_PREDICTORS = "no_predictors"  # no column could be tested against a missing mask
 
 
@@ -268,7 +269,8 @@ def break_off(table: Table) -> list[Found]:
     stops = _stops(table)
     rows = len(table.frame)
     if stops is None or rows == 0:
-        return []
+        # too few columns answered by most rows to tell where a form ends: nothing was judged
+        return [Skip([], _TOO_FEW_CORE_COLUMNS)]
     stopped = int(stops.stopped.sum())
     if stopped < max(a.min_cell, a.break_off_share_min * rows):
         return []

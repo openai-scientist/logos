@@ -362,6 +362,48 @@ def test_a_refused_search_entry_stops_the_search_and_the_anchor_still_unseals(
     assert ctx.platform.unsealed is not None
 
 
+@pytest.mark.parametrize(
+    ("bad_check", "offered"),
+    [
+        # the registry fit did not converge: its estimate is no finding to offer for confirmation
+        ("not_converged", False),
+        # controls: a flagged check that leaves the estimate usable, and a clean fit, stay offered
+        ("breusch_pagan", True),
+        (None, True),
+    ],
+)
+def test_a_node_whose_registry_fit_did_not_converge_is_not_offered_for_confirmation(
+    tmp_path, monkeypatch, bad_check, offered
+):
+    from logos_execution import explore, tree
+    from logos_execution.tools.choose import kept_nodes
+
+    real = explore.program_result
+
+    def flagged(*args, **kwargs):
+        result = real(*args, **kwargs)
+        diagnostics = [{"check": bad_check, "bad": True}] if bad_check else []
+        return {**result, "diagnostics": diagnostics}
+
+    monkeypatch.setattr(explore, "program_result", flagged)
+    ctx, ws = world.prepared(world.build(tmp_path))
+    from logos_execution.workspace import put
+
+    put(ws, "row_mode", "explore")
+    with world.bound_workspace(ws):
+        explore.start_tree(ctx, ws)
+        explore.grow_stage(ctx, ws, tree.INITIAL, 10)
+        registry = {n["node_id"] for n in tree.state(ws)["nodes"] if n["approach"] == "registry"}
+        baselines = [n for n in tree.resolved(ws) if n["node_id"] in registry]
+        assert baselines, "the first stage made no registry node"
+        listed = {n["node_id"] for n in kept_nodes(ws)}
+        for node in baselines:
+            assert (node["node_id"] in listed) is offered, node
+            assert (node["status"] == "good") is offered, node
+            if not offered:
+                assert node["reason_code"] == f"unusable_estimate:{bad_check}"
+
+
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
     tmp_path,
 ):
