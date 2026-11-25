@@ -263,6 +263,39 @@ def test_a_request_is_recorded_only_by_citing_the_researchers_record_made_after_
 
 
 @pytest.mark.parametrize(
+    ("outcome", "reason", "record", "expected"),
+    [
+        ("open", "", "", ("open", None, None)),
+        (
+            "declined",
+            "the table holds no such column",
+            "",
+            ("declined", "the table holds no such column", None),
+        ),  # noqa: E501
+        (
+            "recorded",
+            "the source is the researcher's own record",
+            "researcher-source",
+            ("recorded", "the source is the researcher's own record", "researcher-source"),
+        ),
+    ],
+)
+def test_every_request_reaches_the_ledger_with_its_words_state_and_reason(
+    ws, outcome, reason, record, expected
+):
+    from logos_engine import research_ledger
+
+    [request] = requests.add(ws, [NOTE], "toy")
+    ws.put("decisions", _records(("researcher", None)), Actor.code)
+    if outcome != "open":
+        requests.answer(ws, [], request["id"], outcome, reason=reason, record=record)
+    found = [e for e in research_ledger.entries(ws) if e.subject == f"request:{request['id']}"]
+    assert [
+        (e.kind, e.quote, e.by, e.request_state, e.request_reason, e.request_entry) for e in found
+    ] == [("open_question", NOTE, "researcher", *expected)]
+
+
+@pytest.mark.parametrize(
     ("text", "state"),
     [
         ("I meant Q1 when I asked", "open"),  # the researcher names it: reopened
