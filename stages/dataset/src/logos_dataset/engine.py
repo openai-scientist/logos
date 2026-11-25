@@ -49,9 +49,11 @@ from logos_engine.harness.derive import Derive
 from logos_engine.harness.permissions import policy_for
 
 from logos_dataset import (
+    card_lines,
     confirmations,
     consequences,
     dating,
+    derived,
     describe,
     documents,
     gaps,
@@ -221,6 +223,8 @@ _LABELS = {
     "question_variants": "the variants of your question that more rows can answer",
     "confirmations": "the questions to you about the time of each column, the 0s and the source",
 }
+
+
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.
 def _meaning_task(ws: Workspace) -> str:
@@ -235,10 +239,26 @@ def _meaning_task(ws: Workspace) -> str:
         "such as groups of the exposure that differ on other columns (a possible selection), a "
         "column that may modify an effect, or a second population in the rows. Look at the data "
         "with the tools you have and judge what is worth the time: the researcher's questions "
-        "come first, and leads come after the meaning is settled. Record each such structure "
+        "come first, and leads come after the meaning is settled. scan_relations shows how "
+        "columns relate on the exploration rows before you decide. Record each such structure "
         "with record_leads: the numbers come from code on the exploration rows, you write why it "
         "matters and what is uncertain. A lead never changes the question. Recording no lead is "
         "a valid result when the data show none."
+    )
+
+
+def _validity_task(ws: Workspace) -> str:
+    """The objective of the validity outcome when the run gives the agent a goal in place of
+    items: empty otherwise, so the outcome keeps its list of items."""
+    if not limits_of(ws).outcome_tasks:
+        return ""
+    return (
+        "Find the anomalies and the structures in these data that matter for the researcher's "
+        "topic or question, and decide what to do with each: a check that shows it, a recipe "
+        "step that corrects it, a plan requirement that carries it to the design, or a limit "
+        "you state and leave. Judge what matters for the question, not what is merely odd. The "
+        "rows below are feedback on that work; a row with a boundary must still be met. "
+        "Finding nothing that matters is a valid result when you say why."
     )
 
 
@@ -252,6 +272,7 @@ OUTCOMES = (
         "validity",
         "every anomaly has a correct check, every validity anomaly has a recipe step or a plan "
         "requirement, and every open column of a word read as missing has an answer",
+        task=_validity_task,
     ),
 )
 _OUTCOME_OF = {
@@ -409,6 +430,12 @@ def _review_lines(ws: Workspace) -> list[str]:
     return [*lines, *provenance_words.review_lines(ws)] if lines else lines
 
 
+def _table_limits(ws: Workspace) -> list[str]:
+    """The limits on the table, as the card publishes them: the agent weighs them in its account."""
+    computed = derived.verdict(ws)
+    return [*(computed[1] if computed else []), *card_lines.limits(ws.get(card_lines.LINES))]
+
+
 def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:
     """A note the researcher wrote at a send-back, read by code before the agent revises: whether
     it confirms the exposure and the outcome, and which parts of the source it states."""
@@ -460,6 +487,7 @@ def harness_spec() -> HarnessSpec:
         stage_review_header=STAGE_REVIEW_HEADER,
         # the limits the researcher accepts at that question are in the card: it opens first
         review_reads=(names.DATA_CARD_MARKDOWN_FILE,),
+        stage_review_limits=_table_limits,
         reword_question=plain.reword,
         calls=CALLS,
         budgets=BUDGETS,

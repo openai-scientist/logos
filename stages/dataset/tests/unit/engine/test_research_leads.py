@@ -31,3 +31,34 @@ def test_a_recorded_lead_reaches_the_snapshot_with_its_computed_numbers(tmp_path
         assert lead["candidates"] == len(columns)
         assert 0 <= lead["p_value"] <= 1 and 0 <= lead["noise_bar"] <= 1 and lead["n"] > 0
         assert lead["why"] == NOTE["why"] and "finding_id" not in lead
+
+
+def test_the_relations_the_agent_scans_read_the_exploration_rows_only(tmp_path):
+    from logos_dataset import derived, screen, tables
+    from logos_dataset.workspace import PRIMARY
+
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    got = call(
+        ctx, ws, "scan_relations", target="RemoteWork", columns=["YearsCode"], reads=["balance"]
+    )
+
+    def arms(rows):
+        args = {
+            "outcomes": ["JobSat"],
+            "exposure": "RemoteWork",
+            "covariates": ["YearsCode"],
+            "min_cell": 5,
+            "max_levels": 20,
+            "rows": rows,
+        }
+        (found,) = tables.ask(
+            ctx, ws, PRIMARY, [tables.call("balance", **args)], derived.recipe_of(ws)
+        )
+        return sum(found["balance"]["arms"].values())
+
+    exploration = screen.exploration_rows(ws)
+    everything = {**exploration, "parts": ["exploration", "confirmation", "reserve"]}
+    assert sum(got["balance"]["arms"].values()) == arms(exploration)
+    # positive control: reading the other parts too would change the answer
+    assert arms(everything) > arms(exploration)
