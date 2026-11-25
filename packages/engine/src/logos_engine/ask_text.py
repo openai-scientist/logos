@@ -72,22 +72,31 @@ def split_background(question: str) -> tuple[str, str]:
 
 
 def capped(prompt: str, limit: int, pointer: str) -> str:
-    """``prompt`` cut at a line to fit ``limit`` characters with ``pointer`` as its last line. The
-    first line, the decision, always stays; a prompt within the limit is unchanged."""
+    """``prompt`` cut to fit ``limit`` characters with ``pointer`` as its last line. The first
+    line, the decision, always stays. A later line that does not fit is shortened at a word, not
+    dropped, while room remains; a header (a line ending in a colon) never ends the text with none
+    of its items. A prompt within the limit is unchanged."""
     if len(prompt) <= limit:
         return prompt
     room = limit - len(pointer) - 2
-    kept: list[str] = []
-    used = 0
-    for line in prompt.split("\n"):
-        if kept and used + len(line) + 1 > room:
+
+    def fit(line: str, space: int) -> str:
+        if len(line) <= space:
+            return line
+        return line[: max(space, 3) - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+    first, *rest = prompt.split("\n")
+    kept = [fit(first, room)]
+    used = len(kept[0])
+    for line in rest:
+        space = room - used - 1
+        if space < 20:
             break
-        kept.append(line)
-        used += len(line) + 1
-    head = "\n".join(kept).rstrip()
-    if len(head) > room:
-        head = head[: max(room, 0) - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
-    return f"{head}\n\n{pointer}"
+        kept.append(fit(line, space))
+        used += len(kept[-1]) + 1
+    while len(kept) > 1 and kept[-1].rstrip().endswith(":"):
+        kept.pop()
+    return "\n".join(kept).rstrip() + f"\n\n{pointer}"
 
 
 def new_numbers(said: str, *held: str) -> list[str]:

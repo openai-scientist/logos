@@ -57,15 +57,38 @@ APPROVE, NOT_NOW = "approve", "not_now"
 HEADER = "Open results"
 
 
+def _opened(ws: Workspace, entry_ids: list[str], lang: str) -> str:
+    """One short line per result the unseal opens: its hypothesis and what it is, from the plan's
+    programs; an entry of the search has no program and is named as such."""
+    by_entry = {s.entry_id: s for s in programs.slots(plan_of(ws), sensitivity=True)}
+    lines = []
+    for entry_id in entry_ids:
+        slot = by_entry.get(entry_id.removesuffix(programs.AMENDED))
+        if slot is None:
+            lines.append(say("unseal_line_search", lang, entry=entry_id))
+        elif slot.kind == programs.FORK:
+            lines.append(say("unseal_line_fork", lang, hid=slot.hypothesis_id, entry=entry_id))
+        else:
+            kind = say(f"unseal_kind_{slot.kind}", lang)
+            lines.append(say("unseal_line", lang, hid=slot.hypothesis_id, kind=kind))
+    return "\n".join(lines)
+
+
 def _researcher_approval(
-    ctx: RunContext, ws: Workspace, lock_id: str, count: int
+    ctx: RunContext, ws: Workspace, lock_id: str, entry_ids: list[str]
 ) -> tuple[str, str]:
     """Put the unseal to the researcher (S4) and return ``(gate_id, "")`` when they approved it,
     else ``("", why not)``. An answer the agent or a default gave never opens the results, and
     the stored answer of a question is the same after a stop, so a rerun asks nothing twice."""
     lang = ws.ctx.language
     answer = ctx.ask(
-        say("unseal_ask", lang, lock=lock_id, n=count),
+        say(
+            "unseal_ask",
+            lang,
+            lock=lock_id,
+            n=len(entry_ids),
+            opened=_opened(ws, entry_ids, lang),
+        ),
         [
             AskOption(
                 id=APPROVE,
@@ -114,7 +137,7 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         # every result of the lock is named; a search that is not settled is dropped and the
         # list is the programs' alone
         entry_ids = sorted({*programs.receipts(ws), *named})
-        gate_id, declined = _researcher_approval(ctx, ws, lock.id, len(entry_ids))
+        gate_id, declined = _researcher_approval(ctx, ws, lock.id, entry_ids)
         if declined:
             return refuse(declined)
         request = UnsealRequest(

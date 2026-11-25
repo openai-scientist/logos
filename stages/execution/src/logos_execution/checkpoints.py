@@ -56,8 +56,9 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Accept the final claim of a hypothesis, in a sentence of your own.",
         why="The result is open and read. Only you can say that you understand what it shows and "
         "what it does not, so the claim is not final until you accept it.",
-        if_approved="Code stores your sentence beside the claim, with your name as the one who "
-        "accepted it. It changes no verdict, grade or assessment.",
+        if_approved="Type, in your own words, what the result shows and does not show, at the same "
+        "time as you approve. Code stores your sentence beside the claim, with your name as the "
+        "one who accepted it. It changes no verdict, grade or assessment.",
         risk="A claim you accept is recorded as yours. If you reject it, the agent may propose "
         "it again after your note; a claim you never accept stays open in the report, and the "
         "run still ends.",

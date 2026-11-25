@@ -600,10 +600,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "unseal_ask": (
         "Open the sealed confirmatory results of lock {lock} now? {n} results are released at "
         "once. This cannot be undone: once you have seen them, you cannot go back to not having "
-        "seen them.",
+        "seen them.\n{opened}",
         "Mở niêm phong kết quả xác nhận của bản khóa {lock} bây giờ? {n} kết quả được mở cùng "
-        "lúc. Không thể hoàn tác: đã xem kết quả thì không thể quay lại như chưa xem.",
+        "lúc. Không thể hoàn tác: đã xem kết quả thì không thể quay lại như chưa xem.\n{opened}",
     ),
+    "unseal_line": ("- {hid}: {kind}", "- {hid}: {kind}"),
+    "unseal_line_fork": ("- {hid}: fork {entry}", "- {hid}: nhánh {entry}"),
+    "unseal_line_search": ("- search result {entry}", "- kết quả tìm kiếm {entry}"),
+    "unseal_kind_main": ("main analysis", "phân tích chính"),
+    "unseal_kind_negative_control": ("negative control", "đối chứng âm"),
+    "unseal_kind_sensitivity": ("missing-data sensitivity check", "kiểm tra độ nhạy dữ liệu thiếu"),
+    "unseal_kind_freedman_lane": ("permutation check", "kiểm tra hoán vị"),
+    "unseal_kind_data_doubt": ("check of a data doubt", "kiểm tra một điểm nghi ngờ về dữ liệu"),
     "unseal_approve": ("Open the results", "Mở kết quả"),
     "unseal_approve_does": (
         "Code releases every result of the lock; the verdicts are judged by the rules of the plan.",

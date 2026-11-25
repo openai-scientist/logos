@@ -73,8 +73,9 @@ _WORDS: dict[str, str] = {
         decides="Chấp nhận kết luận cuối của một giả thuyết, bằng một câu của chính bạn.",
         why="Kết quả đã mở và đã đọc. Chỉ bạn nói được rằng bạn hiểu nó cho thấy gì và không "
         "cho thấy gì, nên kết luận chưa là cuối cùng cho đến khi bạn chấp nhận.",
-        if_approved="Code lưu câu của bạn bên cạnh kết luận, kèm tên bạn là người chấp nhận. Nó "
-        "không đổi kết luận, hạng hay đánh giá nào.",
+        if_approved="Gõ bằng lời của bạn điều kết quả cho thấy và không cho thấy, cùng lúc với "
+        "khi chấp nhận. Code lưu câu của bạn bên cạnh kết luận, kèm tên bạn là người chấp nhận. "
+        "Nó không đổi kết luận, hạng hay đánh giá nào.",
         risk="Một kết luận bạn chấp nhận được ghi là của bạn. Nếu bạn từ chối, agent có thể đề "
         "xuất lại sau ghi chú của bạn; một kết luận bạn không bao giờ chấp nhận vẫn mở trong "
         "báo cáo, và lượt chạy vẫn kết thúc.",
