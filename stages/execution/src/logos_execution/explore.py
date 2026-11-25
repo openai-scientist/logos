@@ -318,10 +318,16 @@ def _hypothesis(ws: Workspace, hid: str) -> dict[str, Any]:
     return found
 
 
-def _error_text(error: dict[str, Any]) -> str:
-    """The exception type and phase of a failed node, with the module a failed import named: the
-    text the repair prompt shows, so the repair drops or replaces that module."""
-    text = f"{error.get('type')} in the {error.get('phase')} phase"
+def _error_text(error: dict[str, Any], scoring: bool = False) -> str:
+    """The exception type, phase and line of the code of a failed node, with the module a failed
+    import named: the text the repair prompt shows, so the repair goes to the line that failed and
+    drops or replaces that module. A line is a place in the agent's own code, no value of the
+    data. While the fit hooks are scored the harness calls no analyze, so the text names the
+    hooks instead of the analyze phase."""
+    phase = "fit hooks" if scoring and error.get("phase") == "analyze" else error.get("phase")
+    text = f"{error.get('type')} in the {phase} phase"
+    if isinstance(line := error.get("line"), int):
+        text += f" at line {line} of the code"
     missing = error.get("type") == "ModuleNotFoundError"
     if module := error.get("module"):
         text += f" (module {module} {'is not in the sandbox image' if missing else 'failed'})"
@@ -385,11 +391,11 @@ def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     _record_estimate(node, estimate, estimate.get("p_value"))
 
 
-def _job_failed(node: dict[str, Any], ran: dict[str, Any]) -> bool:
+def _job_failed(node: dict[str, Any], ran: dict[str, Any], scoring: bool = False) -> bool:
     """Whether a runner job ended without a result; the node then carries why."""
     status = ran["status"]
     if status == search.ERROR:
-        _fail(node, _error_text(ran["error"]))
+        _fail(node, _error_text(ran["error"], scoring))
     elif status == search.BUSY:
         _fail(node, "sandbox unavailable", SANDBOX_BUSY)
     elif status == search.NOT_COMPUTED and ran.get("reason") == NO_RUNNER:
@@ -425,7 +431,7 @@ def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool
         request = search._request(ctx, ws, program, node["code"], "search", extra)
         fit = search.classify(_run_job(ctx, request, settings), settings)
         node["fit"] = fit
-        if _job_failed(node, fit):
+        if _job_failed(node, fit, scoring=True):
             return
         if fit["status"] == search.SCORED:
             node["diagnostics"] = fit["diagnostics"]
