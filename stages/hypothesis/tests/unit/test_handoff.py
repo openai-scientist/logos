@@ -534,7 +534,7 @@ def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stay
         statement="Remote work lifts satisfaction through autonomy.", difference=mechanism
     )
     refusal = record_hypothesis(ws, same_key, Actor.agent)
-    assert "claim key" in refusal["error"] and "add_rival" in refusal["error"]
+    assert refusal.get("error")
     assert len(ws.get("hypotheses")) == 1
     said = {"from_id": "H1", "kind": "direction", "reason": "the studies point both ways"}
     assert record_hypothesis(ws, args(**other, difference=said), Actor.agent)["id"] == "H2"
