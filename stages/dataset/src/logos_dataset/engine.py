@@ -433,7 +433,9 @@ CALLS = (
 )
 #: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
 #: (``CallSpec.timeout_s``); the others are read from the events of a run.
-BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=30, call_s=90, task_s=180)
+#: A live run stopped the repair tasks on time at 180 s and ended the stage before the researcher's
+#: answer at 600 s.
+BUDGETS = Budgets(stage_s=1200, first_question_s=90, after_answer_s=30, call_s=90, task_s=360)
 
 
 def harness_spec() -> HarnessSpec:
