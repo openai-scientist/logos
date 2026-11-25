@@ -677,17 +677,20 @@ def adjustment_comparisons(
 #: estimate differs from the planned one whenever the covariates confound, which is why they are in
 #: the plan, so it shows the confounding the planned set removes and never bears on the claim.
 NO_ADJUSTMENT_FORK = "no_adjustment"
+#: The comparison fork that adds every column of the dictionary that may adjust. It may hold a
+#: mediator or a collider, so it is reported and never costs a point.
+WIDE_ADJUSTMENT_FORK = "wide_adjustment"
 
 
 def _flip_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
     """The comparison forks of ``hid`` that can cost a point for another answer: every comparison
-    fork with a result except ``no_adjustment``, whichever name the plan kept for it."""
+    fork with a result except ``no_adjustment`` and ``wide_adjustment``, whichever name the plan
+    kept for them."""
     forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    left_out = {
-        f["name"] for f in forks if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
-    }
+    reported = (NO_ADJUSTMENT_FORK, WIDE_ADJUSTMENT_FORK)
+    left_out = {f["name"] for f in forks if {*reported} & {f["name"], *(f.get("also") or [])}}
     return [(n, r) for n, r in adjustment_comparisons(plan, hid, results) if n not in left_out]
 
 
@@ -794,9 +797,9 @@ def _compared(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> tuple[Mapping[str, Any], Mapping[str, Any], list[tuple[str, Mapping[str, Any], bool]]] | None:
     """The program and the estimate of the planned set of ``hid``, and each comparison fork that
-    can cost a point (every one but ``no_adjustment``) that computed, with its estimate and
-    whether its number can be held against the margin (False on another scale, where only zero
-    is read); None without a planned estimate."""
+    can cost a point (every one but ``no_adjustment`` and ``wide_adjustment``) that computed,
+    with its estimate and whether its number can be held against the margin (False on another
+    scale, where only zero is read); None without a planned estimate."""
     hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
     main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
     if hypothesis is None or main.get("estimate") is None:

@@ -28,6 +28,7 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    proposed_not_before,
     shown_levels,
     timeline_of,
     variables_of,
@@ -159,6 +160,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and row.get("role") != "key"
         and row.get("type") != "date"
         and not timeline.after_any(name, firsts)
+        and not proposed_not_before(ws, name, program.get("exposure") or [])
     ]
     return [*own, *others]
 

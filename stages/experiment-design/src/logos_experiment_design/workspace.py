@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from logos_contract import Inputs, PriorUnseal, SplitKind
@@ -178,6 +178,23 @@ def timeline_of(ws: Workspace) -> Timeline:
     return _AnsweredTimeline(
         **dataset_timeline(ws).model_dump(),
         answered=frozenset((a, b) for a, b in [*said, *before, *after]),
+    )
+
+
+def proposed_not_before(ws: Workspace, name: str, exposure: Iterable[str]) -> bool:
+    """Whether the dataset stage proposed ``name`` in the tier of an exposure or a later one. A
+    proposal never puts a column into a set (``timeline_of`` reads only confirmed orders), but it
+    is enough to leave one out of a comparison set that would hold a mediator or a collider."""
+    timeline = dataset_timeline(ws)
+    column = timeline.columns.get(name)
+    if column is None or column.status != "proposed" or column.value not in timeline.tiers:
+        return False
+    at = timeline.tiers.index(str(column.value))
+    return any(
+        (first := timeline.columns.get(e)) is not None
+        and first.value in timeline.tiers
+        and at >= timeline.tiers.index(str(first.value))
+        for e in exposure
     )
 
 

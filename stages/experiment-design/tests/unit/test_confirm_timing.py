@@ -485,3 +485,16 @@ def test_the_timing_gap_names_only_the_columns_nobody_placed(at_timing, placed_b
     assert bool(gaps) is bool(open_)  # nothing left to ask: no gap
     assert [c for c in RANK if c in open_] == [c for c in RANK if gaps and c in gaps[0]["text"]]
     assert open_ == [] if placed_by_researcher else set(RANK) <= set(open_)
+
+
+def test_a_column_the_dataset_proposed_after_the_exposure_stays_out_of_the_wide_set(placed):
+    """A proposal never puts a column into a set, but it is enough to leave the column out of the
+    comparison that adds every column that may adjust."""
+    from logos_experiment_design import adjustment
+
+    _, ws = placed
+    program = {**mapping(ws, "programs")["H1"], "covariates": []}
+    world.open_timeline(ws, "EdLevel")
+    assert "EdLevel" in adjustment.wide_set(ws, program)  # positive control: nothing places it
+    world._reclaim(ws, {"EdLevel": {"value": "after", "source": "model", "status": "proposed"}})
+    assert "EdLevel" not in adjustment.wide_set(ws, program)
