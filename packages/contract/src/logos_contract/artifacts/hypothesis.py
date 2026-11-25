@@ -127,6 +127,9 @@ class Hypothesis(_Open):
     rank_keys: dict[str, Any] = Field(default_factory=dict)  # the computed facts the rank rests on
     # Left out when unset, so an artifact saved before these fields existed reads the same.
     basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    approved_by: Literal["researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     prior_support: PriorSupport | None = Field(default=None, exclude_if=lambda value: value is None)
     difference: HypothesisDifference | None = Field(

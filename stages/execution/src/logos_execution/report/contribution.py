@@ -91,6 +91,8 @@ def differences(hypothesis: Mapping[str, Any], metric: str | None) -> list[str]:
         )
     kind = str(hypothesis.get("contribution_type") or "")
     named = CONTRIBUTION_NAMES.get(kind, "a claim of no stated kind")
+    if kind == "user_defined" and hypothesis.get("approved_by") == "researcher":
+        named = "a claim the review proposed and you chose to test"
     lines.append(
         f"{SCOPE_PREFIX} this run tests one claim, {named}, on one dataset; it speaks for "
         "the population of that dataset and not for the prior work as a whole."

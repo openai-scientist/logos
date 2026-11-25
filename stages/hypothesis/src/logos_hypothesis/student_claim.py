@@ -213,7 +213,11 @@ def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) 
 def claim_word(claim: dict[str, Any]) -> str:
     """The stated claim as the word the project keeps: its six parts, so a later run can use it."""
     parts = (*QUESTION_PARTS, "outcome", "exposure", "direction")
-    return json.dumps({k: claim[k] for k in parts}, sort_keys=True, ensure_ascii=False)
+    # who proposed it stays with it, so a later run does not take it for the student's own words
+    kept = {k: claim[k] for k in ("proposed_by", "question_by") if claim.get(k)}
+    return json.dumps(
+        {**{k: claim[k] for k in parts}, **kept}, sort_keys=True, ensure_ascii=False
+    )
 
 
 def claim_words(claim: dict[str, Any]) -> str:
@@ -419,7 +423,7 @@ def _proposed_take(
             }
         )
         ws.put(KEY, {"status": "stated", **claim, **proposed}, Actor.user)
-        earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
+        earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word({**claim, **proposed}))
         record_parts(ws, claim, prefilled)
     return refusal
 

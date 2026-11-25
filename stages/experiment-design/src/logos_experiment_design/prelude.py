@@ -55,7 +55,14 @@ _HYPOTHESIS_FIELDS = (
 #: exploration-derived hypothesis), ``population`` (who it is about, the question map's population
 #: rows) and ``construct_fit`` (how each concept is measured). Kept as given when present, left
 #: out when absent.
-_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration", "population", "construct_fit", "intent")
+_HYPOTHESIS_WHEN_PRESENT = (
+    "inquiry",
+    "exploration",
+    "population",
+    "construct_fit",
+    "intent",
+    "approved_by",
+)
 
 
 def _read[M: (DatasetSnapshot, HypothesisSet)](
