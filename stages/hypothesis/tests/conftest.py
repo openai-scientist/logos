@@ -14,4 +14,3 @@ def _fast_disk() -> Iterator[None]:
     patch.setattr("logos_engine.store.os.fsync", lambda _fd: None)
     yield
     patch.undo()
-

@@ -461,3 +461,17 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert refused is None
     reached = build_hypothesis_set(ws).hypotheses[0].confounders
     assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]
+
+
+def test_a_card_that_states_a_theory_carries_it_and_the_hypotheses_drawn_on_it_name_it():
+    ws = with_hypotheses(workspace())
+    cards = ws.get("cards")
+    cards[0]["theory"] = {"value": "integration", "quote": "were related"}
+    ws.put("cards", cards, Actor.code)
+    first, second = build_evidence(ws).cards
+    assert first.theory == "were related." and second.theory is None
+    assert first.quotes["theory"] == ["were related"]
+    drawn = [h for h in build_hypotheses(ws).hypotheses if first.card_id in h.evidence_refs]
+    assert drawn and all(h.theory_refs == [first.card_id] for h in drawn)
+    others = [h for h in build_hypotheses(ws).hypotheses if first.card_id not in h.evidence_refs]
+    assert all(h.theory_refs == [] for h in others)
