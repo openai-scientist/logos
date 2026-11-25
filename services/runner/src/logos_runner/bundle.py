@@ -40,7 +40,7 @@ from logos_runner.firewall import known_module
 
 #: Most distinct values of an exposure column whose values count as levels.
 _MAX_LEVELS = 20
-_ERROR_TYPES =frozenset(typing.get_args(BundleErrorType))
+_ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
 #: The harness's word for a key that is not a column of the frame.
 _UNDECLARED = "undeclared_column"
 _SANDBOX_CODES: dict[str, NotComputed] = {
@@ -123,9 +123,7 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         if purpose == "search"
         else None,
     )
-    return _result(
-        sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose, ask.min_cell
-    )
+    return _result(sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose, ask.min_cell)
 
 
 def _small_exposure_level(part: Any, ask: Any, control: Any, min_cell: int) -> bool:
