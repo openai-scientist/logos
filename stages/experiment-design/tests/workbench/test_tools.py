@@ -183,6 +183,49 @@ def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
     assert ws.get("lock") is None
 
 
+@pytest.mark.parametrize(
+    ("found", "locks_first", "stored"),
+    [
+        # S4: a sentence that states something other than the plan is shown, never locked unseen;
+        # approving with the same sentence again keeps it as theirs
+        (["exposure"], False, {"kept_by_researcher": True}),
+        # control: a sentence that matches the plan locks at once
+        ([], True, {"compared": True, "differs": []}),
+        # a comparison that could not run holds nobody back, and the record says it did not run
+        (None, True, {"compared": False}),
+    ],
+)
+def test_a_teach_back_that_differs_from_the_plan_is_shown_before_the_lock(
+    tmp_path, monkeypatch, found, locks_first, stored
+):
+    from types import SimpleNamespace
+
+    from logos_experiment_design.tools import teach_back
+
+    sentence = world.TEACH_BACK
+
+    def compare(ctx, name, **kwargs):
+        if found is None:
+            raise RuntimeError("no model")
+        said = [
+            teach_back._Difference(part=p, quote=sentence, plan="glucose to diabetes")
+            for p in found
+        ]
+        return SimpleNamespace(output=teach_back._Compared(differences=said))
+
+    monkeypatch.setattr(teach_back, "run_call_blocking", compare)
+    ctx, ws, _ = _built(tmp_path, chosen=("H1", "H2"))
+    first = world.lock(ctx, ws)
+    assert ("error" not in first) is locks_first and (ws.get("lock") is not None) is locks_first
+    if not locks_first:
+        assert ws.get("teach_back") is None  # nothing is stored as locked
+        assert world.lock(ctx, ws)["ok"]
+    kept = ws.get("teach_back")
+    assert kept["text"] == sentence
+    assert {k: kept.get(k) for k in stored} == stored
+    assert len(kept.get("differs") or []) == len(found or [])
+
+
 def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
     from logos_experiment_design import items
     from logos_experiment_design.guards import LOCKED, locked_guard
@@ -453,3 +496,55 @@ def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_r
     assert ws.get(state.ADJUSTMENT) is None
     forks = {f["name"]: f for f in mapping(ws, "robustness")["H1"]["forks"]}
     assert forks["agent_adjustment"]["program"]["covariates"] == default
+
+
+def test_a_common_cause_an_agent_recorded_and_the_set_leaves_out_is_a_decision_and_a_limit(
+    tmp_path,
+):
+    """S6: a recorded common cause the set leaves out holds a decision with its reason and reaches
+    the plan as an open limit; code never adds the column (positive control: the set that holds
+    it states no such limit)."""
+    from logos_contract.handoff_decisions import (
+        ADJUSTMENT_SET,
+        COVARIATE_ROLE,
+        Decision,
+        in_force,
+        role_subject,
+    )
+    from logos_engine.decisions import OBJECT
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.plan import assemble
+    from logos_experiment_design.workspace import hypothesis_of, mapping
+
+    ctx, ws = _said(tmp_path, None, "hypothesis")
+    h1 = hypothesis_of(ws, "H1")
+    subject = role_subject(h1["exposure"][0], h1["outcome"][0], "Country")
+    role = Decision(
+        id=f"covariate_role:{subject}#1",
+        kind=COVARIATE_ROLE,
+        subject=subject,
+        value="common_cause",
+        by="agent",
+        status="standing",
+        stage="experiment_design",
+        at="2026-11-22",
+        reason="Country is fixed before the exposure",
+    )
+    ws.put(OBJECT, [*(ws.get(OBJECT) or []), role.model_dump(mode="json")], state.Actor.code)
+    held = mapping(ws, "programs")["H1"]["covariates"]
+    others = [c for c in held if c != "Country"]
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for, without Country."}
+
+    def limits():
+        return [g["field"] for g in assemble(ws).open_gaps if g["kind"] == "common_cause_left_out"]
+
+    result = world.call(ctx, ws, "set_adjustment", covariates=others, **send)
+
+    assert "error" not in result and "Country" in result["common_cause_left_out"]
+    assert "Country" not in mapping(ws, "programs")["H1"]["covariates"]
+    decision = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1:Country")
+    assert (decision.by, decision.value) == ("agent", "left_out") and decision.reason
+    assert limits() == ["H1.Country"]
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=held, **send)
+    assert limits() == []
