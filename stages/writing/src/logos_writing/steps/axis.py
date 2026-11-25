@@ -14,7 +14,13 @@ from pydantic import BaseModel, Field
 
 from logos_writing.argument import Statement, StatementType, Status
 from logos_writing.craft import NEAR_REPEAT, content_words
-from logos_writing.evidence import COMPARED, Evidence, ceiling_of_package, treatment_means
+from logos_writing.evidence import (
+    COMPARED,
+    RECORD_WORDED,
+    Evidence,
+    ceiling_of_package,
+    treatment_means,
+)
 from logos_writing.feedback import Feedback
 from logos_writing.frame import BOUNDING
 from logos_writing.paper import (
@@ -496,17 +502,40 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             )
         )
     for o in evidence.obligations:
-        if o.kind in ("condition", "missing_item", "failure", "overlap"):
+        if o.kind in ("condition", "missing_item", "failure", "overlap", "withheld_claim"):
             out.append(
                 Statement(
                     statement_id=f"LIM-{o.obligation_id}",
                     type="limitation",
                     status="bounded",
                     text=o.what,
+                    keys=list(dict.fromkeys(k for k, _ in token_keys(o.what))),
                     obligations=[o.obligation_id],
                 )
             )
     return out
+
+
+def record_key_problems(s: Statement, seeds: dict[str, Statement], evidence: Evidence) -> list[str]:
+    """A limitation worded from the record's own words (a condition, a violated check, a claim
+    the producer withholds) cites only the keys the record names: a number the record states is
+    the record's, so no other key stands for it."""
+    seed = seeds.get(s.statement_id)
+    own = {o.obligation_id: o for o in evidence.obligations}
+    mine = [own[o] for o in seed.obligations if o in own] if seed is not None else []
+    if seed is None or not any(o.kind in RECORD_WORDED for o in mine):
+        return []
+    named = set(seed.keys) | {k for k, _ in token_keys(seed.text)}
+    named |= {k for o in mine for group in o.requires for k in group}
+    extra = sorted({k for k, _ in token_keys(s.text)} - named)
+    if not extra:
+        return []
+    allowed = ", ".join(f"{{{{{k}}}}}" for k in sorted(named)) or "no key"
+    return [
+        f"it cites {', '.join(extra)}, which the record of this limitation does not name: keep "
+        "the record's own numbers as its words give them and cite only "
+        f"{allowed}"
+    ]
 
 
 def stated_by_record(code: str, groups: str | None, pkg) -> bool:
@@ -906,6 +935,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             if s.type == "implication" and s.status != "blocked":
                 problems += [f"{where}: {p}" for p in untested_use_problems(s.text, seeds)]
             if s.statement_id in seeds:
+                problems += [f"{where}: {p}" for p in record_key_problems(s, seeds, evidence)]
                 continue
             prefix = NEW_PREFIX.get(s.type)
             if prefix is None or not re.fullmatch(rf"{prefix}\d+", s.statement_id):

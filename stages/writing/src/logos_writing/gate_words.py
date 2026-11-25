@@ -11,6 +11,14 @@ LOCK_ASK = (
     "these claims is caught by the read-back and sent back."
 )
 LOCK_REFUSE = "To send it back, write a comment: the stage returns to the axis step with it."
+#: What the lock gate says in place of ``LOCK_REFUSE`` once the claims have no send-back left.
+LOCK_NO_SEND_BACK = (
+    "No send-back to the claims is left. A comment now does not change the claims: it is kept as "
+    "an open finding of yours, listed here and at the sign-off. Approve to lock the claims as they "
+    "stand."
+)
+#: The heading of the findings a researcher gave at the lock when no send-back was left.
+OPEN_AT_LOCK = "Your findings at the claims lock that no send-back was left for:"
 CEILING = "The claim ceiling allows at most “{strength}”."
 CLAIMS_HEAD = "Claims to lock:"
 CLAIM_LINE = "- {sid} ({type}, {label}): at most “{strength}”"

@@ -241,6 +241,19 @@ def _comments(answer: GateAnswer) -> list[dict]:
     return out
 
 
+#: The feedback key of the findings the researcher gave at the claims lock when no send-back was
+#: left: kept, and shown at the lock and at the sign-off.
+OPEN_AT_LOCK = "lock_open_findings"
+
+
+def _open_lines(found: list[dict]) -> str:
+    """The researcher's findings that no send-back was left for, as lines under their heading."""
+    if not found:
+        return ""
+    lines = [f"{f['locator']}: {f['issue']}" for f in found]
+    return f"\n{gate_words.OPEN_AT_LOCK}\n- " + "\n- ".join(lines)
+
+
 def _who(answer: GateAnswer) -> str:
     return answer.decided_by or answer.actor
 
@@ -267,10 +280,12 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         )
 
     def lock_payload(ctx: RunContext):
-        return (
-            gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS)),
-            [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS],
-        )
+        prompt = gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS))
+        if not ctx.passes_left("axis"):
+            # a comment can no longer send the claims back: say so before the researcher writes
+            prompt = prompt.replace(gate_words.LOCK_REFUSE, gate_words.LOCK_NO_SEND_BACK)
+        prompt += _open_lines(feedback.load(ctx, OPEN_AT_LOCK) or [])
+        return prompt, [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS]
 
     def lock_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
         record(ctx, "G1", answer)
@@ -285,8 +300,15 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             return "evaluate"
         if answer.action == "approve":
             checkpoints.answered(ctx, feedback, "P1", "researcher")
-        if answer.action != "comment" or not ctx.passes_left("axis"):
+        if answer.action != "comment":
             return None
+        if not ctx.passes_left("axis"):
+            # No send-back is left: the comment is kept as the researcher's open finding, never
+            # dropped, and the lock is asked again with it, since only the researcher locks the
+            # claims. With no pass left to ask again, the draft stops on the unapproved lock.
+            kept = feedback.load(ctx, OPEN_AT_LOCK) or []
+            feedback.save(ctx, OPEN_AT_LOCK, kept + _comments(answer))
+            return "evaluate" if ctx.passes_left("evaluate") else None
         feedback.save(ctx, axis.GATE, (feedback.load(ctx, axis.GATE) or []) + _comments(answer))
         return "axis"
 
@@ -296,6 +318,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         prompt = gate_words.SIGN_ASK
         if todo:
             prompt += f"\n{gate_words.STILL_OPEN}\n- " + "\n- ".join(todo)
+        prompt += _open_lines(feedback.load(ctx, OPEN_AT_LOCK) or [])
         by_policy = checkpoints.policy_lines(checkpoints.load_state(ctx, feedback))
         if by_policy:
             prompt += f"\n{gate_words.BY_POLICY}\n- "

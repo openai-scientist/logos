@@ -19,7 +19,14 @@ from pydantic.json_schema import SkipJsonSchema
 
 from logos_writing import craft, style
 from logos_writing.argument import WARRANTED, Statement, ToulminCard, rested_on
-from logos_writing.evidence import Entry, Evidence, Obligation, flag_readings, required_verdicts
+from logos_writing.evidence import (
+    RECORD_WORDED,
+    Entry,
+    Evidence,
+    Obligation,
+    flag_readings,
+    required_verdicts,
+)
 from logos_writing.journal import JournalProfile, home, homes_of, settled_deviations, use_bounds
 from logos_writing.patterns import SingleSentence
 from logos_writing.sources import Source, short_authors
@@ -2377,6 +2384,9 @@ def typed_numbers(evidence: Evidence) -> TypedNumbers:
         pct = f"{level:.0%}"
         names += [f"{pct} {w}" for w in ("confidence interval", "interval", "CI")]
     names += [a.interval for a in spec.analyses if a.interval]
+    # A limitation in the record's own words ("the smallest difference those rows detect is 0.56
+    # standard deviations"): kept whole, its numbers are the record's.
+    names += [o.what for o in evidence.obligations if o.kind in RECORD_WORDED]
     # Constants the protocol fixed before the results: what a metric measures, the thresholds of
     # a hypothesis and of its decision rule, the population, the models' grids, the splits and
     # seeds, and the data as downloaded ("17 undergraduate degrees", "C in 0.1, 1, 10",

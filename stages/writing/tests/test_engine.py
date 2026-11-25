@@ -485,6 +485,51 @@ async def test_a_comment_at_the_lock_sends_the_claims_back_to_be_labelled(tmp_pa
         await h.stop()
 
 
+async def test_a_comment_after_the_last_send_back_is_kept_and_shown_at_the_lock_and_sign_off(
+    tmp_path,
+):
+    script = Script()
+    h = await _start(tmp_path, script)
+    locks: list[dict] = []
+
+    def decide(gate: dict) -> dict:
+        if gate["kind"] == "artifact_review" and gate["step_key"] == "evaluate":
+            locks.append(gate)
+            if len(locks) <= 3:
+                return {
+                    "action": "comment",
+                    "findings": [
+                        {
+                            "finding_id": f"u{len(locks)}",
+                            "anchor": {"locator": "F1"},
+                            "severity": "blocking",
+                            "issue": f"finding number {len(locks)} of the researcher",
+                            "author": "researcher",
+                        }
+                    ],
+                }
+        return _recommended(gate)
+
+    try:
+        seen = await _drive(h, await _create(h, "light"), decide)
+        asked = [t for t in script.tasks if t["kind"] == "statements"]
+        # two send-backs reach the claims; the third comment finds none left
+        assert len(asked) == 3
+        assert "No send-back to the claims is left" not in locks[1]["prompt"]
+        assert "No send-back to the claims is left" in locks[2]["prompt"]
+        # the third comment asks the lock again, with the finding kept; the lock is approved then
+        assert len(locks) == 4
+        assert "F1: finding number 3 of the researcher" in locks[3]["prompt"]
+        sign = [g for g in seen if g["kind"] == "artifact_review" and g["step_key"] == "signoff"]
+        assert sign, "the run reaches the sign-off"
+        shown = sign[-1]["prompt"]
+        assert "Your findings at the claims lock that no send-back was left for" in shown
+        assert "F1: finding number 3 of the researcher" in shown
+        assert "finding number 2 of the researcher" not in shown  # that one was sent back
+    finally:
+        await h.stop()
+
+
 async def test_decisions_on_the_argument_plan_are_applied_and_shown_before_the_lock(tmp_path):
     h = await _start(tmp_path)
     decided = []

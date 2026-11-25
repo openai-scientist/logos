@@ -37,6 +37,12 @@ TESTED = ("supported", "not_shown", "contradicted", "equivalent", "trivial")
 #: count the rest together ("two of the five planned hypotheses were not shown").
 MAX_NAMED_VERDICTS = 3
 
+#: The claim assessments of a producer that withhold the claim of a verdict its rule reached.
+WITHHELD_CLAIMS = ("inconclusive", "invalid")
+#: The obligation kinds whose words are the record's own: a limitation worded from one keeps
+#: the record's numbers and cites only the keys the record names.
+RECORD_WORDED = ("condition", "violated_assumption", "withheld_claim")
+
 VERDICT_WORDS: dict[str, str] = {
     "supported": "supported",
     "not_shown": "not shown",
@@ -123,9 +129,18 @@ class Judgement:
     analysis_ids: list[str]
     comparison_ids: list[str]
     reason: str  # one sentence written by code, with the numbers it used
+    #: The producer's assessment of how far the claim stands beside the verdict ("inconclusive"
+    #: when one computation alone stands behind the estimate), with its reason; "" when none.
+    claim: str = ""
+    claim_reason: str = ""
+
+    @property
+    def withheld(self) -> bool:
+        """The decision rule reached a verdict, but the producer withholds the claim."""
+        return self.claim in WITHHELD_CLAIMS and self.verdict in TESTED
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        found = {
             "hypothesis_id": self.hypothesis_id,
             "statement": self.statement,
             "priority": self.priority,
@@ -134,6 +149,10 @@ class Judgement:
             "comparison_ids": self.comparison_ids,
             "reason": self.reason,
         }
+        if self.claim:
+            found["claim"] = self.claim
+            found["claim_reason"] = self.claim_reason
+        return found
 
 
 @dataclass(frozen=True)
@@ -346,6 +365,18 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
         )
     # A ceiling a run contradicts is never stated: the experiment must say which is right.
     contradicted = {"ceiling"} if source_conflicts(pkg) else set()
+    for check in res.checks:
+        if check.value is not None:
+            _add(
+                ledger,
+                Entry(
+                    f"{check.check_id}.value",
+                    check.value,
+                    "number",
+                    f"{check.assumption}: the value the check measured for {check.analysis_id}",
+                    check.check_id,
+                ),
+            )
     for d in res.descriptives:
         if d.descriptive_id in contradicted:
             continue
@@ -556,6 +587,7 @@ def judge_hypotheses(
             continue
         if (row := declared.get(h.hypothesis_id)) is not None:
             # The producer decided this verdict under the rule it locked; it is not decided again.
+            assessment = row.assessment
             judgements.append(
                 Judgement(
                     h.hypothesis_id,
@@ -565,6 +597,8 @@ def judge_hypotheses(
                     row.analysis_ids,
                     row.comparison_ids,
                     row.reason,
+                    claim=assessment.value if assessment is not None else "",
+                    claim_reason=assessment.reason if assessment is not None else "",
                 )
             )
             continue
@@ -656,16 +690,32 @@ def build_obligations(
             interval = [k for k in (f"{cid}.ci", f"{cid}.lo") if k in ledger]
             if interval:
                 groups.append(interval)
+        claim = f"{j.hypothesis_id}.claim"
+        if j.withheld:
+            # the verdict of the rule never travels alone when the claim is withheld
+            groups.append([claim])
         out.append(
             Obligation(
                 f"report-{j.hypothesis_id}",
                 "hypothesis",
                 f"{j.hypothesis_id} ({j.priority}): report its estimate, interval and verdict "
-                f"({VERDICT_WORDS[j.verdict]}), whatever the verdict",
+                f"({VERDICT_WORDS[j.verdict]}), whatever the verdict"
+                + (f", and that its claim stays {j.claim}" if j.withheld else ""),
                 "results",
                 groups,
             )
         )
+        if j.withheld:
+            out.append(
+                Obligation(
+                    f"claim-{j.hypothesis_id}",
+                    "withheld_claim",
+                    f"{j.hypothesis_id}: the decision rule reads {{{{{key}}}}}, but the claim "
+                    f"stays {{{{{claim}}}}}: {j.claim_reason.rstrip('.')}.",
+                    "limitations",
+                    [[claim]],
+                )
+            )
     required = required_verdicts(judgements)
     if required:
         tested = sum(j.verdict in TESTED for j in judgements)
@@ -726,19 +776,25 @@ def build_obligations(
     for check in res.checks:
         if check.status != "violated":
             continue
+        # The robustness comparisons of the analysis: what the result reads where the assumption
+        # fails. The number the check measured is its own group, so a sentence never cites a
+        # comparison's estimate as that number.
         keys = [
             c.comparison_id
             for c in res.comparisons
             if c.analysis_id == check.analysis_id and c.role == "robustness"
         ]
+        measured = f"{check.check_id}.value"
+        groups = ([[measured]] if measured in ledger else []) + ([keys] if keys else [])
         out.append(
             Obligation(
                 f"check-{check.check_id}",
                 "violated_assumption",
                 f"The assumption “{check.assumption}” does not hold for "
-                f"{check.analysis_id}: {check.evidence}",
+                f"{check.analysis_id}: {check.evidence}"
+                + (f"; its measured value is {{{{{measured}}}}}" if measured in ledger else ""),
                 "results",
-                [keys] if keys else [],
+                groups,
             )
         )
     readings = flag_readings(pkg)
@@ -1074,4 +1130,12 @@ def build_evidence(pkg: ExperimentResultPackage) -> Evidence:
             f"verdict of {j.hypothesis_id}",
             j.hypothesis_id,
         )
+        if j.claim:
+            ledger[f"{j.hypothesis_id}.claim"] = Entry(
+                f"{j.hypothesis_id}.claim",
+                j.claim,
+                "word",
+                f"assessment of the claim of {j.hypothesis_id}, beside its verdict",
+                j.hypothesis_id,
+            )
     return Evidence(pkg, ledger, judgements, build_obligations(pkg, ledger, judgements), assumed)

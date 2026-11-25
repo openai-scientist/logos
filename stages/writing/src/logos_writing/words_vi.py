@@ -21,6 +21,12 @@ add_words(
         w.LOCK_REFUSE: (
             "Để gửi trả, hãy viết một bình luận: giai đoạn quay lại bước axis cùng bình luận đó."
         ),
+        w.LOCK_NO_SEND_BACK: (
+            "Không còn lượt gửi trả nào cho các kết luận. Bình luận lúc này không đổi các kết "
+            "luận: nó được giữ là một phát hiện còn mở của bạn, liệt kê ở đây và khi ký. Duyệt để "
+            "khóa các kết luận như hiện có."
+        ),
+        w.OPEN_AT_LOCK: "Các phát hiện của bạn ở bước khóa kết luận khi không còn lượt gửi trả:",
         w.CLAIMS_HEAD: "Các kết luận sẽ khóa:",
         w.UNWRITTEN_HEAD: "Không viết trong bài:",
         "dropped by the researcher at the lock": "bị nhà nghiên cứu bỏ ra khi khóa",
