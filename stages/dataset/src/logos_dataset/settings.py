@@ -2,6 +2,7 @@
 
 from typing import Self
 
+from logos_contract import ProfileOptions
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -46,8 +47,11 @@ class DatasetSettings(BaseModel):
     text_codes_max: int = Field(5, ge=0)  # text codes allowed in an otherwise numeric column
     numeric_share: float = Field(0.98, gt=0, le=1)  # share of cells that must parse
     ordinal_max_levels: int = Field(11, ge=2)  # integer columns up to this many levels are ordinal
-    # rows kept for exploration; the experiment tree grows only on them, so half of the rows
-    exploration_fraction: float = Field(0.5, gt=0, lt=1)
+    # rows kept for exploration; the experiment tree grows only on them. The contract names the
+    # default, so the runner's profile and this engine start from one value
+    exploration_fraction: float = Field(
+        ProfileOptions.model_fields["exploration_fraction"].default, gt=0, lt=1
+    )
     # a run with its own question also keeps exploration rows, when the confirmation part stays
     # large enough; off, only a run that looks for its question in the data has them
     split_keeps_exploration: bool = True
