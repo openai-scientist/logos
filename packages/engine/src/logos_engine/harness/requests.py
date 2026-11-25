@@ -6,9 +6,10 @@ decisions says so; code cannot judge whether the action meets the words, so the 
 the request beside it), ``declined`` gives a reason the researcher reads. An open request is a
 blocking finding of the stage (``findings``): the Platform carries it forward as an obligation.
 
-The agent may also bind a request to the records it asks for (``bind``). Code then closes it
-(``close_by_records``) when every bound item has the researcher's own record made after the
-request; the researcher sees the binding and can reopen the request by naming its id."""
+The agent reads, with each open request, the researcher's own confirmed records made after it
+(``agent_view``). ``recorded`` cites one of their ids; code checks that it is the researcher's, is
+confirmed and is newer than the request. The researcher can reopen a closed request by naming its
+id."""
 
 from __future__ import annotations
 
@@ -34,8 +35,6 @@ MIN_REASON = 12
 SHOWN_CHARS = 160
 #: What opens the list of the researcher's requests with the state of each.
 LABEL = "Your requests and where each stands:"
-#: What opens the agent's reading of a request: the records it understood the request to ask for.
-BIND_LABEL = "I understood your request as these records (tell me if that is wrong):"
 #: The words that say where a request stands, after its quote.
 STILL_OPEN = "still open"
 DONE_BY = "done by "
@@ -48,8 +47,8 @@ ALREADY_RECORDED = "already recorded ("
 RECORDED_HEAD = 'Your request "'
 RECORDED_UNDO = " If that record is wrong, say so in your note at this review."
 DECLINED_WORDS = "declined: "
-PARTLY_DONE = "partly done ("
-CONFIRMED_BY_YOU = " confirmed by you)"
+#: The most characters of a record's words shown beside a request.
+RECORD_CHARS = 200
 #: Why a request the agent had no budget left for was closed by code, not by the agent.
 NOT_DONE_BUDGET = "not done: the revision ran out of budget"
 #: The line of what the agent decided when it declines a request: the request, the reason, and
@@ -67,17 +66,39 @@ def held(ws: Workspace) -> list[dict[str, Any]]:
     return [dict(r) for r in (ws.get(REQUESTS) or {}).get("requests") or []]
 
 
-def agent_view(value: Mapping[str, Any]) -> dict[str, Any]:
+def newer_records(ws: Workspace, request: Mapping[str, Any]) -> list[Any]:
+    """The researcher's own confirmed records made after ``request``. A record's ``at`` is a day,
+    not a moment, so the order is kept by the records themselves: one the request did not find
+    when it was made (``baseline``) is later. The agent's record never counts."""
+    before = set(request.get("baseline") or ())
+    return [
+        r
+        for r in _records(ws)
+        if r.by == "researcher" and r.status == "confirmed" and r.id not in before
+    ]
+
+
+def agent_view(ws: Workspace, value: Mapping[str, Any]) -> dict[str, Any]:
     """The requests as an agent reads them: each without its ``baseline``, the id of every record
-    the ledger held when it was made. Code keeps those to tell a later record from an earlier one;
-    on a long ledger they are most of the object, and an agent that reads it in pieces of a few
-    thousand characters never reaches the words of the later requests."""
-    return {
-        **value,
-        "requests": [
-            {k: v for k, v in r.items() if k != "baseline"} for r in value.get("requests") or []
-        ],
-    }
+    the ledger held when it was made (code keeps those to tell a later record from an earlier one;
+    on a long ledger they are most of the object). An open request shows instead the researcher's
+    confirmed records made after it, each with its id, kind, subject and words: the ids
+    ``recorded`` may cite."""
+    shown = []
+    for r in value.get("requests") or []:
+        item = {k: v for k, v in r.items() if k != "baseline"}
+        if r.get("state") == OPEN:
+            item["researcher_records"] = [
+                {
+                    "id": d.id,
+                    "kind": d.kind,
+                    "subject": d.subject,
+                    "words": " ".join(d.reason.split())[:RECORD_CHARS],
+                }
+                for d in newer_records(ws, r)
+            ]
+        shown.append(item)
+    return {**value, "requests": shown}
 
 
 def add(ws: Workspace, quotes: Sequence[str], stage: str) -> list[dict[str, Any]]:
@@ -195,15 +216,6 @@ def reply_lines(
     return out
 
 
-def open_objections(ws: Workspace, typed: str, stage: str) -> list[dict[str, Any]]:
-    """Open a request for each line of the researcher's ``typed`` words that is an objection
-    (``researcher_additions``), once: the request carries the line as typed and closes as any
-    request does. The requests opened now."""
-    from ..researcher_additions import OBJECTION, read  # noqa: PLC0415 - it imports the harness
-
-    return add(ws, [a.quote for a in read(typed) if a.kind == OBJECTION], stage)
-
-
 def open_of(ws: Workspace) -> list[dict[str, Any]]:
     return [r for r in held(ws) if r["state"] == OPEN]
 
@@ -217,61 +229,6 @@ def _moment(text: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def matched(request: dict[str, Any], records: Sequence[Any]) -> list[bool]:
-    """For each item the request is bound to: whether the researcher's own confirmed record of
-    that kind and subject was made after the request. A record's ``at`` is a day, not a moment,
-    so the order is kept by the records themselves: one the request did not find when it was made
-    (``baseline``) is later. The agent's record never counts."""
-    before = set(request.get("baseline") or ())
-    return [
-        any(
-            r.kind == bind["kind"]
-            and r.subject == bind["subject"]
-            and r.by == "researcher"
-            and r.status == "confirmed"
-            and r.id not in before
-            for r in records
-        )
-        for bind in request.get("binds") or []
-    ]
-
-
-def bind(ws: Workspace, request_id: str, items: Sequence[dict[str, str]]) -> dict[str, Any]:
-    """Bind the request to the records it asks for, each ``{kind, subject}`` in the ledger's own
-    words. The agent proposes the reading; the researcher sees it, and only the researcher's own
-    records close the request (``close_by_records``)."""
-    found = held(ws)
-    request = next((r for r in found if r["id"] == request_id), None)
-    if request is None:
-        return {"error": f"no request {request_id!r}", "open": [r["id"] for r in open_of(ws)]}
-    clean = [
-        {"kind": str(i.get("kind", "")).strip(), "subject": str(i.get("subject", "")).strip()}
-        for i in items
-    ]
-    if not clean or not all(i["kind"] and i["subject"] for i in clean):
-        return {"error": "bind each request to at least one {kind, subject} of the records"}
-    request["binds"] = clean
-    ws.put(REQUESTS, {"requests": found}, Actor.agent)
-    return {"ok": True, "request": request_id, "binds": clean}
-
-
-def close_by_records(ws: Workspace, records: Sequence[Any]) -> list[str]:
-    """Close each open request whose every bound item has the researcher's own record made at or
-    after it; the ids closed. A request bound to nothing, or to an item with no such record, stays
-    open: the model never has to remember."""
-    found = held(ws)
-    closed = []
-    for r in found:
-        if r["state"] != OPEN or not r.get("binds"):
-            continue
-        if all(matched(r, records)):
-            r.update(state=DONE, entry="your own answer")
-            closed.append(r["id"])
-    if closed:
-        ws.put(REQUESTS, {"requests": found}, Actor.code)
-    return closed
-
-
 def _records(ws: Workspace) -> list[Any]:
     from .. import decisions  # noqa: PLC0415 - decisions imports the harness package
 
@@ -280,11 +237,6 @@ def _records(ws: Workspace) -> list[Any]:
     snapshot = ws.get("snapshot")
     upstream = (snapshot.get("decisions") if isinstance(snapshot, dict) else None) or []
     return decisions.of_workspace(ws, upstream)
-
-
-def settle(ws: Workspace) -> list[str]:
-    """``close_by_records`` over the records of the stage."""
-    return close_by_records(ws, _records(ws)) if any(r.get("binds") for r in held(ws)) else []
 
 
 def reopen(ws: Workspace, text: str) -> list[str]:
@@ -307,16 +259,9 @@ def reopen(ws: Workspace, text: str) -> list[str]:
     return reopened
 
 
-def lines(
-    ws: Workspace,
-    records: Sequence[Any] | None = None,
-    words: Callable[[str], str] | None = None,
-) -> list[str]:
+def lines(ws: Workspace, words: Callable[[str], str] | None = None) -> list[str]:
     """Every request with its state, as the researcher reads it: a closed one with the action
-    that did it or the reason that declined it. A bound request shows the agent's reading of it,
-    so the researcher can correct it, and, while open, how many of its items are answered."""
-    if records is None:
-        records = _records(ws) if any(r.get("binds") for r in held(ws)) else []
+    that did it or the reason that declined it."""
     out = []
     for r in held(ws):
         state = {
@@ -326,14 +271,7 @@ def lines(
             if r["reason"] == NOT_DONE_BUDGET or r["reason"].startswith(ALREADY_RECORDED)
             else f"{DECLINED_WORDS}{r['reason']}",
         }[r["state"]]
-        binds = r.get("binds") or []
-        if binds and r["state"] == OPEN and (n := sum(matched(r, records))):
-            state = f"{PARTLY_DONE}{n}/{len(binds)}{CONFIRMED_BY_YOU}"
-        line = f'- {r["id"]} "{r["quote"]}": {state}'
-        if binds:
-            reading = "; ".join(f"{b['kind']} {b['subject']}" for b in binds)
-            line += f"\n  {BIND_LABEL} {reading}"
-        out.append(line)
+        out.append(f'- {r["id"]} "{r["quote"]}": {state}')
     return out
 
 
@@ -379,20 +317,21 @@ def answer(
     record: str = "",
 ) -> dict[str, Any]:
     """Close the request ``request_id``. ``done`` needs ``done_by``, an action of the decision log
-    that ended done and wrote an object after the request was made, and is never allowed for a
-    bound request (``close_by_records`` closes that); ``declined`` needs a reason; ``recorded``
-    says the ledger already holds what the request asks for and needs the id of that record, which
-    must exist."""
+    that ended done and wrote an object after the request was made; ``declined`` needs a reason;
+    ``recorded`` says the researcher's own record already holds what the request asks for and
+    needs the id of that record: confirmed, theirs and newer than the request
+    (``newer_records``)."""
     found = held(ws)
     request = next((r for r in found if r["id"] == request_id), None)
     if request is None:
         return {"error": f"no request {request_id!r}", "open": [r["id"] for r in open_of(ws)]}
     if outcome == RECORDED:
         cited = record.strip()
-        if not cited or cited not in {r.id for r in _records(ws)}:
+        if not cited or cited not in {r.id for r in newer_records(ws, request)}:
             return {
-                "error": f"the ledger has no record {cited!r}: cite the id of a record that "
-                "holds what the request asks for, or decline with a reason",
+                "error": f"{cited!r} is not one of the researcher's confirmed records made after "
+                "this request (researcher_records in the request list): cite one of those ids "
+                "that holds what the request asks for, or decline with a reason",
             }
         outcome = DECLINED
         reason = f"{ALREADY_RECORDED}{cited}): {reason.strip()}"
@@ -403,11 +342,6 @@ def answer(
         # the researcher reads the refusal and its reason among what the agent decided
         ws.note_decided(declined_line(request))
     elif outcome == DONE:
-        if request.get("binds"):
-            return {
-                "error": "this request is bound to records only the researcher can make: it "
-                "closes when they have made every one, or decline it with a reason",
-            }
         since = _since(request)
         action = done_by.strip()
         entry = next(

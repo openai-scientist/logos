@@ -37,7 +37,7 @@ from logos_contract.handoff_decisions import (
     LedgerEntry,
 )
 
-from logos_engine import decisions, researcher_additions
+from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace, requests
 from logos_engine.harness.stage_review import (
     AGENT_CHANGES,
@@ -345,7 +345,6 @@ def entries(
     own = [
         *_from_decisions(decisions.of_workspace(ws)),
         *_words(ws),
-        *researcher_additions.entries(ws),
         *_answers(ws),
         *_agent_changes(ws),
         *_open_questions(ws),
