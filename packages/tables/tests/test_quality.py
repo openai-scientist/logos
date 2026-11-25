@@ -1,4 +1,7 @@
+import pytest
+
 from logos_tables.quality import (
+    disclosure_violations,
     names_small,
     suppress_together,
 )
@@ -31,3 +34,29 @@ def test_names_small_reads_the_part_and_what_is_left_of_the_whole():
     assert names_small(3, 1000, 5) and names_small(997, 1000, 5)
     assert not names_small(0, 1000, 5) and not names_small(1000, 1000, 5)
     assert not names_small(500, 1000, 5)  # positive control
+
+
+def _null(unit):
+    bins = [{"bin_low": i, "bin_high": i + 1, "count": i + 1} for i in range(4)]
+    return {"observed": 1.0, "bins": bins, **({"unit": unit} if unit else {})}
+
+
+def _figure(unit):
+    return {
+        "y": {"field": "count", "label": "Permutations", "unit": unit},
+        "rows": [{"bin_low": 0.0, "count": 2}, {"role": "observed", "p_value": 0.1}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("obj", "found"),
+    [
+        ({"null": _null("permutations")}, False),
+        ({"null": _null(None)}, True),
+        ({"null": _null("rows")}, True),
+        (_figure("permutations"), False),
+        (_figure(None), True),
+    ],
+)
+def test_a_count_of_permutations_is_not_a_small_cell_but_an_undeclared_one_is(obj, found):
+    assert bool(disclosure_violations(obj, 5)) is found

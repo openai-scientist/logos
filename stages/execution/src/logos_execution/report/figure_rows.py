@@ -486,7 +486,11 @@ def set_figures(
                 "kind": "sensitivity",
                 "layout": "permutation_null",
                 "x": {"field": "bin_low", "label": say("figure_null_x", lang), "unit": None},
-                "y": {"field": "count", "label": say("figure_null_y", lang), "unit": None},
+                "y": {
+                    "field": "count",
+                    "label": say("figure_null_y", lang),
+                    "unit": "permutations",
+                },
                 "group": None,
                 "rows": [
                     *shown["bins"],

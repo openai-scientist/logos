@@ -17,15 +17,28 @@ from typing import Any
 #: of ``min_cell`` in the run options of the contract).
 DEFAULT_MIN_CELL = 5
 _SIZE_KEYS = ("count", "n")
+#: Units that say a count is not a number of rows: an object with ``unit`` of one of these, or a
+#: figure whose ``y.unit`` is one, counts something else (the permutations of a null), so its
+#: counts name no row. A count with no such unit stays checked. Kept in step with
+#: ``logos_tables.quality.NON_ROW_UNITS``.
+NON_ROW_UNITS = frozenset({"permutations"})
 
 
 def small_cells(obj: Any, min_cell: int) -> list[str]:
-    """Paths of every integer under a key ``count`` or ``n`` between 1 and ``min_cell - 1``."""
+    """Paths of every integer under a key ``count`` or ``n`` between 1 and ``min_cell - 1``,
+    outside an object that declares a non-row unit. Kept in step with
+    ``logos_tables.quality.disclosure_violations``."""
     paths: list[str] = []
 
     def walk(node: Any, path: str) -> None:
         if isinstance(node, dict):
+            if node.get("unit") in NON_ROW_UNITS:
+                return
+            y = node.get("y")
+            figure_not_rows = isinstance(y, dict) and y.get("unit") in NON_ROW_UNITS
             for key, value in node.items():
+                if figure_not_rows and key == "rows":
+                    continue
                 here = f"{path}.{key}" if path else str(key)
                 if (
                     key in _SIZE_KEYS

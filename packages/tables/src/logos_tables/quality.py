@@ -12,6 +12,9 @@ from logos_tables.harmonise import normalise_text
 from logos_tables.units import unit_candidates
 
 _SIZE_KEYS = ("count", "n")
+#: Units that say a count is not a number of rows (the permutations of a null); a count with no
+#: such unit stays checked. Kept in step with ``logos_engine.disclosure.NON_ROW_UNITS``.
+NON_ROW_UNITS = frozenset({"permutations"})
 _WHOLES = ("rows_checked", "n_rows")  # the rows the other counts of one check are counted among
 _SIDES = ("below", "above")  # the two sides of a range: together they are ``failing``
 _CHANCE_SHUFFLES = 20  # column shuffles that give the count of repeated rows by chance
@@ -172,12 +175,20 @@ def suppress_together(counts: Mapping[str, Any], min_cell: int) -> dict[str, Any
 
 
 def disclosure_violations(obj: Any, min_cell: int) -> list[str]:
-    """Paths of every integer under a key ``count`` or ``n`` between 1 and ``min_cell - 1``."""
+    """Paths of every integer under a key ``count`` or ``n`` between 1 and ``min_cell - 1``,
+    outside an object that declares a non-row unit (``NON_ROW_UNITS``). Kept in step with
+    ``logos_engine.disclosure.small_cells``."""
     paths: list[str] = []
 
     def walk(node: Any, path: str) -> None:
         if isinstance(node, dict):
+            if node.get("unit") in NON_ROW_UNITS:
+                return
+            y = node.get("y")
+            figure_not_rows = isinstance(y, dict) and y.get("unit") in NON_ROW_UNITS
             for key, value in node.items():
+                if figure_not_rows and key == "rows":
+                    continue
                 here = f"{path}.{key}" if path else str(key)
                 if (
                     key in _SIZE_KEYS

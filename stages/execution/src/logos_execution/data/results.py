@@ -247,13 +247,13 @@ NULL_BINS = 20
 
 def null_bins(draws: tuple[float, ...], observed: float) -> dict[str, Any]:
     """The t of each permutation in ``NULL_BINS`` equal bins from the smallest to the largest of
-    them and the observed t, as ``{"observed", "bins": [{"bin_low", "bin_high", "count"}]}``. A
-    count is a number of permutations, never of rows. No bins when there are no draws or all are
-    one value."""
+    them and the observed t, as ``{"observed", "bins": [{"bin_low", "bin_high", "count"}],
+    "unit"}``. A count is a number of permutations, never of rows, and ``unit`` says so for the
+    disclosure check. No bins when there are no draws or all are one value."""
     values = np.asarray([*draws, observed], dtype=float)
     low, high = float(values.min()), float(values.max())
     if not draws or high <= low:
-        return {"observed": observed, "bins": []}
+        return {"observed": observed, "bins": [], "unit": "permutations"}
     counts, edges = np.histogram(np.asarray(draws, dtype=float), bins=NULL_BINS, range=(low, high))
     return {
         "observed": observed,
@@ -261,6 +261,7 @@ def null_bins(draws: tuple[float, ...], observed: float) -> dict[str, Any]:
             {"bin_low": float(edges[i]), "bin_high": float(edges[i + 1]), "count": int(counts[i])}
             for i in range(NULL_BINS)
         ],
+        "unit": "permutations",
     }
 
 
