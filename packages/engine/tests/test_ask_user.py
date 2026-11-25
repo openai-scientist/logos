@@ -304,7 +304,8 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             assert ("Trong 346 dòng" in gate["prompt"]) is kept
             assert not any("21" in w for w in words)
             assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
-            assert gate["header"] == ("Ô trống" if kept else "Blanks")
+            # the header has no number: it is judged on its own, apart from the question
+            assert gate["header"] == ("Ô trống" if language == "vi" else "Blanks")
             (opened,) = h.platform.of_type("run.gate_opened")
             drop, keep, _ = Gate.model_validate(opened.payload).options
             assert [f.model_dump() for f in drop.facts] == [f.model_dump() for f in DROP_FACTS]
@@ -318,6 +319,28 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
             await finished(h, run_id)
             assert output(h)["option_id"] == "keep"  # bound to the id, not to the words
+
+
+async def test_one_line_that_changes_a_number_keeps_the_source_and_the_others_are_shown(tmp_path):
+    """S1 line by line: the option whose description turns 12 into 21 shows its source words, the
+    question and the other option stay translated, and the header over the limit is cut."""
+    reply = _vi("12")
+    reply["options"][0]["description"] = "21 dòng bị bỏ khỏi bảng."
+    reply["header"] = "Các ô trống của điểm thi"
+    script = Script(tool_reply(("finish", reply)))
+    async with EngineHarness(spec(vi_step), tmp_path, client_factory=script) as h:
+        run_id = await h.create("light", language="vi")
+        gate = await next_gate(h, run_id)
+        drop, keep, _ = gate["options"]
+        assert "Trong 346 dòng" in gate["prompt"]
+        assert (drop["label"], drop["description"]) == (
+            "Bỏ các dòng",
+            "The 12 rows leave the table.",
+        )
+        assert keep["label"] == "Giữ lại"
+        assert gate["header"] == "Các ô trống"
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
+        await finished(h, run_id)
 
 
 # Gate 004 of the student-journey run 2c: the question whose whole rewrite never passed.
