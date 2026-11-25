@@ -639,3 +639,23 @@ def test_the_students_forecast_is_scored_with_or_without_the_models(model, older
     found = forecast_scores(plan, lock, bundle)
     assert [(e["forecaster"], e["probability"]) for e in found] == scored
     assert all(e["brier"] == pytest.approx((1 - e["probability"]) ** 2) for e in found)
+
+
+def test_a_diagnostic_check_carries_the_number_it_measured_as_a_number(done):
+    _ctx, ws = done
+    bundle = parts(ws)[3]
+    measured = {
+        f"{d['experiment_id']}-{d['check']}": d.get("value")
+        for d in bundle.diagnostics
+        if d.get("check")
+    }
+    checks = built(ws).results.checks
+    numbers = [
+        c
+        for c in checks
+        if isinstance(measured.get(c.check_id), int | float)
+        and not isinstance(measured.get(c.check_id), bool)
+    ]
+    assert numbers, "the world holds no diagnostic with a number"
+    assert all(c.value == float(measured[c.check_id]) for c in numbers)
+    assert all(c.value is None for c in checks if c.check_id not in measured)

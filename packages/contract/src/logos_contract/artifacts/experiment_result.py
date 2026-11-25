@@ -436,6 +436,9 @@ class Check(_Open):
     assumption: str
     status: Literal["met", "violated", "not_checked"]
     evidence: str
+    #: The number the check measured (a variance inflation factor, a largest standard error), so
+    #: a reader of the package cites it from the record; None when the check measures none.
+    value: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Flag(_Open):
@@ -476,6 +479,16 @@ class Identification(_Open):
     benchmark_r2: float | None = None
 
 
+class ClaimAssessment(_Open):
+    """How far the claim of a hypothesis stands, beside the verdict of its decision rule. The rule
+    can read "supported" while the claim stays "inconclusive", for instance when only one
+    computation stands behind the estimate. ``codes`` name why, ``reason`` says it in words."""
+
+    value: str = Field(min_length=1)
+    codes: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 class HypothesisVerdict(_Open):
     """The verdict a producer decided for one hypothesis under the rule it locked before the
     outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
@@ -490,6 +503,8 @@ class HypothesisVerdict(_Open):
     #: The step code names for the claim and why, in numbers of the run. Left out when none.
     next_step: NextStepKind | None = Field(default=None, exclude_if=lambda value: value is None)
     next_step_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: How far the claim stands apart from the verdict; absent when the producer assessed none.
+    assessment: ClaimAssessment | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConfoundingSensitivity(_Open):
