@@ -146,12 +146,21 @@ def run_digest(path, sha256) -> str:
 
 
 def post(
-    path, sha256, tmp_path, code, *, fractions=FRACTIONS, digest="run", seconds=600, sandbox=None
+    path,
+    sha256,
+    tmp_path,
+    code,
+    *,
+    fractions=FRACTIONS,
+    digest="run",
+    seconds=600,
+    sandbox=None,
+    columns=("group", "age"),
 ):
     ask = BundleAsk(
         filename=FILENAME,
         code=code,
-        columns=["group", "age"],
+        columns=list(columns),
         split=BundleSplit(fractions=fractions),
         split_mask_sha256=run_digest(path, sha256) if digest == "run" else digest,
     )
@@ -203,6 +212,13 @@ def test_a_bundle_that_reaches_beyond_the_exploration_rows_gets_nothing(
     assert (posted["status"], posted["not_computed"]) == ("not_computed", code)
     found = posted.get("bundle") or {}
     assert found.get("estimate") is None and found.get("negative_control") is None
+
+
+def test_a_missing_column_is_named_in_the_failure(dataset, tmp_path):
+    path, sha256, _ = dataset
+    posted = post(path, sha256, tmp_path, MEAN_AGE, columns=("group", "no_such_column"))
+    assert (posted["status"], posted["not_computed"]) == ("not_computed", "missing_variable")
+    assert posted["missing_columns"] == ["no_such_column"]
 
 
 @pytest.mark.slow

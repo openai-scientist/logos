@@ -16,11 +16,13 @@ CI_LEVEL = 0.95
 
 
 class NotComputedError(Exception):
-    """The analysis cannot give an estimate; ``reason`` says why."""
+    """The analysis cannot give an estimate; ``reason`` says why. ``columns`` holds the names a
+    ``missing_variable`` could not find: names the plan asked for, never a value of the file."""
 
-    def __init__(self, reason: NotComputed) -> None:
+    def __init__(self, reason: NotComputed, columns: tuple[str, ...] = ()) -> None:
         super().__init__(reason)
         self.reason: NotComputed = reason
+        self.columns: tuple[str, ...] = columns
 
 
 @dataclass(frozen=True)

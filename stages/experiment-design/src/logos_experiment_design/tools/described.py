@@ -15,7 +15,7 @@ from logos_engine import AskOption
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Ask, QuestionRefused, Workspace
 
-from logos_experiment_design import adjustment, covariates, premises, timing
+from logos_experiment_design import adjustment, covariates, ledger, premises, timing
 from logos_experiment_design.tools.common import ask_researcher
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
@@ -35,7 +35,13 @@ def differences(ws: Workspace, hid: str) -> tuple[list[str], list[str]]:
     held = set((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
     read = premises.grounds(ws, hid)
     missing = sorted(c for c, g in read.items() if g["enters"] and c not in held)
-    extra = sorted(c for c, g in read.items() if not g["enters"] and c in held)
+    # a column the researcher approved in the main set stays in it: the review's read of the rows
+    # is a premise, not a reason to ask them again about their own decision
+    approved = ledger.in_force(ledger.records(ws), ledger.ADJUSTMENT_SET, hid)
+    kept = (
+        set(approved.value or []) if approved is not None and approved.by == "researcher" else set()
+    )
+    extra = sorted(c for c, g in read.items() if not g["enters"] and c in held and c not in kept)
     return missing, extra
 
 
@@ -75,6 +81,28 @@ def _ask(hid: str, missing: list[str], extra: list[str]) -> Ask:
         recommended=FOLLOW,
         why="The plan you lock should describe the design that runs.",
     )
+
+
+def stuck(ws: Workspace) -> str | None:
+    """The refusal of ``refusal`` that needs no question: the researcher asked for the described
+    set and the agent has not chosen a set again. Known before the lock is put to them."""
+    answered = mapping(ws, ANSWERED)
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        missing, extra = differences(ws, hid)
+        if not (missing or extra) or answered.get(hid) == [*missing, *extra]:
+            continue
+        asked = mapping(ws, FOLLOWED).get(hid)
+        if (
+            asked
+            and asked["differences"] == [*missing, *extra]
+            and mapping(ws, state.ADJUSTMENT).get(hid) == asked["adjustment"]
+        ):
+            return (
+                f"{words(hid, missing, extra)}; the researcher asked for the described set: call "
+                f"set_adjustment for {hid} again"
+            )
+    return None
 
 
 def refusal(ctx: RunContext, ws: Workspace) -> str | None:

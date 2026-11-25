@@ -47,9 +47,15 @@ _SANDBOX_CODES: dict[str, NotComputed] = {
 }
 
 
-def _not_computed(code: NotComputed, found: BundleResult | None = None) -> JobResult:
+def _not_computed(
+    code: NotComputed, found: BundleResult | None = None, missing: list[str] | None = None
+) -> JobResult:
     return JobResult(
-        status="not_computed", not_computed=code, bundle=found, runner_version=__version__
+        status="not_computed",
+        not_computed=code,
+        bundle=found,
+        missing_columns=missing,
+        runner_version=__version__,
     )
 
 
@@ -73,10 +79,13 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     named = {*ask.columns, *ask.split.outcomes, *([unit] if unit else [])}
     if control is not None:
         named |= set(control.exposure)
-    if not named <= {str(c) for c in frame.columns}:
-        return _not_computed("missing_variable")
+    absent = sorted(named - {str(c) for c in frame.columns})
+    if absent:
+        return _not_computed("missing_variable", missing=absent[:64])
     if control is not None and not set(control.exposure) <= set(ask.columns):
-        return _not_computed("missing_variable")
+        return _not_computed(
+            "missing_variable", missing=sorted(set(control.exposure) - set(ask.columns))[:64]
+        )
     try:
         labels = split_labels(
             len(frame),

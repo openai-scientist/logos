@@ -7,7 +7,12 @@ from logos_contract.actions import CATALOGUE, ActionGroup
 from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING, lock_refusal
+from logos_experiment_design.tools.lock import (
+    LOCK_PLAN,
+    TEACH_BACK_MISSING,
+    _unlockable,
+    lock_refusal,
+)
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 
@@ -291,9 +296,41 @@ def test_a_difference_the_researcher_asked_to_follow_is_asked_once_and_then_stat
     assert "the described set: call set_adjustment" in first["error"] and asks() == 1
     # before the agent acts again the researcher is not asked again, and the lock stays refused
     assert "call set_adjustment" in world.lock(ctx, ws)["error"] and asks() == 1
+    # the lock question is not put at all while code knows it will refuse
+    with bound_workspace(ws):
+        assert "call set_adjustment" in _unlockable(ws)
     kept = "the baseline value is kept as a cause of both ends"
     assert world.call(ctx, ws, "set_adjustment", hypothesis_id="H1", covariates=held, reason=kept)
-    assert world.lock(ctx, ws).get("ok") and asks() == 1
     with bound_workspace(ws):
-        (line,) = [x for x in described.lines(ws) if "does not adjust for" in x]
-    assert column in line and "you asked for the described set" in line
+        assert _unlockable(ws) is None
+    assert world.lock(ctx, ws).get("ok") and asks() == 1
+    # the lock records the set as the researcher's, so the review's read no longer differs from it
+    with bound_workspace(ws):
+        assert described.differences(ws, "H1") == ([], [])
+
+
+def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbitrate(
+    tmp_path, monkeypatch
+):
+    """The review reads the rows as not needing a column the researcher approved in the set: the
+    approved set stands and they are not asked to choose between it and the review."""
+    from logos_experiment_design import ledger, premises
+    from logos_experiment_design.tools import described
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        held = mapping(ws, "programs")["H1"]["covariates"]
+        column = held[0]
+        monkeypatch.setattr(
+            premises, "grounds", lambda w, hid: {column: {"enters": False}} if hid == "H1" else {}
+        )
+        assert described.differences(ws, "H1") == ([], [column])  # positive control
+        ledger.write(
+            ws,
+            kind=ledger.ADJUSTMENT_SET,
+            subject="H1",
+            value=sorted(held),
+            by="researcher",
+            reason="the main set approved with the plan",
+        )
+        assert described.differences(ws, "H1") == ([], [])

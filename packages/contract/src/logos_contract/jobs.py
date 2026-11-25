@@ -454,6 +454,9 @@ class JobResult(ContractModel):
     table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
     bundle: BundleResult | None = None  # "bundle"
     not_computed: NotComputed | None = None  # why a "not_computed" job computed nothing
+    # With ``missing_variable``: the names the request asked for that the file lacks. They are the
+    # request's own names, never a name or a value read from the file.
+    missing_columns: list[str] | None = Field(default=None, max_length=64)
     # What computed the job: the runner build, the Python and library versions it imported.
     # Absent on results of older runners.
     environment: dict[str, str] | None = None
