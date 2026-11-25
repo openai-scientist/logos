@@ -151,6 +151,26 @@ from logos_hypothesis.student_claim import (
 )
 
 ENGINE_KEY = names.ENGINE_KEY
+
+#: The records of the review and of the claim an agent reads as they are stored: the question and
+#: the protocol, what each search, screen and card found, the map, the gaps, the hypotheses'
+#: premises and the researcher's own words. None holds a value of a column or a statistic of the
+#: table: the objects that serve an exploration estimate have their own view above, and the
+#: snapshot's findings stay out of its view. An object with no entry is not readable, so a new
+#: object stays closed until it is named here.
+READABLE = (
+    "question", "protocol", "protocol_draft", "prisma", "records", "screening", "not_screened",
+    "fulltext_unread", "kappa", "search_log", "search_ranks", "reference_lookup", "cards",
+    "appraisals", "quote_support", "concept_match", "outcome_sides", "evidence_map", "brief",
+    "rivals", "gap_candidates", "gap_anatomy", "selected_set", "entry", "student_claim",
+    "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
+    "outcome_refusals", "same_pair_requests", "risks_sent_back", "research_ledger",
+    "carried_answers", "covariate_roles_asked",
+)  # fmt: skip
+
+
+def _as_stored(_ws: Workspace, value: Any) -> Any:
+    return value
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
 #: The most turns of a repair task: a contract item or a blocking review finding.
 REPAIR_TURNS = 12
@@ -627,7 +647,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         reads_from_previous=[DATASET_DATA_CARD],
         settings_model=HypothesisSettings,
         review_object=OBJECT,
+        views_only=True,
         agent_views={
+            **dict.fromkeys(READABLE, _as_stored),
             "snapshot": snapshot_view.agent_view,
             # each served exploration estimate of a pair is logged (``ledger.exploration_seen``)
             EXPLORATION_SCANS: exploration.served(

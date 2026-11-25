@@ -1,8 +1,8 @@
 """How the hypothesis stage reads the dataset snapshot.
 
 Guards read the snapshot through these functions. A model reads only ``agent_view``: what each
-column is and what the question asks. Ranges, screening findings and the reasons of a pair stay
-out of it, because they can carry statistics of an outcome."""
+column is and what the question asks, and what the dataset stage says of each pair. Ranges and
+screening findings stay out of it, because they can carry statistics of an outcome."""
 
 from __future__ import annotations
 
@@ -25,6 +25,11 @@ from logos_hypothesis.time_order import column_fields
 
 #: What a model reads of a row of the question map.
 _QUESTION_FIELDS = ("kind", "column", "requirement", "coverage", "defined_outcome")
+#: The dimensions of the fitness of a pair.
+_PAIR_SIDES = (
+    "timing", "measurement", "sample_strength", "missing", "positivity", "cluster",
+    "generalisation",
+)  # fmt: skip
 
 
 def dictionary(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -156,6 +161,17 @@ def _question_row(row: dict[str, Any]) -> dict[str, Any]:
     return shown
 
 
+def _pair_row(row: dict[str, Any]) -> dict[str, Any]:
+    """What the dataset stage says of a pair: the status and the reason of each dimension, and
+    the strongest claim the pair can carry. The dataset stage wrote each reason with a count below
+    the minimum cell left unsaid; the effect the rows detect (``mde``) is not shown."""
+    shown = {k: row[k] for k in ("exposure", "outcome", "claim_ceiling") if k in row}
+    for side in _PAIR_SIDES:
+        if isinstance(row.get(side), dict):
+            shown[side] = {k: row[side][k] for k in ("status", "reason") if k in row[side]}
+    return shown
+
+
 def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
     """The snapshot as a model reads it. It holds no value of a column; the leads the dataset
     stage recorded carry the p value of an exploratory relation, which is the only statistic."""
@@ -164,6 +180,8 @@ def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
         "question_map": [_question_row(row) for row in snapshot.get("question_map") or []],
         "table_limits": list(snapshot.get("table_limits") or []),
     }
+    if pairs := snapshot.get("pair_fitness"):
+        view["pair_fitness"] = [_pair_row(row) for row in pairs if isinstance(row, dict)]
     if leads := snapshot.get("leads"):
         view["leads"] = [
             {k: v for k, v in lead.items() if k != "call"}
