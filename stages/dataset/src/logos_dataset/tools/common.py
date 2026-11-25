@@ -43,7 +43,6 @@ _CODE_FINDINGS = (
     "possible_pii",
     "duplicate_rows",
     "duplicate_keys",
-    "order_candidate",
     "structured_missingness",
     "text_variants",
     "token_as_missing",

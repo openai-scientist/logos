@@ -1021,7 +1021,7 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         own_roles(ws, ("exposure",))
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
-    derived.refresh_order_candidates(ctx, ws)  # the outcome is read in order with no other column
+    derived.refresh_cross_rules(ctx, ws)  # the outcome is read only through its empty cells
     derived.refresh_split_and_findings(ctx, ws, defer=True)
     objective = str((ws.get("intent") or {}).get("objective") or "").strip()
     if objective and answered_by() == "researcher":

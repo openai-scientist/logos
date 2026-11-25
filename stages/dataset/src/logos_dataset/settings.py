@@ -126,14 +126,10 @@ class DatasetSettings(BaseModel):
     )  # preference for a contrast counted as extreme
     positivity_share_max: float = Field(0.05, gt=0, le=1)  # share of extreme rows reported
     positivity_min_rows_per_parameter: float = Field(10.0, gt=0)  # below it, no conclusion
-    # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
-    # for more than none and at most this share of the rows where both are present
-    order_violation_max: float = Field(0.15, gt=0, lt=0.5)
     # rules between columns that code proposes from the table (cross_rules); every value below is a
     # starting value, tried on a table with planted contradictions and on real tables
     cross_rule_min_rows: int = Field(30, ge=1)  # fewest rows a rule is read on
-    # share of the rows a rule may break and still be a candidate; the pair order uses
-    # order_violation_max
+    # share of the rows a rule may break and still be a candidate
     cross_rule_violation_max: float = Field(0.15, gt=0, lt=0.5)
     # a column empty at a level of a gate column: most share of that level that is filled
     cross_gate_violation_max: float = Field(0.02, gt=0, lt=0.5)

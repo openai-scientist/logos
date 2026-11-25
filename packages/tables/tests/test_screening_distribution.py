@@ -111,6 +111,16 @@ def test_a_rare_class_matches_r_and_a_small_count_is_hidden():
     assert hits("rare_event", args=call(rare_event_share=0.001)) == {}
 
 
+@pytest.mark.parametrize(
+    ("values", "flagged"),
+    [([0] * 500 + [1] * 268, False), ([0] * 500 + [1] * 200 + [2] * 68, True)],
+)
+def test_an_outcome_of_two_values_has_no_floor_or_ceiling_and_one_of_three_does(values, flagged):
+    frame = pd.DataFrame({"y": values})
+    args = call(numeric=["y"], outcomes=["y"])
+    assert ("y" in hits("floor_ceiling", frame, args)) is flagged
+
+
 def test_the_answer_passes_the_output_firewall():
     args = call()
     seen = screened_call(TABLE, "screening", args)
