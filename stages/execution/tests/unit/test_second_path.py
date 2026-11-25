@@ -4,14 +4,15 @@ it does not cover as ``unproven``, and leaves no number in the workspace before 
 
 import json
 
-from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
+from logos_contract.artifacts import AnalysisFamily, IndexedExperiment, Transform
 
 from logos_execution import programs
+from logos_execution.branches import MERGES
 from logos_execution.data.results import program_result as real_program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.report.assessment import with_layers
 from logos_execution.second_path import DIFFERS, EQUAL, UNPROVEN, second_path
-from logos_execution.workspace import card_for, held, plan_of
+from logos_execution.workspace import card_for, held, plan_of, put
 from tests.data.builders import program as make_program
 from tests.support import world
 
@@ -129,3 +130,14 @@ def test_an_amended_main_has_a_second_computation_and_is_supported_only_when_it_
     )
     absent = {k: v for k, v in amended.items() if k != "second_path"}
     assert assessed(absent)["reason"].startswith("computed once:")
+
+
+def test_a_program_run_with_the_sparse_branch_merge_has_a_second_computation(tmp_path):
+    ctx, ws = world.prepared(world.build(tmp_path, h1_covariates=("age", "site")))
+    slot = programs.slot_of(plan_of(ws), "H1-main")
+    assert slot is not None
+    merge = Transform(kind="collapse", variables=["site"], levels=["s", "e"])
+    put(ws, MERGES, {"H1-main": [merge.model_dump(mode="json")]})
+    found = programs.compute(ctx, ws, slot)["second_path"]
+    assert found["status"] == EQUAL, found
+    assert {f["status"] for f in found["fields"]} == {"match"}

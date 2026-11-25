@@ -291,6 +291,7 @@ def build(
     if_then: list[dict[str, Any]] | None = None,
     power: float = 1.0,
     masked: bool = False,
+    h1_covariates: tuple[str, ...] = ("age",),
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -351,7 +352,7 @@ def build(
 
     mains = {
         "H1": make_program(
-            "H1-main", covariates=["age"], hypothesis_ids=["H1"], rows="confirmation"
+            "H1-main", covariates=list(h1_covariates), hypothesis_ids=["H1"], rows="confirmation"
         ),
         "H2": make_program(
             "H2-main",
@@ -435,7 +436,12 @@ def build(
             "columns": [
                 {"name": exposure, "kind": kind, "levels": [], "missing": []},
                 *(
-                    {"name": c, "kind": "numeric", "levels": [], "missing": []}
+                    {
+                        "name": c,
+                        "kind": "categorical" if c == "site" else "numeric",
+                        "levels": [],
+                        "missing": [],
+                    }
                     for c in (*covariates, main.outcome[0])
                 ),
             ],

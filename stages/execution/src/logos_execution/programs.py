@@ -30,7 +30,7 @@ from logos_execution.data.results import (
     program_result,
 )
 from logos_execution.data.tables import part_rows
-from logos_execution.second_path import UNPROVEN, second_path
+from logos_execution.second_path import second_path
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -368,7 +368,6 @@ def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
-    planned = program
     # the merge the sparse branch chose for this program (an extra analysis runs the main program)
     extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE, DATA_DOUBT)
     program = branches.merged(
@@ -394,27 +393,9 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     result.pop("seconds")
     if slot.kind in (MAIN, FORK):
         # a comparison fork may lead the claim, so it is computed twice like the main program
-        result["second_path"] = second_path_of(ctx, ws, slot.program, program == planned, result)
+        # the second computation gets the program that ran, with the sparse branch's merges
+        result["second_path"] = second_path(ctx, ws, program.model_dump(mode="json"), result)
     return result
-
-
-def second_path_of(
-    ctx: RunContext,
-    ws: Workspace,
-    program: dict[str, Any],
-    as_planned: bool,
-    result: dict[str, Any],
-) -> dict[str, Any]:
-    """The second computation of the estimate of a main program or a fork, on the same rows,
-    before the result is posted. ``as_planned`` is False when the program ran with levels merged
-    by the sparse branch, which the second computation does not apply."""
-    if as_planned:
-        return second_path(ctx, ws, program, result)
-    return {
-        "status": UNPROVEN,
-        "reason": "the program ran with levels merged by the sparse branch, which the second path "
-        "lacks",
-    }
 
 
 def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> dict[str, Any]:
@@ -483,9 +464,7 @@ def compute_amended(
     result.pop("seconds")
     # the amended main is a confirmatory estimate too: it has its second computation, on its own
     # program
-    result["second_path"] = second_path_of(
-        ctx, ws, program.model_dump(mode="json"), merged == program, result
-    )
+    result["second_path"] = second_path(ctx, ws, merged.model_dump(mode="json"), result)
     return {**result, "amendment": amendment}
 
 
