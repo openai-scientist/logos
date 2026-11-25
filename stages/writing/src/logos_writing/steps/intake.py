@@ -28,6 +28,7 @@ from logos_writing.steps.common import (
     INTAKE_CHECKS,
     INTAKE_ISSUES,
     SOURCES,
+    bank_frame_of,
     cards_of,
     case_of,
     package_of,
@@ -366,6 +367,14 @@ def run(
     ]
     if not case.references:
         gaps.append("the case lists no references, so the paper cites none")
+    bank = bank_frame_of(ctx)
+    if bank is not None and cards_of(ctx) and not bank.collections.get("metrics"):
+        # Without the bank's metric entries code cannot tell whether a prior study's result is on
+        # this study's measure, so none is compared; a frame confirmed again takes them.
+        gaps.append(
+            "the writing frame was taken before the bank's metric entries were, so no prior "
+            "study's result is compared with this study's: confirm the frame again to compare them"
+        )
     if pkg.status == "partial":
         gaps.append(
             "the experiment result package is partial: "

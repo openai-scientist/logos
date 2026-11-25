@@ -434,7 +434,12 @@ async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_p
         assert [g["gate"] for g in ledger["gates"] if g["gate"].startswith("G")] == ["G1", "G3"]
         assert all(g["actor"] == "user" and g["at"] for g in ledger["gates"])
         # The story and the sections are checkpoints the researcher approves in the run.
-        assert any(p.startswith("Which story should the paper tell?") for p in prompts)
+        assert any(
+            p.startswith(
+                "Which claim should the paper argue, and in what order should its reasons come?"
+            )
+            for p in prompts
+        )
         approved = {g["gate"] for g in ledger["gates"] if g["action"] == "approve"}
         assert {"F", "J", "P2", "P3", "P4", "P5"} <= approved
         assert any(
@@ -1584,5 +1589,20 @@ async def test_a_light_run_without_reviews_never_stops_for_one(tmp_path):
         prompts = [g["prompt"].split("\n")[0] for g in seen]
         assert not any(p.startswith(t) for p in prompts for t in REVIEW_TITLES)
         assert not any(p.startswith("The critics have spoken") for p in prompts)
+    finally:
+        await h.stop()
+
+
+async def test_a_writer_that_sends_only_what_it_worded_keeps_every_fixed_statement(tmp_path):
+    from .support.author import Script
+
+    script = Script(only_changed=True)
+    h = await _start(tmp_path, script)
+    try:
+        files = await _published(h, await _create(h, "auto", erp_bytes()))
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        fixed = [t for t in script.tasks if t["kind"] == "statements"][0]["fixed"]
+        held = {s["statement_id"] for s in registry}
+        assert {s["statement_id"] for s in fixed} <= held
     finally:
         await h.stop()

@@ -5,10 +5,11 @@ the ceiling, so nobody types a status or a ceiling by hand."""
 
 from __future__ import annotations
 
-from logos_engine import AskOption, RunContext, StepResult
+from logos_engine import AskOption, RunContext, StepError, StepResult
 from pydantic import BaseModel, Field
 
 from logos_writing.desk import essentials
+from logos_writing.evidence import question_scope
 from logos_writing.frame import (
     FIELD,
     FIELDS,
@@ -31,6 +32,7 @@ from logos_writing.steps.common import (
     case_of,
     frame_of,
     ledger_lines,
+    research_decision,
     sources_brief,
     stage_event,
 )
@@ -114,6 +116,56 @@ def link_chain(pkg, evidence) -> list[dict]:
                 }
             )
     return chain
+
+
+def scope_decision(ctx: RunContext, pkg) -> dict | None:
+    """The part of the question the study answers: a question that asks how well the outcome can
+    be predicted, answered by analyses that measure no prediction, is sent back to the design or
+    written with what it answers said plainly. Sending back is the researcher's to choose, and is
+    recommended when no analysis at all measures prediction. None when nothing is to decide."""
+    scope = question_scope(pkg)
+    if scope is None:
+        return None
+    measured = bool(scope.requires)
+    locked = [a.analysis_id for a in pkg.analyses() if a.analysis_class == "confirmatory"]
+    rests = [*locked, *(k for group in scope.requires for k in group)]
+    options = [
+        AskOption(
+            id="write",
+            label="Write the paper, saying which part of the question it answers"
+            + (
+                ": the prediction part only by analyses added after the lock, as exploratory"
+                if measured
+                else ": the prediction part is not answered"
+            ),
+            description="The Introduction and the Limitations say what the locked analyses "
+            "answer; "
+            + (
+                "the prediction results are reported as exploratory and raise no claim"
+                if measured
+                else "the paper claims nothing about how well the outcome can be predicted"
+            ),
+            source_refs=rests,
+        ),
+        AskOption(
+            id="send_back",
+            label="Send the study back to the experiment design to plan an analysis that "
+            "measures prediction, before the paper is written",
+            description="Writing stops here; the design plans and locks an analysis that "
+            "measures prediction, and the study runs again before a paper is written",
+            source_refs=locked,
+        ),
+    ]
+    return research_decision(
+        ctx,
+        "D-scope",
+        "The question asks how well the outcome can be predicted, but no confirmatory analysis "
+        "measures prediction. How should the paper go on?",
+        options,
+        "write" if measured else "send_back",
+        scope.what,
+        researchers_own=not measured,
+    )
 
 
 def run(ctx: RunContext) -> StepResult:
@@ -241,6 +293,16 @@ def run(ctx: RunContext) -> StepResult:
         )
         if answer.option_id == "leave":
             left_out = added
+    decided = scope_decision(ctx, pkg)
+    if decided is not None:
+        decisions.append(decided)
+        if decided["answer"] == "send_back":
+            raise StepError(
+                "SEND_BACK_TO_DESIGN",
+                "The researcher sent the study back: the question asks how well the outcome can be "
+                "predicted and no confirmatory analysis measures it. Send the run back to the "
+                "experiment design to plan one, then write the paper.",
+            )
 
     gaps = [f"data report: {p}" for p in left]
     if result.blocked:

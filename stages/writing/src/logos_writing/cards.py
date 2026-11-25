@@ -23,11 +23,13 @@ QUOTE_OVERLAP = 0.5
 #: A value a card's finding states: its quote must state it too.
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 #: The fields of a card that become atoms, by the kind of atom they make.
-KINDS: dict[str, Literal["finding", "limitation", "data", "metrics"]] = {
+KINDS: dict[str, Literal["finding", "limitation", "data", "metrics", "theory"]] = {
     "findings": "finding",
     "limitations": "limitation",
     "data": "data",
     "metrics": "metrics",
+    # the theory or mechanism the source says it rests on
+    "theory": "theory",
 }
 
 
@@ -36,7 +38,7 @@ class CardAtom:
     atom_id: str  # "CARD:<card id>.finding1"
     card_id: str
     key: str  # the citation key of the card's source
-    kind: Literal["finding", "limitation", "data", "metrics"]
+    kind: Literal["finding", "limitation", "data", "metrics", "theory"]
     text: str  # the card's sentence
     quote: str  # the source's own sentence that says it; "" when the source says none
 
@@ -184,3 +186,20 @@ def comparison_rows(atoms: list[CardAtom], sources: list[Source], pkg) -> list[l
         ]
     )
     return rows
+
+
+def theories(atoms: list[CardAtom], cards: list[EvidenceCard]) -> list[dict]:
+    """The theories the sources state, each with the hypotheses it was drawn on before any result
+    (the hypotheses the hypothesis stage handed the card for): explaining another hypothesis's
+    finding by it is a reading after the results, which the paper says it is."""
+    before = {c.card_id: list(c.hypothesis_ids) for c in cards}
+    return [
+        {
+            "atom_id": a.atom_id,
+            "key": a.key,
+            "theory": a.quote,
+            "drawn_on_before": before.get(a.card_id, []),
+        }
+        for a in atoms
+        if a.kind == "theory" and a.quoted
+    ]

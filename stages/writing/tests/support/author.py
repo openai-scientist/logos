@@ -625,6 +625,14 @@ class Script:
     bank_refused: tuple[str, ...] = ()
     #: The bank reader keeps its "yes" when the second reader's findings come back.
     bank_insists: bool = False
+    #: The threats the threat reader says apply, with no check of the record; every other one it
+    #: says does not, on the record's word.
+    threats_apply: tuple[str, ...] = ()
+    #: The limitations the weigher finds change no claim; every other one may change a claim.
+    limits_aside: tuple[str, ...] = ()
+    #: The statement writer sends only the statements it worded or added, never a fixed one
+    #: as it was given.
+    only_changed: bool = False
     calls: list[str] = field(default_factory=list)
     tasks: list[dict] = field(default_factory=list)
     reviews: int = 0
@@ -649,6 +657,17 @@ def printed_marks(keys: list[str]) -> str:
 
 def _ledger_keys(task: dict) -> list[str]:
     return [line.split(" = ", 1)[0] for line in task.get("ledger", [])]
+
+
+def _abstract_steps(task: dict, abstract: str) -> list[str]:
+    """A step for each sentence of the abstract: the obligatory ones first, then the first other."""
+    from logos_writing.style import split_sentences
+
+    steps = [st for m in task["abstract_moves"] for st in m["steps"]]
+    first = [st["step"] for st in steps if st["expectation"] == "obligatory"]
+    other = next((st["step"] for st in steps if st["expectation"] != "obligatory"), first[0])
+    n = len(split_sentences(abstract))
+    return (first + [other] * n)[:n]
 
 
 class Author:
@@ -680,6 +699,46 @@ class Author:
     def _whole_read(self, task: dict) -> dict:
         """A reader that finds what its script planted, else nothing."""
         return {"findings": self.script.whole_findings(task)}
+
+    def _threat_read(self, task: dict) -> dict:
+        return {
+            "readings": [
+                {
+                    "threat": t["id"],
+                    "applies": "yes" if t["id"] in self.script.threats_apply else "no",
+                    "ground": "the record states the design and its analyses",
+                    "refs": ["protocol.question"],
+                    "direction": "unknown",
+                }
+                for t in task["threats"]
+            ]
+        }
+
+    def _threat_read_check(self, task: dict) -> dict:
+        return {"verdicts": [{"threat": r["threat"], "reading": "agree"} for r in task["readings"]]}
+
+    def _limit_weigh(self, task: dict) -> dict:
+        return {
+            "weights": [
+                {
+                    "statement": x["statement_id"],
+                    "changes": "no" if x["statement_id"] in self.script.limits_aside else "unclear",
+                    "why": "no claim rests on what this limitation bears on, by the record",
+                }
+                for x in task["limitations"]
+            ]
+        }
+
+    def _limit_weigh_check(self, task: dict) -> dict:
+        return {"verdicts": [{"statement": w["statement"], "agree": True} for w in task["weighed"]]}
+
+    def _gap_read(self, task: dict) -> dict:
+        """A second reader that finds no source sentence answering the gap."""
+        return {"answered": False, "source": "", "quote": "", "why": "no sentence answers it"}
+
+    def _attribute_read(self, task: dict) -> dict:
+        """A second reader that cannot tell the attribute of the two studies apart."""
+        return {"answer": "unclear", "basis": "", "why": "the sentences do not say"}
 
     # -- data -------------------------------------------------------------------------------
     def _data_report(self, task: dict) -> dict:
@@ -886,6 +945,10 @@ class Author:
                 "keys": [],
             },
         ]
+        if self.script.only_changed:
+            # Sends only what it worded: each fixed statement it gave back as given is left out.
+            given = {s["statement_id"]: s["text"] for s in task["fixed"]}
+            out = [x for x in out if given.get(x["statement_id"]) != x["text"]]
         return {"statements": out}
 
     def _critic(self, task: dict) -> dict:
@@ -1592,7 +1655,13 @@ class Author:
                     missing = [k for k in task.get("reviewed", []) if k not in cited_so_far]
                     plan["cites"] = list(dict.fromkeys([*plan["cites"], *missing]))
                 cited_so_far.update(plan.get("cites", []))
-        return {"paragraphs": paragraphs}
+        # Every step of the venue that is not obligatory is taken, for what the record gives it.
+        steps = [
+            {"step": v["step"], "take": True, "reason": "the record gives it a statement to carry"}
+            for v in task.get("venue_steps", [])
+            if v["expectation"] != "obligatory"
+        ]
+        return {"paragraphs": paragraphs, **({"steps": steps} if steps else {})}
 
     def _section(self, task: dict) -> dict:
         contracts = task["contracts"]
@@ -1962,6 +2031,11 @@ class Author:
             "abstract": _locked(abstract, terms),
             # Phrases the paper uses: a keyword is how a reader finds what it is about.
             "keywords": ["student dropout", "early warning", *terms[:1]],
+            **(
+                {"abstract_steps": _abstract_steps(task, _locked(abstract, terms))}
+                if task.get("abstract_moves")
+                else {}
+            ),
         }
 
     def _readback(self, task: dict) -> dict:

@@ -192,6 +192,70 @@ def zip_files(files: dict[str, bytes]) -> bytes:
     return bundle.getvalue()
 
 
+def research_decision(
+    ctx: RunContext,
+    stage: str,
+    question: str,
+    options: list[Any],
+    recommended: str,
+    why: str,
+    *,
+    researchers_own: bool = False,
+) -> dict[str, Any]:
+    """A scientific decision of a stage of the paper, as the researcher would make it: asked in
+    a guided run (``stage_reviews``); in a light or an auto run the recommended way is taken by
+    the assistant with its reason, and both are recorded. ``researchers_own``: a decision only
+    the researcher may take (sending the study back), asked in a light run too. Each way offered
+    says what it rests on (bank entries, record ids: ``source_refs``) and what follows from it
+    (``description``). The record names the stage, the question, every way offered with what it
+    rests on and what follows, the way taken, by whom, and why."""
+    from logos_contract import InteractionMode
+
+    asked = ctx.mode != InteractionMode.auto and (ctx.settings.stage_reviews or researchers_own)
+    chosen, by, note = recommended, "agent", ""
+    if asked:
+        answer = ctx.ask(question, options, recommended, why, counted=False)
+        chosen, by, note = answer.option_id, answer.by, answer.text or ""
+    return {
+        "stop": stage,
+        "question": question,
+        "options": [
+            {
+                "id": o.id,
+                "label": o.label,
+                **({"consequence": o.description} if getattr(o, "description", "") else {}),
+                **({"rests_on": list(o.source_refs)} if getattr(o, "source_refs", None) else {}),
+            }
+            for o in options
+        ],
+        "recommended": recommended,
+        "answer": chosen,
+        "by": by,
+        "why": note or why,
+        "research": True,
+    }
+
+
+def design_standards(bank: Any, pkg: Any) -> list[str]:
+    """The reporting standards the Writing Bank ties to the study's design (the one chosen at the
+    frame, else the one the plan chose), by the name a checklist goes by."""
+    if bank is None:
+        return []
+    from logos_writing.bank.threats import record_design
+
+    designs = {d["id"]: d for d in bank.collections.get("designs") or [] if d.get("id")}
+    names = {s["id"]: s.get("name") or s["id"] for s in bank.collections.get("standards") or []}
+    chosen = [c.design for c in (bank.designs or {}).values()] or [record_design(pkg)]
+    return list(
+        dict.fromkeys(
+            names.get(sid, sid)
+            for d in chosen
+            if d in designs
+            for sid in designs[d].get("standards") or []
+        )
+    )
+
+
 def stage_event(ctx: RunContext, name: str, payload: dict[str, Any], summary: str) -> None:
     """An activity of the current stage; every payload names its stage."""
     ctx.emit(
@@ -514,14 +578,25 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
         ceiling = ceiling_of(ctx)
         frame.causes = ceiling.causes == "allowed"
         frame.significant = ceiling.significant != "never"
+    bank = bank_frame_of(ctx)
+    frame.bank_metrics = list((bank.collections.get("metrics") if bank else None) or [])
+    frame.design_standards = design_standards(bank, frame.evidence.pkg)
     if ctx.exists("contracts", SYNTHESIS_PLAN):
         frame.synthesis = SynthesisPlan.model_validate(ctx.read_json("contracts", SYNTHESIS_PLAN))
+        from logos_writing.revision import PLAN_REVISIONS, apply_revisions
+
+        if ctx.exists("draft", PLAN_REVISIONS):
+            # Every later reader reads the plan as the reading of the whole paper revised it.
+            kept = ctx.read_json("draft", PLAN_REVISIONS).get("revisions") or []
+            frame.synthesis = apply_revisions(frame.synthesis, kept)
+            frame.plan_revisions = list(kept)
     if frozen and ctx.exists("evaluate", FROZEN):
         data = ctx.read_json("evaluate", FROZEN)
         frame.statements = {
             s["statement_id"]: Statement.model_validate(s) for s in data["statements"]
         }
         frame.strength = dict(data["strength"])
+        frame.aside = list(data.get("aside") or [])
         frame.bounds = {c["claim_id"]: ToulminCard.model_validate(c) for c in data.get("cards", [])}
         if ctx.exists("draft", WORDING):
             frame.strength.update(ctx.read_json("draft", WORDING)["strength"])
@@ -916,17 +991,34 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
-def ledger_lines(evidence: Evidence) -> list[str]:
+def ledger_lines(evidence: Evidence, printable: set[str] | None = None) -> list[str]:
     """The ledger as a model reads it: key, printed value, what it is, and whether it comes from
-    an exploratory analysis, which the paper marks as such."""
+    an exploratory analysis, which the paper marks as such.
+
+    ``printable``: the results a section that discusses the results may print (``printable`` of
+    the paper). Its writer reads only those values, beside every entry that is not a value (a
+    verdict, a claim, a label): a value another section reports is one its rules refuse here."""
     from logos_writing.paper import exploratory_keys
+    from logos_writing.tokens import VALUE_KINDS
 
     marked = exploratory_keys(evidence)
     shown = table_one_shown(evidence)
+
+    def readable(k: str, e) -> bool:
+        if printable is None:
+            return True
+        # An entry of another (the count a share or a mean is taken over) goes with it.
+        base = k.rsplit(".", 1)[0]
+        of = evidence.ledger.get(base) if base != k else None
+        if e.kind not in VALUE_KINDS and (of is None or of.kind not in VALUE_KINDS):
+            return True
+        own = re.sub(r"\.(ci|lo|hi)$", "", k)
+        return own in printable or (of is not None and base in printable)
+
     return [
         f"{k} = {render_value(e, None)} ({e.label}{'; exploratory' if k in marked else ''})"
         for k, e in evidence.ledger.items()
-        if shown(k)
+        if shown(k) and readable(k, e)
     ]
 
 
@@ -999,3 +1091,13 @@ def statements_brief(statements: dict[str, Statement]) -> list[dict[str, Any]]:
         s.model_dump(mode="json", exclude={"origin", "negation", "approved_by"})
         for s in statements.values()
     ]
+
+
+def threat_checklist(ctx: RunContext) -> list[str]:
+    """The checklist items of the threats to validity, as the statements step read them: those
+    the record cannot say apply, and those the reader found that the bank lacks."""
+    from logos_writing.steps.axis import THREAT_TABLE
+
+    if not ctx.exists("axis", THREAT_TABLE):
+        return []
+    return list(ctx.read_json("axis", THREAT_TABLE).get("checklist") or [])

@@ -35,6 +35,7 @@ from logos_writing.paper import (
     said_elsewhere,
 )
 from logos_writing.prompts import WHOLE_READ
+from logos_writing.revision import rebound, reconcile
 from logos_writing.steps.common import (
     ask,
     brief,
@@ -431,6 +432,18 @@ def mend(
         )
         placed = paper.replace_paragraph(written)
         why = left[0] if left else broken(paper, placed, pid, contracts, frame, faults)
+        if why is not None and frame.synthesis is not None:
+            # A rewrite refused only for parting with the plan is read against the source: when
+            # the source's own sentence shows the plan wrong, the plan gives way and the rewrite
+            # is read again against it (the record stands above the plan).
+            before = frame.synthesis
+            revision = reconcile(ask, ctx, frame, why, pid, round_no)
+            if revision is not None:
+                frame.plan_revisions.append(revision.as_json())
+                entry["plan_revision"] = revision.as_json()
+                paper = rebound(paper, before, frame.synthesis, frame.card_keys)
+                placed = rebound(placed, before, frame.synthesis, frame.card_keys)
+                why = broken(paper, placed, pid, contracts, frame, faults)
         if why is None:
             paper = placed
             record.append({**entry, "done": "rewritten"})

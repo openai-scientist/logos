@@ -275,10 +275,11 @@ TRIPOD_AI = _items(
 )
 
 
-def standards_for(spec: Any) -> tuple[str, ...]:
+def standards_for(spec: Any, design: list[str] = ()) -> tuple[str, ...]:
     """Which checklists a study answers, from its record's specification: REFORMS when it
     evaluates machine-learning models, TRIPOD+AI when its claim is a prediction, STROBE when it
-    is observational and its claim is not a prediction. None when no rule names one."""
+    is observational and its claim is not a prediction; and each standard the Writing Bank ties
+    to the study's design (``design``, by name). None when nothing names one."""
     methods = set(spec.classification.methods)
     out = []
     if methods & ML_METHODS:
@@ -287,6 +288,12 @@ def standards_for(spec: Any) -> tuple[str, ...]:
         out.append("TRIPOD+AI")
     if "observational_evaluation" in methods and spec.claim_kind != "predictive":
         out.append("STROBE")
+    known = {"STROBE", "TRIPOD+AI", "REFORMS"}
+    for name in design:
+        # the bank's name of a standard this module states item by item is the same checklist
+        same = next((k for k in known if k.lower() in name.lower()), None)
+        if (same or name) not in out:
+            out.append(same or name)
     return tuple(out)
 
 
@@ -592,7 +599,7 @@ def checklist(paper: Paper, frame: Frame, matter: list[WrittenSection]) -> list[
     c = Context(paper, frame, matter)
     items = [
         i
-        for standard in standards_for(c.pkg.protocol.specification)
+        for standard in standards_for(c.pkg.protocol.specification, frame.design_standards)
         for i in (
             REFORMS
             if standard == "REFORMS"

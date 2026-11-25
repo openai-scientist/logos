@@ -153,10 +153,12 @@ def _moment(stamp, other) -> str:
     return f"{_day(stamp)}{clock}"
 
 
-def _para(pid: str, texts: list[str]) -> DraftParagraph:
+def _para(pid: str, texts: list[str], move: str | None = None) -> DraftParagraph:
+    """A paragraph code writes; ``move``: the logos move it does, which names its bank steps."""
     return DraftParagraph(
         paragraph_id=pid,
         sentences=[Sentence(text=_end(t), role="method", origin="code") for t in texts if t],
+        move=move,
     )
 
 
@@ -186,7 +188,7 @@ def data_section(evidence: Evidence, sources: list[Source]) -> list[DraftParagra
             f"{u.name.lower()}s are nested in {u.nested_in}s"
             for u in units
         ]
-        out.append(_para(f"data-{2 * n - 1}", source))
+        out.append(_para(f"data-{2 * n - 1}", source, "source"))
         classes = [f"{{{{{key}.classes.{c}}}}}" for c in d.classes]
         file = [
             f"The file holds {{{{{key}.rows}}}} and {{{{{key}.columns}}}}"
@@ -229,7 +231,7 @@ def data_section(evidence: Evidence, sources: list[Source]) -> list[DraftParagra
             file.append(f"The data also hold {_join(counts)}")
         if none_of:
             file.append(f"A check of the file found {_join(none_of)}")
-        out.append(_para(f"data-{2 * n}", file))
+        out.append(_para(f"data-{2 * n}", file, "population"))
     used = [g for g in spec.inputs if g.used]
     unused = [g for g in spec.inputs if not g.used]
     inputs = [
@@ -250,7 +252,7 @@ def data_section(evidence: Evidence, sources: list[Source]) -> list[DraftParagra
         "models" + _noted(g.note)
         for g in unused
     ]
-    out.append(_para(f"data-{len(out) + 1}", inputs))
+    out.append(_para(f"data-{len(out) + 1}", inputs, "inputs"))
     return out
 
 
@@ -408,7 +410,8 @@ def comparison_bounds_sentence(comparison, key: str) -> str | None:
     shared = [a.attribute for a in comparison.attributes if a.same and a.atom_id != NOT_REPORTED]
     apart = [a.attribute for a in comparison.attributes if not a.same and a.atom_id != NOT_REPORTED]
     silent = [a.attribute for a in comparison.attributes if a.atom_id == NOT_REPORTED]
-    if not apart and not silent:
+    one_data = getattr(comparison, "same_data", "") == "same"
+    if not apart and not silent and not one_data:
         return None
     if shared and apart:
         said = f"That study and this one share the {named(shared)} but differ in {named(apart)}"
@@ -421,7 +424,23 @@ def comparison_bounds_sentence(comparison, key: str) -> str | None:
     if silent:
         unsaid = f"that study does not report its {named(silent)}"
         said = f"{said}, and {unsaid}" if said else _upper(unsaid)
-    return f"{said}, so the two results are compared in direction, not in size [@{key}]."
+    measures = getattr(comparison, "metric_words", "")
+    if measures:
+        said = f"{said} ({measures})"
+    if not apart and not silent:
+        # The same measure and setting on the same data set: compared in size, but not as
+        # independent evidence.
+        return (
+            f"{said}; as both analyse the same data set, their agreement is not independent "
+            f"evidence [@{key}]."
+        )
+    end = f"{said}, so the two results are compared in direction, not in size"
+    if one_data:
+        # Two analyses of one data set: their agreement is not independent evidence.
+        end += (
+            ", and as both analyse the same data set, their agreement is not independent evidence"
+        )
+    return f"{end} [@{key}]."
 
 
 def method_references(pkg) -> list[str]:
@@ -429,6 +448,77 @@ def method_references(pkg) -> list[str]:
     spec = pkg.protocol.specification
     named = [t.reference for t in spec.treatments] + [a.reference for a in pkg.analyses()]
     return list(dict.fromkeys(r for r in named if r))
+
+
+#: The kinds of decision a Methods section justifies, as the record names them, with their words.
+DECISION_WORDS = {
+    "adjustment_set": "the adjustment set",
+    "margin": "the smallest effect that matters",
+    "family": "the model family",
+    "exposure_form": "the form in which the exposure entered the model",
+    "rows_kept": "the rows kept for the analysis",
+}
+#: Who decided, in the paper's words.
+DECIDED_BY = {"researcher": "the researcher", "agent": "the assistant", "code": "the platform"}
+
+
+def _decision_value(kind: str, value) -> str:
+    if kind == "adjustment_set" and isinstance(value, list):
+        return _join([str(v) for v in value]) if value else "no covariate"
+    if kind == "family" and isinstance(value, str):
+        return value.replace("_", " ")
+    if kind == "rows_kept" and isinstance(value, dict):
+        filters = value.get("filters") or []
+        return "every row" if not filters else _join([str(f) for f in filters])
+    if kind == "margin" and value is None:
+        return "none stated"
+    return str(value)
+
+
+def decision_sentences(pkg) -> list[str]:
+    """Each procedural choice of the confirmatory analyses, who made it, and why, from the decision
+    records the package carries with its findings (``results.findings[].premises``): one sentence
+    for each hypothesis on the choices made with a reason, and one for the platform's defaults and
+    the choices proposed with no reason on record, said once for the hypotheses they are alike
+    for. A choice is never given a reason the record does not hold."""
+    reasoned: list[str] = []
+    rest: dict[str, list[str]] = {}
+    for finding in pkg.results.findings:
+        premises = [
+            p
+            for p in (
+                x.model_dump(mode="json") if hasattr(x, "model_dump") else x
+                for x in (getattr(finding, "premises", None) or [])
+            )
+            if isinstance(p, dict) and p.get("kind") in DECISION_WORDS
+        ]
+        if not premises:
+            continue
+        hid = getattr(finding, "hypothesis_id", None) or premises[0].get("subject")
+        mine, defaults, unreasoned = [], [], []
+        for p in premises:
+            kind = p["kind"]
+            said = f"{DECISION_WORDS[kind]} ({_decision_value(kind, p.get('value'))})"
+            reason = (p.get("reason") or "").strip().rstrip(".")
+            who = DECIDED_BY.get(p.get("by"), p.get("by") or "the platform")
+            if p.get("by") == "code":
+                defaults.append(said)
+            elif not reason:
+                unreasoned.append(f"{who} proposed {said}")
+            else:
+                verb = "approved" if p.get("state") == "confirmed" else "proposed"
+                mine.append(f"{who} {verb} {said}, giving as its reason “{reason}”")
+        if mine:
+            reasoned.append(f"For {hid}, " + "; ".join(mine))
+        parts = []
+        if defaults:
+            parts.append(f"the platform's defaults set {_join(defaults)}")
+        if unreasoned:
+            parts.append(_join(unreasoned) + ", with no reason on record")
+        if parts:
+            rest.setdefault("; ".join(parts), []).append(hid)
+    alike = [f"For {_join(hids)}, {text}" for text, hids in rest.items()]
+    return reasoned + alike
 
 
 def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[DraftParagraph]:
@@ -623,6 +713,10 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
             "The exploratory analyses were "
             + _join([f"{a.analysis_id} ({_lower(a.estimand)})" for a in exploratory])
         )
+    # Why each procedural choice was made, and by whom, as the record of the decisions says it
+    # (the step that justifies procedural decisions): a choice with no reason on record is said
+    # to be the default, never given a reason the record does not hold.
+    analysis += decision_sentences(pkg)
     added = pkg.results.added_analyses
     analysis += [
         f"{a.analysis_id} was added after the lock, on {_day(a.added_at)}, and is exploratory: "
@@ -709,12 +803,12 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         "It also gives " + _join([f"{what} (Supplementary Table {k})" for k, what in tables[3:]]),
     ]
     return [
-        _para("methods-1", design),
-        _para("methods-2", models),
-        _para("methods-3", evaluation),
-        _para("methods-4", analysis),
-        _para("methods-5", history),
-        _para("methods-6", reproduce),
+        _para("methods-1", design, "design"),
+        _para("methods-2", models, "models"),
+        _para("methods-3", evaluation, "evaluation"),
+        _para("methods-4", analysis, "analysis"),
+        _para("methods-5", history, "lock_and_deviations"),
+        _para("methods-6", reproduce, "reproducibility"),
     ]
 
 

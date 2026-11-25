@@ -55,6 +55,59 @@ KEEP_FAILING = (
 )
 
 
+#: The gaps a source the paper read already answers, which the lock sends back to be worded again.
+ANSWERED_HEAD = (
+    "Gaps a source you reviewed already answers (a citation must say what its source says), sent "
+    "back to be worded again:"
+)
+ANSWERED_LINE = "- {sid}: {source} reports “{sentence}”"
+INCONSISTENT_HEAD = "Where the claims to lock disagree with the record:"
+#: The threats to validity of the design as two readers read them, shown at the lock so the
+#: researcher sees what the paper states, sets aside or leaves to check, and may change a reading.
+THREATS_HEAD = (
+    "Threats to validity of the study's design, as two readers read them against the record (to "
+    "change a reading, write a comment with your reason):"
+)
+THREAT_LINE = "- {name}: {reading} ({ground}); {checked}; {place}"
+#: The limits weighed as changing no claim, which the supplementary table lists.
+ASIDE_HEAD = (
+    "Limitations weighed as changing no claim, listed with why in the supplementary table "
+    "rather than discussed (to keep one in the Limitations, write a comment):"
+)
+ASIDE_LINE = "- {sid}: {why}"
+READING_WORDS = {
+    "yes": "applies",
+    "no": "does not apply",
+    "unclear": "the record does not say whether it applies",
+}
+CHECKED_FULL = "a check of the record tests it"
+CHECKED_PART = "checks of the record test it in part"
+CHECKED_NONE = "no check of the record tests it"
+PLACE_LIMIT = "the paper states it as a limitation"
+PLACE_ASIDE = "set aside"
+PLACE_LIST = "listed among the open issues for you to check"
+
+
+def threat_line(t: dict[str, Any]) -> str:
+    """One threat of the table as the lock shows it."""
+    checks = f" ({', '.join(t['checks'])})" if t.get("checks") else ""
+    checked = {
+        "full": CHECKED_FULL + checks,
+        "partial": CHECKED_PART + checks,
+    }.get(t.get("coverage"), CHECKED_NONE)
+    if t["applies"] == "yes":
+        place = PLACE_ASIDE if t.get("coverage") == "full" else PLACE_LIMIT
+    else:
+        place = PLACE_ASIDE if t["applies"] == "no" else PLACE_LIST
+    return THREAT_LINE.format(
+        name=t["name"],
+        reading=READING_WORDS.get(t["applies"], t["applies"]),
+        ground=t.get("ground") or t.get("why") or "no ground in the record",
+        checked=checked,
+        place=place,
+    )
+
+
 def lock_prompt(labels: dict[str, Any]) -> str:
     """The lock gate's question: what freezing does, how to send it back, the claim ceiling and
     the claims with the most each may say, so the researcher reads them without opening a file."""
@@ -84,4 +137,23 @@ def lock_prompt(labels: dict[str, Any]) -> str:
         ]
     if len(dropped) > SHOWN:
         lines.append(MORE.format(n=len(dropped) - SHOWN))
+    answered = labels.get("answered_gaps", [])
+    if answered:
+        lines.append(ANSWERED_HEAD)
+        lines += [
+            ANSWERED_LINE.format(sid=a["statement_id"], source=a["source"], sentence=a["sentence"])
+            for a in answered
+        ]
+    inconsistent = labels.get("inconsistent", [])
+    if inconsistent:
+        lines.append(INCONSISTENT_HEAD)
+        lines += [f"- {x}" for x in inconsistent]
+    aside = labels.get("aside_limits", [])
+    if aside:
+        lines.append(ASIDE_HEAD)
+        lines += [ASIDE_LINE.format(sid=a["statement_id"], why=a["why"]) for a in aside]
+    threats = labels.get("threats", [])
+    if threats:
+        lines.append(THREATS_HEAD)
+        lines += [threat_line(t) for t in threats]
     return "\n".join(lines)

@@ -47,7 +47,7 @@ def _bank() -> Bank:
 
 
 def _blueprint(context_id: str) -> dict:
-    return _read("blueprints-2026.11.11.json.gz")[context_id]["blueprint"]
+    return _read("blueprints-2026.11.12.json.gz")[context_id]["blueprint"]
 
 
 def _doc() -> dict:

@@ -48,7 +48,7 @@ from logos_writing.synthesis import (
     plan_problems,
 )
 
-from .support.data import erp_bytes
+from .support.data import bank_metrics, erp_bytes
 
 EVIDENCE = build_evidence(ExperimentResultPackage.model_validate_json(erp_bytes()))
 PKG = EVIDENCE.pkg
@@ -451,19 +451,23 @@ IMPORTANCE = _atom(
 
 
 def test_a_prior_result_is_comparable_only_on_the_metric_of_a_finding():
-    pairs = comparable_results([RECALL, F1_SCORE, IMPORTANCE], STATEMENTS_OF_RUN, PKG)
+    metrics = bank_metrics()
+    pairs = comparable_results([RECALL, F1_SCORE, IMPORTANCE], STATEMENTS_OF_RUN, PKG, metrics)
     assert {(p["finding"], p["source"]) for p in pairs} == {
         ("F1", "andikaputra2025"),
         ("F2", "andikaputra2025"),
         ("F3", "andikaputra2025"),
     }
+    # Recall for the dropout class beside recall at 20% flagged: a related measure at another
+    # point, so the two are compared in direction only (the bank's entry for recall).
+    assert {p["comparability"] for p in pairs} == {"direction"}
     # A card's own words that the study read, not its other atoms, decide it.
     unquoted = CardAtom("CARD:card-x.finding1", "card-x", "x2020", "finding", "recall rose", "")
-    assert comparable_results([unquoted], STATEMENTS_OF_RUN, PKG) == []
+    assert comparable_results([unquoted], STATEMENTS_OF_RUN, PKG, metrics) == []
 
 
 def test_a_comparison_statement_cites_one_source_on_the_metric_of_its_finding():
-    pairs = comparable_results([RECALL, IMPORTANCE], STATEMENTS_OF_RUN, PKG)
+    pairs = comparable_results([RECALL, IMPORTANCE], STATEMENTS_OF_RUN, PKG, bank_metrics())
     given = {"F1": StatementOut(statement_id="F1", type="finding", status="supported", text="F1.")}
 
     def cmp(sources: list[str], text: str = "") -> StatementOut:

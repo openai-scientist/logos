@@ -11,15 +11,18 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from logos_engine import RunContext, StepResult
+from logos_engine import AskOption, RunContext, StepResult
 from pydantic import BaseModel, Field
 
 from logos_writing import checkpoints, craft, patterns
 from logos_writing.argument_plan import ArgumentPlan
+from logos_writing.bank.mapping import step_choice_problems
 from logos_writing.blueprint import skeleton, skeleton_problems, slots_of
+from logos_writing.cards import theories
 from logos_writing.checkpoints import Option, Row, Scorecard, rows_from, run_checkpoint
 from logos_writing.desk import editor_comments, kept_plan
 from logos_writing.feedback import Feedback
+from logos_writing.limit_weighing import ASIDE_TABLE
 from logos_writing.paper import (
     OutlineSection,
     ParagraphContract,
@@ -37,6 +40,7 @@ from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
     BLUEPRINT,
+    DECISIONS,
     JOURNAL_CONTRACT,
     MANUSCRIPT_TREE,
     MANUSCRIPT_TREE_DRAFT,
@@ -44,11 +48,13 @@ from logos_writing.steps.common import (
     STORY_PLAN,
     ask,
     brief,
+    cards_of,
     case_of,
     erp_snapshot,
     frame_of,
     glossary,
     ledger_lines,
+    research_decision,
     show_draft,
     sources_brief,
     stage_event,
@@ -59,6 +65,7 @@ from logos_writing.story import StoryPlan, story_brief
 from logos_writing.synthesis import (
     SYNTHESIS_PLAN,
     SynthesisPlan,
+    annotate,
     attributes_of_study,
     locked_comparisons,
     mixed_stance_plan_problems,
@@ -230,6 +237,8 @@ FIX_ROUNDS = 2
 #: How many times the whole plan is read and mended before a sentence is written.
 OUTLINE_ROUNDS = 2
 OUTLINE_READ_JSON = "OutlineRead.json"
+#: Each section's choice of the venue's steps that are not obligatory, with its reason.
+STEP_PLAN = "StepPlan.json"
 
 
 class OutlineFinding(BaseModel):
@@ -308,6 +317,12 @@ class Planner:
             StoryPlan.model_validate(ctx.read_json("outline", STORY_PLAN)), frame.statements
         )
         self.skeletons = {}
+        #: Each section's choice of the venue's steps that are not obligatory, with its reason.
+        self.step_choices: dict[str, list[dict[str, Any]]] = {}
+        #: The scientific decisions of the plan, as a stage records them.
+        self.decisions: list[dict[str, Any]] = []
+        self._limit_order: list[str] | None = None
+        self._alternatives: list[dict[str, Any]] | None = None
         self.done: list[str] = []  # the sections planned so far, in the order planned
         self.outline_read: list[dict] = []  # what the reader of the whole plan found
 
@@ -334,6 +349,15 @@ class Planner:
             for k, v in frame.statements.items()
             if k in plan.statements or k in restated or k in slotted
         }
+        venue = bank_writing.venue_steps_brief(ctx, plan.section_id, plan.moves)
+        order = self.limit_order(plan.statements) if plan.section_id == "limitations" else []
+        weigh = self.alternatives() if plan.section_id == "discussion" else []
+        held = (
+            theories(frame.atoms, cards_of(ctx))
+            if plan.section_id == "discussion" and frame.atoms
+            else []
+        )
+        restated = [*restated, *(a["statement"] for a in weigh if a["statement"] not in restated)]
         task = {
             "kind": "contracts",
             "section": {
@@ -354,7 +378,7 @@ class Planner:
                 obligation_brief(frame.obligations[o], frame) for o in sec["obligations"]
             ],
             "exhibits": [e for e in exhibits(frame) if e["key"] in plan.exhibits],
-            "ledger": ledger_lines(frame.evidence),
+            "ledger": ledger_lines(frame.evidence, prints),
             "sources": sources_brief(frame.sources, frame.atoms),
             # The prior studies the paper read: a gap is open among these, and cites them all.
             **({"reviewed": reviewed_keys(frame)} if frame.cards else {}),
@@ -384,6 +408,20 @@ class Planner:
                 if frame.synthesis and plan.section_id == "discussion"
                 else {}
             ),
+            **({"venue_steps": venue} if venue else {}),
+            **({"limit_order": order} if order else {}),
+            **(
+                {
+                    "aside_table": {
+                        "table": ASIDE_TABLE,
+                        "limits": [e["statement_id"] for e in frame.aside],
+                    }
+                }
+                if plan.section_id == "limitations" and frame.aside
+                else {}
+            ),
+            **({"weigh": weigh} if weigh else {}),
+            **({"theories": held} if held else {}),
             **({"strategy": strategy} if strategy else {}),
             **({"researcher_comments": [note]} if note else {}),
             **({"editor_comments": edited} if (edited := self.editor(plan.section_id)) else {}),
@@ -395,12 +433,16 @@ class Planner:
         }
 
         def check(c, final, plan=plan, sec=sec, restated=restated, sk=skeleton_of):
-            return self.problems(c, plan, sec, restated, sk) + [
-                f"paragraph {p.paragraph_id}: say in adds what the reader knows after it that "
-                "the paper has not yet said"
-                for p in c.paragraphs
-                if not p.adds.strip()
-            ]
+            return (
+                self.problems(c, plan, sec, restated, sk)
+                + (step_choice_problems(venue, c.steps) if venue else [])
+                + [
+                    f"paragraph {p.paragraph_id}: say in adds what the reader knows after it that "
+                    "the paper has not yet said"
+                    for p in c.paragraphs
+                    if not p.adds.strip()
+                ]
+            )
 
         result, left = ask(
             ctx,
@@ -451,6 +493,8 @@ class Planner:
                 )
             ]
         slot = slots_of(result, skeleton_of)
+        if venue:
+            self.step_choices[plan.section_id] = [c.model_dump(mode="json") for c in result.steps]
         planned = [
             {
                 "section_id": plan.section_id,
@@ -733,6 +777,164 @@ class Planner:
             self.show(out)
         if note is None:
             out, gaps = self.read_outline(out, gaps)
+        return out, gaps
+
+    def alternatives(self) -> list[dict[str, Any]]:
+        """The threats the record shows apply and no analysis checks, which the Discussion weighs
+        as other explanations of its findings beside the record's reading (or which stay among
+        the limitations only, as the researcher chooses in a guided run). Asked once."""
+        if self._alternatives is not None:
+            return self._alternatives
+        from logos_writing.steps.axis import THREAT_TABLE
+        from logos_writing.threat_reading import statement_id as threat_statement
+        from logos_writing.threat_reading import unchecked as open_threats
+
+        table = (
+            self.ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+            if self.ctx.exists("axis", THREAT_TABLE)
+            else []
+        )
+        found = [
+            {
+                "statement": sid,
+                "threat_id": t["threat"],
+                "threat": t["name"],
+                "mechanism": t["mechanism"],
+                "direction": t.get("direction", ""),
+                "checked_in_part": t.get("checks", []),
+            }
+            for t in open_threats(table)
+            if (sid := threat_statement(t["threat"])) in self.frame.statements
+        ]
+        self._alternatives = []
+        if not found:
+            return self._alternatives
+        names = ", ".join(a["threat"] for a in found)
+        decided = research_decision(
+            self.ctx,
+            "D-explain",
+            "The record shows threats no analysis checks. How should the Discussion explain the "
+            "findings?",
+            [
+                AskOption(
+                    id="weigh",
+                    label=f"Weigh {names} as other explanations of the findings, beside the "
+                    "reading the record gives",
+                    description="The Discussion sets each threat beside the record's reading of "
+                    "the finding it bears on, with which way it would move the result",
+                    source_refs=[t["threat_id"] for t in found],
+                ),
+                AskOption(
+                    id="limits_only",
+                    label=f"State {names} among the limitations only",
+                    description="The Discussion explains the findings by the record's reading "
+                    "alone; the threats are stated only in the Limitations",
+                    source_refs=[t["threat_id"] for t in found],
+                ),
+            ],
+            "weigh",
+            "a finding another mechanism could produce is explained only when that mechanism is "
+            "weighed against it",
+        )
+        self.decisions.append(decided)
+        if decided["answer"] == "weigh":
+            self._alternatives = found
+        return self._alternatives
+
+    def limit_order(self, statements: list[str]) -> list[str]:
+        """The order the Limitations take their limits in: by how gravely each bears on the
+        claims, as code reads the record (a threat that applies and nothing checks first, then
+        one a check tests only in part; then a claim the producer withholds; then the part of
+        the question the study does not answer; then the rest as planned). Asked once, of the
+        researcher in a guided run; empty when the plan's own order stands."""
+        if self._limit_order is not None:
+            return self._limit_order
+        from logos_writing.steps.axis import THREAT_TABLE
+        from logos_writing.threat_reading import statement_id as threat_statement
+        from logos_writing.threat_reading import unchecked as open_threats
+
+        table = (
+            self.ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+            if self.ctx.exists("axis", THREAT_TABLE)
+            else []
+        )
+        grave = {threat_statement(t["threat"]): t["coverage"] for t in open_threats(table)}
+
+        def rank(sid: str) -> int:
+            if grave.get(sid) == "none":
+                return 0
+            if grave.get(sid) == "partial":
+                return 1
+            if sid.startswith("LIM-claim-"):
+                return 2
+            if sid == "LIM-question-scope":
+                return 3
+            return 4
+
+        limits = [x for x in statements if x.startswith("LIM-")]
+        ranked = sorted(limits, key=lambda x: (rank(x), limits.index(x)))
+        self._limit_order = []
+        if len(limits) < 2 or ranked == limits:
+            return self._limit_order
+        decided = research_decision(
+            self.ctx,
+            "D-limits",
+            "In what order should the Limitations take their limits?",
+            [
+                AskOption(
+                    id="by_threat",
+                    label="The gravest first: " + ", ".join(ranked),
+                    description="First the threats no check of the record tests, then those "
+                    "tested only in part, then the claims the record withholds, then the part of "
+                    "the question the study does not answer, then the rest",
+                    source_refs=ranked,
+                ),
+                AskOption(
+                    id="as_planned",
+                    label="As the plan has them: " + ", ".join(limits),
+                    description="The order the outline gave them",
+                    source_refs=limits,
+                ),
+            ],
+            "by_threat",
+            "a limit that bears on the main claim and that no analysis checks is what a reader "
+            "must meet first",
+        )
+        self.decisions.append(decided)
+        if decided["answer"] == "by_threat":
+            self._limit_order = ranked
+        return self._limit_order
+
+    def mend(
+        self, out: list[dict], gaps: list[str], failing: list[dict[str, Any]]
+    ) -> tuple[list[dict], list[str]] | None:
+        """The plan built again where its hard rules fail (``failing``, the scorecard's rows):
+        each section a failing rule names is planned again from its paragraphs, told what fails,
+        and the rest stands as it was. A section is taken again only if that breaks no more
+        rules. None when a failing rule names no section of the plan."""
+        ids = [s["section_id"] for s in self.sections]
+        by_section: dict[str, list[str]] = {}
+        for r in failing:
+            where = str(r.get("locator") or "")
+            sid = where if where in ids else where.split("-", 1)[0]
+            if sid not in ids or sid in CODE_SECTIONS:
+                return None
+            told = f"{r.get('rule')}: {r.get('note')}" if r.get("note") else str(r.get("rule"))
+            by_section.setdefault(sid, []).append(told)
+        for sid, told in by_section.items():
+            self.ctx.checkpoint()
+            sec = next(s for s in self.sections if s["section_id"] == sid)
+            before = [p for p in out if p["section_id"] == sid]
+            had = [g for g in gaps if g.startswith(f"{sid}: ") and not _authors(g)]
+            planned, left = self.section(
+                sec, call=f"contracts-{sid}-mend", revise=(before, list(dict.fromkeys(told)))
+            )
+            if len([g for g in left if not _authors(g)]) > len(had):
+                continue
+            out = [*[p for p in out if p["section_id"] != sid], *planned]
+            out.sort(key=lambda p: ids.index(p["section_id"]))
+            gaps = [*[g for g in gaps if not g.startswith(f"{sid}: ")], *left]
+        self.show(out)
         return out, gaps
 
     def read_outline(self, out: list[dict], gaps: list[str]) -> tuple[list[dict], list[str]]:
@@ -1182,6 +1384,11 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
     ids = {h.hypothesis_id for h in planned}
     # Only the comparisons the argument locked set a prior result beside this study's.
     locked = locked_comparisons(frame.statements, keys)
+
+    def classed(plan: SynthesisPlan) -> SynthesisPlan:
+        # Code, not the model, records whether two results share a measure and a data set.
+        return annotate(plan, frame.atoms, frame.evidence.pkg, frame.bank_metrics)
+
     task = {
         "kind": "synthesis",
         "atoms": [a.as_json() for a in atoms],
@@ -1220,21 +1427,86 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
         system=SYNTHESIS,
         task=task,
         schema=SynthesisPlan,
-        check=lambda plan, final: plan_problems(plan, atoms, keys, ids, locked),
+        check=lambda plan, final: plan_problems(classed(plan), atoms, keys, ids, locked),
     )
     kept: list = []
-    for c in result.comparisons:
+    for c in classed(result).comparisons:
         c = c.model_copy(update={"statement_id": locked.get((c.card_id, c.hypothesis_id), "")})
         if not plan_problems(SynthesisPlan(comparisons=[*kept, c]), atoms, keys, ids, locked):
             kept.append(c)
     return SynthesisPlan(comparisons=kept), [f"synthesis: {p}" for p in left]
 
 
+def stance_decision(ctx: RunContext, synthesis):
+    """How the paper stands against the prior studies it can compare with: as the plan reads
+    each one (agreeing, differing, extending), or setting each beside this study as another
+    perspective, its direction said and no stance taken. The plan is the recommended way; the
+    researcher chooses in a guided run."""
+    from logos_writing.comparability import COMPARED
+
+    if synthesis is None:
+        return synthesis, None
+    compared = [c for c in synthesis.comparisons if c.comparability in COMPARED]
+    if not compared:
+        return synthesis, None
+    way = {"same": "the same direction", "opposite": "the opposite direction"}
+    planned = "; ".join(
+        f"{c.card_id} on {c.hypothesis_id}: {c.relation.replace('_', ' ')}, "
+        f"{way.get(c.direction, 'direction not reported')}"
+        for c in compared
+    )
+    refs = list(
+        dict.fromkeys(
+            x for c in compared for x in (c.card_id, c.hypothesis_id, c.statement_id) if x
+        )
+    )
+    decided = research_decision(
+        ctx,
+        "D-stance",
+        "How should the paper stand against the prior studies it can compare with?",
+        [
+            AskOption(
+                id="as_planned",
+                label=f"As the plan reads them: {planned}",
+                description="Each prior study is said to agree with, differ from or extend this "
+                "one, as far as the comparability class of its measure allows",
+                source_refs=refs,
+            ),
+            AskOption(
+                id="beside",
+                label="Set each beside this study as another perspective: what it measured and "
+                "found, with no claim that they agree or differ",
+                description="No stance is taken: the Discussion sets each study's measure and "
+                "finding beside this one",
+                source_refs=refs,
+            ),
+        ],
+        "as_planned",
+        "each comparison is on a measure code classed as comparable from the bank's metrics",
+    )
+    if decided["answer"] == "beside":
+        ids = {id(c) for c in compared}
+        synthesis = synthesis.model_copy(
+            update={
+                "comparisons": [
+                    c.model_copy(update={"relation": "perspective", "warrant": "none"})
+                    if id(c) in ids
+                    else c
+                    for c in synthesis.comparisons
+                ]
+            }
+        )
+    return synthesis, decided
+
+
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx)
     synthesis, synthesis_gaps = plan_synthesis(ctx, frame)
+    synthesis, stance = stance_decision(ctx, synthesis)
     frame.synthesis = synthesis
     planner = Planner(ctx, frame, feedback)
+    if stance is not None:
+        planner.decisions.append(stance)
     define = list(glossary(frame.evidence.pkg)["define"])
 
     def with_bank(card: Scorecard, tree: ManuscriptTree) -> Scorecard:
@@ -1244,15 +1516,24 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         card.rows += bank_writing.plan_rows(ctx, planned)
         return card
 
-    def paragraph_options(note: str | None):
-        out, gaps = planner.all(note)
+    built_last: dict[str, tuple[list[dict], list[str]]] = {}
+
+    def paragraph_options(note: str | None, mended: tuple[list[dict], list[str]] | None = None):
+        out, gaps = mended if mended is not None else planner.all(note)
+        built_last["plan"] = (out, gaps)
         tree = planner.tree(out)
         options = [
             (
                 Option(
                     option_id="built",
                     label="The paragraphs as planned",
-                    strategy="as planned" if note is None else "with your note",
+                    strategy=(
+                        "its failing rules mended"
+                        if mended is not None
+                        else "as planned"
+                        if note is None
+                        else "with your note"
+                    ),
                     scorecard=with_bank(
                         paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short()),
                         tree,
@@ -1263,7 +1544,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         ]
         discussion = next((s for s in planner.sections if s["section_id"] == "discussion"), None)
         shown: dict[str, Any] = {}
-        for n, (name, steer) in enumerate(DISCUSSION_STRATEGIES if discussion else ()):
+        # The other Discussions were shown with the plan being mended and none was taken: a
+        # mend builds again only what its failing rules name.
+        others = DISCUSSION_STRATEGIES if discussion and mended is None else ()
+        for n, (name, steer) in enumerate(others):
             planned, left = planner.section(
                 discussion, call=f"contracts-discussion-option-{n + 1}", strategy=steer
             )
@@ -1330,6 +1614,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             {MANUSCRIPT_TREE: ("writing.manuscript_tree/v1", tree.model_dump(mode="json"))},
         )
 
+    def paragraph_mend(failing: list[dict[str, Any]]):
+        plan = built_last.get("plan")
+        mended = planner.mend(*plan, failing) if plan is not None else None
+        return paragraph_options(None, mended) if mended is not None else None
+
     (out, gaps, tree), p4 = run_checkpoint(
         ctx,
         feedback,
@@ -1337,6 +1626,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         "Do these paragraphs, each with its pattern, shape, point and data, make each section?",
         paragraph_options,
         edit=paragraph_edit,
+        mend=paragraph_mend,
     )
 
     def sentence_options(note: str | None):
@@ -1429,6 +1719,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         outputs={
             MANUSCRIPT_TREE: tree.model_dump(mode="json"),
             OUTLINE_READ_JSON: {"rounds": planner.outline_read},
+            STEP_PLAN: {"sections": planner.step_choices},
+            DECISIONS: {"decisions": planner.decisions},
             **({SYNTHESIS_PLAN: synthesis.model_dump(mode="json")} if synthesis else {}),
             **checkpoints.outputs(ctx, feedback, [p4, p5]),
         },

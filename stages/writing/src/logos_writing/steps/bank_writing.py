@@ -14,6 +14,8 @@ from logos_engine import RunContext
 from logos_writing.bank.claims import BankClaim, BankClaims, lower
 from logos_writing.bank.data import Bank
 from logos_writing.bank.guidance import conflicts, paper_rules, section_guidance
+from logos_writing.bank.mapping import steps_of
+from logos_writing.bank.threats import record_design
 from logos_writing.paper import Paper, ParagraphContract
 from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE
 from logos_writing.steps.common import bank_frame_of
@@ -114,11 +116,37 @@ def section_brief(
         claims_by_paragraph(contracts, bank_claims_of(ctx), strength),
         paper=[r["id"] for r in paper_rules(bank, frame.journal_id, frame.blueprint)],
     )
+    # The steps the section's plan chose not to take are not written: each sentence names one
+    # its plan took, or one the genre always expects.
+    skipped = skipped_steps(ctx, section_id)
+    if skipped:
+        guide = {
+            **guide,
+            "moves": [
+                {**m, "steps": [s for s in m["steps"] if s["step"] not in skipped]}
+                for m in guide["moves"]
+            ],
+        }
     return {
         "release": bank.release,
         **{k: v for k, v in guide.items() if k != "all_rules"},
         "words": words_for(bank, section_id),
+        **({"steps_not_taken": sorted(skipped)} if skipped else {}),
     }
+
+
+def step_plan(ctx: RunContext) -> dict[str, list[dict[str, Any]]]:
+    """Each section's choice of the venue's steps that are not obligatory, as its plan made it;
+    empty for a run planned before the plan chose them."""
+    from logos_writing.steps.contracts import STEP_PLAN
+
+    if not ctx.exists("contracts", STEP_PLAN):
+        return {}
+    return (ctx.read_json("contracts", STEP_PLAN) or {}).get("sections") or {}
+
+
+def skipped_steps(ctx: RunContext, section_id: str) -> set[str]:
+    return {c["step"] for c in step_plan(ctx).get(section_id, []) if not c.get("take")}
 
 
 #: The bank's section a logos section reads as (Q-B1): Limitations is part of the Discussion.
@@ -233,7 +261,20 @@ def trace(
             for i, s in enumerate(p.sentences, start=1):
                 sid = f"{p.paragraph_id}.s{i}"
                 if s.origin == "code":
-                    out.append({"sentence": sid, "source": "record", "section": section.section_id})
+                    # Code's sentence rests on the record; it still does the steps of its move.
+                    done = (
+                        {
+                            "move": p.move,
+                            "steps": steps_of(section.section_id, p.move, frame.blueprint),
+                        }
+                        if p.move
+                        else {"steps": paragraph_steps(brief, contract)}
+                        if contract
+                        else {}
+                    )
+                    out.append(
+                        {"sentence": sid, "source": "record", "section": section.section_id, **done}
+                    )
                     continue
                 candidates = paragraph_steps(brief, contract) if contract else []
                 step = s.step if s.step in steps else None
@@ -287,8 +328,15 @@ def trace(
                     }
                 )
     paper_level = paper_rules(bank, frame.journal_id, frame.blueprint)
+    abstract = [
+        {"sentence": f"abstract.s{i}", "section": "abstract", "step": step}
+        for i, step in enumerate(paper.abstract_steps, start=1)
+    ]
     return {
         "release": bank.release,
+        # What each section's plan took of the venue's steps that are not obligatory, and why.
+        "step_plan": step_plan(ctx),
+        **({"abstract": abstract} if abstract else {}),
         "content_hash": bank.content_hash,
         "bank_commit": frame.release.bank_commit,
         # Given to every sentence of the paper, and of each section, once here.
@@ -596,9 +644,11 @@ def convergence_of(
         },
         "argument": {"claims": meta, "limitations": [{"text": s.text} for s in limitations]},
         "method": {
+            # the design chosen at the frame, else the one the plan chose before the lock
             "design": next(
                 (d.design for d in read.designs if d.method != "objective:ablation"), None
-            ),
+            )
+            or record_design(pkg),
             "secondaryDesigns": [d.design for d in read.designs[1:] if d.design],
         },
     }
@@ -713,7 +763,52 @@ def plan_rows(ctx: RunContext, contracts: list[ParagraphContract]) -> list[Any]:
                 note=note,
             )
         )
+    got = _bank(ctx)
+    if got is not None:
+        rows += [
+            Row(rule="move-weight", kind="M", passed=False, locator=where, note=note)
+            for where, note in move_weight(got[1].blueprint, contracts)
+        ]
     return rows
+
+
+#: How many times the paragraphs of one of a section's moves may outnumber those of a move the
+#: genre makes obligatory before a reviewer is asked to look at the balance (never a fault).
+WEIGHT_RATIO = 3
+
+
+def move_weight(blueprint: dict[str, Any], contracts: list[ParagraphContract]):
+    """Each section whose plan gives one of the venue's moves several times the paragraphs of a
+    move the genre makes obligatory there (a Discussion that bounds its claims at six times the
+    length it explains them): where, and what to look at."""
+    moves = {m["id"]: m for s in blueprint.get("sections") or [] for m in s.get("moves") or []}
+    count: dict[str, dict[str, int]] = {}
+    for c in contracts:
+        section_id = c.paragraph_id.rsplit("-", 1)[0]
+        done = {
+            step.rsplit(".", 1)[0] for m in c.moves for step in steps_of(section_id, m, blueprint)
+        }
+        for move in done:
+            count.setdefault(section_id, {}).setdefault(move, 0)
+            count[section_id][move] += 1
+    out = []
+    for section_id, by_move in count.items():
+        heavy = max(by_move, key=by_move.get)
+        for move, n in by_move.items():
+            if (
+                move != heavy
+                and moves.get(move, {}).get("expectation") == "obligatory"
+                and by_move[heavy] >= WEIGHT_RATIO * n
+            ):
+                out.append(
+                    (
+                        section_id,
+                        f"{heavy} ({moves.get(heavy, {}).get('name')}) has {by_move[heavy]} "
+                        f"paragraphs and {move} ({moves[move].get('name')}), which the genre "
+                        f"expects, has {n}: look at whether the paper does enough of {move}",
+                    )
+                )
+    return out
 
 
 #: The reviewer's instructions for the bank's rules, added only when a run has a snapshot.
@@ -789,6 +884,19 @@ sentences take, and the bank steps its slots take). A "rule" is followed in the 
 "suggestion", and the venue's paragraph plan, where they fit the skeleton and its patterns.
 The skeleton, its patterns, the statements and the rules above come first: where the bank
 differs from them, they win.
+"venue_steps" gives the steps of the venue's genre this section can do, each with what it is
+for and how much the genre expects it ("expectation"). A step the genre makes obligatory is
+always done. For each of the others, decide whether this paper does it, as an author who knows
+the genre would: take a step where the record gives it something to carry (a result the reader
+did not expect is a reason to address it; a decision the study serves, to draw its practical
+implication), and leave out one the paper has nothing for. Give each choice in "steps" with its
+reason from this paper's record, never from the genre alone.
+"""
+FRONT_MOVES = """
+"abstract_moves" gives the moves of the venue's abstract, in order, each with its steps and how
+much the genre expects them. Write the abstract along them: every step the genre makes
+obligatory, the others where the paper has something for them. Name in "abstract_steps" the step
+each sentence does, one per sentence, in order.
 """
 #: The levels each planning or reading takes (WB-611): a paragraph's plan, a section's, the
 #: paper's.
@@ -820,6 +928,27 @@ def plan_brief(ctx: RunContext, section_id: str, moves: list[str]) -> dict[str, 
         "paper": paper,
         "paragraphs": venue_paragraphs(frame.blueprint, section_id),
     }
+
+
+def abstract_moves_brief(ctx: RunContext) -> list[dict[str, Any]] | None:
+    """The venue's moves of the abstract, with their steps; None without a bank snapshot."""
+    got = _bank(ctx)
+    if got is None:
+        return None
+    from logos_writing.bank.mapping import abstract_moves
+
+    return abstract_moves(got[1].blueprint) or None
+
+
+def venue_steps_brief(ctx: RunContext, section_id: str, moves: list[str]) -> list[dict] | None:
+    """The venue's steps a section's planner chooses among, with how much the genre expects
+    each; None without a bank snapshot."""
+    got = _bank(ctx)
+    if got is None:
+        return None
+    from logos_writing.bank.mapping import section_steps
+
+    return section_steps(section_id, moves, got[1].blueprint) or None
 
 
 def venue_paragraphs(blueprint: dict[str, Any], section_id: str) -> list[dict[str, Any]]:

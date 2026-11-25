@@ -14,6 +14,8 @@ from collections.abc import Callable
 from logos_contract.artifacts import ExperimentResultPackage
 
 from logos_writing.evidence import Evidence
+from logos_writing.limit_weighing import ASIDE_TABLE
+from logos_writing.tokens import render
 from logos_writing.verbalize import SUPPLEMENTARY
 
 TO_COMPLETE = "[[To be completed by the authors: {}]]"
@@ -238,9 +240,37 @@ BUILDERS: dict[str, Callable[[ExperimentResultPackage], list[str]]] = {
 PRIOR_COLUMNS = ["Study", "Data", "Population", "Outcome", "Metric", "Split", "Result"]
 
 
-def supplementary(evidence: Evidence, prior: list[list[str]] | None = None) -> str:
+def aside_table(evidence: Evidence, aside: list[dict]) -> list[str]:
+    """The limitations weighed at the lock as changing no claim: each in the record's words, why
+    no claim changes, which way it would move the result, and what would resolve it."""
+    labels = {k: k for k in evidence.ledger if k.startswith(("tab:", "fig:"))}
+
+    def said(text: str) -> str:
+        try:
+            return render(text or "", evidence.ledger, labels, lambda keys: "; ".join(keys))
+        except KeyError:
+            return text or ""
+
+    return _table(
+        ["Limitation", "Why no claim changes", "Direction if it holds", "What would resolve it"],
+        [
+            [
+                said(e.get("text", "")) or e["statement_id"],
+                e["weight"].get("why"),
+                e["weight"].get("direction"),
+                e["weight"].get("remedy"),
+            ]
+            for e in aside
+        ],
+    )
+
+
+def supplementary(
+    evidence: Evidence, prior: list[list[str]] | None = None, aside: list[dict] = ()
+) -> str:
     """``prior``: the prior studies set beside this one, from the literature cards (none when
-    no card reached the run)."""
+    no card reached the run); ``aside``: the limitations weighed at the lock as changing no
+    claim (``Frame.aside``), which the Limitations name by their table."""
     pkg = evidence.pkg
     lines = ["# Supplementary material", ""]
     for key, what in TABLES.items():
@@ -250,8 +280,20 @@ def supplementary(evidence: Evidence, prior: list[list[str]] | None = None) -> s
             *BUILDERS[key](pkg),
             "",
         ]
+    n = len(TABLES)
+    if aside:
+        n += 1
+        lines += [
+            f"## {ASIDE_TABLE}: Limitations weighed as changing no claim",
+            "",
+            "Each was weighed against every claim of the paper before the paper was planned, and "
+            "a second reader bore out that none would change. The Limitations discuss the others.",
+            "",
+            *aside_table(evidence, list(aside)),
+            "",
+        ]
     if prior and len(prior) > 1:
-        n = len(TABLES) + 1
+        n += 1
         cell = lambda x: x.replace("|", "/")  # noqa: E731
         lines += [
             f"## Supplementary Table S{n}: Prior studies compared with this study",

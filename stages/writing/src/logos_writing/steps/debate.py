@@ -20,6 +20,7 @@ from logos_writing.argument import (
     questions_of,
     scheme_of,
 )
+from logos_writing.bank.threats import frame_threats, record_design
 from logos_writing.evidence import default_rule, fmt, judge
 from logos_writing.paper import (
     Frame,
@@ -35,8 +36,10 @@ from logos_writing.steps.common import (
     DECISIONS,
     RULINGS,
     ask,
+    bank_frame_of,
     frame_of,
     ledger_lines,
+    package_of,
     show_draft,
     sources_brief,
     stage_event,
@@ -578,6 +581,20 @@ def run(ctx: RunContext) -> StepResult:
             x.model_dump(mode="json") for x in exchanges.values() if x.by == "record"
         ],
     }
+    # Where a claim of this design can be wrong, as the Writing Bank knows it for this paper:
+    # the threats of the researcher's design and of the paper's steps. A critic argues from the
+    # record whether one applies; the judge rules.
+    # Read against the record at the statements: each with whether it applies, on what ground,
+    # and the analysis that checks it.
+    from logos_writing.steps.axis import THREAT_TABLE
+
+    threats = (
+        ctx.read_json("axis", THREAT_TABLE).get("threats")
+        if ctx.exists("axis", THREAT_TABLE)
+        else None
+    ) or frame_threats(bank_frame_of(ctx), record_design(package_of(ctx)))
+    if threats:
+        context["threats"] = threats
     compared = [c for c in claims if c.type == "comparison"]
     if compared:
         # A comparison is argued on what the two studies measured, on whom and how: this study's

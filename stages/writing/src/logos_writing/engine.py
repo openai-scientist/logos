@@ -140,6 +140,8 @@ OUTPUTS = {
     c.MANUSCRIPT_TREE_DRAFT: "manuscript_tree_draft",
     SYNTHESIS_PLAN: "synthesis_plan",
     contracts.OUTLINE_READ_JSON: "outline_read",
+    contracts.STEP_PLAN: "step_plan",
+    axis.THREAT_TABLE: "threat_table",
     WHOLE_READ_JSON: "whole_read",
     draft.SECTION_JSON: "section",
     draft.SECTION_DRAFT: "section_draft",
@@ -298,6 +300,27 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 ctx, evaluate.PLAN_GATE, rounds + [{"by": _who(answer), "decisions": decided}]
             )
             return "evaluate"
+        # A gap a source the paper read already answers breaks a rule of every paper, so it goes
+        # back to be worded again whatever the answer, while a send-back is left.
+        answered = [
+            {
+                "locator": a["statement_id"],
+                "issue": f"{a['source']} already reports what this gap says is not known: "
+                f"“{a['sentence']}”",
+                "suggestion": "Word the gap from what the reviewed studies leave open.",
+            }
+            for a in (ctx.read_json("evaluate", c.LABELS).get("answered_gaps") or [])
+        ]
+        if answered and ctx.passes_left("axis"):
+            comments = _comments(answer) if answer.action == "comment" else []
+            feedback.save(
+                ctx, axis.GATE, (feedback.load(ctx, axis.GATE) or []) + comments + answered
+            )
+            return "axis"
+        if answered:
+            # No send-back is left: the answered gaps stay open findings, shown at sign-off.
+            kept = feedback.load(ctx, OPEN_AT_LOCK) or []
+            feedback.save(ctx, OPEN_AT_LOCK, kept + [a for a in answered if a not in kept])
         if answer.action == "approve":
             checkpoints.answered(ctx, feedback, "P1", "researcher")
         if answer.action != "comment":

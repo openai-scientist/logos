@@ -426,3 +426,13 @@ def f2_regression_bytes() -> bytes:
     for g in doc["quality"]["gates"]:
         g["evidence_refs"] = [r for r in g["evidence_refs"] if r != "ceiling"]
     return json.dumps(doc).encode()
+
+
+def bank_metrics() -> list[dict]:
+    """The metric entries of the Writing Bank release the tests hold (2026.11.12)."""
+    import gzip
+
+    release = json.loads(
+        gzip.decompress((FIXTURES / "writing_bank" / "release-2026.11.12.json.gz").read_bytes())
+    )
+    return list((release.get("collections") or {}).get("metrics") or [])

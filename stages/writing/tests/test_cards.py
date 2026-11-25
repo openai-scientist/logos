@@ -85,3 +85,33 @@ def test_the_prior_studies_are_set_beside_this_one_in_their_own_words_and_n_r_el
     assert study[0] == "Kemper and Vorhoff (2020)" and study[1] == NOT_REPORTED
     assert "first semester alone were less accurate" in study[-1]
     assert this[0] == "This study" and "+0.111" in this[-1]
+
+
+def test_a_theory_a_source_states_is_an_atom_and_its_timing_follows_the_hypotheses_drawn_on_it():
+    from logos_contract.artifacts import EvidenceCard
+
+    from logos_writing.cards import theories
+
+    abstract = (
+        "Drawing on Tinto's model of student integration, we examine first-year dropout. "
+        "Academic integration in the first term predicted persistence."
+    )
+    card = EvidenceCard(
+        card_id="card-tinto",
+        title="t",
+        doi="10.1/tinto",
+        theory="Drawing on Tinto's model of student integration, we examine first-year dropout.",
+        hypothesis_ids=["H1"],
+    )
+    atoms = card_atoms([card], [_source("10.1/tinto", "card-tinto", abstract)])
+    theory = [a for a in atoms if a.kind == "theory"]
+    assert theory and theory[0].quoted and "Tinto" in theory[0].quote
+    told = theories(atoms, [card])
+    assert told == [
+        {
+            "atom_id": theory[0].atom_id,
+            "key": "tinto",
+            "theory": theory[0].quote,
+            "drawn_on_before": ["H1"],
+        }
+    ]

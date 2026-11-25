@@ -39,6 +39,7 @@ from logos_writing.steps.common import (
     DECISIONS,
     LIFECYCLE,
     ask,
+    bank_frame_of,
     brief,
     case_of,
     ceiling_of,
@@ -55,6 +56,14 @@ from logos_writing.story import deferred_gap
 from logos_writing.structure import IMPLICATION_LAST, left_open
 from logos_writing.style import CAUSAL, plain, split_sentences
 from logos_writing.synthesis import SETS_BESIDE, comparable_results, untested_measures
+from logos_writing.threat_reading import (
+    bank_feedback,
+    limitation_text,
+    read_threats,
+    statement_id,
+)
+from logos_writing.threat_reading import checklist_items as threat_checklist
+from logos_writing.threat_reading import unchecked as unchecked_threats
 from logos_writing.tokens import TOKEN, UNRESOLVED, token_keys
 
 GATE = "lock_claims"
@@ -236,6 +245,8 @@ def model_means(evidence: Evidence) -> list[str]:
 
 #: Seeds whose text code writes from figures it computed.
 WORDED_BY_CODE = ("N-ceiling", "LIM-ceiling", "LIM-near-ceiling")
+#: Each threat the bank ties to the study, as read against the record.
+THREAT_TABLE = "ThreatTable.json"
 
 
 def ceiling_statements(evidence: Evidence, left_out: Iterable[str] = ()) -> list[Statement]:
@@ -344,6 +355,24 @@ INPUTS_LOOKED_AT = re.compile(
 )
 
 
+def scope_sentence(pkg, explored: bool) -> str:
+    """What the paper answers of a question that asks how well the outcome can be predicted when
+    no confirmatory analysis measures prediction: what the locked analyses estimate, and that
+    the prediction part is answered only by exploratory analyses added after the lock, or not
+    at all. No value: the Introduction names results, the Results report them."""
+    estimands = list(
+        dict.fromkeys(a.estimand for a in pkg.analyses() if a.analysis_class == "confirmatory")
+    )
+    text = "This study answers the question through " + "; ".join(estimands) + ", which the "
+    text += "locked analyses estimate; it does not test how well the outcome can be predicted"
+    if explored:
+        return text + (
+            ": analyses added after the lock measure that, and so are exploratory and reported "
+            "as such."
+        )
+    return text + ", which the study leaves unanswered."
+
+
 def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
     """The statements the package fixes, with their keys and obligations."""
     pkg = evidence.pkg
@@ -359,6 +388,19 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             links_from=["Q1"],
         ),
     ]
+    # The question as asked stays the question; when the locked analyses answer only part of it,
+    # the Introduction says which part the paper answers and which it does not, beside it.
+    scope = ob.get("question-scope")
+    if scope is not None:
+        out.append(
+            Statement(
+                statement_id="O-scope",
+                type="objective",
+                status="approved",
+                text=scope_sentence(pkg, bool(scope.requires)),
+                links_from=["Q1"],
+            )
+        )
     findings = 0
     for j in evidence.judgements:
         h = next(x for x in spec.hypotheses if x.hypothesis_id == j.hypothesis_id)
@@ -502,7 +544,14 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             )
         )
     for o in evidence.obligations:
-        if o.kind in ("condition", "missing_item", "failure", "overlap", "withheld_claim"):
+        if o.kind in (
+            "condition",
+            "missing_item",
+            "failure",
+            "overlap",
+            "withheld_claim",
+            "question_scope",
+        ):
             out.append(
                 Statement(
                     statement_id=f"LIM-{o.obligation_id}",
@@ -873,6 +922,29 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     setting = case_background(case)
     if setting is not None:
         seeds[setting.statement_id] = setting
+    # The threats the bank ties to the design and the paper's steps, read against the record: one
+    # that applies, or may, and that no analysis checks is a limitation the paper states.
+    from logos_writing.bank.threats import design_entries, frame_threats, record_design
+
+    bank = bank_frame_of(ctx)
+    threat_table = read_threats(
+        ask,
+        ctx,
+        frame_threats(bank, record_design(evidence.pkg)),
+        brief(evidence, case),
+        evidence,
+        design_entries(bank, record_design(evidence.pkg)),
+        ledger_lines(evidence),
+        feedback.load(ctx, GATE) or [],
+    )
+    for t in unchecked_threats(threat_table):
+        sid = statement_id(t["threat"])
+        seeds[sid] = Statement(
+            statement_id=sid,
+            type="limitation",
+            status="bounded",
+            text=limitation_text(t, evidence.ledger),
+        )
     # Statements code words itself, from figures it computed or a rule it applied: the model
     # sees them but never rewords them.
     worded = {
@@ -906,15 +978,36 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     research = {g.gap_id: g for g in frame.research_gaps if g.keys}
     # The prior results on the metric of one of the findings: the only ones a comparison sets
     # beside this study's.
-    pairs = comparable_results(frame.atoms, seeds, evidence.pkg) if frame.cards else []
+    pairs = (
+        comparable_results(frame.atoms, seeds, evidence.pkg, frame.bank_metrics)
+        if frame.cards
+        else []
+    )
+
+    def seed_problems(s: Statement) -> list[str]:
+        where = f"statement {s.statement_id}"
+        return frame.text_problems(where, s.text) + [
+            f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)
+        ]
 
     def check(out: RegistryOut, final: bool) -> list[str]:
         problems: list[str] = []
         given = {s.statement_id: s for s in out.statements}
+        # A fixed statement the answer leaves out stays as code has it, when its draft can stand
+        # as it is; one whose draft cannot is worded by the writer.
+        for sid in seeds:
+            if sid in given or sid in worded:
+                continue
+            draft = seed_problems(seeds[sid])
+            if draft:
+                problems.append(
+                    f"{sid} is not in the answer, and its draft cannot stand as it is "
+                    f"({draft[0]}): word it"
+                )
         for sid, s in seeds.items():
             got = given.get(sid)
             if got is None:
-                problems.append(f"word the fixed statement {sid}")
+                continue
             elif (got.type, got.status) != (s.type, s.status):
                 problems.append(f"{sid} keeps its type {s.type} and status {s.status}")
         for s in out.statements:
@@ -1194,6 +1287,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             REGISTRY: {"statements": [s.model_dump(mode="json") for s in registry.values()]},
             LIFECYCLE: {"links": links},
             DECISIONS: {"decisions": decisions},
+            THREAT_TABLE: {
+                "threats": threat_table,
+                "checklist": threat_checklist(threat_table),
+                "bank_feedback": bank_feedback(threat_table),
+            },
         },
         gaps=[f"statements: {p}" for p in left],
     )

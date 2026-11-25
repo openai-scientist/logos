@@ -32,6 +32,7 @@ from logos_writing.argument_plan import (
 )
 from logos_writing.desk import editor_comments
 from logos_writing.feedback import Feedback
+from logos_writing.gapcheck import contradicted_gaps
 from logos_writing.paper import (
     CONSEQUENCE_OVERLAP,
     Frame,
@@ -56,11 +57,14 @@ from logos_writing.steps.common import (
     FROZEN,
     GRAPH,
     LABELS,
+    all_sources,
     ask,
     ceiling_of,
     erp_snapshot,
     frame_of,
     ledger_lines,
+    package_of,
+    research_decision,
     stage_event,
 )
 from logos_writing.steps.debate import exchanges_of, grounds_of
@@ -352,6 +356,102 @@ def plan_view(plan: ArgumentPlan, shown) -> list[str]:
     return out
 
 
+def inconsistencies(ctx: RunContext, pkg, statements: list[dict]) -> list[str]:
+    """Where the claims to lock disagree with what the record and the stage found, each with its
+    ground: a claim of prediction no analysis of the record measures, a threat the bank approved
+    that applies with no full check and no place in the plan, and one the record cannot say
+    applies. Shown at the lock, before the researcher approves."""
+    from logos_writing.evidence import question_scope
+    from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.threat_reading import statement_id as threat_statement
+    from logos_writing.threat_reading import unchecked, undecided
+
+    out = []
+    kept = [e for e in statements if e.get("label") != "OUT"]
+    scope = question_scope(pkg)
+    if scope is not None and not scope.requires:
+        out += [
+            f"{e['statement_id']} speaks of prediction, which no analysis of the record measures"
+            for e in kept
+            if e["type"] in ("conclusion", "implication")
+            and re.search(r"\bpredict\w*", e.get("text") or "", re.I)
+        ]
+    if ctx.exists("axis", THREAT_TABLE):
+        held = {e["statement_id"] for e in kept}
+        table = ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+        out += [
+            f"the threat '{t['name']}' applies ({t['ground']}) and no check of the record tests "
+            "it fully, but the plan states it nowhere"
+            for t in unchecked(table)
+            if t["status"] == "approved" and threat_statement(t["threat"]) not in held
+        ]
+        # An approved threat the record cannot say applies is the researcher's to decide.
+        out += [
+            f"the record does not say whether the threat '{t['name']}' applies ({t['why']}): "
+            f"decide whether the paper states it; {t['mitigation']}"
+            for t in undecided(table)
+            if t["status"] == "approved"
+        ]
+    return out
+
+
+#: How each limitation of the locked claims was weighed, and where the paper states it.
+LIMIT_PLAN = "LimitPlan.json"
+
+
+def place_limits(
+    ctx: RunContext, statements: list[dict], cards: dict, frame
+) -> tuple[list[dict], list[str], dict | None]:
+    """The weighing of the limitations, the limits that go to the supplementary table, and the
+    researcher's decision on the split (none when no limit changes no claim)."""
+    from logos_engine.context import AskOption
+
+    from logos_writing.limit_weighing import ASIDE_TABLE, weigh_limits
+
+    weights, minor = weigh_limits(
+        ask, ctx, statements, cards, ledger_lines(frame.evidence), threat_rows(ctx)
+    )
+    if not minor:
+        return weights, [], None
+    stated = [w["statement"] for w in weights if w["statement"] not in minor]
+    decided = research_decision(
+        ctx,
+        "D-limits-place",
+        "Which limitations should the Limitations section discuss, and which go to the "
+        "supplementary table?",
+        [
+            AskOption(
+                id="weighed",
+                label=f"Discuss the {len(stated)} that could change a claim; list the "
+                f"{len(minor)} that change none in {ASIDE_TABLE}, each with why",
+                description="The Limitations discuss "
+                + ", ".join(stated)
+                + f"; {ASIDE_TABLE} lists "
+                + ", ".join(minor),
+                source_refs=minor,
+            ),
+            AskOption(
+                id="all",
+                label=f"Discuss all {len(weights)} in the Limitations",
+                description="Every limitation gets its place in the Limitations section",
+            ),
+        ],
+        "weighed",
+        "a reader meets first the limits that could change the conclusions; a limit that changes "
+        "none keeps its place, with why, in the table",
+    )
+    return weights, (minor if decided["answer"] == "weighed" else []), decided
+
+
+def threat_rows(ctx: RunContext) -> list[dict]:
+    """The threats to validity as the statements step read them, for the lock to show."""
+    from logos_writing.steps.axis import THREAT_TABLE
+
+    if not ctx.exists("axis", THREAT_TABLE):
+        return []
+    return ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+
+
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx, frozen=False)
     # A gap is open among the prior studies the paper read, and says how many.
@@ -543,11 +643,30 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         for s in frame.statements.values()
         if s.statement_id not in {x["statement_id"] for x in statements}
     ]
+    # Each gap is read against the sentences of the sources the paper read: one they already
+    # answer is a citation that says what its sources do not, so the lock sends it back.
+    gap_texts = {
+        e["statement_id"]: e.get("approved_text") or e["text"]
+        for e in statements
+        if e["type"] == "gap" and e.get("label") != "OUT"
+    }
+    answered = contradicted_gaps(ask, ctx, gap_texts, all_sources(ctx)) if gap_texts else []
+    inconsistent = inconsistencies(ctx, package_of(ctx), statements)
+    # Each limitation weighed by whether it could change a claim: those that change none go to a
+    # supplementary table, with why, as the researcher approves; the rest are the Limitations.
+    weights, aside, placed = place_limits(ctx, statements, cards, frame)
+    aside_entries = [
+        {**e, "weight": next(w for w in weights if w["statement"] == e["statement_id"])}
+        for e in statements
+        if e["statement_id"] in aside
+    ]
+    statements = [e for e in statements if e["statement_id"] not in aside]
     frozen = {
         "statements": statements,
         "strength": strength,
         "cards": [c.model_dump(mode="json") for c in cards.values()],
         "ceiling": ceiling.model_dump(mode="json"),
+        **({"aside": aside_entries} if aside_entries else {}),
     }
     frozen["sha256"] = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
     labels_of = {k: k for k in frame.labels}
@@ -602,8 +721,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 "labels": rows,
                 "not_written": dropped,
                 "ceiling": ceiling.model_dump(mode="json"),
+                "answered_gaps": answered,
+                "inconsistent": inconsistent,
+                "threats": threat_rows(ctx),
+                "aside_limits": [
+                    {"statement_id": e["statement_id"], "why": e["weight"]["why"]}
+                    for e in aside_entries
+                ],
             },
             FROZEN: frozen,
+            LIMIT_PLAN: {"weights": weights, "aside": aside, "decision": placed},
             ARGUMENT_PLAN: plan.model_dump(mode="json"),
             checkpoints.GATE_STATE: checkpoints.load_state(ctx, feedback),
             "Scorecard_P1.json": card.as_json(),

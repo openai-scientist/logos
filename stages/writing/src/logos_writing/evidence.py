@@ -24,6 +24,8 @@ from logos_contract.artifacts.experiment_result import (
 )
 from logos_contract.artifacts.hypothesis import HypothesesArtifact
 
+from logos_writing.threat_reading import evalue_id, evalue_keys
+
 Verdict = Literal[
     "supported", "not_shown", "contradicted", "equivalent", "trivial", "deferred", "untested"
 ]
@@ -41,7 +43,21 @@ MAX_NAMED_VERDICTS = 3
 WITHHELD_CLAIMS = ("inconclusive", "invalid")
 #: The obligation kinds whose words are the record's own: a limitation worded from one keeps
 #: the record's numbers and cites only the keys the record names.
-RECORD_WORDED = ("condition", "violated_assumption", "withheld_claim")
+RECORD_WORDED = ("condition", "violated_assumption", "withheld_claim", "question_scope")
+#: Words of a question that asks how well something can be predicted.
+PREDICTION_ASKED = re.compile(
+    r"\b(?:predict\w*|how well|forecast\w*|early[- ]warning|at risk of)\b", re.I
+)
+#: Measures of how well a model predicts, by the names a protocol gives them: of a class or a
+#: probability, and of a number (the errors of a regression and the share of variance it
+#: explains). A coefficient measures an association, not a prediction.
+PREDICTIVE_MEASURE = re.compile(
+    r"\b(?:AUROC|AUC|ROC|c-statistic|Brier|calibration|recall|precision|F1|accuracy|"
+    r"sensitivity|specificity|log[- ]loss|RMSE|RMSD|MSE|MAE|MedAE|s?MAPE|R2|R²|R-squared|"
+    r"coefficient of determination|(?:mean|median) (?:absolute|squared) (?:percentage )?error|"
+    r"prediction error)(?![\w-])",
+    re.I,
+)
 
 VERDICT_WORDS: dict[str, str] = {
     "supported": "supported",
@@ -363,6 +379,57 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             c.ci_high,
             c.ci_level,
         )
+        me = c.marginal_effect
+        if me is not None:
+            # The effect on the scale a reader uses: the change in the probability of the event,
+            # in percentage points, per unit of the exposure (or between its two values).
+            per = (
+                "per one unit of the exposure"
+                if me.kind == "derivative"
+                else ("between the exposure's two values")
+            )
+            _estimate_entries(
+                ledger,
+                f"{c.comparison_id}.me",
+                f"{c.label}: the average change in the probability of the event {per}, in "
+                "percentage points",
+                c.comparison_id,
+                me.value * 100,
+                me.ci_low * 100,
+                me.ci_high * 100,
+                me.ci_level,
+            )
+    # How strong an unmeasured confounder would have to be to explain a comparison away: the
+    # E-value the package computed, for the estimate and for the interval's limit nearest the
+    # null, on the risk-ratio scale. A comparison with no valid conversion has none.
+    for s in res.confounding_sensitivity:
+        if s.status != "computed" or s.evalue_point is None:
+            continue
+        point, limit = evalue_keys(s.comparison_id)
+        of = f"{s.comparison_id} ({s.contrast})" if s.contrast else s.comparison_id
+        _add(
+            ledger,
+            Entry(
+                point,
+                s.evalue_point,
+                "number",
+                f"the E-value of {of}: the risk ratio an unmeasured confounder would need with "
+                "both the exposure and the outcome to explain the estimate away",
+                evalue_id(s.comparison_id),
+            ),
+        )
+        if s.evalue_limit is not None:
+            _add(
+                ledger,
+                Entry(
+                    limit,
+                    s.evalue_limit,
+                    "number",
+                    f"the E-value of {of} for the interval's limit nearest the null: the risk "
+                    "ratio an unmeasured confounder would need to move that limit to the null",
+                    evalue_id(s.comparison_id),
+                ),
+            )
     # A ceiling a run contradicts is never stated: the experiment must say which is right.
     contradicted = {"ceiling"} if source_conflicts(pkg) else set()
     for check in res.checks:
@@ -666,6 +733,130 @@ def required_verdicts(judgements: list[Judgement]) -> list[str]:
     return [j.hypothesis_id for j in tested]
 
 
+#: Where a condition of the record names one column, by the words the stages word it with.
+CONDITION_COLUMN = (
+    re.compile(r"each level of (?P<col>.+?)\s*$"),
+    re.compile(r"reports a problem with (?P<col>.+?)\s*$"),
+    re.compile(r"events per parameter of (?P<col>.+?) and its covariates"),
+    re.compile(r"^(?P<col>.+?) holds whole numbers"),
+)
+
+
+def analysed_columns(pkg: ExperimentResultPackage) -> set[str]:
+    """The columns the confirmatory analyses read: the inputs of the treatments their comparisons
+    set side by side, and the outcome's source columns."""
+    spec = pkg.protocol.specification
+    confirmatory = {a.analysis_id for a in spec.analyses if a.analysis_class == "confirmatory"}
+    treatments = {t.treatment_id: t for t in spec.treatments}
+    groups = {g.group_id: g for g in spec.inputs}
+    used = {
+        tid
+        for c in pkg.results.comparisons
+        if c.analysis_id in confirmatory
+        for tid in (c.target_treatment_id, c.control_treatment_id)
+    }
+    columns: set[str] = set()
+    for tid in used:
+        for gid in getattr(treatments.get(tid), "inputs", []) or []:
+            columns |= set(getattr(groups.get(gid), "column_names", None) or [])
+    outcome = getattr(spec, "outcome", None)
+    if isinstance(outcome, dict):
+        columns |= set(outcome.get("source_columns") or [])
+    return columns
+
+
+def _column_of(condition: str) -> tuple[str, str] | None:
+    """The column one condition names and the condition with it taken out, or None for a
+    condition on no single column (the sample, the design, the power)."""
+    for pattern in CONDITION_COLUMN:
+        m = pattern.search(condition)
+        if m:
+            col = m["col"].strip().rstrip(".;,")
+            return col, condition[: m.start("col")] + "{column}" + condition[m.end("col") :]
+    return None
+
+
+def _joined(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def grouped_conditions(
+    conditions: list[tuple[int, str]], analysed: set[str]
+) -> list[tuple[str, str]]:
+    """The conditions a paper's Limitations weighs, as (obligation id, text): a condition on a
+    column no confirmatory analysis reads bounds nothing this paper claims and is left to the
+    research package, which lists every condition; conditions worded alike on several analysed
+    columns are said once, naming them all. A condition on no single column stays as it is.
+    Without the analysed columns known, every condition stays."""
+    out: list[tuple[str, str]] = []
+    alike: dict[str, list[tuple[int, str]]] = {}
+    order: list[str] = []
+    for i, condition in conditions:
+        found = _column_of(condition)
+        if found is None or not analysed:
+            out.append((f"condition-{i}", condition))
+            continue
+        col, template = found
+        if col not in analysed:
+            continue
+        if template not in alike:
+            alike[template] = []
+            order.append(template)
+        alike[template].append((i, col))
+    for template in order:
+        members = alike[template]
+        oid = "condition-" + "-".join(str(i) for i, _ in members)
+        out.append((oid, template.replace("{column}", _joined([c for _, c in members]))))
+    return out
+
+
+def question_scope(pkg: ExperimentResultPackage) -> Obligation | None:
+    """What the paper owes when the question asks how well the outcome can be predicted and no
+    confirmatory analysis measures prediction: the study answers another question, and says so.
+    The analyses added after the lock that measure prediction are cited as exploratory; without
+    them the paper says that part of the question is not answered. None when the question asks
+    no prediction, or a confirmatory analysis measures it."""
+    spec = pkg.protocol.specification
+    asked = " ".join(x for x in (spec.question, spec.objective) if x)
+    if not PREDICTION_ASKED.search(asked):
+        return None
+    by_id = {m.metric_id: m for m in spec.metrics}
+
+    def predictive(a) -> bool:
+        m = by_id.get(a.metric_id)
+        return m is not None and bool(PREDICTIVE_MEASURE.search(f"{m.name} {m.definition}"))
+
+    analyses = pkg.analyses()
+    if any(a.analysis_class == "confirmatory" and predictive(a) for a in analyses):
+        return None
+    added = {
+        a.analysis_id for a in analyses if a.analysis_class != "confirmatory" and predictive(a)
+    }
+    keys = [
+        c.comparison_id
+        for c in pkg.results.comparisons
+        if c.analysis_id in added and c.role == "primary"
+    ]
+    what = (
+        "The question asks how well the outcome can be predicted, but no confirmatory analysis "
+        "measures prediction: the locked analyses estimate "
+        + ", ".join(
+            dict.fromkeys(a.estimand for a in analyses if a.analysis_class == "confirmatory")
+        )
+    )
+    if keys:
+        what += (
+            "; analyses added after the lock, and so exploratory, measure it ("
+            + ", ".join(f"{{{{{k}}}}}" for k in keys)
+            + ")."
+        )
+    else:
+        what += "; the study does not answer that part of the question."
+    return Obligation(
+        "question-scope", "question_scope", what, "limitations", [keys] if keys else []
+    )
+
+
 def build_obligations(
     pkg: ExperimentResultPackage, ledger: dict[str, Entry], judgements: list[Judgement]
 ) -> list[Obligation]:
@@ -685,11 +876,16 @@ def build_obligations(
             )
             continue
         groups = [[key]]
+        on_probability = False
         for cid in j.comparison_ids:
             groups.append([cid])
             interval = [k for k in (f"{cid}.ci", f"{cid}.lo") if k in ledger]
             if interval:
                 groups.append(interval)
+            if f"{cid}.me" in ledger:
+                # the effect on the scale a reader uses, beside the model's own coefficient
+                groups.append([f"{cid}.me"])
+                on_probability = True
         claim = f"{j.hypothesis_id}.claim"
         if j.withheld:
             # the verdict of the rule never travels alone when the claim is withheld
@@ -700,6 +896,11 @@ def build_obligations(
                 "hypothesis",
                 f"{j.hypothesis_id} ({j.priority}): report its estimate, interval and verdict "
                 f"({VERDICT_WORDS[j.verdict]}), whatever the verdict"
+                + (
+                    ", and its effect on the probability of the event in percentage points"
+                    if on_probability
+                    else ""
+                )
                 + (f", and that its claim stays {j.claim}" if j.withheld else ""),
                 "results",
                 groups,
@@ -826,10 +1027,17 @@ def build_obligations(
             )
         )
     deviations = [d.deviation_id for d in pkg.protocol.deviations]
-    for i, condition in enumerate(pkg.quality.assurance.conditions, start=1):
-        if any(re.search(rf"\b{re.escape(d)}\b", condition) for d in deviations):
-            continue  # a condition about a deviation is reported with the deviation itself
-        out.append(Obligation(f"condition-{i}", "condition", condition, "limitations"))
+    kept = [
+        (i, condition)
+        for i, condition in enumerate(pkg.quality.assurance.conditions, start=1)
+        # a condition about a deviation is reported with the deviation itself
+        if not any(re.search(rf"\b{re.escape(d)}\b", condition) for d in deviations)
+    ]
+    for oid, condition in grouped_conditions(kept, analysed_columns(pkg)):
+        out.append(Obligation(oid, "condition", condition, "limitations"))
+    scope = question_scope(pkg)
+    if scope is not None:
+        out.append(scope)
     # Units the exclusion rule left out bound the population the results describe: the model
     # was tested on the units kept, and a use reaches the units excluded as well.
     rule = (pkg.protocol.specification.exclusion_rule or "").strip().rstrip(".")

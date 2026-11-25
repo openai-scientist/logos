@@ -63,6 +63,7 @@ from logos_writing.steps.common import (
     profile_of,
     skeletons_of,
     stage_event,
+    threat_checklist,
     tree_of,
 )
 from logos_writing.steps.draft import appendix_of, figure_titles
@@ -503,7 +504,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         VERIFICATION: verification,
         DISCLOSURE: disclosure_of(ai, matter),
         PAPER_JSON: paper.model_dump(mode="json"),
-        OPEN_ISSUES: open_issues(readiness, frame.candidates, conflicts_of(ctx)),
+        OPEN_ISSUES: open_issues(
+            readiness, frame.candidates, conflicts_of(ctx), threats=threat_checklist(ctx)
+        ),
         SHEET: {"rows": rows},
         VERIFIER: verifier,
     }

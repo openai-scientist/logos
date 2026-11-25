@@ -247,6 +247,48 @@ def test_when_every_way_breaks_a_hard_rule_code_recommends_building_it_again(tmp
     assert ctx.asked[1][2] == "built" and taken == "built" and decision.approved
 
 
+def test_built_again_for_a_hard_rule_it_is_told_what_fails_and_mends_only_that(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    failing = Row(rule="slot-coverage", kind="H", passed=False, locator="discussion", note="x")
+    broken = Option(
+        option_id="built",
+        label="built",
+        strategy="as planned",
+        scorecard=Scorecard(checkpoint="P4", rows=[failing]),
+    )
+    built, told = [], []
+
+    def build(note):
+        built.append(note)
+        return [(broken, "first")], {}
+
+    def mend(rows):
+        told.append(rows)
+        return [(_option("built", key="P4"), "mended")], {}
+
+    taken, decision = run_checkpoint(ctx, feedback, "P4", "Take it?", build, mend=mend)
+    # Built once; the second build is the mend, given the rows of the rules that fail.
+    assert built == [None]
+    assert [r["rule"] for r in told[0]] == ["slot-coverage"]
+    assert told[0][0]["locator"] == "discussion"
+    assert taken == "mended" and decision.approved
+
+
+def test_a_mend_that_cannot_place_what_fails_builds_it_again_as_before(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    rounds = iter([[_option("built", key="P4", hard=1)], [_option("built", key="P4")]])
+    built = []
+
+    def build(note):
+        built.append(note)
+        return [(o, o.option_id) for o in next(rounds)], {}
+
+    taken, _ = run_checkpoint(ctx, feedback, "P4", "Take it?", build, mend=lambda rows: None)
+    assert built == [None, ""] and taken == "built"
+
+
 def test_the_question_names_only_files_the_checkpoint_has(tmp_path):
     # v113: a stop with no file of its own asked "Read  and Scorecard_S:front.json".
     ctx = Ctx(answers=[("A", "")])

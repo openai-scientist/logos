@@ -8,12 +8,15 @@ text. A blocked paragraph is never written."""
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from logos_engine import AskOption, RunContext, StepError, StepResult
 
-from logos_writing import checkpoints, craft
+from logos_writing import checkpoints, craft, style
+from logos_writing.bank.mapping import abstract_step_problems
 from logos_writing.checkpoints import Option, Scorecard, rows_from, run_checkpoint
 from logos_writing.desk import editor_comments, kept_section
+from logos_writing.evidence import TESTED
 from logos_writing.exhibits import (
     appendix_figures,
     exhibit_caption,
@@ -23,6 +26,7 @@ from logos_writing.exhibits import (
 )
 from logos_writing.feedback import Feedback
 from logos_writing.journal import BOUNDS_USE, use_bounds
+from logos_writing.limit_weighing import aside_problems
 from logos_writing.moves import recipes_for
 from logos_writing.paper import (
     STORY_ROLES,
@@ -35,9 +39,11 @@ from logos_writing.paper import (
     Sentence,
     WrittenSection,
     abstract_gap_problems,
+    coverage_gaps,
     draft_problems,
     front_problems,
     keyword_problems,
+    printable,
     section_short_notes,
     section_too_long,
     unify_scales,
@@ -65,6 +71,7 @@ from logos_writing.steps.common import (
     headings,
     ledger_lines,
     planned_paragraphs,
+    research_decision,
     show_draft,
     sources_brief,
     stage_event,
@@ -205,6 +212,9 @@ def write_section(
         # the section on the last try.
         return (
             draft_problems(d, contracts, frame)
+            + aside_problems(
+                section_id, [s.text for p in d.paragraphs for s in p.sentences], frame.aside
+            )
             + [f"length: {p}" for p in section_too_long(section_id, d.paragraphs, frame)]
             + ([] if final else bank_writing.step_problems(bank, d, contracts))
             + bank_writing.block_problems(ctx, section_id, d, contracts, bank)
@@ -269,6 +279,14 @@ def write_section(
         schema=SectionDraft,
         check=check,
     )
+    if left and frame.synthesis is not None:
+        # A draft refused only for parting with the plan is read against the source: when the
+        # source's own sentence shows the plan wrong, the plan gives way and the draft is checked
+        # again against it (the record stands above the plan).
+        from logos_writing.revision import settle_disputes
+
+        if settle_disputes(ask, ctx, frame, left, f"{section_id}-draft"):
+            left = check(draft, True)
     return (
         WrittenSection(
             section_id=section_id, heading=spec.heading, paragraphs=clean(draft, contracts, frame)
@@ -556,6 +574,48 @@ def section_card(
     return Scorecard(checkpoint=key, rows=rows)
 
 
+def conclusion_decision(ctx: RunContext, frame: Frame) -> dict[str, Any] | None:
+    """What the paper answers to the decision the study serves (the case's intent): within the
+    claims' bounds when a claim of the record stands, else that the study cannot tell it yet and
+    what it would need. Code reads the claims' assessments; the researcher chooses in a guided
+    run. None when the case names no decision."""
+    intent = (case_of(ctx).intent.text or "").strip()
+    if not intent:
+        return None
+    standing = [j for j in frame.evidence.judgements if j.verdict in TESTED and not j.withheld]
+    held = [j.hypothesis_id for j in frame.evidence.judgements if j.withheld]
+    options = [
+        AskOption(
+            id="answer",
+            label="Answer the decision within the bounds of the claims that stand",
+            description="The Conclusion says what the decision can rest on, no more strongly "
+            "than the claims allow, and what it cannot rest on yet",
+            source_refs=[f"{j.hypothesis_id}.verdict" for j in standing],
+        ),
+        AskOption(
+            id="not_yet",
+            label="Say the study cannot yet settle the decision, and what it would need to",
+            description="The Conclusion says the decision cannot rest on this study yet and "
+            "names the evidence it would need",
+            source_refs=[f"{j.hypothesis_id}.verdict" for j in standing] + held,
+        ),
+    ]
+    why = (
+        f"{len(standing)} claim(s) of the record stand"
+        if standing
+        else "no claim of the record stands"
+        + (f": {', '.join(held)} withheld by the producer" if held else "")
+    )
+    return research_decision(
+        ctx,
+        "D-conclusion",
+        f"The study serves a decision: {intent} What should the conclusion answer to it?",
+        options,
+        "answer" if standing else "not_yet",
+        why,
+    )
+
+
 def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepResult:
     """Write one section, and let the researcher keep it or take another writing of it."""
     waiting = checkpoints.unapproved_plan(ctx, feedback)
@@ -624,6 +684,27 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             outputs={SECTION_JSON: {"section_id": section_id, "paragraphs": []}, **outputs}
         )
     common = common_context(ctx, frame)
+    if section_id == "conclusion":
+        decided = conclusion_decision(ctx, frame)
+        if decided is not None:
+            decisions.append(decided)
+            common["decision_answer"] = {
+                "decision": decided["question"],
+                "answer": next(
+                    o["label"] for o in decided["options"] if o["id"] == decided["answer"]
+                ),
+            }
+    # A section that discusses the results reads only the values it may print: those of its
+    # statements and obligations, and every value its paragraphs were planned to print.
+    allowed = printable(
+        section_id,
+        [x for p in contracts for x in p.statements],
+        [o for p in contracts for o in p.obligations],
+        frame,
+    )
+    if allowed is not None:
+        planned = {re.sub(r"\.(ci|lo|hi)$", "", k) for p in contracts for k in p.keys}
+        common["ledger"] = ledger_lines(frame.evidence, allowed | planned)
     drafted = [
         w
         for sid in SECTION_ORDER[: SECTION_ORDER.index(section_id)]
@@ -960,11 +1041,22 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             written[sid] = w
     sections = name_every_exhibit([written[s] for s in order if s in written], frame)
     # Imported here: the whole read builds on the read-back, which imports this module.
+    from logos_writing.revision import PLAN_REVISIONS
     from logos_writing.steps.whole import WHOLE_READ_JSON, settle
 
     settled, whole_read, whole_gaps = settle(
         ctx, frame, Paper(title="", abstract="", keywords=[], sections=sections)
     )
+    # The paper's comparisons, held to the plan once more before the gates: a refusal that only
+    # parts with the plan is read against the source, and where the source shows the plan wrong
+    # the plan gives way and code's sentences of the comparison follow it.
+    if frame.synthesis is not None:
+        from logos_writing.gates import synthesis_problems
+        from logos_writing.revision import rebound, settle_disputes
+
+        before = frame.synthesis
+        if settle_disputes(ask, ctx, frame, synthesis_problems(settled, frame), "final"):
+            settled = rebound(settled, before, frame.synthesis, frame.card_keys)
     sections = settled.sections
     body = [
         {"section_id": s.section_id, "paragraphs": [p.text for p in s.paragraphs]} for s in sections
@@ -979,13 +1071,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
 
     limits = main_limits(frame)
     front_bank = bank_writing.front_brief(ctx)
+    abstract_moves = bank_writing.abstract_moves_brief(ctx)
 
     def write_front(name: str, strategy: str = "", note: str | None = None):
         return ask(
             ctx,
             name,
             role="stage",
-            system=FRONT + (bank_writing.FRONT_GUIDE if front_bank else ""),
+            system=FRONT
+            + (bank_writing.FRONT_GUIDE if front_bank else "")
+            + (bank_writing.FRONT_MOVES if abstract_moves else ""),
             task={
                 "kind": "front",
                 "working_title": outline["working_title"],
@@ -1004,6 +1099,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     if front_bank
                     else {}
                 ),
+                **({"abstract_moves": abstract_moves} if abstract_moves else {}),
                 **({"strategy": strategy} if strategy else {}),
                 **({"researcher_comments": [note]} if note else {}),
                 **({"editor_comments": front_notes} if front_notes else {}),
@@ -1012,6 +1108,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             check=lambda f, final: (
                 front_problems(f, frame, final=final)
                 + keyword_problems(f.keywords, f.title, texts, frame)
+                + (
+                    abstract_step_problems(
+                        abstract_moves, f.abstract_steps, len(style.split_sentences(f.abstract))
+                    )
+                    if abstract_moves
+                    else []
+                )
             ),
         )
 
@@ -1130,10 +1233,14 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         audit=False,
     )
     gaps += abstract_limit_gaps(front_report, limits)
+    gaps += coverage_gaps(Paper(title="", abstract="", keywords=[], sections=sections), frame)
+    # The step of each abstract sentence holds while the verifier left its sentences as written.
+    kept_steps = len(style.split_sentences(checked.abstract)) == len(front.abstract_steps)
     paper = Paper(
         title=checked.title,
         abstract=checked.abstract,
         keywords=[running(k) for k in front.keywords],
+        abstract_steps=front.abstract_steps if kept_steps else [],
         sections=sections,
     )
     paper = unify_scales(paper, frame)
@@ -1166,6 +1273,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         outputs={
             DRAFT_1: md,
             WHOLE_READ_JSON: whole_read,
+            # The plan as the reading of the whole paper revised it, with each revision's basis.
+            PLAN_REVISIONS: {"revisions": frame.plan_revisions},
             # What the run publishes if it stops before the final checks (a token cap): never
             # ready, and with its figures.
             PAPER: printed,

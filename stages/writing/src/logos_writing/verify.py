@@ -40,7 +40,6 @@ from logos_writing.paper import (
     POINTER_GROUP,
     STORY_ROLES,
     TABLES,
-    DraftParagraph,
     Frame,
     Front,
     Paper,
@@ -2116,7 +2115,7 @@ def _apply(
                 printed = {k for x in both for t in x for k in _values(t.text, frame)}
                 kept += pointer_sentences(lost, frame, printed)
             if kept:
-                paragraphs.append(DraftParagraph(paragraph_id=p.paragraph_id, sentences=kept))
+                paragraphs.append(p.model_copy(update={"sentences": kept}))
         # A section is never emptied: with nothing left, it stays as written, failed, a draft.
         sections.append(sec.model_copy(update={"paragraphs": paragraphs or sec.paragraphs}))
     title = by_id["title"].text if "title" in by_id else paper.title

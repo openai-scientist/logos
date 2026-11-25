@@ -145,6 +145,32 @@ def step_cap(bank: Bank, step_rules: list[dict[str, Any]], claims: list[BankClai
     return min(levels, key=("none", "suggest", "indicate", "show").index)
 
 
+#: The techniques a step's writer is given, at most: the most specific first.
+STEP_TECHNIQUES = 4
+
+
+def step_techniques(bank: Bank, step_id: str) -> list[dict[str, Any]]:
+    """The bank's techniques for one step: what each is, how to apply it, and whether it is a rule
+    (approved) or a suggestion (any other status). A technique tied to fewer steps is more
+    specific to this one and comes first."""
+    found = [
+        t
+        for t in bank.entries("techniques")
+        if step_id in (t.get("steps") or []) and t.get("status") != "deprecated"
+    ]
+    found.sort(key=lambda t: (len(t.get("steps") or []), t.get("id", "")))
+    return [
+        {
+            "id": t["id"],
+            "use": "rule" if t.get("status") == "approved" else "suggestion",
+            "name": t.get("name"),
+            "principle": t.get("principle"),
+            "how": t.get("howToApply"),
+        }
+        for t in found[:STEP_TECHNIQUES]
+    ]
+
+
 def section_guidance(
     bank: Bank,
     journal_id: str,
@@ -206,6 +232,9 @@ def section_guidance(
                     "frames": framed(wording),
                     **({"paragraphs": capped} if capped else {}),
                     "rules": ordered(bank, here),
+                    # How a writer at this step does it well, as the bank's techniques say: each
+                    # read as a suggestion while it is a draft.
+                    "techniques": step_techniques(bank, step_id),
                     "overclaims": [
                         {
                             "id": o["id"],

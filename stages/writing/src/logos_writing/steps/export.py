@@ -30,6 +30,7 @@ from logos_writing.render import AUTHOR_BLOCK, blind_version, cited_keys, markdo
 from logos_writing.rubrics import _metadata_missing as metadata_missing
 from logos_writing.steps.common import (
     APPROVALS,
+    DECISIONS,
     DISCLOSURE,
     FROZEN,
     OPEN_ISSUES,
@@ -47,10 +48,11 @@ from logos_writing.steps.common import (
     package_of,
     stage_event,
     statements_brief,
+    threat_checklist,
     tree_of,
     zip_files,
 )
-from logos_writing.steps.draft import figure_titles
+from logos_writing.steps.draft import SECTION_ORDER, figure_titles, step_of
 from logos_writing.steps.revision import RESPONSE_LETTER, response_letter
 from logos_writing.steps.signoff import (
     ai_statement,
@@ -228,6 +230,59 @@ def lay_summary(ctx: RunContext, frame, paper: Paper) -> tuple[str | None, list[
     return lay.markdown(kept, paper.title), []
 
 
+def research_decisions(ctx: RunContext) -> list[dict]:
+    """Every scientific decision of the paper, as each stage recorded it, in the order taken: the
+    question, the ways offered with what each rests on and what follows from it, the way taken,
+    by whom and why. Shown with the package, so a reader sees what the researcher weighed."""
+    from logos_writing.steps.evaluate import LIMIT_PLAN
+
+    found: list[dict] = []
+
+    def take(step: str, name: str = DECISIONS) -> None:
+        if ctx.exists(step, name):
+            data = ctx.read_json(step, name)
+            rows = data.get("decisions") or ([data["decision"]] if data.get("decision") else [])
+            found.extend(d for d in rows if isinstance(d, dict) and d.get("research"))
+
+    take("data_report")
+    take("evaluate", LIMIT_PLAN)
+    take("contracts")
+    for section in SECTION_ORDER:
+        take(step_of(section))
+    return found
+
+
+def research_decisions_markdown(taken: list[dict]) -> str:
+    """The decisions as a reader of the package reads them."""
+    lines = ["# Scientific decisions of the paper", ""]
+    if not taken:
+        return "\n".join(
+            [*lines, "None was asked: no stage had a scientific decision to take.", ""]
+        )
+    lines += [
+        "Each decision a stage of the paper took, the ways offered, and who chose and why. In a "
+        "light run the assistant takes the recommended way and says why; the researcher may "
+        "reopen it.",
+        "",
+    ]
+    for d in taken:
+        chosen = next((o for o in d["options"] if o["id"] == d["answer"]), {"label": d["answer"]})
+        who = "the researcher" if d.get("by") == "researcher" else "the assistant"
+        lines += [f"## {d['question']}", "", f"Decided by {who}: {chosen['label']}.", ""]
+        if d.get("why"):
+            lines += [f"Why: {d['why']}", ""]
+        for o in d["options"]:
+            mark = " (taken)" if o["id"] == d["answer"] else ""
+            line = f"- {o['label']}{mark}"
+            if o.get("consequence"):
+                line += f". What follows: {o['consequence']}"
+            if o.get("rests_on"):
+                line += f". Rests on: {', '.join(o['rests_on'])}"
+            lines.append(line)
+        lines.append("")
+    return "\n".join(lines)
+
+
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx)
     pkg = package_of(ctx)
@@ -281,6 +336,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         "gates": gates_answered,
         "decisions": [
             {"step": step, **d} for step in DECIDING_STEPS for d in decisions_of(ctx, step)
+        ]
+        + [
+            {"step": "evaluate", **d}
+            for d in research_decisions(ctx)
+            if d.get("stop") == "D-limits-place"
         ],
         "drafts": feedback.load(ctx, "changelog") or [],
         "final": hashlib.sha256(
@@ -303,9 +363,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         **desk_open_items(desk_state),
         sources=[f"{x.key}: {flag}" for x in cited for flag in x.flags]
         + [f"[[To be completed by the authors: {m}]]" for m in metadata_missing(cited)],
+        threats=threat_checklist(ctx),
     )
     files["DisclosureDraft.md"] = disclosure.encode()
     files["ApprovalLedger.json"] = json.dumps(approvals, indent=2).encode()
+    taken = research_decisions(ctx)
+    files["ResearchDecisions.json"] = json.dumps({"decisions": taken}, indent=2).encode()
+    files["ResearchDecisions.md"] = research_decisions_markdown(taken).encode()
     files["verification.json"] = json.dumps(verification, indent=2).encode()
     files["VerificationSheet.json"] = json.dumps({"rows": rows}, indent=2).encode()
     files["OpenIssues.md"] = issues.encode()
@@ -320,7 +384,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         files["ManuscriptSkeleton.json"] = json.dumps(manifest, indent=2).encode()
     files["VerifierReport.json"] = json.dumps(verifier, indent=2).encode()
     files["Supplementary.md"] = supplement.supplementary(
-        frame.evidence, comparison_rows(frame.atoms, frame.sources, frame.evidence.pkg)
+        frame.evidence,
+        comparison_rows(frame.atoms, frame.sources, frame.evidence.pkg),
+        frame.aside,
     ).encode()
     files["ModelCard.md"] = supplement.model_card(
         frame.evidence,

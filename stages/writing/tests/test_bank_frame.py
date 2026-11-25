@@ -24,7 +24,7 @@ from logos_writing.journal import GENERIC
 from logos_writing.steps.common import bank_frame_of, base_profile
 
 FIXTURES = Path(__file__).parent / "fixtures" / "writing_bank"
-RELEASE = "2026.11.11"
+RELEASE = "2026.11.12"
 
 
 def _read(name: str):
@@ -116,7 +116,13 @@ def test_the_frame_keeps_the_venues_order_and_the_sections_logos_rules_rest_on(c
     generic = {s.section_id: s for s in GENERIC.sections}
     for s in profile.sections:
         assert s.slots == generic[s.section_id].slots and s.most == generic[s.section_id].most
-    assert not profile.section("related_work") or not profile.section("related_work").required
+    # Related work is required exactly where the venue's template requires it.
+    template = {
+        s["section"]: s for s in frame(context_id).blueprint["sections"] if s.get("section")
+    }
+    if profile.section("related_work"):
+        wanted = bool(template.get("related_work", {}).get("required"))
+        assert profile.section("related_work").required is wanted
     assert profile.sources["citation_style"]
     assert RELEASE in profile.note
 
@@ -210,7 +216,14 @@ def test_a_move_gets_the_rules_overclaims_and_frames_of_its_steps():
 
     f = frame("pt.eswa.empirical")
     plan = move_plan(Bank.from_frame(f), f.journal_id, "results", "hypotheses", f.blueprint)
-    assert [p["step"] for p in plan] == ["results.m2.s1", "results.m2.s3", "results.m2.s4"]
+    # a result is also commented where it is reported: its effect and a caveat the record names
+    assert [p["step"] for p in plan] == [
+        "results.m2.s1",
+        "results.m2.s3",
+        "results.m2.s4",
+        "results.m3.s2",
+        "results.m3.s3",
+    ]
     for step in plan:
         assert 0 < len(step["frames"]) <= 3
         assert all(r["status"] in ("draft", "approved") for r in step["rules"])

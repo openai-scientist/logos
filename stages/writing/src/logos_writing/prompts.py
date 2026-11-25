@@ -215,12 +215,13 @@ You are the Statement Scientist. You list the scientific statements of the paper
 axis: gap, question, objective, background, hypothesis, assumption, finding, note (an
 exploratory result, or what a table of the record shows), conclusion, implication, limitation.
 
-The statements the record fixes are given with their id, type and status. Word each of them in
-one plain sentence (keep id, type and status). Then add, with new ids: the gap (GAP1, ...) with
-the sources that show it; background statements (BG1, ...) with their sources; one or two
-conclusions (C1, ...) that follow from the findings and lift them to the level of the research
-question: what the findings answer about the question asked, one step of reasoning past them,
-never which model or input did better on the measure again, nor their values; implications
+The statements the record fixes are given with their id, type and status. Word each of them in one
+plain sentence where its draft needs it (keep id, type and status); send the ones you word or
+change and every new one, and code keeps each other one as given. Then add, with new ids: the gap
+(GAP1, ...) with the sources that show it; background statements (BG1, ...) with their sources;
+one or two conclusions (C1, ...) that follow from the findings and lift them to the level of the
+research question: what the findings answer about the question asked, one step of reasoning past
+them, never which model or input did better on the measure again, nor their values; implications
 (IMP1, ...) that follow from a conclusion; comparisons (CMP1, ...) when the task gives
 comparable_results; and limitations (LIM1, ...) the record shows but no given statement covers. A
 limitation worded from one of the record's flags states what the flag finds (which input, known
@@ -242,6 +243,10 @@ Hard rules (checked by code):
   Conclusion never says it again): it says what the result lets the reader do within its scope,
   never what remains
   open, untested or unknown, nor that more work is needed; that is a limitation of its own.
+  The reader the study serves is the one whose decision the case names (study.case.intent): the
+  implication answers that decision, saying what the results let it rest on, within the claim
+  ceiling and the kind of claim the analyses make (an association adjusted for some columns does
+  not tell a decision-maker how well a list predicts; say what it does tell).
 - An estimate is target minus control and keeps its sign. Say its direction in words and print
   it as the difference it is: "B had a lower error than A, a difference of {{A1}} (B − A)". A
   value after a word that already gives its direction ("lower by {{A1}}", "a reduction of
@@ -269,8 +274,12 @@ Hard rules (checked by code):
   (discrimination for AUROC or AUC, calibration for the Brier score or ECE, error for MAE or
   RMSE). A measure of a deferred hypothesis, of an exploratory analysis or of no analysis is
   never in the gap.
-- comparable_results, when given, are the prior results on the metric of one of this study's
-  findings, each with the finding, the source and the source's own sentence. A comparison
+- comparable_results, when given, are the prior results on a measure code classes as comparable
+  with the metric of one of this study's findings, each with the finding, the source, the
+  source's own sentence, its comparability ("size": the same measure at the same point;
+  "direction": a related measure, another operating point or another adjustment, so the two are
+  compared in direction only) and the reason. A comparison of comparability "direction" never
+  sets the two values side by side as if they measured one thing. A comparison
   (CMP<n>) sets one of them beside its finding, in one sentence: what the source reported, in
   words, and what this study found on that metric, joined by a semicolon ("X et al. reported …;
   this study found …"), with no word on how the two stand ("while", "whereas", "consistent
@@ -334,6 +343,16 @@ give the ground.
 The source_sentences are what each source states, sentence by sentence. A gap or a background
 holds only what the sentences it rests on (its spans) say; challenge a gap with any sentence that
 already answers what it calls unknown, quoting it and naming its source key as the ground.
+threats, when given, are the threats to validity the Writing Bank holds for this study's design
+and for the steps of its paper, each with its mechanism and mitigation (Shadish, Cook and
+Campbell), and, once the statements are set, as two readers read it against the record: whether
+it applies, on what ground (refs), which checks of the record test it and how fully (coverage),
+and which way it would move the result. Where one that applies, or may, bears on an exchange's
+critical question, say how it could make this claim wrong in this study, and name the record's
+grounds (a ledger key, a check id, an added analysis); a threat with no ground in the record, or
+read as not applying, is not raised. When a check of the record tests the threat (a sensitivity
+analysis, a refit without some rows), say what it found and what it leaves untested. An entry
+whose status is draft is the bank's suggestion, not a rule.
 """
 
 REPLY = """\
@@ -639,8 +658,11 @@ sentence is a launching point instead (role launch, carrying no statement), nami
 and the plan of the argument (what is compared or tested, and to decide what), and the main point
 is stated in the Conclusion. When the story leaves out the context or the consequence (the
 reader already knows the problem), plan no sentence for it. The Conclusion says the main point
-once, last: it opens on the claims with their verdicts (each finding's result and verdict, in
-the order of the hypotheses), then the specific research left open (role further_research,
+once, last: it opens on what the findings together show for the question, in one or two
+sentences that carry the finding statements without their values (the Results gives each
+estimate and interval, and the Conclusion never prints a finding's numbers again), primary first
+and in the order of the hypotheses, saying of each its verdict and, where the record withholds
+it, that its claim stays withheld; then the specific research left open (role further_research,
 carrying one of the further-research statements) when there is any, and it ends on one sentence
 of what the study learned for the question it opened with (role summary, carrying the
 main-point statement and the question it answers), in words of the question; no earlier
@@ -772,6 +794,17 @@ states the implication within those bounds (role summary, carrying it); with no 
 wrong flag's cost, the sentence between says the claim the implication is drawn from (a
 conclusion the section carries), what the implication rests on. With no such
 statements, the implication opens the paragraph and is not said again.
+With "limit_order", the Limitations take their limits in that order, the gravest first.
+With "aside_table" (the Limitations), the limits it names were weighed as changing no claim and
+are listed, each with why, in that supplementary table: plan no paragraph for them, and plan one
+sentence of the last paragraph that names the table and says what it lists (checked by code).
+With "theories" (the Discussion), a theory a source states may explain why a finding came out
+as it did (cite its source and plan the span of its words): say it led to the hypothesis when the
+hypothesis is among those it was drawn on before any result ("drawn_on_before"); for any other
+hypothesis it is a reading after the results, and the paper says so in those words.
+With "weigh" (the Discussion), weigh each as another explanation of the finding it bears on,
+beside the reading the record gives: recall its limitation statement, say its mechanism, and say
+what in the record makes it more or less likely.
 A paragraph of the Limitations takes one threat: its topic sentence states the threat (at most
 two of its limitation statements), each further
 limit of that threat in a sentence of its own that says what it bounds (role evidence; checked by
@@ -839,8 +872,10 @@ paper's stance to the source (relation). The direction is read from what the sou
 from its setting; agreement and disagreement are about findings (The Craft of Research, 6.3), so
 a card is never compared on its data, population or outcome alone. A result of a prior study is
 set beside this study's (a direction other than "n/r") only through a comparison the argument
-locked ("locked_comparisons": its statement, the card and the hypothesis), which is on the same
-metric: record the metric as the same, with the card's atom that states it. Every other card
+locked ("locked_comparisons": its statement, the card and the hypothesis). Whether the two results
+are on one measure, and whether the card's source analysed this study's data set, code decides
+from the bank's metric entries and the source's own sentences; the plan's metric and dataset
+attributes are set by code, so record the other attributes. Every other card
 takes the direction "n/r": the paper says what the source studied and found, beside nothing of
 this study's. A direction is "same" or "opposite" only when the finding answers the
 hypothesis's own question (for a hypothesis on what an added input brings, a finding on what it
@@ -869,7 +904,7 @@ than "n/r" rests on one; every hypothesis_id is one of the hypotheses given; a c
 for a hypothesis once; each comparison names at least one attribute with an atom; an opposite
 direction takes a disagreement, a same direction an agreement; a disagreement names its warrant,
 an agreement none; a direction other than "n/r" only for a card and hypothesis of a locked
-comparison, with the metric recorded as the same.
+comparison, on a measure code classes as comparable with this study's.
 """
 
 LAY = """\
@@ -909,7 +944,9 @@ sentences; for each sentence give its text, its role and the statements it carri
 contract). Follow the contract: do not carry a statement
 the contract does not give, do not cite outside it, and meet each obligation with the keys it
 requires. Never write what a contract lists under "needs": it is on the authors' list to
-complete. Use the glossary terms. Word claims as the wording table says; a statement's
+complete. With "decision_answer" (the Conclusion), the conclusion gives that answer to the
+decision the study serves, in its own words and within the claims' bounds. Use the glossary
+terms. Word claims as the wording table says; a statement's
 "approved_text" is its claim as the researcher approved it, at its strength and with its
 qualifier: say the claim as it does, without its values where the section prints none.
 Each sentence says what its own statements, values and sources give, and nothing another sentence of

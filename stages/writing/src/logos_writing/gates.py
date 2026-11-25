@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from logos_writing.blueprint import Skeleton, written_skeleton_problems
+from logos_writing.limit_weighing import aside_problems
 from logos_writing.package.overlap import copied, overlaps
 from logos_writing.paper import (
     Frame,
@@ -211,7 +212,13 @@ def content_problems(
         "claim_strength": strength,
         "length": length_problems(paper, frame),
         "obligations": obligation_problems(paper, frame),
-        "exhibits": exhibit_problems(paper, exhibits) + exhibit_claim_problems(paper),
+        "exhibits": exhibit_problems(paper, exhibits)
+        + exhibit_claim_problems(paper)
+        + aside_problems(
+            "limitations",
+            [t for where, t in paper.texts() if where.startswith("limitations")],
+            frame.aside,
+        ),
         "said_once": paper_said_once_problems(paper, frame),
         "core_sentences": core_problems(paper.sections, core),
         "style_rules": style,

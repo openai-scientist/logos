@@ -152,8 +152,26 @@ class ParagraphContract(BaseModel):
         return list(dict.fromkeys(c for p in self.sentences for c in p.cites))
 
 
+class StepChoice(BaseModel):
+    """Whether a section takes one step of the venue's outline that is not obligatory, and why,
+    from what this paper has to say there."""
+
+    step: str = Field(description="A step id of venue_steps")
+    take: bool
+    reason: str = Field(
+        min_length=1,
+        max_length=300,
+        description="Why, from this paper's record: what the step would carry, or that the paper "
+        "has nothing for it",
+    )
+
+
 class SectionContracts(BaseModel):
     paragraphs: list[ParagraphContract] = Field(min_length=1)
+    steps: list[StepChoice] = Field(
+        default_factory=list,
+        description="With venue_steps: one choice for each step that is not obligatory",
+    )
 
 
 # ---------- the draft ----------
@@ -181,6 +199,8 @@ class Sentence(BaseModel):
 class DraftParagraph(BaseModel):
     paragraph_id: str
     sentences: list[Sentence] = Field(min_length=1)
+    #: The logos move of a paragraph code writes (Data, Methods), which names its bank steps.
+    move: SkipJsonSchema[str | None] = None
 
     @property
     def text(self) -> str:
@@ -195,6 +215,11 @@ class Front(BaseModel):
     title: str = Field(min_length=10)
     abstract: str = Field(min_length=1)
     keywords: list[str] = Field(min_length=3, max_length=6)
+    abstract_steps: list[str] = Field(
+        default_factory=list,
+        description="With abstract_moves: the step id each sentence of the abstract does, one per "
+        "sentence, in order",
+    )
 
 
 class WrittenSection(BaseModel):
@@ -207,6 +232,8 @@ class Paper(BaseModel):
     title: str
     abstract: str
     keywords: list[str]
+    #: The step of the venue's outline each sentence of the abstract does, in order.
+    abstract_steps: list[str] = Field(default_factory=list)
     sections: list[WrittenSection]
     #: Statements after the body (data and code availability, AI use, declarations).
     back_matter: list[WrittenSection] = Field(default_factory=list)
@@ -330,6 +357,17 @@ class Frame:
     atoms: list = field(default_factory=list)
     #: How the Discussion compares the findings with the cards' studies, when it was planned.
     synthesis: SynthesisPlan | None = None
+    #: The metric entries of the Writing Bank the run's frame holds, which code reads to class
+    #: whether a prior study's result is on this study's measure; empty without a frame.
+    bank_metrics: list = field(default_factory=list)
+    #: The reporting standards the bank ties to the study's design, by name ("STROBE").
+    design_standards: list = field(default_factory=list)
+    #: The revisions the reading of the whole paper made to the synthesis plan where a source's
+    #: own sentence showed it wrong (``revision.PlanRevision.as_json``), in order.
+    plan_revisions: list = field(default_factory=list)
+    #: The limitations weighed at the lock as changing no claim, which a supplementary table
+    #: lists with why each changes none (each a frozen statement entry with its ``weight``).
+    aside: list = field(default_factory=list)
     #: The gaps the hypothesis stage found before the study, which the paper's gap is worded
     #: from (empty when the run has none: the gap is then worded from the cards).
     research_gaps: list[ResearchGap] = field(default_factory=list)
@@ -431,6 +469,11 @@ class Frame:
         if plan.role != "evidence" and not (
             plan.role == "topic" and paragraph_id.startswith("results")
         ):
+            return None
+        # A result is said in full once, where it is reported: the Results. A section that sums
+        # up or discusses it names it in its writer's words, so the paper never repeats the
+        # Results sentence for sentence.
+        if paragraph_id and not paragraph_id.startswith("results"):
             return None
         shown = [k for k in plan.keys if f"{k}.ci" in plan.keys]
         if len(shown) > 1 and (joint := components_sentence(self.evidence, shown)):
@@ -2695,6 +2738,16 @@ def abstract_verdict_problems(abstract: str, frame: Frame) -> list[str]:
 
 
 # ---------- checks ----------
+def required_sections(frame: Frame) -> list[str]:
+    """The sections the paper must have: those its profile requires, but Related work only when
+    the run has literature cards, since without them it has nothing to review."""
+    return [
+        s.section_id
+        for s in frame.profile.sections
+        if s.required and (s.section_id != "related_work" or frame.cards)
+    ]
+
+
 def outline_problems(o: Outline, frame: Frame, frozen: list[str]) -> list[str]:
     """``frozen``: the statements the paper must carry (the locked claims and their context)."""
     problems: list[str] = []
@@ -2703,9 +2756,7 @@ def outline_problems(o: Outline, frame: Frame, frozen: list[str]) -> list[str]:
     unknown = [s for s in ids if s not in order]
     if unknown:
         problems.append(f"unknown section ids {unknown}; use only {order}")
-    missing = [
-        s.section_id for s in frame.profile.sections if s.required and s.section_id not in ids
-    ]
+    missing = [x for x in required_sections(frame) if x not in ids]
     if missing:
         problems.append(f"required sections missing: {missing}")
     known = [s for s in ids if s in order]
@@ -2732,8 +2783,24 @@ def outline_problems(o: Outline, frame: Frame, frozen: list[str]) -> list[str]:
         if st is None:
             continue
         homes = [h for h in homes_of(sid, st.type, implied, bounds, settled) if o.section(h)]
+        if st.type == "background" and any(sid in o.section(h).statements for h in homes):  # type: ignore[union-attr]
+            continue  # background on prior studies is carried by the Introduction or Related work
         if homes and sid not in o.section(homes[0]).statements:  # type: ignore[union-attr]
             problems.append(f"{sid} ({st.type}) belongs in {homes[0]}")
+    related = next((s for s in frame.profile.sections if s.section_id == "related_work"), None)
+    if related is not None and related.required and frame.cards:
+        given = o.section("related_work")
+        carried = [
+            x
+            for x in (given.statements if given else [])
+            if (st := frame.statements.get(x)) is not None and st.type == "background"
+        ]
+        if not carried:
+            problems.append(
+                "related_work: the venue's template requires Related work: give it the "
+                "background statements on prior studies (BG…), which it maps and sets this study "
+                "against; the Introduction keeps the gap"
+            )
     shown = {x for s in o.sections for x in s.exhibits}
     figures = sorted(k for k in frame.labels if k.startswith("fig:"))
     if [f for f in figures if f not in shown]:
@@ -4293,6 +4360,45 @@ def recap_problems(
             )
         )
     return out
+
+
+def coverage_gaps(paper: Paper, frame: Frame) -> list[str]:
+    """Every result of the record has a place in the paper, and is not said twice word for word.
+
+    A place is a sentence that prints it or a table or figure that shows it: a reader finds each
+    result once, where it belongs, and a summing-up section recalls it by name rather than
+    repeating it. What has no place, and each sentence that stands word for word in two
+    sections, is told to the authors."""
+    pkg = frame.evidence.pkg
+    wanted = {
+        c.comparison_id
+        for c in pkg.results.comparisons
+        if c.role == "primary" and c.comparison_id in frame.ledger
+    }
+    printed: set[str] = set()
+    seen: dict[str, str] = {}
+    repeated: list[str] = []
+    for section in paper.sections:
+        for p in section.paragraphs:
+            for n, s in enumerate(p.sentences, start=1):
+                printed |= {_result(k) for k, _ in token_keys(s.text)}
+                said = re.sub(r"\s+", " ", s.text).strip().lower()
+                where = f"{p.paragraph_id}.s{n}"
+                first = seen.setdefault(said, where)
+                if len(said.split()) > 6 and first.split("-")[0] != section.section_id:
+                    repeated.append(
+                        f"{where} repeats {first} word for word: say it once, where it belongs, "
+                        "and name it elsewhere"
+                    )
+    shown = {_result(k) for keys in frame.shown.values() for k in keys}
+    missing = sorted(wanted - printed - shown)
+    return [
+        *(
+            f"{k} has no place in the paper: report it in the Results or show it in a table"
+            for k in missing
+        ),
+        *repeated,
+    ]
 
 
 def said_once_problems(
