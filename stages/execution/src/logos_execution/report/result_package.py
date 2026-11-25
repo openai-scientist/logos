@@ -903,6 +903,8 @@ def _specification(
             "strategy": labels.pop() if len(labels) == 1 else "confirmatory",
             "result_kinds": ["empirical_finding"],
             "templates": [],
+            # the study's design among the Writing Bank's, as the plan chose it before the lock
+            **({"design": plan.design["design"]} if plan.design else {}),
         },
         "assurance_target": None,  # set from the bundle once the results are read
         "units": [],

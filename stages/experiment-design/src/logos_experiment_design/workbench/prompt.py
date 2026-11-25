@@ -50,6 +50,9 @@ what the researcher answered, and the researcher may decline any of it. What is 
 Questions only the researcher can answer: which columns were measured before the exposure
 (confirm_timing), the smallest effect that would matter (ask_margin, the primary hypothesis
 first; you pass no value and never suggest one), and their forecasts (record_student_forecasts).
+When bank_design is given, choose the study's design among its designs with choose_design, and
+read each threat to validity of that design with read_threat, planning a fork for each that
+applies with set_fork, as its mitigation says: a check is worth only what the locked plan holds.
 A researcher who does not know gives a fair answer, and the plan says so. A rival explanation of
 a hypothesis that the researcher asks for, in their words, goes in with add_rival, naming the
 request it answers. Another decision that is theirs and that

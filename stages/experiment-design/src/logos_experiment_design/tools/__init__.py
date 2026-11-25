@@ -3,6 +3,11 @@
 from logos_engine.harness import HarnessTool
 
 from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
+from logos_experiment_design.tools.bank_design import (
+    CHOOSE_DESIGN,
+    READ_THREAT,
+    bank_design_tools,
+)
 from logos_experiment_design.tools.comparison import ASK_COMPARISON, comparison_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.design_choices import (
@@ -64,6 +69,8 @@ ACTIONS = {
         ASK_RESEARCHER,
         KEEP_DESIGN,
         REOPEN,
+        CHOOSE_DESIGN,
+        READ_THREAT,
     )
 }
 
@@ -93,5 +100,6 @@ def design_tools() -> list[HarnessTool]:
         *design_choice_tools(),
         *margin_tools(),
         *own_question_tools(),
+        *bank_design_tools(),
         *lock_tools(),
     ]

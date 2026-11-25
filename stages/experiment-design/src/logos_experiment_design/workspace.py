@@ -449,6 +449,7 @@ READABLE = (
     "family_menu", "first_answers", "lock_reminded", "teach_back", "round",
     "tried_designs", "workbench",
     "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
+    "bank_design", "design_choice", "threat_readings", "study_question",
 )  # fmt: skip
 
 

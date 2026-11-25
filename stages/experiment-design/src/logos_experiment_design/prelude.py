@@ -334,4 +334,41 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
 
 
 #: The copies of an exposure are found before the default covariates, which leave them out.
-PRELUDE = [prelude_inputs, prelude_exposure_copies, prelude_covariates, prelude_collinearity]
+def prelude_bank_design(ctx: RunContext, ws: Workspace) -> None:
+    """The Writing Bank's designs and their threats, from the run's frame when it reached the
+    stage: what the agent chooses the study's design among, and reads each threat of."""
+    from logos_contract import ResearchCase  # noqa: PLC0415
+    from logos_contract.artifacts.writing_bank import WritingBankFrame  # noqa: PLC0415
+
+    from logos_experiment_design.tools.bank_design import (  # noqa: PLC0415
+        BANK_DESIGN,
+        STUDY_QUESTION,
+        bank_design_of,
+    )
+
+    try:
+        asked = ResearchCase.from_params(ctx.params).problem.text
+    except (ValueError, AttributeError):
+        asked = ""
+    if asked:
+        # what the study asks, which the plan's estimands must answer
+        put(ws, STUDY_QUESTION, {"text": asked}, Actor.code)
+    file = ctx.input(names.BANK_FRAME)
+    if file is None:
+        return
+    try:
+        frame = WritingBankFrame.model_validate_json(file.path.read_bytes())
+    except (OSError, ValueError):
+        return
+    found = bank_design_of(frame)
+    if found is not None:
+        put(ws, BANK_DESIGN, found, Actor.code)
+
+
+PRELUDE = [
+    prelude_inputs,
+    prelude_bank_design,
+    prelude_exposure_copies,
+    prelude_covariates,
+    prelude_collinearity,
+]
