@@ -160,10 +160,12 @@ class Item:
     item: dict[str, Any]
 
 
-def _length(key: str, limit: int) -> Callable[[Item], str | None]:
+def _length(key: str, limit: int, blank_is_absent: bool = False) -> Callable[[Item], str | None]:
     def check(s: Item) -> str | None:
         value = s.item.get(key)
-        return None if value is None else _text_error(key, value, limit)
+        if value is None or (blank_is_absent and isinstance(value, str) and not value.strip()):
+            return None
+        return _text_error(key, value, limit)
 
     return check
 
@@ -252,7 +254,9 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
         "unit",
         ToolRule(
             f"unit: at most {MAX_VARIABLE_UNIT} characters.",
-            _length("unit", MAX_VARIABLE_UNIT),
+            # live models fill every declared key and send "" for a column with no unit; the
+            # card keeps only a unit with text, so a blank one is the unit left out
+            _length("unit", MAX_VARIABLE_UNIT, blank_is_absent=True),
             "shorten the unit or leave it out",
         ),
     ),
