@@ -215,3 +215,37 @@ def test_a_search_bundle_without_a_hook_names_it_through_bundle(dataset, tmp_pat
     forged = {"type": "AttributeError", "phase": "analyze", "hook": "cell_x"}
     made_up = _result({"error": forged}, 2)
     assert made_up.bundle.error.hook is None
+
+
+def smallest_level(path, sha256) -> int:
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
+    return int(frame.loc[labels == EXPLORATION, "group"].value_counts().min())
+
+
+# (exposure, min_cell relative to the smallest exposure level, n_used) -> the job's not_computed
+DISCLOSURE = [
+    pytest.param("group", 1, None, "disclosure", id="exposure_level_below_min_cell"),
+    pytest.param("group", 0, None, None, id="every_level_at_min_cell"),
+    pytest.param(None, None, 4, "disclosure", id="own_support_below_min_cell"),
+    pytest.param(None, None, 5, None, id="own_support_at_min_cell"),
+]
+
+
+@pytest.mark.parametrize(("exposure", "above", "n_used", "expected"), DISCLOSURE)
+def test_a_bundle_whose_exposure_level_or_own_support_is_small_is_withheld(
+    dataset, exposure, above, n_used, expected
+):
+    path, sha256, _ = dataset
+    smallest = smallest_level(path, sha256)
+    min_cell = 5 if above is None else smallest + above
+    n_used = parts(path, sha256)[EXPLORATION] if n_used is None else n_used
+    estimate = {**ESTIMATE, "n_used": n_used}
+    request = ask_for(path, sha256, exposure=exposure, min_cell=min_cell)
+    found = bundle(request, path, Recording({"estimate": estimate}))
+    assert found.not_computed == expected
+    if expected is None:
+        assert found.status == "done" and found.bundle.support == "stated_by_code"
+        check(found, request)
+    else:
+        assert found.status == "not_computed" and found.bundle is None

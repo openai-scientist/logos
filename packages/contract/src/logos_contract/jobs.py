@@ -240,6 +240,9 @@ class BundleAsk(ContractModel):
     # Platform from that entry, never by the stage; the runner computes nothing on the
     # confirmation rows unless the SHA-256 of ``code`` is this.
     commit_sha256: str | None = None
+    # The smallest number of rows a level of the exposure, or an estimate's own support, may have
+    # for the result to leave the runner.
+    min_cell: int = Field(5, ge=1)
 
     @model_validator(mode="after")
     def _purpose_has_its_inputs(self) -> "BundleAsk":
@@ -450,6 +453,9 @@ class BundleResult(ContractModel):
     negative_control: NegativeControl | None = None
     diagnostics: BundleDiagnostics | None = None  # a search bundle only; it has no estimate
     error: BundleError | None = None
+    # Who vouches for the estimate's ``n_used``: the analysis code states it, the runner has not
+    # checked it (the code may have dropped rows inside ``analyze``).
+    support: Literal["stated_by_code"] | None = None
 
 
 class JobResult(ContractModel):

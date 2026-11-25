@@ -487,7 +487,7 @@ def set_figures(
                 "layout": "permutation_null",
                 "x": {"field": "bin_low", "label": say("figure_null_x", lang), "unit": None},
                 "y": {
-                    "field": "count",
+                    "field": "permutations",
                     "label": say("figure_null_y", lang),
                     "unit": "permutations",
                 },

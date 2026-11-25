@@ -134,6 +134,10 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
         raise FirewallError("a bundle that did not finish returns a number")
     if found.estimate is not None and found.estimate.n_used > found.n_rows:
         raise FirewallError("a bundle used more rows than it was given")
+    if found.estimate is not None and found.estimate.n_used < request.bundle.min_cell:
+        raise FirewallError("a bundle estimate rests on fewer rows than min_cell")
+    if (found.estimate is None) != (found.support is None):
+        raise FirewallError("a bundle estimate carries who vouches for its support, and only it")
     lines = request.bundle.code.count("\n") + 1
     if found.error is not None and found.error.line is not None and found.error.line > lines:
         raise FirewallError("a bundle failure names a line the bundle does not have")

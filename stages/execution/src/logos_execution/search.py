@@ -328,6 +328,7 @@ def _request(
         folds=settings.search_folds,
         outcome=outcome,
         exposure=exposure,
+        min_cell=settings.min_cell,
     )
     return JobRequest(
         kind="bundle",
@@ -390,6 +391,7 @@ def classify_estimate(result: JobResult) -> dict[str, Any]:
             "status": SCORED,
             "n_rows": found.n_rows,
             "estimate": found.estimate.model_dump(mode="json"),
+            "support": found.support,
         }
     return _not_computed(result)
 
@@ -722,6 +724,7 @@ def keep_released(ws: Workspace, entries: list[Any]) -> None:
         if bundle is not None and bundle.estimate is not None:
             released["estimate"] = bundle.estimate.model_dump(mode="json")
             released["n_rows"] = bundle.n_rows
+            released["support"] = bundle.support
         else:
             released["reason"] = (
                 (bundle.error.type if bundle is not None and bundle.error else None)
