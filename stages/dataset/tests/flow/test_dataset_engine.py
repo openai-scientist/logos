@@ -33,8 +33,7 @@ from tests.fixtures import pair
 from tests.support import runner_jobs
 
 POLICY = {"presets": {"dataset": "autopilot"}, "presence": "present"}
-# the small files still leave a confirmation part; the script plays one task for each item
-SETTINGS = {"split_effect_size": 0.5, "outcome_tasks": False}
+SETTINGS = {"split_effect_size": 0.5}  # the small files still leave a confirmation part
 VALIDATION_ARTIFACT = "in-validation"
 
 MAP = {
