@@ -481,6 +481,7 @@ def _tree_section(tree: Mapping[str, Any], lang: str) -> list[str]:
             n=rows.get("n", "?"),
             good=counts.get("good", 0),
             buggy=counts.get("buggy", 0),
+            not_computed=counts.get("not_computed", 0),
             dropped=counts.get("dropped", 0),
             open=counts.get("open", 0),
             chosen=counts.get("chosen", 0),

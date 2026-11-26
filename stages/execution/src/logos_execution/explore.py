@@ -16,6 +16,9 @@ held-out error when the plan did not run).
 A node that crashes, times out, is refused or has no estimate is a buggy node that keeps its error
 type and phase. The Engineer repairs the ones it names, up to ``tree_max_debug_depth`` tries in a
 row, with the parent code and the error in the prompt; a buggy node it leaves stays as it is.
+A node the runner did not compute for a cause outside its code (a disclosure or split boundary,
+too few rows, an unavailable sandbox) is not buggy: it keeps the reason ``not_computed:<why>``,
+is counted apart and is never repaired, so the Engineer changes the approach instead.
 Every model step has a fixed fallback: a standard linear model for a draft, a sensitivity variant
 or a subgroup direction, a buggy node when no code comes back for a repair or an improvement. The
 node with the lowest held-out error (``tree.best_choice``) is where a tune step builds; the model
@@ -84,7 +87,7 @@ NODE_ADDED = f"{ENGINE_KEY}.{EXPLORATION_NODE_ADDED}"
 TREE_FILE, TREE_MD_FILE = "research_tree.json", "research_tree.md"
 TREE_SCHEMA = TREE
 TREE_MD_SCHEMA = f"{ENGINE_KEY}.research_tree_markdown/v1"
-SANDBOX_BUSY, DUPLICATE, NO_CODE_REASON = "sandbox_busy", "duplicate", "no_code"
+DUPLICATE, NO_CODE_REASON = "duplicate", "no_code"
 #: A debug that failed with the very error of the code it repaired: the branch stops, and the
 #: tree agent reads this reason beside the error.
 SAME_FAILURE = "same_failure_twice"
@@ -430,13 +433,17 @@ def _job_failed(node: dict[str, Any], ran: dict[str, Any], scoring: bool = False
     if status == search.ERROR:
         _fail(node, _error_text(ran["error"], scoring))
     elif status == search.BUSY:
-        _fail(node, "sandbox unavailable", SANDBOX_BUSY)
+        _fail(node, "not computed: sandbox_unavailable", f"{tree.NOT_COMPUTED}sandbox_unavailable")
     elif status == search.NOT_COMPUTED and ran.get("reason") == NO_RUNNER:
         _fail(node, NO_RUNNER_ERROR, NO_RUNNER_REASON)
     elif status == search.NOT_COMPUTED:
         lacking = ran.get("missing")
         named = f" (the file has no column {', '.join(lacking)})" if lacking else ""
-        _fail(node, f"not computed: {ran.get('reason')}{named}")
+        _fail(
+            node,
+            f"not computed: {ran.get('reason')}{named}",
+            f"{tree.NOT_COMPUTED}{ran.get('reason')}",
+        )
     else:
         return False
     return True
@@ -1033,9 +1040,7 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
 # -- the stages ----------------------------------------------------------------------------------
 
 
-def _run_stage(
-    ctx: RunContext, ws: Workspace, stage: str, most: int, repairs: list[str]
-) -> bool:
+def _run_stage(ctx: RunContext, ws: Workspace, stage: str, most: int, repairs: list[str]) -> bool:
     """Make up to ``most`` nodes of a stage, or until no step is possible or its cap is reached.
     Whether the stage is done: only its cap, a budget, finishes it; a stage with no step possible
     now stays open for the Engineer to come back to."""

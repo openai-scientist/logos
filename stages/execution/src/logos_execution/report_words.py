@@ -1120,9 +1120,11 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_tree_rows_exploration": ("exploration", "khám phá"),
     "f_tree_counts": (
         "The search tried {tried} directions on the {part} rows ({n} rows): {good} good, {buggy} "
-        "failed, {dropped} dropped, {open} open, {chosen} chosen to confirm.",
+        "failed, {not_computed} not computed, {dropped} dropped, {open} open, {chosen} chosen to "
+        "confirm.",
         "Quá trình tìm đã thử {tried} hướng trên các dòng {part} ({n} dòng): {good} tốt, {buggy} "
-        "lỗi, {dropped} bị bỏ, {open} còn mở, {chosen} được chọn để xác nhận.",
+        "lỗi, {not_computed} chưa tính được, {dropped} bị bỏ, {open} còn mở, {chosen} được chọn để "
+        "xác nhận.",
     ),
     "f_tree_multiplicity": (
         "Every test was counted: {tests} tests were corrected together by Benjamini-Hochberg, so "
