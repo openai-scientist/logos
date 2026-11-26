@@ -114,6 +114,7 @@ def _written_by_code(h: dict[str, Any]) -> bool:
     """A hypothesis code writes and keeps: a check it fails is a known gap."""
     return researcher_claim(h) or h.get("origin") == DATA
 
+
 MIN_SET = 2
 #: The labels that come from the cards of the cell; the others come from the search.
 _FROM_CARDS = {
@@ -344,10 +345,19 @@ _OFF_MAP = (
 _OFF_MAP_HINT = "; a hypothesis off the map needs basis question or theory"
 
 
+def _off_population_or_very_low(ws: Workspace, cell: MapCell) -> bool:
+    """Whether the studies of ``cell`` are mostly of another population than the review's, or
+    their certainty ceiling is very low."""
+    appraised = [a for a in ws.get("appraisals") or [] if a["card_id"] in cell.card_ids]
+    off = sum(1 for a in appraised if not a["population_match"])
+    return cell.certainty == "very_low" or (bool(appraised) and off / len(appraised) >= 0.5)
+
+
 def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
     """Where the hypothesis sits on the evidence map, from its cell: no cell, a cell with no study,
     or a cell with studies. For a cell with studies the agent's judgement of them decides:
-    ``supported`` gives ``supported_prior`` and any other judgement gives ``contested``. Without a
+    ``supported`` gives ``supported_prior`` unless most studies are of another population or the
+    certainty is very low, and any other judgement gives ``contested``. Without a
     judgement, studies that disagree or do not share the prediction give ``contested``, and
     studies that agree give no label: a count never says the prior work supports the claim. A
     label only."""
@@ -359,9 +369,10 @@ def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
         return MapLabel.no_prior
     judged = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"])
     if judged:
-        return (
-            MapLabel.supported_prior if judged["judgement"] == "supported" else MapLabel.contested
-        )
+        # a judgement of supported stands only when the studies can carry it: most of them in this
+        # population and a certainty above very low
+        carried = judged["judgement"] == "supported" and not _off_population_or_very_low(ws, cell)
+        return MapLabel.supported_prior if carried else MapLabel.contested
     if GapType.conflicting in cell.gaps or not prediction_is_shared(cell, h.get("prediction")):
         return MapLabel.contested
     return None
@@ -941,9 +952,6 @@ def hypotheses_gaps(ws: Workspace) -> list[str]:
 #: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in
 #: the workspace because a guard sees no decision log.
 RISKS_SENT_BACK = "risks_sent_back"
-#: Requests whose hypothesis was refused for sharing a pair with an earlier one of the researcher:
-#: request id to that hypothesis, the label the new one would have had and the pair.
-SAME_PAIR = "same_pair_requests"
 
 
 def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1216,33 +1224,14 @@ def _draft(
         stored["difference"] = args.difference.model_dump(mode="json")
     elif same is not None:
         if user or same.get("origin") == "user" or researcher_claim(same):
-            if args.request_id:
-                # the researcher's second claim on one pair is a rival of the first, not a
-                # second hypothesis: the pair is remembered so add_rival can tell them so
-                ws.update(
-                    SAME_PAIR,
-                    lambda held: {
-                        **(held or {}),
-                        args.request_id: {
-                            "hypothesis": same["id"],
-                            "label": stored["id"],
-                            "pair": " + ".join(stored["variables"]["exposure"])
-                            + " -> "
-                            + " + ".join(stored["variables"]["outcome"]),
-                        },
-                    },
-                    Actor.code,
-                )
-                return {
-                    "error": f"{same['id']} already makes the claim on {stored['pair_key']}; a "
-                    "second claim on the same columns is a rival of it, not another hypothesis. "
-                    f"Call add_rival with hypothesis_id {same['id']}, request_id "
-                    f"{args.request_id}, the kind of rival, the researcher's words as typed and "
-                    "the observable it predicts"
-                }
+            # the claim of the researcher stays as it is; a second hypothesis on its columns is
+            # the agent's to state, with how the two differ, and a request stays open until then
             return {
-                "error": f"{same['id']} already makes the claim on {stored['pair_key']}; "
-                "propose another"
+                "error": f"{same['id']} already makes a claim on {stored['pair_key']}. A second "
+                "hypothesis on the same columns is allowed when it differs in direction, "
+                "mechanism, population or form: pass difference with from_id "
+                f"{same['id']}, the kind and the reason. A rival explanation of the same claim "
+                "goes in with add_rival"
             }
         # the agent proposes again on the same columns: a revision of its own claim, same id
         stored["id"] = same["id"]
@@ -1518,8 +1507,8 @@ BASIS_WORDS = {
 }
 MAP_WORDS = {
     MapLabel.supported_prior: "the earlier studies are judged to support it",
-    MapLabel.contested: "the earlier studies disagree, are judged not to support it, or fewer "
-    "than half point the way it expects",
+    MapLabel.contested: "the earlier studies disagree, are judged not to support it, fewer "
+    "than half point the way it expects, or most are of another population or very uncertain",
     MapLabel.no_prior: "none found",
     MapLabel.unmapped: "none looked at for these columns",
 }
@@ -2093,7 +2082,8 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "Say whether the earlier studies of a hypothesis's columns support it, with a reason that "
         "cites cards. Code gives the facts (study count, certainty, population match, direction "
         "of the studies, card ids) in the map; the judgement is yours. The map label "
-        "supported_prior is set only by a judgement of supported; without one it is never set.",
+        "supported_prior is set only by a judgement of supported, and not when most studies are "
+        "of another population or the certainty is very low.",
         SupportArgs,
         _judge_support,
         mutates=True,

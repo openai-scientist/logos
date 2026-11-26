@@ -78,7 +78,7 @@ def test_a_statistic_in_the_snapshot_does_not_reach_the_view(planted):
     assert planted not in json.dumps(snapshot_view.agent_view(None, snapshot))
 
 
-def test_the_view_holds_each_dimension_of_a_pair_and_its_ceiling_and_no_finding():
+def test_the_view_holds_each_dimension_of_a_pair_its_ceiling_and_the_findings_without_numbers():
     view = snapshot_view.agent_view(None, _snapshot())
     assert view["pair_fitness"] == [
         {
@@ -89,7 +89,11 @@ def test_the_view_holds_each_dimension_of_a_pair_and_its_ceiling_and_no_finding(
             "sample_strength": {"status": "limited", "reason": PAIR_EVENTS},
         }
     ]
-    assert "findings" not in view
+    # a finding shows which check found something on which columns, never its statistic or note
+    assert view["findings"] == [
+        {"check_id": "floor_ceiling", "columns": ["pay"]},
+        {"check_id": "order_candidate", "columns": ["remote", "pay"]},
+    ]
 
 
 def test_the_engine_shows_a_model_the_view_and_not_the_stored_snapshot():

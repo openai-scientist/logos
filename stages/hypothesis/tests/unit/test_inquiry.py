@@ -239,3 +239,23 @@ def test_the_outcome_order_closes_only_a_reverse_order_of_the_outcome(columns, d
     timeline = _timeline(T="exposure", Y="after", Prior="before", Later="after")
     rival = {"kind": "reverse_order", "columns": list(columns), "card_ids": []}
     assert rivals.distinguish(rival, h, timeline, {})[0] is distinguishable
+
+
+def test_a_rival_ground_is_a_listed_finding_or_lead_and_an_empty_entry_stays_a_visible_limit(
+    monkeypatch,
+):
+    ws = _ws({**SPLIT_SNAPSHOT, "leads": [{"id": "lead-1"}], "findings": [{"id": "f-1"}]})
+    columns = {"RemoteWork", "OrgSize", "JobSat", "Age"}
+    grounded = _rival().model_copy(update={"grounds": ["lead-1"]})
+    ghost = _rival().model_copy(update={"grounds": ["lead-9"]})
+
+    def problems(found: RivalAnswer) -> list[str]:
+        entry = _entry_of(found, _unmeasured())
+        return rivals.entry_problems(entry, columns, set(), [], ("OrgSize",), inquiry._grounds(ws))
+
+    assert problems(grounded) == []  # positive control: a lead of the snapshot
+    assert problems(ghost) != []
+    _answers(monkeypatch, RivalsAnswer(entries=[_entry_of()]))
+    assert _record(ws) == ["H1"]
+    held = ws.get(rivals.RIVALS)["H1"]
+    assert held["by"] == "code" and held["findings"]  # the empty answer is a stated limit

@@ -1,8 +1,9 @@
 """How the hypothesis stage reads the dataset snapshot.
 
 Guards read the snapshot through these functions. A model reads only ``agent_view``: what each
-column is and what the question asks, and what the dataset stage says of each pair. Ranges and
-screening findings stay out of it, because they can carry statistics of an outcome."""
+column is and what the question asks, and what the dataset stage says of each pair, its leads and
+which check found something on which columns. Ranges and the statistics of a finding stay out of
+it, because they can carry statistics of an outcome."""
 
 from __future__ import annotations
 
@@ -182,6 +183,14 @@ def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
     }
     if pairs := snapshot.get("pair_fitness"):
         view["pair_fitness"] = [_pair_row(row) for row in pairs if isinstance(row, dict)]
+    if found := snapshot.get("findings"):
+        # which check found something on which columns, by id, so a rival or a claim can cite it
+        # as its ground; the statistic and the counts stay out
+        view["findings"] = [
+            {k: f[k] for k in ("id", "check_id", "category", "columns", "severity") if f.get(k)}
+            for f in found
+            if isinstance(f, dict)
+        ]
     if leads := snapshot.get("leads"):
         view["leads"] = [
             {k: v for k, v in lead.items() if k != "call"}

@@ -309,6 +309,9 @@ class Rival(ContractModel):
     distinguishing_note: str = ""
     #: The exploration scan that ran the telling-apart check, if one ran.
     scan_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: What the rival rests on besides cards: ids of a dataset finding, lead or timeline entry.
+    #: Left out when none, so a stored rival keeps its hash.
+    grounds: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: Who put the rival forward when it is not the hypothesis stage's own list: ``agent``,
     #: ``code`` or ``researcher``. Left out when the hypothesis stage named it.
     by: Literal["agent", "code", "researcher"] | None = Field(
