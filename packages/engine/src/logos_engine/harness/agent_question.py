@@ -28,7 +28,7 @@ from logos_contract.actions import ActionGroup, ActionType, Presence
 from pydantic import BaseModel, Field
 
 from ..agent import Tool
-from ..ask_text import agent_text_problems
+from ..ask_text import agent_text_problems, citable_ids, show_marks
 from ..context import Answer, AskOption, RunContext
 from .contract import Actor, Workspace
 from .loop import HarnessTool, current_workspace
@@ -138,7 +138,12 @@ def _refs(p: _Put) -> str | None:
 
 
 def _grounded(p: _Put) -> str | None:
-    found = agent_text_problems(_words(p.args), p.held, language=getattr(p.ctx, "language", None))
+    found = agent_text_problems(
+        _words(p.args),
+        p.held,
+        language=getattr(p.ctx, "language", None),
+        cite_ids=citable_ids(p.ws),
+    )
     return "; ".join(found) if found else None
 
 
@@ -230,7 +235,7 @@ def _ask_of(args: AskResearcherArgs) -> Ask:
     options = tuple(own if len(own) == 3 else [*own, unknown])
     return Ask(
         header=args.header.strip(),
-        text=args.question.strip(),
+        text=show_marks(args.question.strip()),
         options=options,
         recommended=args.recommended or options[0].id,
         why=args.why_researcher.strip(),

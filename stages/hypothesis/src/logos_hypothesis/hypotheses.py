@@ -31,7 +31,7 @@ from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_contract.words import CLAIM_TYPE_WORDS, DIRECTION_WORDS
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
-from logos_engine.ask_text import agent_text_problems
+from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness import requests as asked
@@ -318,8 +318,9 @@ class SelectArgs(BaseModel):
         f"language, in at most {EXPLANATION_MAX} characters: why this set and this primary, how "
         "the earlier studies bear on each claim (their population and certainty included), what "
         "you left out and what stays open. It is the first thing the researcher reads. Put no "
-        "number in it that is not a value already in the workspace; point to a record with "
-        "{{ref:name}} instead.",
+        "number in it unless it is a value already in the workspace or sits in {{ref:name}}, "
+        "in a sentence with {{cite:id}} of a card or record of the run, or inside "
+        "{{knowledge:words}} for a fact from general knowledge.",
     )
     dropped: list[Dropped] = Field(
         default_factory=list,
@@ -1706,7 +1707,7 @@ def describe_selection(args: SelectArgs) -> str:
             shown_studied -= 1
         else:
             shown -= 1
-    return f"{said}\n\n{text}" if said else text
+    return f"{show_marks(said)}\n\n{text}" if said else text
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
@@ -1845,7 +1846,12 @@ def _explanation_problems(ws: Workspace, said: str) -> str | None:
             "snapshot", "protocol",
         )
     ]  # fmt: skip
-    found = agent_text_problems([said], held, language=getattr(ws.ctx, "language", None))
+    found = agent_text_problems(
+        [said],
+        held,
+        language=getattr(ws.ctx, "language", None),
+        cite_ids={*citable_ids(ws), *ledger.readable_refs(ws)},
+    )
     return "; ".join(found) if found else None
 
 

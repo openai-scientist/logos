@@ -14,7 +14,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
-from logos_engine.ask_text import agent_text_problems
+from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.actions import MAX_REFUSALS
@@ -129,7 +129,7 @@ def question(
     )
     if proposal:
         ids, reason = proposal
-        content += f"\nProposed by the agent: {', '.join(ids)}\n{reason.strip()}"
+        content += f"\nProposed by the agent: {', '.join(ids)}\n{show_marks(reason.strip())}"
     if asked:
         content += f"\nGaps your question names ({len(asked)}): {', '.join(asked)}"
     if pairs := [f"{column} -> {ids[0]}" for column, ids in (own or {}).items() if ids]:
@@ -512,7 +512,10 @@ def _proposal_problem(ws: Workspace, ranked: list[dict[str, Any]], args: Propose
         return f"the reason is longer than {_REASON_CHARS} characters; say it shorter"
     held = [json.dumps(ws.get(k), ensure_ascii=False, default=str) for k in _HELD]
     found = agent_text_problems(
-        [reason], [*held, *map(gaps.line, ranked)], language=getattr(ws.ctx, "language", None)
+        [reason],
+        [*held, *map(gaps.line, ranked)],
+        language=getattr(ws.ctx, "language", None),
+        cite_ids=citable_ids(ws),
     )
     return "; ".join(found) if found else None
 

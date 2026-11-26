@@ -15,7 +15,7 @@ from logos_contract.language import NAMES
 from pydantic import BaseModel, Field
 
 from ..agent import AgentLimits, Finish, run_agent
-from ..ask_text import agent_text_problems
+from ..ask_text import agent_text_problems, citable_ids, show_marks
 from ..context import RunContext
 from .contract import Workspace
 from .loop import current_tools
@@ -54,7 +54,9 @@ def writer(
         language = getattr(ctx, "language", "en")
 
         def check(out: Account, trace: object) -> list[str]:
-            found = agent_text_problems([out.account], held, language=language)
+            found = agent_text_problems(
+                [out.account], held, language=language, cite_ids=citable_ids(ws)
+            )
             if len(out.account) > room:
                 found.append(f"write at most {room} characters, not {len(out.account)}")
             return found
@@ -69,6 +71,6 @@ def writer(
             finish=Finish(Account, check),
             limits=AgentLimits(max_turns=6, max_tokens=max(1, int(0.05 * ctx.budget.remaining))),
         )
-        return result.output.account.strip() if result.output else ""
+        return show_marks(result.output.account.strip()) if result.output else ""
 
     return account
