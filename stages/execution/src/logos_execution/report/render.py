@@ -14,6 +14,7 @@ from logos_engine.ask_text import show_marks
 from logos_execution.data.missingness import SHIFTED_WHO
 from logos_execution.data.screen import order_words
 from logos_execution.report.claims import declared_prior, held_claim
+from logos_execution.report.evidence import evidence_of
 from logos_execution.report.finding_md import _tree_section
 from logos_execution.report.flags import words_of
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
@@ -1365,6 +1366,30 @@ def _no_reading_lines(interpretation: dict[str, Any] | None) -> list[str]:
     return out
 
 
+def _evidence_lines(bundle: EvidenceBundle, plan: AnalysisPlan, language: str) -> list[str]:
+    """The evidence state of every hypothesis of the plan as a fact label: the state, the cause
+    code and the facts of the cause."""
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    verdicts = {v["experiment_id"]: v for v in bundle.verdicts}
+    lines = [say("r_evidence", language), ""]
+    for h in plan.hypotheses:
+        eid = h["program"]["experiment_id"]
+        found = evidence_of(verdicts.get(eid), results.get(eid), eid)
+        cause = found["cause"]
+        facts = "".join(f"; {key}: {fmt(value)}" for key, value in cause["facts"].items())
+        lines.append(
+            say(
+                "r_evidence_line",
+                language,
+                hid=h["id"],
+                state=say(f"evidence_{found['state']}", language),
+                code=cause["code"],
+                facts=facts,
+            )
+        )
+    return [*lines, ""]
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1407,6 +1432,7 @@ def results_md(
         )
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
     out += _no_reading_lines(bundle.interpretation)
+    out += _evidence_lines(bundle, plan, language)
     out += _robustness_lines(bundle, language)
     out += _limit_lines(bundle, plan, language)
     out += [say("r_deviations", language), ""]

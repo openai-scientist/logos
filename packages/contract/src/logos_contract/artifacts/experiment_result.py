@@ -609,6 +609,38 @@ class Identification(_Open):
     benchmark_r2: float | None = None
 
 
+class EvidenceCause(_Open):
+    """Why a hypothesis is in its evidence state: a short ``code`` and the ``facts`` it rests on
+    (which program, which diagnostics, which numbers)."""
+
+    code: str = Field(min_length=1)
+    facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvidenceState(_Open):
+    """What the evidence of the run lets a reader say of one hypothesis. A fact label, apart from
+    the execution status, the verdict and the claim assessment: a run that failed or a method that
+    misfit is never ``contradicted`` or ``not_supported``."""
+
+    state: Literal[
+        "not_tested",
+        "execution_error",
+        "diagnostics_failed",
+        "computed_once",
+        "computations_differ",
+        "not_enough_evidence",
+        "not_supported",
+        "contradicted",
+        "supported",
+    ]
+    cause: EvidenceCause
+
+
+class HypothesisEvidenceState(_Open):
+    hypothesis_id: str = Field(min_length=1)
+    evidence_state: EvidenceState
+
+
 class HypothesisVerdict(_Open):
     """The verdict a producer decided for one hypothesis under the rule it locked before the
     outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
@@ -623,6 +655,10 @@ class HypothesisVerdict(_Open):
     #: The step code names for the claim and why, in numbers of the run. Left out when none.
     next_step: NextStepKind | None = Field(default=None, exclude_if=lambda value: value is None)
     next_step_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Left out when the producer did not derive it.
+    evidence_state: EvidenceState | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ConfoundingSensitivity(_Open):
@@ -849,6 +885,11 @@ class Results(_Open):
     #: The researcher's acceptance of the final claim, one per main hypothesis at most. Left out
     #: when empty.
     claim_acceptances: list[ClaimAcceptance] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The evidence state of every hypothesis of the plan, those never computed included. Left out
+    #: when empty.
+    evidence_states: list[HypothesisEvidenceState] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
     #: The rows of the table and of each part of the split, each with the population it counts, so

@@ -276,12 +276,23 @@ EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
 WEAK_CONFIRMATION = "weak_confirmation"
 #: The confirmation power under which a confirmation part cannot carry a claim.
 POWER_FLOOR = 0.5
+#: The reason ``weak_confirmation`` gives for confirmation rows an earlier run already unsealed.
+WEAK_UNSEALED = "The confirmation rows were already unsealed by an earlier run"
 
 
-def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
+def unsealed_before(verdict: Mapping[str, Any] | None) -> bool:
+    """Whether earlier runs on the same file already unsealed its confirmation rows, from the
+    ``not_fresh`` label of the verdict (``label_not_fresh``): the rows are the same whatever the
+    claim, so any earlier unsealing run counts."""
+    label = (verdict or {}).get("not_fresh") or {}
+    return bool(label.get("seen_runs") or label.get("earlier_runs"))
+
+
+def weak_confirmation(hypothesis: Mapping[str, Any], unsealed: bool = False) -> str | None:
     """Why the confirmation part of ``hypothesis`` (its item of the plan) cannot carry a supported
     or effect claim, or None: the researcher used every row with no confirmation part, looked at
-    the data before the lock (``prior_knowledge`` recorded), or the measured confirmation power
+    the data before the lock (``prior_knowledge`` recorded), an earlier run already unsealed the
+    confirmation rows (``unsealed``, from ``unsealed_before``), or the measured confirmation power
     (``split_choice.power``) is under ``POWER_FLOOR``. The finding's claim kind and the
     assessment's value both read this one rule."""
     prior = hypothesis.get("prior_knowledge")
@@ -293,6 +304,8 @@ def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
         return "The researcher used every row with no confirmation part"
     if prior.get("status") == "recorded":
         return "The researcher looked at this data before the lock"
+    if unsealed:
+        return WEAK_UNSEALED
     if isinstance(power, int | float) and not isinstance(power, bool) and power < POWER_FLOOR:
         return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
     return None

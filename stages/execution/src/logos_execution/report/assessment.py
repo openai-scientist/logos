@@ -15,7 +15,7 @@ from itertools import product
 from typing import Any
 
 from logos_analysis.rivals import unclosed
-from logos_analysis.verdict import judge_claim, weak_confirmation
+from logos_analysis.verdict import judge_claim, unsealed_before, weak_confirmation
 from logos_contract.handoff import AnalysisPlan, SplitKind
 from logos_contract.handoff_decisions import Decision
 from logos_contract.jobs import NotComputed
@@ -220,10 +220,7 @@ def with_layers(
                 # the fork verdicts are found among ``verdicts`` by their program
                 claim=claim_inputs(plan, verdict, verdicts, results),
                 # a second look at the same rows, whatever the question (S2)
-                not_fresh=bool(
-                    (verdict.get("not_fresh") or {}).get("seen_runs")
-                    or (verdict.get("not_fresh") or {}).get("earlier_runs")
-                ),
+                not_fresh=unsealed_before(verdict),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,
                 records=plan.decisions,
@@ -235,7 +232,7 @@ def with_layers(
                     )
                 ),
                 evalue_computed=bool(evalue) and "gap" not in evalue,
-                weak=weak_confirmation(hypothesis),
+                weak=weak_confirmation(hypothesis, unsealed_before(verdict)),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
                 # the researcher chose every row with no confirmation part: the claim is exploratory

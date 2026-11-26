@@ -56,6 +56,7 @@ from logos_execution.report.claims import (
     held_claim_of,
 )
 from logos_execution.report.contribution import contribution, contribution_findings, differences
+from logos_execution.report.evidence import evidence_of
 from logos_execution.report.figure_rows import (
     estimate_figures,
     outcome_figures,
@@ -1979,6 +1980,7 @@ def result_package(
         # assessment says inconclusive though the verdict word may still be supported.
         if found := v.get("assessment"):
             entry["assessment"] = {k: found[k] for k in ("value", "codes", "reason")}
+        entry["evidence_state"] = evidence_of(v, estimates.get(v["experiment_id"]))
         second = _second_path_of(estimates.get(v["experiment_id"]))
         if second is not None:
             entry["second_path"] = second
@@ -2018,6 +2020,17 @@ def result_package(
                     "rationale": v.get(_NOTE_OF.get(flag, "")) or words_of(flag),
                 }
             )
+
+    judged = {v["hypothesis_id"]: v for v in verdicts}
+    evidence_states = [
+        {
+            "hypothesis_id": h["id"],
+            "evidence_state": judged[h["id"]]["evidence_state"]
+            if h["id"] in judged
+            else evidence_of(None, None, h["program"]["experiment_id"]),
+        }
+        for h in plan.hypotheses
+    ]
 
     flow = _flow_descriptives(bundle.tables_and_figures, hypothesis_of, run_ids, lang)
     descriptives = [
@@ -2260,6 +2273,7 @@ def result_package(
             "failures": list(failed.values()),
             "added_analyses": added,
             "verdicts": verdicts,
+            "evidence_states": evidence_states,
             "confounding_sensitivity": confounding_sensitivity(plan, bundle, compared),
             "forecast_scores": forecast_scores(plan, lock, bundle),
             "next_study": next_study(plan, snapshot, bundle),
