@@ -7,7 +7,7 @@ holds only the receipt."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
@@ -484,14 +484,6 @@ def compute_amended(
     # program
     result["second_path"] = second_path(ctx, ws, merged.model_dump(mode="json"), result)
     return {**result, "amendment": amendment}
-
-
-def post_amended(ctx: RunContext, ws: Workspace, result: dict[str, Any]) -> dict[str, Any]:
-    """Seal the amended result as a second confirmatory entry beside the locked one, which stays
-    final; the receipt that stays in the workspace."""
-    slot = slot_of(plan_of(ws), result["experiment_id"])
-    assert slot is not None
-    return post(ctx, ws, replace(slot, entry_id=amended_entry(slot.entry_id)), result)
 
 
 def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:

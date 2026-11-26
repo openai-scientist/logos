@@ -31,7 +31,6 @@ from logos_execution.data.tables import column_facts
 SCREEN = "exposure_scan"
 KIND = "screen"
 RESERVE_TIER = "reserve"
-REPLICATED_TIER = "replicated"
 #: The refit of a candidate adds at most this many columns, each tied to the exposure and to the
 #: outcome by at least this absolute correlation. A column above the last value is nearly a copy of
 #: one side, and adjusting for a copy removes any effect, so it stays out. So does a column filled

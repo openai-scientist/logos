@@ -415,9 +415,6 @@ HEADERS: dict[str, str] = {
 #: The topic label of the question at the end of the stage.
 STAGE_REVIEW_HEADER = "Stage review"
 
-#: The topic label of the question at the end of the stage, in Vietnamese.
-STAGE_REVIEW_HEADER_VI = "Rà soát bước"
-
 #: The topic label of each question in Vietnamese, at most 12 characters.
 _HEADERS_VI: dict[str, str] = {
     "dataset.describe_columns": "Ý nghĩa cột",

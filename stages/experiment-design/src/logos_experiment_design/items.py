@@ -71,7 +71,6 @@ def render_hashes(ws: Workspace) -> dict[str, str]:
 
 
 READY = "the plan is ready; lock_plan locks it with the researcher's approval"
-LOCK_ACTION = "experiment_design.lock_plan"
 
 
 def lock_give_up_refusal(ws: Workspace) -> str:

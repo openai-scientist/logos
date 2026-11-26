@@ -5,16 +5,6 @@ from typing import Any
 
 from logos_contract.handoff import NextStepKind
 
-VERDICTS = (
-    "supported",
-    "trivial",
-    "contradicted",
-    "equivalent",
-    "size_ruled_out",
-    "inconclusive",
-    "not_computed",
-)
-
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _REF = re.compile(r"\{\{ref:[^}]*\}\}")
 

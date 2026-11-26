@@ -51,7 +51,6 @@ _PRIOR_LOOK = re.compile(r"^\s*prior_look\s*:\s*(yes|no|unknown)\s*$", re.IGNORE
 #: The line the lock shows for what the researcher said of having looked at the outcome, by what
 #: the plan holds: not stated, looked, or did not look.
 _PRIOR_SHOWN = {"not_recorded": "chưa khai báo", "recorded": "có", "none_seen": "chưa"}
-PRIOR_LOOK_LIMIT = "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa"
 _ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", re.IGNORECASE)
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")

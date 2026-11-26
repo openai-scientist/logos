@@ -500,19 +500,6 @@ def contribution_type(cell: MapCell) -> ContributionType:
     return ContributionType.replication
 
 
-def cell_sentence(cell: MapCell) -> str:
-    """The certainty ceiling and the risk-of-bias count of a cell in plain words for the researcher
-    who approves a selection."""
-    if cell.certainty is None:
-        return "no study looked at these two columns"
-    appraised = sum(cell.risk_of_bias.values())
-    text = f"how sure the studies make us is {cell.certainty.replace('_', ' ')} at best"
-    if cell.certainty_reasons:
-        text += f" ({'; '.join(cell.certainty_reasons)})"
-    high = cell.risk_of_bias.get("high", 0)
-    return f"{text}; {high} of {appraised} studies checked for bias are at high risk"
-
-
 #: The measures whose sizes can be put side by side, with every spelling the cards use. A measure
 #: not listed (a p-value, a test statistic, a share of respondents, a raw mean difference) is
 #: "unclear": its direction counts, its number never enters a size figure.

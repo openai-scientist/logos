@@ -123,10 +123,6 @@ def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[s
     return out
 
 
-def code_analyses(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[str, Any]]:
-    return [a for a in analyses_of(ws, hid, program) if a["approach"] == CODE]
-
-
 def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
     """What the lock question says of each chosen analysis of ``hid`` and its method, in the run
     language; empty when none was chosen for it."""

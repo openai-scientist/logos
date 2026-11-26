@@ -135,12 +135,6 @@ class TryArgs(BaseModel):
     )
 
 
-#: The roles a candidate column may be given in set_adjustment: the first two adjust, the others
-#: stay out of the main set.
-ADJUSTING_ROLES = ("confounder", "precision")
-COLUMN_ROLES = (*ADJUSTING_ROLES, "instrument-excluded", "mediator-excluded", "not-related")
-
-
 class ColumnGround(BaseModel):
     """The role of one candidate column in the main set and the reason for it."""
 

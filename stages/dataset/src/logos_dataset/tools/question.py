@@ -454,18 +454,6 @@ def _exact_exposure_places_all(
     return None
 
 
-_LEVEL_PROBLEMS = (
-    _levels_where_allowed,
-    _population_says_who,
-    _levels_of_one_column,
-    _outcome_not_population,
-    _levels_on_card,
-    _levels_as_listed,
-    _population_restricts_rows,
-    _exact_exposure_places_all,
-)
-
-
 def _over_requirements(problem: Callable[..., str | None]) -> Callable[[_Map], str | None]:
     """The check of a rule that each requirement may break: the first problem found."""
 
