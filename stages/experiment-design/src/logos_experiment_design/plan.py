@@ -648,6 +648,7 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
             "change": f["change"],
             "program": forks[f["name"]],
             **({"purpose": f["purpose"]} if f.get("purpose") else {}),
+            **({"reason": f["reason"]} if f.get("reason") else {}),
         }
         for f in entry.get("forks") or []
     ]

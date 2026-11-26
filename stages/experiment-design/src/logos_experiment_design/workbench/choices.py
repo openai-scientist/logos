@@ -162,6 +162,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 "change": chosen["change"],
                 "program": row,
                 **({"purpose": chosen["purpose"]} if chosen.get("purpose") else {}),
+                **({"reason": chosen["reason"]} if chosen.get("reason") else {}),
             }
         )
     entry: dict[str, Any] = {"forks": forks}

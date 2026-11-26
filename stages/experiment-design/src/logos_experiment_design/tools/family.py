@@ -53,6 +53,11 @@ class FamilyArgs(BaseModel):
         description="A family of the menu of this hypothesis (the object 'family_menu' lists each "
         "with its effect measure and its second path)."
     )
+    reason: str = Field(
+        "",
+        description="Why this family fits this outcome, exposure and question, in the run "
+        "language, as the researcher reads it in the plan.",
+    )
 
 
 def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
@@ -66,7 +71,7 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     # the columns the researcher placed before the exposure stay in the adjustment
     kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
     held = dict(ws.get(state.KEY) or {})
-    who = ledger.decider(ws, FAMILY, hid)
+    who = {**ledger.decider(ws, FAMILY, hid), "reason": args.reason.strip()}
     ws.put(
         state.KEY,
         {

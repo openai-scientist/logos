@@ -989,7 +989,7 @@ def _family(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
         return
     chosen = (held.get("chosen_by") or {}).get(hid) or {}
     by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
-    _part(ws, FAMILY, hid, family, by, str(chosen.get("words") or ""), refs)
+    _part(ws, FAMILY, hid, family, by, _reason(chosen), refs)
 
 
 def _margin(ws: Workspace, hid: str) -> None:
