@@ -9,7 +9,14 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answer_text, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answer_text,
+    current_workspace,
+    load_views,
+)
 from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import APPROVE
 from logos_engine.harness.alternatives import chosen_key, options_of, plain_words
@@ -39,6 +46,7 @@ from logos_experiment_design.workspace import (
     limits_of,
     mapping,
     margin_said,
+    no_split,
     put,
     round_of,
     split_kind,
@@ -686,6 +694,35 @@ def _prior_look_words(ws: Workspace) -> str:
     return say("prior_look", lang, where=where)
 
 
+def partition_lines(ws: Workspace) -> list[str]:
+    """The state of the confirmation rows and the reserve, from the partition ledger of the
+    project views, so the researcher meets it before they lock. It states facts only: whether to
+    lock a plan the Platform refuses is theirs to decide. Empty when the views or the split's mask
+    are not known."""
+    mask = split_of(ws).get("mask_digest")
+    views = load_views(ws.ctx)
+    if views is None or not mask or no_split(ws):
+        return []
+    lang = ws.ctx.language
+    ledger_rows = {
+        p.part: p
+        for p in views.partitions
+        if p.rows == mask and p.snapshot_sha256 == views.snapshot_sha256
+    }
+    confirmation = ledger_rows.get("confirmation")
+    if confirmation is None:
+        lines = [say("partition_unseen", lang)]
+    elif confirmation.state == "unsealed":
+        lines = [
+            say("partition_spent", lang, count=confirmation.count, own=len(confirmation.run_ids))
+        ]
+    else:
+        lines = [say("partition_sealed", lang)]
+    if reserve := (split_of(ws).get("sizes") or {}).get("reserve"):
+        lines.append(say("partition_reserve", lang, n=reserve))
+    return lines
+
+
 def _detect_words(ws: Workspace, hid: str) -> str:
     lang = ws.ctx.language
     rule = mapping(ws, "decision_rules").get(hid)
@@ -727,6 +764,7 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
             *chosen_lock_lines(ws, hid, program.model_dump(mode="json") if program else {}),
         ]
     lines.append(say("rows_line", lang, rows=_split_words(ws)))
+    lines.extend(partition_lines(ws))
     if reading := explanation.strip():
         lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
     lines.append(say("you_decide", lang))
