@@ -723,14 +723,17 @@ def _detect_words(ws: Workspace, hid: str) -> str:
         )
     value = margin_said(ws, hid) or rule.get("sesoi")
     shown = plan_module._rule(ws, hid) or {}  # noqa: SLF001
+    unit = f" ({shown['sesoi_unit']})" if shown.get("sesoi_unit") else ""
+    # the two recorded values side by side, in the unit of the margin: the reader compares them
     detects = (
-        f"; it detects an effect of {shown['mde']:g} with power {shown['mde_power']:.0%}"
+        f"; smallest effect the design detects at power {shown['mde_power']:.0%}: "
+        f"{shown['mde']:g}{unit}"
         if "mde" in shown
         else "; power is not measured"
     )
     if value is None:
         return f"smallest effect that matters is not set{detects}"
-    return f"smallest effect that matters {value}{detects}"
+    return f"smallest effect that matters {value}{unit}{detects}"
 
 
 def confirm_words(ws: Workspace, explanation: str = "") -> str:
