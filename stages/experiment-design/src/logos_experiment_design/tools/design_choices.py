@@ -4,7 +4,7 @@ rebuild (``workbench.choices``). The lock question shows each choice with its re
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AnalysisFamily, RowFilter
@@ -184,6 +184,14 @@ class ForkArgs(BaseModel):
         "compares, when it changes them (empty for every row).",
     )
     reason: str = Field("", description="What this comparison tells the researcher, " + _REASON)
+    purpose: Literal["reported_only", "adjustment_comparison", "robustness_check"] | None = Field(
+        None,
+        description="What the design is for, sealed with the plan: adjustment_comparison (another "
+        "set of columns: a different answer says the result depends on the set), "
+        "robustness_check (another family or rows: a different answer says the result is "
+        "fragile) or reported_only (shown, never bears on the claim). Left out, code states the "
+        "purpose from what the design changes and records it as code's.",
+    )
     remove: bool = Field(False, description="True removes the design of this name.")
 
 
@@ -221,6 +229,7 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
             "change": args.change.strip(),
             "reason": args.reason.strip(),
             "overrides": overrides,
+            **({"purpose": args.purpose} if args.purpose else {}),
         }
     _put(ws, state.FORKS, hid, held or None)
     choices.apply_robustness(ws, hid)
