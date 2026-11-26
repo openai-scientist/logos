@@ -354,9 +354,7 @@ def forks_words(rule: Mapping[str, Any], forks: Sequence[Mapping[str, Any] | Non
     if not found:
         return ""
     reaching = sum(
-        1
-        for e in found
-        if (e["ci_low"] if _sign(rule, e) > 0 else -e["ci_high"]) > abs(sesoi)
+        1 for e in found if (e["ci_low"] if _sign(rule, e) > 0 else -e["ci_high"]) > abs(sesoi)
     )
     count = f"{len(found)} sensitivity run{'s' if len(found) != 1 else ''}"
     if reaching == 0:

@@ -363,15 +363,13 @@ def _not_computed(result: JobResult) -> dict[str, Any]:
 
 
 def cause_facts(cause: dict[str, Any] | None) -> str:
-    """The facts of a refusal, as the runner stated them: its rule, the column and level, and the
+    """The facts of a refusal, as the runner stated them: its rule, the column and the
     floor of rows; empty when the runner gave none."""
     if not cause:
         return ""
     parts = [f"rule {cause['rule']}"]
     if cause.get("column"):
         parts.append(f"column `{cause['column']}`")
-    if cause.get("level"):
-        parts.append(f"level `{cause['level']}`")
     if cause.get("min_cell"):
         parts.append(f"fewer than {cause['min_cell']} rows")
     return f" [{', '.join(parts)}]"

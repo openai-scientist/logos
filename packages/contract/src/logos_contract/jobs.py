@@ -483,13 +483,11 @@ RefusalRule = Literal[
 
 class RefusalCause(ContractModel):
     """Why a job computed nothing, as facts the agent can act on. ``column`` is a column the
-    request named; ``level`` a level of it. ``count`` is set only when it is not itself a small
-    cell, so a refusal for too few rows carries ``min_cell`` and no count."""
+    request named. A refusal for too few rows carries ``min_cell`` and neither the count nor the
+    level, which are the small cell itself."""
 
     rule: RefusalRule
     column: str | None = Field(default=None, max_length=128)
-    level: str | None = Field(default=None, max_length=64)
-    count: int | None = Field(default=None, ge=0)
     min_cell: int | None = Field(default=None, ge=1)
 
 

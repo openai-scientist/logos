@@ -14,25 +14,34 @@ MARKDOWN_SMALL = b"| level | count |\n| --- | --- |\n| yes | 3 |\n| no | 120 |\n
 
 
 @pytest.mark.parametrize(
-    ("body", "paths", "column", "level"),
+    ("body", "found"),
     [
-        ({"group": {"count": 3}}, ["group.count"], None, None),
-        ({"estimate": {**ESTIMATE, "n_used": 3}}, ["estimate.n_used"], None, None),
-        ({"estimate": {**ESTIMATE, "n_used": 400}}, [], None, None),  # positive control
+        ({"group": {"count": 3}}, [("group.count", None)]),
+        ({"estimate": {**ESTIMATE, "n_used": 3}}, [("estimate.n_used", None)]),
+        ({"estimate": {**ESTIMATE, "n_used": 400}}, []),  # positive control
         (
             {"column": "pregnancies", "counts": {"17": 3, "2": 140}},
-            ["counts.17"],
-            "pregnancies",
-            "17",
+            [("counts.*", "pregnancies")],  # the level is never in the finding
         ),
-        ({"cells": [[3, 40], [38, 52]]}, ["cells[0][0]"], None, None),
-        ({"permutations": 3, "null": {"bins": [{"permutations": 2}]}}, [], None, None),
+        ({"cells": [[3, 40], [38, 52]]}, [("cells[0][0]", None)]),
+        ({"permutations": 3, "null": {"bins": [{"permutations": 2}]}}, []),
+        # tallies of studies and nodes, not of table rows: the shapes saved runs publish
+        ({"counts": {"chosen": 3, "dropped": 2}}, []),
+        ({"evidence_map": {"cells": [{"study_count": 2, "sources_answered": 3}]}}, []),
     ],
-    ids=["count", "n_used", "estimate_over_400", "frequency_table", "cell_table", "own_tally"],
+    ids=[
+        "count",
+        "n_used",
+        "estimate_over_400",
+        "frequency_table",
+        "cell_table",
+        "own_tally",
+        "node_tally",
+        "literature_cells",
+    ],
 )
-def test_the_rule_decides_by_what_a_value_is(body, paths, column, level):
-    found = small_cells(body, MIN_CELL)
-    assert [(f.path, f.column, f.level) for f in found] == [(p, column, level) for p in paths]
+def test_the_rule_decides_by_what_a_value_is(body, found):
+    assert [(f.path, f.column) for f in small_cells(body, MIN_CELL)] == found
 
 
 @pytest.mark.parametrize(
@@ -52,7 +61,8 @@ def test_every_render_of_a_table_is_held_to_the_same_rule(data, media_type, refu
 
 def test_a_categorical_level_under_the_floor_is_named_and_a_measurement_has_no_levels():
     found = small_level("pregnancies", {"0": 120, "17": 3}, MIN_CELL)
-    assert (found.column, found.level, found.rule) == ("pregnancies", "17", "small_level")
+    assert (found.column, found.rule) == ("pregnancies", "small_level")
+    assert "17" not in found.describe(MIN_CELL)  # the level is the small cell itself
     many = {str(i): 3 for i in range(30)}
     assert small_level("glucose", many, MIN_CELL, numeric=True) is None  # a measured exposure
     assert small_level("glucose", many, MIN_CELL, numeric=False) is not None

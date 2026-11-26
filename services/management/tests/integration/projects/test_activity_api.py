@@ -1,4 +1,3 @@
-
 import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin

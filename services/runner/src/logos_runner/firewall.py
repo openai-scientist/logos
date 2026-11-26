@@ -11,7 +11,7 @@ import sys
 
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
-from logos_contract.disclosure import DEFAULT_MIN_CELL, small_cells
+from logos_contract.disclosure import small_cells
 from logos_contract.jobs import RefusalCause
 from logos_tables.firewall import (
     TABLE_WORDS,
@@ -78,8 +78,8 @@ def _check_strings(result: JobResult, request: JobRequest) -> None:
 
 
 def _check_cause(cause: RefusalCause, status: str, request: JobRequest) -> None:
-    """A cause names a column of the request, a level of it and a count only when the count is no
-    small cell; it belongs to a job that computed nothing."""
+    """A cause names a column of the request and the floor, never a level or a count; it belongs
+    to a job that computed nothing."""
     if status != "not_computed":
         raise FirewallError("only a job that computed nothing carries a cause")
     ask = request.bundle
@@ -94,12 +94,6 @@ def _check_cause(cause: RefusalCause, status: str, request: JobRequest) -> None:
     )
     if cause.column is not None and cause.column not in named:
         raise FirewallError("a cause names a column the request did not")
-    if cause.count is not None and small_cells({"count": cause.count}, request_min_cell(request)):
-        raise FirewallError("a cause shows a count below min_cell")
-
-
-def request_min_cell(request: JobRequest) -> int:
-    return request.bundle.min_cell if request.bundle is not None else DEFAULT_MIN_CELL
 
 
 def _check_environment(environment: dict[str, str] | None) -> None:

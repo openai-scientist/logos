@@ -106,7 +106,7 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                         "explanation": "RemoteWork is empty when Employment is Not employed, "
                         "probably because it asks only people with a job.",
                     },
-                )
+                ),
             ]
         ]
     ],

@@ -1,4 +1,3 @@
-
 import pytest
 
 from management.research.orchestrator import (

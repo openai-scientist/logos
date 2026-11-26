@@ -739,7 +739,7 @@
       "type": "object"
     },
     "RefusalCause": {
-      "description": "Why a job computed nothing, as facts the agent can act on. ``column`` is a column the\nrequest named; ``level`` a level of it. ``count`` is set only when it is not itself a small\ncell, so a refusal for too few rows carries ``min_cell`` and no count.",
+      "description": "Why a job computed nothing, as facts the agent can act on. ``column`` is a column the\nrequest named. A refusal for too few rows carries ``min_cell`` and neither the count nor the\nlevel, which are the small cell itself.",
       "properties": {
         "column": {
           "anyOf": [
@@ -753,32 +753,6 @@
           ],
           "default": null,
           "title": "Column"
-        },
-        "count": {
-          "anyOf": [
-            {
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Count"
-        },
-        "level": {
-          "anyOf": [
-            {
-              "maxLength": 64,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Level"
         },
         "min_cell": {
           "anyOf": [

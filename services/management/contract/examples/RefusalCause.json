@@ -1,7 +1,5 @@
 {
   "column": "pregnancies",
-  "count": null,
-  "level": "17",
   "min_cell": 5,
   "rule": "small_exposure_level"
 }

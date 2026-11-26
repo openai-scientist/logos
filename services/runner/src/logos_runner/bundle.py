@@ -64,15 +64,14 @@ def _not_computed(
     missing: list[str] | None = None,
     *,
     column: str | None = None,
-    level: str | None = None,
     min_cell: int | None = None,
 ) -> JobResult:
     """A job that computed nothing, with the rule behind it. ``min_cell`` is named, never the
-    count that fell below it."""
+    count or the level that fell below it."""
     return JobResult(
         status="not_computed",
         not_computed=code,
-        cause=RefusalCause(rule=rule, column=column, level=level, min_cell=min_cell),
+        cause=RefusalCause(rule=rule, column=column, min_cell=min_cell),
         bundle=found,
         missing_columns=missing,
         runner_version=__version__,
@@ -133,7 +132,6 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
             "disclosure",
             "small_exposure_level",
             column=small.column,
-            level=small.level,
             min_cell=ask.min_cell,
         )
     parquet = BytesIO()

@@ -3,13 +3,14 @@ computed on fewer than ``min_cell`` rows, is refused.
 
 The rule decides by what a value is, not by one key. A value is a count of rows when it sits under
 a key that names one (``count``, ``n``, ``n_used``, ``support``, ...), or is a cell of a frequency
-or cell table (a mapping or list under a key such as ``counts`` or ``cells``, whose cells are the
-counts of the levels it is keyed by). A statistic over many rows is no small cell: an estimate
+table (a mapping under a key such as ``level_counts``, or ``counts`` beside a named column) or of
+a cell table (rows of counts). A statistic over many rows is no small cell: an estimate
 whose ``n_used`` is 400 passes. A categorical level with fewer than ``min_cell`` rows is a small
 cell; a measured numeric column has no levels to count.
 
-A finding names where the value was found (path, column, level) and never the count, which is the
-very number the rule withholds. The engine (every artifact a stage publishes), the tables package
+A finding names where the value was found (path and column) and never the count or the level: a
+level with few rows is itself the small cell, so a level is not named outside the data
+environment. The engine (every artifact a stage publishes), the tables package
 and the runner (the wire) all call this module; none keeps a copy.
 
 A table rendered as CSV or a markdown table is read back into rows and checked by the same rule,
@@ -31,9 +32,11 @@ DEFAULT_MIN_CELL = 5
 MAX_LEVELS = 20
 #: Keys whose integer value is a number of table rows.
 COUNT_KEYS = frozenset({"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "support"})
-#: A key with one of these endings holds a frequency or cell table: its cells are counts.
-_TALLY_ENDINGS = ("counts", "frequencies", "cells", "crosstab", "contingency")
-_LEVEL_KEYS = ("level", "value", "label")
+#: A key with one of these endings holds a frequency table: its values are counts of the levels
+#: it is keyed by. A bare ``counts`` is too generic (tallies of nodes or studies use it), so it is
+#: a frequency table only where a column is named in the enclosing mapping.
+_TALLY_ENDINGS = ("_counts", "frequencies", "crosstab", "contingency")
+_BARE = "counts"
 _COLUMN_KEYS = ("column", "variable", "name")
 _MAX_NAMED = 5
 
@@ -42,19 +45,16 @@ _MAX_NAMED = 5
 class Finding:
     """A released value the rule refuses. ``rule`` is ``small_count`` (a count under a key that
     names one) or ``small_cell`` (a cell of a frequency or cell table) or ``small_level`` (a
-    categorical level)."""
+    categorical level). A cell's own key is the level, so ``path`` shows ``*`` in its place."""
 
     path: str
     rule: str
     column: str | None = None
-    level: str | None = None
 
     def describe(self, min_cell: int) -> str:
         where = self.path
         if self.column is not None:
             where += f", column `{self.column}`"
-        if self.level is not None:
-            where += f", level `{self.level}`"
         return f"{where} has fewer than {min_cell} rows"
 
 
@@ -64,6 +64,15 @@ def _is_count(value: Any) -> bool:
 
 def _small(value: Any, min_cell: int) -> bool:
     return _is_count(value) and 0 < value < min_cell
+
+
+def _is_matrix(value: Any) -> bool:
+    """Rows of counts: a non-empty list whose items are lists of integers."""
+    return (
+        isinstance(value, list | tuple)
+        and bool(value)
+        and all(isinstance(r, list | tuple) and r and all(_is_count(c) for c in r) for r in value)
+    )
 
 
 def _named(node: Mapping[str, Any], keys: Sequence[str]) -> str | None:
@@ -80,51 +89,51 @@ def small_cells(obj: Any, min_cell: int) -> list[Finding]:
     it is computed, so no label inside the artifact exempts a count."""
     found: list[Finding] = []
 
-    def walk(node: Any, path: str, tally: bool, column: str | None, level: str | None) -> None:
+    def walk(node: Any, path: str, tally: bool, column: str | None) -> None:
         if isinstance(node, Mapping):
             here_column = _named(node, _COLUMN_KEYS) or column
-            here_level = _named(node, _LEVEL_KEYS) or level
             for key, value in node.items():
                 name = str(key)
-                where = f"{path}.{name}" if path else name
                 counts = name in COUNT_KEYS
+                shown = name if counts or not tally else "*"
+                where = f"{path}.{shown}" if path else shown
                 if _small(value, min_cell) and (counts or tally):
                     found.append(
-                        Finding(
-                            where,
-                            "small_count" if counts else "small_cell",
-                            here_column,
-                            here_level if counts else name,
-                        )
+                        Finding(where, "small_count" if counts else "small_cell", here_column)
                     )
                 elif not _is_count(value):
-                    opens = tally or name.lower().endswith(_TALLY_ENDINGS)
-                    inner = name if tally else (None if opens else here_level)
-                    walk(value, where, opens, here_column, inner)
+                    low = name.lower()
+                    opens = (
+                        tally
+                        or low.endswith(_TALLY_ENDINGS)
+                        or (low == _BARE and here_column is not None)
+                        or _is_matrix(value)  # a cell table: rows of counts, whatever its key
+                    )
+                    walk(value, where, opens, here_column)
         elif isinstance(node, list | tuple):
             for i, value in enumerate(node):
                 where = f"{path}[{i}]"
                 if tally and _small(value, min_cell):
-                    found.append(Finding(where, "small_cell", column, level))
+                    found.append(Finding(where, "small_cell", column))
                 elif not _is_count(value):
-                    walk(value, where, tally, column, level)
+                    walk(value, where, tally, column)
 
-    walk(obj, "", False, None, None)
+    walk(obj, "", False, None)
     return found
 
 
 def small_level(
     column: str, counts: Mapping[Any, int], min_cell: int, *, numeric: bool = False
 ) -> Finding | None:
-    """The level of a categorical ``column`` with fewer than ``min_cell`` rows, or ``None``.
-    ``counts`` maps each level to its number of rows. A column whose every value is a number and
-    that has more than ``MAX_LEVELS`` distinct values is a measurement (``numeric``): it has no
-    levels to count."""
+    """A finding when a level of a categorical ``column`` has fewer than ``min_cell`` rows, else
+    None. ``counts`` maps each level to its number of rows. A column whose every value is a
+    number and that has more than ``MAX_LEVELS`` distinct values is a measurement (``numeric``):
+    it has no levels to count."""
     if numeric and len(counts) > MAX_LEVELS:
         return None
     for level, n in counts.items():
         if n < min_cell:
-            return Finding(f"{column}[{level}]", "small_level", column, str(level))
+            return Finding(column, "small_level", column)
     return None
 
 

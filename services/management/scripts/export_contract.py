@@ -389,7 +389,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "RefusalCause": {
             "rule": "small_exposure_level",
             "column": "pregnancies",
-            "level": "17",
             "min_cell": 5,
         },
         "BundleResult": {

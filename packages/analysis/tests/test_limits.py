@@ -121,9 +121,7 @@ def planned(power: float | None, needed: float | None = 0.8) -> dict:
     ],
 )
 def test_the_allocation_limit_follows_the_real_arms_and_the_planned_power(arms, power, shown):
-    found = limits_in_force(
-        allocation_snapshot(arms), planned(power), ["H1"], [UNDERPOWERED]
-    )
+    found = limits_in_force(allocation_snapshot(arms), planned(power), ["H1"], [UNDERPOWERED])
     assert len(found) == (1 if shown else 0)
     for text, _ in found:
         assert all(word in text for word in shown)

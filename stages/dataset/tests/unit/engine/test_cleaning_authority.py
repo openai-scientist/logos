@@ -1,7 +1,6 @@
 """Who may change a value: a rule with an authority behind it can cut one, a statistical suspicion
 keeps it and asks for a sensitivity analysis, and a rule that only a model states is a finding."""
 
-
 import pytest
 from logos_contract.handoff_dataset import Finding
 

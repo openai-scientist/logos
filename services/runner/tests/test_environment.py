@@ -1,4 +1,3 @@
-
 import pytest
 from logos_contract import JobResult
 from logos_contract.jobs import TableAsk, TableCall

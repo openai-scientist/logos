@@ -16,6 +16,8 @@ import pandas as pd
 PRIMARY_ROWS = 600
 VALIDATION_ROWS = 400
 SETTINGS = ["Remote", "Hybrid", "In-person"]
+
+
 def primary_frame() -> pd.DataFrame:
     rows = []
     for i in range(1, PRIMARY_ROWS + 1):

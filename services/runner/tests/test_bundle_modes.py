@@ -223,12 +223,6 @@ def smallest_level(path, sha256) -> int:
     return int(frame.loc[labels == EXPLORATION, "group"].value_counts().min())
 
 
-def smallest_name(path, sha256) -> str:
-    frame = read(path)
-    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
-    return str(frame.loc[labels == EXPLORATION, "group"].astype(str).value_counts().idxmin())
-
-
 # (exposure, min_cell relative to the smallest exposure level, n_used) -> the job's not_computed
 DISCLOSURE = [
     pytest.param("group", 1, None, "small_exposure_level", id="exposure_level_below_min_cell"),
@@ -259,6 +253,8 @@ def test_a_bundle_whose_exposure_level_or_own_support_is_small_is_withheld(
     else:
         assert found.status == "not_computed" and found.bundle is None
         check(found, request)  # the cause leaves the runner: the firewall lets it through
-        assert found.cause.min_cell == min_cell and found.cause.count is None
+        # the cause names the rule, column and floor; the level and the count are the small cell
+        assert found.cause.min_cell == min_cell
+        assert found.cause.model_dump(exclude_none=True).keys() <= {"rule", "column", "min_cell"}
         if expected == "small_exposure_level":
-            assert (found.cause.column, found.cause.level) == ("group", smallest_name(path, sha256))
+            assert found.cause.column == "group"
