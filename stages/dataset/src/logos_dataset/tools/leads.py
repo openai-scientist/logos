@@ -7,17 +7,22 @@ the columns the agent names; the agent writes only the reasons. A lead never cha
 the roles or a value. Recording none is a valid end of the stage.
 
 ``scan_relations`` gives the agent the relations before it decides: code computes them with the
-operations ``exposure_scan``, ``balance`` and ``collinearity`` over the exploration rows, and the
-agent reads them to choose its leads and questions. It adds no operation and never reads another
-part of the split."""
+operations ``exposure_scan``, ``balance``, ``collinearity``, ``marginals``, ``missing_by`` and
+``partial_association`` over the exploration rows, and the agent reads them to choose its leads,
+its meanings and its questions. A value the agent wants read as missing is added to the recipe of
+that one call, so the run's recipe never changes. It adds no operation, no output key and no read
+of another part of the split: every answer passes the output firewall as an aggregate."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any, Literal
 
+from logos_contract import TableRecipe
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
+from logos_engine.ask_text import agent_text_problems
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe
@@ -54,24 +59,40 @@ _EXAMPLE = (
 
 
 _SCAN_SUMMARY = (
-    "See how columns relate to one column of the question, on the exploration rows, before you "
-    "decide on leads or questions. Name the target and the other columns. 'association' fits the "
-    "target on each column, 'balance' compares the groups of the target on each column, "
-    "'collinearity' shows which columns repeat one another. Code computes every number; nothing "
-    "is recorded and no other row is read."
+    "Ask the exploration rows a question before you decide on a meaning, a rule or a lead. Name "
+    "the target and the other columns. 'association' fits the target on each column, 'balance' "
+    "compares the groups of the target on each column, 'collinearity' shows which columns repeat "
+    "one another, 'distribution' shows each column alone (its empty cells, statistics and "
+    "levels), 'missingness' shows the share of empty cells of each column in each group of the "
+    "target and of each column of given, and 'partial' tests the target with each column given "
+    "the columns of given (a column that carries the effect of another, or is part of the "
+    "outcome's definition, loses its association once that other is given). treat_as_missing "
+    "reads a value as an empty cell in this scan only, to test whether a 0 or a code is a "
+    "missing value: nothing is changed or recorded. Code computes every number and the firewall "
+    "that guards each answer holds aggregates only, never a row; no confirmation row is read."
 )
 _SCAN_EXAMPLE = (
     'scan_relations(target="<a column of the question>", columns=["<another column>"], '
-    'reads=["association", "balance"])'
+    'reads=["distribution", "missingness"], treat_as_missing={"<another column>": ["0"]})'
 )
 _SCAN_MOST = 20
+_READS = Literal["association", "balance", "collinearity", "distribution", "missingness", "partial"]
+_WHAT_IF = "what_if"
 
 
 class ScanRelationsArgs(BaseModel):
     target: str = Field(description="A column of the question the relations are measured with.")
     columns: list[str] = Field(min_length=1, max_length=_SCAN_MOST)
-    reads: list[Literal["association", "balance", "collinearity"]] = Field(
-        default_factory=lambda: ["association"], min_length=1
+    reads: list[_READS] = Field(default_factory=lambda: ["association"], min_length=1)
+    given: list[str] = Field(
+        default_factory=list,
+        max_length=_SCAN_MOST,
+        description="Columns that group the rows for 'missingness' and are held fixed for "
+        "'partial'.",
+    )
+    treat_as_missing: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Per column, the values this scan reads as empty cells.",
     )
 
 
@@ -129,14 +150,32 @@ def _scan_refusal(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str])
             "the rows are not split yet, so there are no exploration rows to read: the split "
             "comes after the question is mapped and its outcome is set; scan again then"
         )
-    named = [args.target, *args.columns]
+    named = [args.target, *args.columns, *args.given, *args.treat_as_missing]
     if unknown := [c for c in named if c not in kinds]:
         return f"not columns of the table: {', '.join(dict.fromkeys(unknown))}"
     if args.target in args.columns or len(set(args.columns)) != len(args.columns):
         return "name each column once, and the target apart from the others"
-    if {"balance", "collinearity"} & set(args.reads) and not declared_outcomes(ws):
-        return "balance and collinearity need the outcome of the question named first"
+    if {args.target, *args.columns} & set(args.given) or len(set(args.given)) != len(args.given):
+        return "given names columns apart from the target and the other columns, each once"
+    if "partial" in args.reads and not args.given:
+        return "partial tests the target given other columns: name them in given"
+    if set(args.reads) - {"association"} and not declared_outcomes(ws):
+        return "this read needs the outcome of the question named first"
+    if any(not codes for codes in args.treat_as_missing.values()):
+        return "treat_as_missing names at least one value for each column it lists"
     return None
+
+
+def _what_if(ws: Workspace, args: ScanRelationsArgs) -> TableRecipe:
+    """The recipe of the run with the values the agent wants read as empty cells added at its end:
+    the scan sees the table as it would be if those values were missing, and the run's recipe
+    stays as it is."""
+    recipe = derived.recipe_of(ws)
+    steps = [
+        {"kind": "set_missing_codes", "column": column, "cites": _WHAT_IF, "codes": codes}
+        for column, codes in args.treat_as_missing.items()
+    ]
+    return recipe.model_copy(update={"steps": [*recipe.steps, *steps]})
 
 
 def _scan_calls(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -> list[Any]:
@@ -176,6 +215,31 @@ def _scan_calls(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -
             rows=rows,
             outcomes=outcomes,
         ),
+        "distribution": lambda: tables.call(
+            "marginals",
+            columns=[args.target, *args.columns],
+            outcomes=outcomes,
+            min_cell=limits.min_cell,
+            rows=rows,
+        ),
+        "missingness": lambda: tables.call(
+            "missing_by",
+            exposure=args.target,
+            columns=args.columns,
+            by=args.given,
+            outcomes=outcomes,
+            min_cell=limits.min_cell,
+            max_levels=limits.max_levels,
+            rows=rows,
+        ),
+        "partial": lambda: tables.call(
+            "partial_association",
+            column=args.target,
+            anchors=args.columns,
+            given=args.given,
+            max_levels=limits.max_levels,
+            rows=rows,
+        ),
     }
     return [made[r]() for r in dict.fromkeys(args.reads)]
 
@@ -187,7 +251,7 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if why_not := _scan_refusal(ws, args, kinds):
         return refuse(why_not)
     calls = _scan_calls(ws, args, kinds)
-    answers = tables.ask(ctx, ws, PRIMARY, calls, derived.recipe_of(ws))
+    answers = tables.ask(ctx, ws, PRIMARY, calls, _what_if(ws, args))
     return accepted(
         rows="exploration",
         **{
@@ -203,6 +267,11 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     kinds = _kinds(ws)
     if why_not := _refusal(ws, args, kinds):
         return refuse(why_not)
+    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
+    if found := agent_text_problems(
+        [t for n in args.leads for t in (n.why, n.uncertainty)], held, language=ctx.language
+    ):
+        return refuse("; ".join(found))
     if not args.leads:
         put(ws, LEADS, [])
         return accepted(recorded=0)
@@ -254,6 +323,26 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
         beyond_noise=[s["column"] for s in stored if s["p_value"] < s["noise_bar"]],
         **({"not_recorded": skipped} if skipped else {}),
     )
+
+
+_SHOWN_LEADS = 5
+
+
+def review_lines(ws: Workspace) -> list[str]:
+    """The block of the stage review that shows the leads the agent recorded: each with its
+    relation as code computed it and the agent's reasons, the ones beyond the noise bar first. It
+    renders the stored fields and states nothing more."""
+    found = sorted(
+        ws.get(LEADS) or [], key=lambda lead: lead["p_value"] / max(lead["noise_bar"], 1e-12)
+    )
+    if not found:
+        return []
+    # fields only: the words are the agent's, in the run's language, and the rest is data
+    return [
+        f"- {lead['column']} ~ {lead['target']} | {lead['why']} | {lead['uncertainty']} | "
+        f"p={lead['p_value']:.3g} noise_bar={lead['noise_bar']:.3g} n={lead['n']}"
+        for lead in found[:_SHOWN_LEADS]
+    ]
 
 
 def lead_tools() -> list[HarnessTool]:

@@ -7,28 +7,27 @@ not stated by the researcher. The contract item ``confirmations`` lists what is 
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Tool
+from logos_engine.ask_text import agent_text_problems
 from logos_engine.context import RunContext
 from logos_engine.harness import CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from logos_dataset import confirmations, dating, time_reading
 from logos_dataset.tools import provenance_words
+from logos_dataset.tools.common import refuse
 from logos_dataset.tools.provenance import PROVENANCE_ASKED, ask_provenance
 from logos_dataset.workspace import short_list
 
 CONFIRM_TIMING = ActionType(name="dataset.confirm_timing", group=ActionGroup.read_compute)
 CONFIRM_FLOOR = ActionType(name="dataset.confirm_floor", group=ActionGroup.read_compute)
 CONFIRM_PROVENANCE = ActionType(name="dataset.confirm_provenance", group=ActionGroup.read_compute)
-
-
-class NoArgs(BaseModel):
-    """The call takes no argument: code builds the question from the workspace."""
 
 
 def _mapped(ws: Workspace) -> str | None:
@@ -90,7 +89,28 @@ _PROVENANCE_SUMMARY = (
 )
 
 
-def _timing(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+class AskArgs(BaseModel):
+    question: str = Field(
+        default="",
+        max_length=600,
+        description="The question for the researcher in your own words, in the run's language: "
+        "what you found in the data, what you are unsure of and what their answer changes. "
+        "Code adds the facts it holds after your words (the passages, the counts); write no "
+        "number that is not a value of the workspace. Empty: code writes a fixed question.",
+    )
+
+
+def _words(ctx: RunContext, ws: Workspace, args: AskArgs) -> str | dict[str, Any]:
+    """The agent's question when it passes the one gate of text written for the researcher
+    (numbers of the workspace only, the run's language), else the observation that refuses it."""
+    if not args.question.strip():
+        return ""
+    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
+    found = agent_text_problems([args.question], held, language=ctx.language)
+    return refuse("; ".join(found)) if found else args.question.strip()
+
+
+def _timing(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(TIMING_RULES[:1], ws):
         return observation(found)
@@ -98,26 +118,35 @@ def _timing(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
     time_reading.read(ctx, ws)
     if found := violations(TIMING_RULES[1:], ws):
         return observation(found)
+    said = _words(ctx, ws, args)
+    if isinstance(said, dict):
+        return said
     asked = confirmations.timing_open(ws)
-    confirmations.ask_timing(ctx, ws)
+    confirmations.ask_timing(ctx, ws, said)
     left = confirmations.timing_open(ws)
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
-def _floor(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(FLOOR_RULES, ws):
         return observation(found)
+    said = _words(ctx, ws, args)
+    if isinstance(said, dict):
+        return said
     asked = confirmations.floor_open(ws)
-    confirmations.ask_floor(ctx, ws)
+    confirmations.ask_floor(ctx, ws, said)
     left = confirmations.floor_open(ws)
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
-def _provenance(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+def _provenance(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     ws = current_workspace()
+    said = _words(ctx, ws, args)
+    if isinstance(said, dict):
+        return said
     provenance_words.read_documents(ctx, ws)
-    ask_provenance(ctx, ws)
+    ask_provenance(ctx, ws, said)
     return accepted(recorded=ws.get("provenance") is not None)
 
 
@@ -149,8 +178,12 @@ def confirm_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_timing",
-                describe(_TIMING_SUMMARY, TIMING_RULES, ["confirm_timing()"]),
-                NoArgs,
+                describe(
+                    _TIMING_SUMMARY,
+                    TIMING_RULES,
+                    ['confirm_timing(question="<your question, in the run\'s language>")'],
+                ),
+                AskArgs,
                 _timing,
                 mutates=True,
             ),
@@ -159,8 +192,12 @@ def confirm_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_floor",
-                describe(_FLOOR_SUMMARY, FLOOR_RULES, ["confirm_floor()"]),
-                NoArgs,
+                describe(
+                    _FLOOR_SUMMARY,
+                    FLOOR_RULES,
+                    ['confirm_floor(question="<your question, in the run\'s language>")'],
+                ),
+                AskArgs,
                 _floor,
                 mutates=True,
             ),
@@ -169,8 +206,12 @@ def confirm_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_provenance",
-                describe(_PROVENANCE_SUMMARY, (), ["confirm_provenance()"]),
-                NoArgs,
+                describe(
+                    _PROVENANCE_SUMMARY,
+                    (),
+                    ['confirm_provenance(question="<your question, in the run\'s language>")'],
+                ),
+                AskArgs,
                 _provenance,
                 mutates=True,
             ),

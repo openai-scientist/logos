@@ -33,32 +33,55 @@ def test_a_recorded_lead_reaches_the_snapshot_with_its_computed_numbers(tmp_path
         assert lead["why"] == NOTE["why"] and "finding_id" not in lead
 
 
-def test_the_relations_the_agent_scans_read_the_exploration_rows_only(tmp_path):
+#: Per read of ``scan_relations``: the arguments that make its call, the answer key and the number
+#: of rows its answer counts (None when the answer refuses the rows asked).
+READS = {
+    "balance": ({}, lambda found: sum(found["balance"]["arms"].values())),
+    "distribution": (
+        {},
+        lambda found: sum(e["n"] + e["missing"] for e in found["marginals"].values()),
+    ),
+    "partial": (
+        {"given": ["Education"]},
+        lambda found: found.get("partial_association", {}).get("n_rows"),
+    ),
+}
+
+
+@pytest.mark.parametrize("read", READS)
+def test_the_relations_the_agent_scans_read_the_exploration_rows_only(tmp_path, read):
+    from logos_contract import TableCall
+
     from logos_dataset import derived, screen, tables
-    from logos_dataset.workspace import PRIMARY
+    from logos_dataset.tools import leads
+    from logos_dataset.workspace import PRIMARY, limits_of
 
     ctx, ws = prepared(tmp_path)
     mapped(ctx, ws)
-    got = call(
-        ctx, ws, "scan_relations", target="RemoteWork", columns=["YearsCode"], reads=["balance"]
-    )
+    more, counted = READS[read]
+    args = leads.ScanRelationsArgs(target="RemoteWork", columns=["YearsCode"], reads=[read], **more)
+    got = call(ctx, ws, "scan_relations", **args.model_dump())
+    (made,) = leads._scan_calls(ws, args, leads._kinds(ws))
+    assert made.args["rows"] == screen.exploration_rows(ws) and limits_of(ws).min_cell > 1
 
-    def arms(rows):
-        args = {
-            "outcomes": ["JobSat"],
-            "exposure": "RemoteWork",
-            "covariates": ["YearsCode"],
-            "min_cell": 5,
-            "max_levels": 20,
-            "rows": rows,
-        }
-        (found,) = tables.ask(
-            ctx, ws, PRIMARY, [tables.call("balance", **args)], derived.recipe_of(ws)
-        )
-        return sum(found["balance"]["arms"].values())
+    def rows_of(part):
+        wide = TableCall(op=made.op, args={**made.args, "rows": part})
+        (found,) = tables.ask(ctx, ws, PRIMARY, [wide], derived.recipe_of(ws))
+        return counted(found)
 
     exploration = screen.exploration_rows(ws)
     everything = {**exploration, "parts": ["exploration", "confirmation", "reserve"]}
-    assert sum(got["balance"]["arms"].values()) == arms(exploration)
-    # positive control: reading the other parts too would change the answer
-    assert arms(everything) > arms(exploration)
+    assert counted(got) == rows_of(exploration)
+    # positive control: asking for the other parts too changes the answer (or is refused)
+    assert rows_of(everything) != rows_of(exploration)
+
+
+def test_a_value_read_as_missing_in_a_scan_changes_that_scan_and_not_the_recipe(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    recipe = ws.get("cleaning_recipe")
+    scan = {"target": "RemoteWork", "columns": ["YearsCode"], "reads": ["distribution"]}
+    base = call(ctx, ws, "scan_relations", **scan)["marginals"]["YearsCode"]
+    wrong = call(ctx, ws, "scan_relations", **scan, treat_as_missing={"YearsCode": ["5"]})
+    assert wrong["marginals"]["YearsCode"]["missing"] > base["missing"]
+    assert ws.get("cleaning_recipe") == recipe

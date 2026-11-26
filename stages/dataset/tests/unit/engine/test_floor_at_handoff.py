@@ -34,6 +34,22 @@ def _ready(tmp_path, *, away):
     return ctx, ws, cards
 
 
+@pytest.mark.parametrize(
+    ("said", "asked"), [("Are these zeros real scores?", 1), ("It is 98765.", 0)]
+)
+def test_the_agents_own_question_goes_to_the_gate_as_written_and_a_made_up_number_does_not(
+    tmp_path, said, asked
+):
+    from tests.support import call
+
+    ctx, ws, cards = _ready(tmp_path, away=False)
+    got = call(ctx, ws, "confirm_floor", question=said)
+    # the agent's words first, then the facts as fields
+    assert [c.split("\n\n")[0] for c in cards] == ([said] if asked else [])
+    assert all("= 0 |" in c for c in cards)
+    assert ("error" in got) == (not asked)
+
+
 @pytest.mark.parametrize(("away", "cards"), [(False, 1), (True, 0)])
 def test_the_zeros_of_an_outcome_are_asked_at_the_hand_off_unless_the_researcher_is_away(
     tmp_path, away, cards
