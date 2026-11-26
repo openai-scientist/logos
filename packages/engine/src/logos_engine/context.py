@@ -44,6 +44,7 @@ from logos_contract import (
     UnsealResult,
 )
 from logos_contract.activity import ContentPayload
+from logos_contract.artifacts import ProjectViews
 from pydantic import BaseModel, Field, SecretStr
 
 from .ask_text import (
@@ -59,7 +60,7 @@ from .budget import TokenBudget
 from .host import DirectoryLogStore, claim
 from .jobs import run_job
 from .narrate import narrate
-from .publish import PlatformClient
+from .publish import PlatformClient, PlatformError
 from .spec import OutputValue, SpecError
 from .store import Assumption, RunStore, encode, open_prior, sha256, write_atomic
 
@@ -755,6 +756,24 @@ class RunContext:
     def unseal_blocking(self, request: UnsealRequest) -> UnsealResult:
         """``unseal`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(self.unseal(request))
+
+    async def project_view(self) -> ProjectViews | None:
+        """The project's records as they stand now (read only); None when no Platform is bound
+        or it cannot be reached, so the caller falls back to the frozen copy."""
+        if self._platform is None:
+            return None
+        self.checkpoint()
+        try:
+            return await self._platform.project_view()
+        except PlatformError:
+            return None
+
+    def project_view_blocking(self) -> ProjectViews | None:
+        """``project_view`` for sync steps (run in a worker thread); never call it from async
+        code."""
+        if self._platform is None or self._loop is None:
+            return None
+        return self._blocking(self.project_view())
 
     async def download(self, ref: ArtifactRef) -> bytes:
         """The bytes of a Platform artifact, checked against its sha256."""

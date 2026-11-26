@@ -12,12 +12,13 @@ test them."""
 
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple, get_args
 
 from logos_contract.artifacts import (
     ClaimVerdict,
     ClaimView,
     EarlierAnswer,
+    ObjectPin,
     ProjectRecordView,
     ProjectViews,
     RivalView,
@@ -25,6 +26,7 @@ from logos_contract.artifacts import (
     TriedCount,
     carried_ref,
 )
+from logos_contract.artifacts.project import RequestKind, RequestState, RequestTarget
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
@@ -57,7 +59,22 @@ ALWAYS_SHOWN = (
     "column",
     "word",
     "columns",
+    "schema_id",
+    "artifact_id",
+    "sha256",
+    "from_scope",
+    "to",
+    "request_kind",
+    "reasons",
+    "evidence_refs",
+    "request_state",
 )
+#: The values a request field may hold; a record with another value shows nothing of that field.
+_REQUEST_VALUES = {
+    "to": get_args(RequestTarget),
+    "request_kind": get_args(RequestKind),
+    "request_state": get_args(RequestState),
+}
 #: Payload keys a view shows only when the record's snapshot differs from the viewing run's.
 OTHER_SNAPSHOT_ONLY = ("verdict", "grade")
 
@@ -115,8 +132,10 @@ def made_on_this_snapshot(record: Any, viewer_snapshot: str | None) -> bool:
 
 def _clean(key: str, value: Any) -> bool:
     """Whether a payload value has the type its key allows (words, a count, lists of words)."""
-    if key in ("subgroups", "gaps", "columns"):
+    if key in ("subgroups", "gaps", "columns", "reasons", "evidence_refs"):
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    if key in _REQUEST_VALUES:
+        return value in _REQUEST_VALUES[key]
     if key == "count":
         return isinstance(value, int) and not isinstance(value, bool)
     return isinstance(value, str)
@@ -128,7 +147,14 @@ def record_view(record: Any, viewer_snapshot: str | None) -> ProjectRecordView:
     keys = ALWAYS_SHOWN if hidden else (*ALWAYS_SHOWN, *OTHER_SNAPSHOT_ONLY)
     payload = record.payload or {}
     shown = {key: payload[key] for key in keys if key in payload and _clean(key, payload[key])}
+    pins = []
+    for raw in payload.get("pins") or []:
+        try:
+            pins.append(ObjectPin.model_validate(raw))
+        except ValidationError:
+            continue
     return ProjectRecordView(
+        pins=pins,
         record_id=str(record.id),
         kind=record.kind,
         run_id=str(record.run_id),
@@ -601,6 +627,89 @@ def render_brief(
     return rendered, cut
 
 
+def open_requests(records: Iterable[Any], scope: str | None) -> list[Any]:
+    """The requests addressed to ``scope`` that no later record has replaced and that are still
+    open, oldest first. Without a scope, every open request."""
+    every = ordered(records)
+    replaced = {r.supersedes for r in every if r.supersedes is not None}
+    return [
+        r
+        for r in every
+        if r.kind == "request"
+        and r.id not in replaced
+        and (r.payload or {}).get("request_state") == "open"
+        and (scope is None or (r.payload or {}).get("to") == scope)
+    ]
+
+
+class LineageStep(NamedTuple):
+    """One pinned object on the way from a result back to the data."""
+
+    record_id: str
+    schema_id: str
+    artifact_id: str
+    sha256: str
+    stage_key: str | None
+    run_id: str
+
+
+class Lineage(NamedTuple):
+    """The objects a record was built on, nearest first, the pins that name no object record
+    (``unresolved``: an artifact no stage published, or one whose hash differs from the pin) and
+    the dataset snapshot of the starting record."""
+
+    steps: list[LineageStep]
+    unresolved: list[ObjectPin]
+    snapshot_sha256: str | None
+
+
+def lineage(records: Iterable[Any], record_id: str) -> Lineage | None:
+    """The chain of pinned objects behind a record (a finding, a test verdict, an object): the
+    objects its stage run published, then those each was built on, down to the first stage that
+    took no input. None when no record has this id. A pure function of the records."""
+    every = ordered(records)
+    start = next((r for r in every if str(r.id) == record_id), None)
+    if start is None:
+        return None
+    objects = [r for r in every if r.kind == "object"]
+    by_artifact = {(r.payload or {}).get("artifact_id"): r for r in objects}
+    if start.kind == "object":
+        queue = [start]
+    else:
+        queue = [r for r in objects if r.stage_run_id and r.stage_run_id == start.stage_run_id]
+    steps: list[LineageStep] = []
+    unresolved: list[ObjectPin] = []
+    seen: set[str] = set()
+    while queue:
+        record = queue.pop(0)
+        payload = record.payload or {}
+        artifact_id = payload.get("artifact_id")
+        if artifact_id in seen:
+            continue
+        seen.add(artifact_id)
+        steps.append(
+            LineageStep(
+                str(record.id),
+                payload.get("schema_id", ""),
+                artifact_id,
+                payload.get("sha256", ""),
+                payload.get("stage_key"),
+                str(record.run_id),
+            )
+        )
+        for raw in payload.get("pins") or []:
+            try:
+                pin = ObjectPin.model_validate(raw)
+            except ValidationError:
+                continue
+            found = by_artifact.get(pin.artifact_id)
+            if found is None or (found.payload or {}).get("sha256") != pin.sha256.lower():
+                unresolved.append(pin)
+            else:
+                queue.append(found)
+    return Lineage(steps, unresolved, start.snapshot_sha256)
+
+
 def build_views(
     records: Iterable[Any],
     *,
@@ -614,12 +723,14 @@ def build_views(
     run_files: Mapping[str, str] | None = None,
     owner: str | None = None,
     own_stage_runs: Collection[str] = (),
+    scope: str | None = None,
 ) -> ProjectViews:
     """All the views of one project for one run, from its records. ``run_files`` names the
     dataset file each run of the project was started on (``earlier_answers``); ``owner`` is the
     user who started the viewing run, whose settled premises it takes (``settled_premises``);
     ``own_stage_runs`` are the earlier stage runs of the viewing stage in this run, whose
-    premises it takes as well."""
+    premises it takes as well. ``scope`` is the stage the views are for: it sees the open requests
+    addressed to it."""
     every = ordered(records)
     # a premise reaches the run as a record it takes, never as a line of the records view
     rows = [r for r in every if r.kind != "premise"]
@@ -653,6 +764,9 @@ def build_views(
         open_work=work,
         lessons=found,
         records=[record_view(r, viewer_snapshot) for r in rows],
+        requests=[record_view(r, viewer_snapshot) for r in open_requests(rows, scope)]
+        if scope
+        else [],
         earlier_answers=answers,
         rivals=rivals,
         premises=settled_premises(

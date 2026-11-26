@@ -24,6 +24,45 @@ logger = logging.getLogger(__name__)
 FILENAME = "project_views.json"
 
 
+async def _assemble(
+    db, run: ResearchRun, records, own: set[str], scope: str | None
+) -> ProjectViews:
+    settings = await load_platform_settings(db)
+    problem = load(run).problem
+    files = {
+        str(run_id): sha
+        for run_id, sha in await db.execute(
+            select(ResearchRun.id, DatasetVersion.sha256)
+            .join(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
+            .where(ResearchRun.project_id == run.project_id)
+        )
+    }
+    return build_views(
+        records,
+        run_id=str(run.id),
+        run_files=files,
+        viewer_snapshot=snapshot_of(run),
+        problem=problem.text if problem is not None else None,
+        tokens_used=run.tokens_used,
+        token_budget=run.token_budget,
+        brief_chars=settings.project_brief_chars,
+        lesson_min_runs=settings.project_lesson_min_runs,
+        owner=str(run.created_by_user_id),
+        own_stage_runs=own,
+        scope=scope,
+    )
+
+
+async def live_project_views(db, run: ResearchRun, scope: str) -> ProjectViews:
+    """The views of the run's project as its records stand now, every scope's work in them, for a
+    stage that reads while it runs. It changes nothing. It shows what ``record_view`` shows and no
+    more: no estimate, interval or p value, and a verdict word only for another snapshot."""
+    records = (
+        await db.scalars(select(ProjectRecord).where(ProjectRecord.project_id == run.project_id))
+    ).all()
+    return await _assemble(db, run, records, set(), scope)
+
+
 async def build_project_views(
     db, app_state, run: ResearchRun, stage_key: str | None = None
 ) -> ProjectViews | None:
@@ -64,29 +103,7 @@ async def build_project_views(
             ]
             if not records:
                 return None
-        settings = await load_platform_settings(db)
-        problem = load(run).problem
-        files = {
-            str(run_id): sha
-            for run_id, sha in await db.execute(
-                select(ResearchRun.id, DatasetVersion.sha256)
-                .join(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
-                .where(ResearchRun.project_id == run.project_id)
-            )
-        }
-        return build_views(
-            records,
-            run_id=str(run.id),
-            run_files=files,
-            viewer_snapshot=snapshot_of(run),
-            problem=problem.text if problem is not None else None,
-            tokens_used=run.tokens_used,
-            token_budget=run.token_budget,
-            brief_chars=settings.project_brief_chars,
-            lesson_min_runs=settings.project_lesson_min_runs,
-            owner=str(run.created_by_user_id),
-            own_stage_runs=own,
-        )
+        return await _assemble(db, run, records, own, stage_key)
     except Exception as exc:
         logger.exception("project views of run %s could not be built", run.id)
         return ProjectViews(
