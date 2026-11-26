@@ -155,15 +155,15 @@ _RULES = (
     "cannot_repair with the reason, then finish.\n"
 )
 _OUTCOME_RULES = (
-    "The reasons, the values and the contract status below are current when this task starts. "
-    "Read an object when its value is cut or the repair needs another one. The outcome is met "
-    "when every item of it is green or not applicable. You may change any object of the "
-    "outcome, in any order, including one whose item is green, when "
-    "that is what a red item needs; call contract_status after a change to see what is still "
-    "red. The answer is accepted only when every item of this task is green or not applicable, "
-    "except an item that still waits for an unmet item, or when code has a call ready for a red "
-    "item: finish then, and code makes that call, not you. If your tools cannot repair an item, "
-    "call cannot_repair with that item and the reason, then finish.\n"
+    "The rows below are feedback on what is still missing or wrong in the work, not the goal: the "
+    "goal is the one above. Choose the order and the method, and change any object of the "
+    "outcome when the work needs it, including one whose row is green. The reasons, the values "
+    "and the contract status are current when this task starts. Read an object when its value is "
+    "cut or the work needs another one, and call contract_status after a change to see what the "
+    "checks say. The outcome counts as met only when every row is green or not applicable, "
+    "except a row that still waits for an unmet row, or when code has a call ready for a red "
+    "row: finish then, and code makes that call, not you. If your tools cannot meet a row, "
+    "call cannot_repair with that row and the reason, then finish.\n"
 )
 _GOAL_RULES = (
     "The rows below are feedback on the work, not a list of tasks: choose the order, the method "
@@ -1020,7 +1020,7 @@ def _outcome_task(
     opening = (
         f"{own}\nTask of outcome {outcome.key}: {outcome.goal}.\n{_GOAL_RULES}"
         if own
-        else f"Reach outcome {outcome.key}: {outcome.goal}.\n{_OUTCOME_RULES}"
+        else f"Work of outcome {outcome.key}: {outcome.goal}.\n{_OUTCOME_RULES}"
     )
     heading = "Feedback rows of the outcome" if own else "Items of the outcome"
     return (
