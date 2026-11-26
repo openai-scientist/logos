@@ -79,22 +79,11 @@ def _cut(text: str) -> str:
 
 
 def node_line(i: int, node: dict[str, Any], lang: str) -> str:
-    """One option of the question: the node's line with its estimate, interval, rows and the p
-    adjusted over the whole tree, each number as computed."""
-    e = node.get("estimate")
-    if not e:
-        return say("choose_node_bare", lang, i=i, line=_cut(node.get("line") or node["node_id"]))
-    return say(
-        "choose_node",
-        lang,
-        i=i,
-        line=_cut(node.get("line") or node["node_id"]),
-        value=_short(e.get("value")),
-        low=_short(e.get("ci_low")),
-        high=_short(e.get("ci_high")),
-        n=_short(e.get("n_used")),
-        p=_short(node.get("p_bh")),
-    )
+    """One option of the question: the node's line, which already carries its estimate, interval,
+    rows and the p adjusted over the whole tree as the tree computed them (``tree.line_of``). A
+    line with an estimate is not cut, so no number is lost; one without is."""
+    line = node.get("line") or node["node_id"]
+    return say("choose_node_bare", lang, i=i, line=line if node.get("estimate") else _cut(line))
 
 
 def _fit_line(ws: Workspace, best: dict[str, Any], lang: str) -> str:

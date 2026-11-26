@@ -120,19 +120,34 @@ def _problems(answer: TierAnswer, passages: dict[str, list[str]]) -> list[str]:
     if extra := sorted({c for c in said if c not in columns or said.count(c) > 1}):
         problems.append(f"answer each listed column once and no other: {', '.join(extra)}")
     for found in answer.columns:
-        if found.column not in passages:
-            continue
-        if found.tier == "unknown":
-            if found.quote.strip():
-                problems.append(f"{found.column}: an unknown tier has no quote")
-            continue
-        wanted = documents._flat(found.quote)
-        if not wanted or not any(wanted in documents._flat(p) for p in passages[found.column]):
-            problems.append(
-                f"{found.column}: copy the quote exactly from one of its own listed passages, or "
-                "say unknown"
-            )
+        if found.column in passages:
+            problems += _item_problems(found, passages)
     return problems
+
+
+def _item_problems(found: ColumnTier, passages: dict[str, list[str]]) -> list[str]:
+    if found.tier == "unknown":
+        return [f"{found.column}: an unknown tier has no quote"] if found.quote.strip() else []
+    wanted = documents._flat(found.quote)
+    if not wanted or not any(wanted in documents._flat(p) for p in passages[found.column]):
+        return [
+            f"{found.column}: copy the quote exactly from one of its own listed passages, or say "
+            "unknown"
+        ]
+    return []
+
+
+def _standing(answer: TierAnswer, passages: dict[str, list[str]]) -> list[ColumnTier]:
+    """The answered columns that stand on their own: listed, answered once, quote from their own
+    passages. A column that fails is left undated; the others are kept."""
+    said = [c.column for c in answer.columns]
+    return [
+        found
+        for found in answer.columns
+        if found.column in passages
+        and said.count(found.column) == 1
+        and not _item_problems(found, passages)
+    ]
 
 
 def _kept(
@@ -196,9 +211,9 @@ def date(ctx: RunContext, ws: Workspace) -> None:
             finish=Finish(TierAnswer, check),
             repairs=1,
         )
-        if result.output is None or _problems(result.output, batch):
+        if result.output is None:
             continue
-        answers += [(found, batch[found.column]) for found in result.output.columns]
+        answers += [(found, batch[found.column]) for found in _standing(result.output, batch)]
     gaps, dated = [], False
     for found, listed in answers:
         claim, why = _kept(ctx, ws, found, listed)

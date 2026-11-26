@@ -154,15 +154,19 @@ def _grounds(call: Call) -> str | None:
         return None
     adjusting = ("confounder", "precision")
     given = {column: (role, why.strip()) for column, role, why in call.roles}
-    candidates = candidates_of(call.ws, call.hypothesis_id)
-    if missing := [c for c in candidates if c not in given or not given[c][1]]:
+    # a column in the set needs its role and reason; a column left out needs them only when named
+    if missing := [
+        c for c in dict.fromkeys([*call.covariates, *given]) if c not in given or not given[c][1]
+    ]:
         return (
-            f"roles has no role and reason for {', '.join(missing)}: give every candidate column, "
-            "in the set or out, its role and a one-line reason"
+            f"roles has no role and reason for {', '.join(missing)}: give every column in the "
+            "set, and every column you name outside it, its role and a one-line reason"
         )
     if clash := [c for c in call.covariates if c in given and given[c][0] not in adjusting]:
         return f"{clash[0]} is in covariates but its role {given[clash[0]][0]} leaves it out"
-    if clash := [c for c in candidates if c not in call.covariates and given[c][0] in adjusting]:
+    if clash := [
+        c for c, (role, _) in given.items() if c not in call.covariates and role in adjusting
+    ]:
         return f"{clash[0]} has the role {given[clash[0]][0]} but covariates leaves it out"
     return None
 

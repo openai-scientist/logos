@@ -173,27 +173,44 @@ def _problems(answer: TierAnswer, passages: dict[str, str]) -> list[str]:
     if extra := sorted({c for c in said if c not in columns or said.count(c) > 1}):
         problems.append(f"answer each listed column once and no other: {', '.join(extra)}")
     for found in answer.columns:
-        held = documents._flat(passages.get(found.column, ""))
-        for question, value, sentence in (
-            ("exposure", found.exposure, found.exposure_sentence),
-            ("outcome", found.outcome, found.outcome_sentence),
-        ):
-            if value == "unknown" and sentence.strip():
-                problems.append(f"{found.column}: an unknown {question} answer has no sentence")
-            elif value != "unknown" and not (
-                sentence.strip() and documents._flat(sentence) in held
-            ):
-                problems.append(
-                    f"{found.column}: the {question} answer needs the sentence of its own passage "
-                    "it rests on, copied exactly; say unknown when the passage does not say"
-                )
-        sentence = found.recorded_sentence.strip()
-        if found.recorded_later != bool(sentence and documents._flat(sentence) in held):
-            problems.append(
-                f"{found.column}: recorded_later true needs the sentence of its own passage that "
-                "says so, copied exactly; false has no sentence"
-            )
+        problems += _item_problems(found, passages)
     return problems
+
+
+def _item_problems(found: ColumnReading, passages: dict[str, str]) -> list[str]:
+    problems = []
+    held = documents._flat(passages.get(found.column, ""))
+    for question, value, sentence in (
+        ("exposure", found.exposure, found.exposure_sentence),
+        ("outcome", found.outcome, found.outcome_sentence),
+    ):
+        if value == "unknown" and sentence.strip():
+            problems.append(f"{found.column}: an unknown {question} answer has no sentence")
+        elif value != "unknown" and not (sentence.strip() and documents._flat(sentence) in held):
+            problems.append(
+                f"{found.column}: the {question} answer needs the sentence of its own passage "
+                "it rests on, copied exactly; say unknown when the passage does not say"
+            )
+    sentence = found.recorded_sentence.strip()
+    if found.recorded_later != bool(sentence and documents._flat(sentence) in held):
+        problems.append(
+            f"{found.column}: recorded_later true needs the sentence of its own passage that "
+            "says so, copied exactly; false has no sentence"
+        )
+    return problems
+
+
+def _standing(answer: TierAnswer, passages: dict[str, str]) -> list[ColumnReading]:
+    """The answered columns that stand on their own: listed, answered once, each sentence from
+    its own passage. A column that fails keeps its proposed tier; the others are read."""
+    said = [c.column for c in answer.columns]
+    return [
+        found
+        for found in answer.columns
+        if found.column in passages
+        and said.count(found.column) == 1
+        and not _item_problems(found, passages)
+    ]
 
 
 def read(ctx: RunContext, ws: Workspace) -> None:
@@ -227,10 +244,10 @@ def read(ctx: RunContext, ws: Workspace) -> None:
         finish=Finish(TierAnswer, check),
         repairs=1,
     )
-    if result.output is None or _problems(result.output, passages):
+    if result.output is None:
         return
     recalled = []
-    for found in result.output.columns:
+    for found in _standing(result.output, passages):
         tier, ref, _ = cited[found.column]
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, found.column)
         if record is None:

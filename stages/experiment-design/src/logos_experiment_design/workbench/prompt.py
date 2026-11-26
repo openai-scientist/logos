@@ -23,7 +23,8 @@ what the researcher answered, and the researcher may decline any of it. What is 
   means nobody does and the plan says so;
 - the adjustment (set_adjustment): which columns the design holds fixed, with a role (confounder,
   precision, instrument-excluded, mediator-excluded or not-related) and a one-line reason for
-  every candidate column, in the set or out; code refuses the call without them. A researcher
+  every column in the set and every column you name outside it; code refuses the call without
+  them. A researcher
   who approved a set at an earlier lock keeps it: do not choose again unless they ask.
   Code adds the comparison of every column placed before the exposure and lists the differences
   at the lock. try_adjustment shows on
