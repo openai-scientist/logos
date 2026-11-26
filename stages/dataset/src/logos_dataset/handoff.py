@@ -80,6 +80,7 @@ from logos_dataset.workspace import (
     published_split,
     question_rows,
     sources_of,
+    stated_limits,
     survey_answers,
     survey_design,
 )
@@ -633,6 +634,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "table_limits": [
             *(computed[1] if computed else []),
             *card_lines.limits(ws.get(card_lines.LINES)),
+            *stated_limits(ws),
         ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)

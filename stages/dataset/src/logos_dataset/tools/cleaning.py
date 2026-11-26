@@ -62,6 +62,8 @@ from logos_dataset.tools.common import (
 )
 from logos_dataset.words import close_columns, open_words
 from logos_dataset.workspace import (
+    DOUBTS_ON_VALUES,
+    LEAVE_AS_IS,
     anomalies_of,
     columns_of,
     dictionary_of,
@@ -651,12 +653,15 @@ def _describe_replace(args: ReplaceCheckArgs) -> str:
 
 
 class NoRuleArgs(BaseModel):
-    kind: Literal["no_bound", "no_unit"] = Field(
+    kind: Literal["no_bound", "no_unit", "leave_as_is"] = Field(
         description="no_bound: a numeric covariate has no valid range (a question variable needs "
-        "one and is refused); no_unit: a numeric column has no unit."
+        "one and is refused); no_unit: a numeric column has no unit; leave_as_is: a suspect_code "
+        "or extreme_values anomaly of the column (cites) stays in the table as a limit you state, "
+        "with your reason."
     )
     columns: list[str] = Field(min_length=1, max_length=1)
-    reason: str = Field(description="Why no such rule holds for the data.")
+    reason: str = Field(description="Why no such rule holds for the data, or why it is left.")
+    cites: str | None = Field(None, description="For leave_as_is: the id of the anomaly.")
 
 
 class NoRulesArgs(BaseModel):
@@ -705,7 +710,23 @@ def _no_bound_off_question(call: _NoRule) -> str | None:
     return None
 
 
+def _leave_cites(call: _NoRule) -> str | None:
+    if call.args.kind != LEAVE_AS_IS:
+        return None
+    found = next((a for a in anomalies_of(call.ws) if a["id"] == call.args.cites), None)
+    if found is None or call.args.columns[0] not in found.get("columns", []):
+        return "cite the id of an anomaly of this column"
+    if found["kind"] not in DOUBTS_ON_VALUES:
+        return f"anomaly {call.args.cites} is not a doubt about values: answer it another way"
+    return None
+
+
 NO_RULE_RULES = (
+    ToolRule(
+        "A leave_as_is entry cites a suspect_code or extreme_values anomaly of its column.",
+        _leave_cites,
+        "cite the anomaly",
+    ),
     ToolRule(
         "The column is a column of the dictionary.",
         _no_rule_known,
@@ -732,7 +753,11 @@ def _no_rule_schema(ws: Workspace) -> dict[str, Any]:
 
 
 def _describe_no_rules(args: NoRulesArgs) -> str:
-    what = {"no_bound": "has no valid range", "no_unit": "has no unit"}
+    what = {
+        "no_bound": "has no valid range",
+        "no_unit": "has no unit",
+        LEAVE_AS_IS: "keeps an anomaly as it is",
+    }
     return "\n".join(
         f"{'+'.join(e.columns)}: {what[e.kind]} ({e.reason.strip()})" for e in args.entries
     )
@@ -752,10 +777,19 @@ def _record_no_rule(ctx: RunContext, raw: Any) -> dict[str, Any]:
         waivers = [
             w
             for w in waivers
-            if not (w["kind"] == entry.kind and set(w["columns"]) == set(entry.columns))
+            if not (
+                w["kind"] == entry.kind
+                and set(w["columns"]) == set(entry.columns)
+                and w.get("cites") == entry.cites
+            )
         ]
         waivers.append(
-            {"kind": entry.kind, "columns": entry.columns, "reason": entry.reason.strip()}
+            {
+                "kind": entry.kind,
+                "columns": entry.columns,
+                "reason": entry.reason.strip(),
+                **({"cites": entry.cites} if entry.cites else {}),
+            }
         )
         stored.append({"recorded": entry.kind, "columns": entry.columns})
     if stored:

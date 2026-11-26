@@ -21,7 +21,7 @@ from logos_engine.harness import Workspace
 from logos_tables.masks import TOKEN_ANOMALY
 from logos_tables.quality import suppress_counts
 
-from logos_dataset.workspace import anomalies_of, put_anomalies, short_list
+from logos_dataset.workspace import SUSPECT_GAP, anomalies_of, put_anomalies, short_list
 
 _COLUMN_REASONS = {
     OUTSIDE_SCOPE: "{name} holds free text, which is outside the supported scope: the stage "
@@ -185,10 +185,7 @@ def numeric_anomalies(
     for item in answer.get("suspect_codes", []):
         column, value, rows = item["column"], _value_text(item), item["n_rows"]
         if rows is None:  # a count under the minimum cell: its value would describe those rows
-            gaps.append(
-                f"{column}: a value far from the rest of the column may be a code for a missing "
-                "or invalid answer; too few rows hold it for it to be named"
-            )
+            gaps.append(SUSPECT_GAP.format(column=column))
             continue
         found.append(
             {

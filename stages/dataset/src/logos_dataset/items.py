@@ -59,6 +59,7 @@ from logos_dataset.workspace import (
     short_list,
     source_ids,
     sources_of,
+    undecided_on_question,
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
@@ -311,6 +312,15 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         _named(
             "the researcher must say what these words mean in their open columns (answer_word)",
             [a["id"] for a, _ in open_words(ws)],
+        )
+        or ""
+    )
+    problems.append(
+        _named(
+            "decide each of these doubts about values on a column of the question: a recipe "
+            "step that answers it, a check that shows it, or a limit you state and leave "
+            "(record_no_rule leave_as_is, citing the anomaly, with your reason)",
+            [a["id"] for a in undecided_on_question(ws, answered)],
         )
         or ""
     )

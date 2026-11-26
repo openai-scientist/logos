@@ -84,7 +84,7 @@ from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end
 from logos_dataset.tools.provenance import _decide as decide_provenance
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import AGENT_VIEWS, limits_of
+from logos_dataset.workspace import AGENT_VIEWS, limits_of, stated_limits
 
 #: The workspace object the review before a not_fit verdict's acceptance is keyed on: the card
 #: the snapshot the reviewer reads is built from.
@@ -433,7 +433,11 @@ def _review_lines(ws: Workspace) -> list[str]:
 def _table_limits(ws: Workspace) -> list[str]:
     """The limits on the table, as the card publishes them: the agent weighs them in its account."""
     computed = derived.verdict(ws)
-    return [*(computed[1] if computed else []), *card_lines.limits(ws.get(card_lines.LINES))]
+    return [
+        *(computed[1] if computed else []),
+        *card_lines.limits(ws.get(card_lines.LINES)),
+        *stated_limits(ws),
+    ]
 
 
 def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:

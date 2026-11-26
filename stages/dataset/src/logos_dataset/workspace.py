@@ -396,6 +396,59 @@ def question_columns(ws: Workspace) -> list[str]:
     return list(dict.fromkeys(r["column"] for r in question_rows(ws) if r.get("column")))
 
 
+#: The gap told when a suspect code is held by too few rows to name it.
+SUSPECT_GAP = (
+    "{column}: a value far from the rest of the column may be a code for a missing or invalid "
+    "answer; too few rows hold it for it to be named"
+)
+#: The anomalies that are a doubt about values, which stay in the table: one on a column of the
+#: question is decided by the agent (``undecided_on_question``).
+DOUBTS_ON_VALUES = ("suspect_code", "extreme_values")
+LEAVE_AS_IS = "leave_as_is"
+
+
+def left_as_is(ws: Workspace) -> set[str]:
+    """The anomalies the agent chose to leave as they are, with a reason."""
+    return {
+        str(w["cites"])
+        for w in ws.get("check_waivers") or []
+        if w.get("kind") == LEAVE_AS_IS and w.get("cites") and str(w.get("reason", "")).strip()
+    }
+
+
+def undecided_on_question(ws: Workspace, answered: set[str]) -> list[dict[str, Any]]:
+    """The doubts about values on a column of the question that no recipe step, plan requirement,
+    failing check on the column or stated limit answers: the agent decides each before the
+    validity outcome is met."""
+    asked = set(question_columns(ws))
+    found = anomalies_of(ws)
+    decided = answered | left_as_is(ws)
+    checked = {c for a in found if str(a["id"]).startswith("check:") for c in a.get("columns", [])}
+    return [
+        a
+        for a in found
+        if a["kind"] in DOUBTS_ON_VALUES
+        and a["id"] not in decided
+        and (asked & set(a.get("columns") or [])) - checked
+    ]
+
+
+def stated_limits(ws: Workspace) -> list[str]:
+    """The limits the agent states for the question's columns: an anomaly left as it is, with its
+    reason, and a suspect code held by too few rows to name, which stays a gap and a limit."""
+    by_id = {a["id"]: a for a in anomalies_of(ws)}
+    limits = [
+        f"{by_id[w['cites']]['text']}; left as it is: {str(w['reason']).strip()}"
+        for w in ws.get("check_waivers") or []
+        if w.get("kind") == LEAVE_AS_IS
+        and w.get("cites") in by_id
+        and str(w.get("reason", "")).strip()
+    ]
+    gaps = (ws.get("data_card") or {}).get("gaps") or []
+    limits += [g for c in question_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
+    return limits
+
+
 def complete_columns(ws: Workspace) -> list[str]:
     """The question columns a row must fill to count as complete. A column that only says who the
     question is about is left out: a blank there says nothing of the answer."""

@@ -4,7 +4,7 @@ out. A key, and more of a column than a rule may cut, stay whatever the step say
 
 import pytest
 
-from logos_dataset.workspace import put_anomalies
+from logos_dataset.workspace import columns_of, put, put_anomalies, stated_limits
 from tests.support import call, confirmed, one_check, prepared, stated
 
 
@@ -100,3 +100,44 @@ def test_the_values_of_a_key_are_never_read_as_a_missing_code(state):
     found = _codes(ctx, ws, "ResponseId", cited, "600")
     assert "is a key" in found["error"]
     assert ws.get("cleaning_recipe")["steps"] == []
+
+
+def _validity_reason(ws):
+    from logos_dataset import items
+
+    return items.check_cleaning_recipe(ws).reason or ""
+
+
+def test_a_suspect_code_on_a_question_column_is_decided_before_the_outcome_is_met(state):
+    ctx, ws = state
+    put(ws, "question_map", [{"kind": "exposure", "column": "Pay", "coverage": "covered"}])
+    other = next(c for c in columns_of(ws) if c != "Pay")
+    outside = _suspect(ws, other, "999")
+    assert outside not in _validity_reason(ws)  # control: off the question, feedback only
+    cited = _suspect(ws, "Pay", "2000000")
+    assert cited in _validity_reason(ws)
+    # a reasonless entry is refused, and the doubt stays open
+    bad = call(
+        ctx,
+        ws,
+        "record_no_rule",
+        entries=[{"kind": "leave_as_is", "columns": ["Pay"], "cites": cited, "reason": " "}],
+    )
+    assert bad["refused"]
+    assert cited in _validity_reason(ws)
+    done = call(
+        ctx,
+        ws,
+        "record_no_rule",
+        entries=[
+            {
+                "kind": "leave_as_is",
+                "columns": ["Pay"],
+                "cites": cited,
+                "reason": "pay above a million exists in this firm",
+            }
+        ],
+    )
+    assert done["ok"]
+    assert cited not in _validity_reason(ws)
+    assert any("pay above a million" in line for line in stated_limits(ws))
