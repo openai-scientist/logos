@@ -117,13 +117,20 @@ def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
     """Whether ``name`` may stand before the exposure: the timeline, with the researcher's
     answers, says so, or, with ``agent``, nobody ordered it either way and an agent's order of it
     stands on a checked ground (``ledger.standing_orders``), or the researcher's own role admits
-    it; such an order stays a premise. A role an agent stated in parts places nothing: it is a
-    proposal the timing question puts to the researcher."""
+    it, or its order is ruled before and the parts of an agent's role do not contradict it; such
+    an order stays a premise. A role an agent stated in parts places nothing: it is a proposal
+    the timing question puts to the researcher."""
     if _placed_before(ws, hid, name):
         return True
     if not agent or not order_is_open(ws, hid, name):
         return False
-    return name in ledger.standing_orders(ws, hid) or ledger.researcher_admits(ws, hid, name)
+    return (
+        name in ledger.standing_orders(ws, hid)
+        or ledger.researcher_admits(ws, hid, name)
+        # an order ruled before the exposure that no part of the agent's role contradicts: a part
+        # left cannot tell stays a stated limit (``ledger.role_limits``)
+        or (ledger.ruled_before(ws, name) and ledger.role_problem(ws, hid, name) is None)
+    )
 
 
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:

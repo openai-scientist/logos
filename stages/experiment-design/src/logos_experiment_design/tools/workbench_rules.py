@@ -121,6 +121,8 @@ def _not_barred(call: Call) -> str | None:
         ):
             continue  # the researcher's role is put to them once, in the set's own question
         why = barred_reason(call.ws, hid, name, outcome, agent=False)
+        if why == NOT_PLACED and ledger.ruled_before(call.ws, name):
+            continue  # its order is ruled: the set's own feedback names what keeps it out, if any
         if why == NOT_PLACED and order_is_open(call.ws, hid, name):
             if name in reasons:
                 # the parts are recorded as the agent's proposal; they place nothing, so the
