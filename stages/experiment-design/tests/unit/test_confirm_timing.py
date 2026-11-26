@@ -189,6 +189,9 @@ def test_a_typed_reply_places_a_column_only_on_the_researchers_own_words(
         assert held.value == word
     if item[0] == "open":
         assert [(r.open, r.unplaced) for r in shown] == [((("Age", quote),), ())]
+    # S4: a typed reply that came to no answer is flagged unread, never recorded as "did not say"
+    unread = {line["column"] for line in entry_of(ws)["code_decided"] if "unread" in line}
+    assert ("Age" in unread) is (word == "unknown")
 
 
 def test_the_word_of_an_order_line_is_the_time_the_reply_gives_the_outcome(placed, monkeypatch):
@@ -445,6 +448,26 @@ def test_a_tier_the_researcher_confirmed_in_an_earlier_stage_is_not_asked_again(
     assert "WorkExp" in ws.get(KEY)["asked"]
     limits = entry_of(ws).get("timing_cannot_tell") or []
     assert ("Country" in limits) is (said == "unknown")
+
+
+def test_timing_is_confirmed_when_the_researcher_answered_even_if_the_plan_does_not_follow(
+    at_timing,
+):
+    """The researcher's answer on every related column confirms the timing; a column the plan
+    does not follow is named apart, so the record never says "not confirmed" over an answer."""
+    from logos_experiment_design.timing import words_of
+    from logos_experiment_design.tools.timing import _drop
+
+    ctx, ws = at_timing
+    asked(ctx, ws)
+    assert entry_of(ws)["timing_confirmed"] is True
+    assert "timing_plan_differs" not in entry_of(ws)  # control: the plan follows each answer
+    # the plan moves a column off the researcher's answer (an agent's set the answer does not move)
+    answered = [c for c, w in words_of(ws, "H1").items() if w == "before"]
+    _drop(ws, "H1", answered[:1])
+    entry = entry_of(ws)
+    assert entry["timing_confirmed"] is True and entry["timing_source"] == "researcher"
+    assert entry["timing_plan_differs"] == answered[:1]
 
 
 def test_a_column_placed_before_that_the_set_leaves_out_is_reported(at_timing):

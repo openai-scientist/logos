@@ -360,7 +360,9 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
                 "",
                 adjustment.SENTENCE,
                 timing_words(
-                    bool(entry.get("timing_confirmed")), str(entry.get("timing_source") or "")
+                    bool(entry.get("timing_confirmed")),
+                    str(entry.get("timing_source") or ""),
+                    entry.get("timing_plan_differs") or (),
                 ),
                 "",
             ]

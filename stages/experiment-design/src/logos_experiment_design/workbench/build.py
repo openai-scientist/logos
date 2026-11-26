@@ -242,6 +242,33 @@ def _rival_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None
         )
 
 
+def _common_cause_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None:
+    """The limit each recorded common cause that the set leaves out leaves: the plan states it,
+    with the reason it was left out, so it is never dropped silently. Code adds no column."""
+    hid = h["id"]
+    exposure, outcome = h["exposure"][0], h["outcome"][0]
+    left = ledger.left_out_causes(ws, hid, adjusted)
+    # a column the set holds now, or one no longer a common cause, is no limit any more
+    for gap in state.stored_gaps(ws):
+        mine = gap["kind"] == "common_cause_left_out" and gap["field"].startswith(f"{hid}.")
+        if mine and gap["field"].removeprefix(f"{hid}.") not in left:
+            state.drop_gaps(ws, gap["kind"], gap["field"])
+    for column, reason in left.items():
+        state.add_gap(
+            ws,
+            "common_cause_left_out",
+            f"{hid}.{column}",
+            say(
+                "common_cause_left_out" if reason else "common_cause_left_out_unexplained",
+                hid=hid,
+                column=column,
+                exposure=exposure,
+                outcome=outcome,
+                reason=reason,
+            ),
+        )
+
+
 def _population_words(h: dict[str, Any]) -> str:
     """The population the hypothesis stage stated; without one, the rows of the table."""
     stated = str((h.get("draft_estimand") or {}).get("population") or "").strip()
@@ -1143,6 +1170,7 @@ def build_hypothesis(
         put(ws, "protocols", {**mapping(ws, "protocols"), hid: fields}, Actor.code)
     program_covs = covs if option["adjusts_for_covariates"] else []
     _rival_limits(ws, h, program_covs)
+    _common_cause_limits(ws, h, program_covs)
     if h["claim_type"] == "causal":
         _dag(ctx, ws, h, covs)
     if covs and not option["adjusts_for_covariates"]:
