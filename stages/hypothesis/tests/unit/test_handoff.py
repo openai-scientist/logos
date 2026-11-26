@@ -516,21 +516,6 @@ def test_prior_support_is_set_only_by_a_judgement_that_cites_stored_cards():
             card_ids=["card-p-1"]))  # fmt: skip
     assert "error" not in said
     entry = _entry(ws)
-    # a judgement of supported over a study of another population does not read as supported
-    assert entry.map_label == MapLabel.contested
-    ws.put(
-        "appraisals",
-        [{**a, "population_match": True} for a in ws.get("appraisals")],
-        Actor.code,
-    )
-    assert _entry(ws).map_label == MapLabel.contested  # one abstract study: certainty very low
-    held = ws.get("evidence_map")
-    ws.put(
-        "evidence_map",
-        {**held, "cells": [{**c, "certainty": "low"} for c in held["cells"]]},
-        Actor.code,
-    )
-    entry = _entry(ws)
     assert entry.map_label == MapLabel.supported_prior
     assert entry.prior_support.judgement == "supported"
     assert entry.prior_support.cited_card_ids == ["card-p-1"]

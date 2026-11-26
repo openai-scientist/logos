@@ -9,6 +9,7 @@ cards or the dictionary do not back."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
@@ -30,7 +31,7 @@ from logos_contract.handoff_decisions import RoleParts, missing_parts
 from logos_contract.words import CLAIM_TYPE_WORDS, CONTRIBUTION_WORDS, DIRECTION_WORDS
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
-from logos_engine.ask_text import ASK_MAX_CHARS
+from logos_engine.ask_text import ASK_MAX_CHARS, agent_text_problems
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness import requests as asked
@@ -284,7 +285,9 @@ class SupportArgs(BaseModel):
     reason: str = Field(
         min_length=10,
         description="Why, in one or two sentences, naming what in the cards makes the studies "
-        "strong or weak for this claim.",
+        "strong or weak for this claim. Say how many studies are of another population and how "
+        "sure the studies make us (the facts the tool returns); when you judge supported on "
+        "studies of another population or of very low certainty, say why that still holds.",
     )
     card_ids: list[str] = Field(
         min_length=1, description="The cards the judgement rests on, each a stored card."
@@ -304,9 +307,22 @@ class NotStudied(BaseModel):
     reason: str = Field(description="Why the review does not study it, in one short sentence.")
 
 
+#: The most characters of the agent's own words at the selection gate.
+EXPLANATION_MAX = 400
+
+
 class SelectArgs(BaseModel):
     ids: list[str]
     primary: str
+    explanation: str = Field(
+        default="",
+        description="What you propose and why, in your own words and in the researcher's "
+        f"language, in at most {EXPLANATION_MAX} characters: why this set and this primary, how "
+        "the earlier studies bear on each claim (their population and certainty included), what "
+        "you left out and what stays open. It is the first thing the researcher reads. Put no "
+        "number in it that is not a value already in the workspace; point to a record with "
+        "{{ref:name}} instead.",
+    )
     dropped: list[Dropped] = Field(
         default_factory=list,
         description="Every proposed hypothesis you do not select, each with a short reason.",
@@ -345,19 +361,10 @@ _OFF_MAP = (
 _OFF_MAP_HINT = "; a hypothesis off the map needs basis question or theory"
 
 
-def _off_population_or_very_low(ws: Workspace, cell: MapCell) -> bool:
-    """Whether the studies of ``cell`` are mostly of another population than the review's, or
-    their certainty ceiling is very low."""
-    appraised = [a for a in ws.get("appraisals") or [] if a["card_id"] in cell.card_ids]
-    off = sum(1 for a in appraised if not a["population_match"])
-    return cell.certainty == "very_low" or (bool(appraised) and off / len(appraised) >= 0.5)
-
-
 def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
     """Where the hypothesis sits on the evidence map, from its cell: no cell, a cell with no study,
     or a cell with studies. For a cell with studies the agent's judgement of them decides:
-    ``supported`` gives ``supported_prior`` unless most studies are of another population or the
-    certainty is very low, and any other judgement gives ``contested``. Without a
+    ``supported`` gives ``supported_prior`` and any other judgement gives ``contested``. Without a
     judgement, studies that disagree or do not share the prediction give ``contested``, and
     studies that agree give no label: a count never says the prior work supports the claim. A
     label only."""
@@ -369,10 +376,9 @@ def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
         return MapLabel.no_prior
     judged = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"])
     if judged:
-        # a judgement of supported stands only when the studies can carry it: most of them in this
-        # population and a certainty above very low
-        carried = judged["judgement"] == "supported" and not _off_population_or_very_low(ws, cell)
-        return MapLabel.supported_prior if carried else MapLabel.contested
+        return (
+            MapLabel.supported_prior if judged["judgement"] == "supported" else MapLabel.contested
+        )
     if GapType.conflicting in cell.gaps or not prediction_is_shared(cell, h.get("prediction")):
         return MapLabel.contested
     return None
@@ -1321,7 +1327,19 @@ def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
         },
         Actor.agent,
     )
-    return {"ok": True, "hypothesis_id": h["id"], "map_label": map_label(ws, h)}
+    facts = prior_support_facts(ws, h)
+    return {
+        "ok": True,
+        "hypothesis_id": h["id"],
+        "map_label": map_label(ws, h),
+        # the counted facts beside the label; the label follows your judgement alone
+        "facts": facts.model_dump(mode="json") if facts else None,
+        "cards": [
+            {k: a[k] for k in ("card_id", "design", "risk_of_bias", "population_match")}
+            for a in ws.get("appraisals") or []
+            if facts and a["card_id"] in facts.card_ids
+        ],
+    }
 
 
 # -- prior art ----------------------------------------------------------------------------------
@@ -1507,8 +1525,8 @@ BASIS_WORDS = {
 }
 MAP_WORDS = {
     MapLabel.supported_prior: "the earlier studies are judged to support it",
-    MapLabel.contested: "the earlier studies disagree, are judged not to support it, fewer "
-    "than half point the way it expects, or most are of another population or very uncertain",
+    MapLabel.contested: "the earlier studies disagree, are judged not to support it, or fewer "
+    "than half point the way it expects",
     MapLabel.no_prior: "none found",
     MapLabel.unmapped: "none looked at for these columns",
 }
@@ -1732,7 +1750,10 @@ def describe_selection(args: SelectArgs) -> str:
     seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
     carried = earlier.carried_lines(ws)
     text = ""
-    for limit, short in ((140, False), (80, False), (0, False), (0, True)):
+    said = " ".join(args.explanation.split())
+    # the agent's words carry the reading; code then lists the facts, one brief line each
+    levels = ((0, True),) if said else ((140, False), (80, False), (0, False), (0, True))
+    for limit, short in levels:
         chosen = [
             _chosen_line(by_id[i], i == args.primary, limit, short)
             if i in by_id
@@ -1778,7 +1799,7 @@ def describe_selection(args: SelectArgs) -> str:
         # must fit there, so the full lines give way to brief ones before they are cut away
         if len(text) <= _SHOWN_LIMIT:
             break
-    return text
+    return f"{said}\n\n{text}" if said else text
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
@@ -1882,6 +1903,25 @@ def requests_open(ws: Workspace) -> str | None:
     )
 
 
+def _explanation_problems(ws: Workspace, said: str) -> str | None:
+    """Why the agent's words at the selection gate may not go out (S1: a number it writes is one
+    the workspace holds or sits in a ``{{ref}}``; the words are in the run's language and short
+    enough for the gate). Code does not weigh what the words conclude."""
+    if not said.strip():
+        return None
+    if len(said) > EXPLANATION_MAX:
+        return f"the explanation has {len(said)} characters; write at most {EXPLANATION_MAX}"
+    held = [
+        json.dumps(ws.get(name), ensure_ascii=False, default=str)
+        for name in (
+            "hypotheses", "evidence_map", "cards", "appraisals", "rivals", PRIOR_SUPPORT,
+            "snapshot", "protocol",
+        )
+    ]  # fmt: skip
+    found = agent_text_problems([said], held, language=getattr(ws.ctx, "language", None))
+    return "; ".join(found) if found else None
+
+
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
@@ -1891,6 +1931,8 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
         return None
     ws = current_workspace()
     if refusal := requests_open(ws):
+        return refusal
+    if refusal := _explanation_problems(ws, str(args.get("explanation") or "")):
         return refusal
     ids, dropped, _ = with_pairs(
         ws,
@@ -2082,8 +2124,8 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "Say whether the earlier studies of a hypothesis's columns support it, with a reason that "
         "cites cards. Code gives the facts (study count, certainty, population match, direction "
         "of the studies, card ids) in the map; the judgement is yours. The map label "
-        "supported_prior is set only by a judgement of supported, and not when most studies are "
-        "of another population or the certainty is very low.",
+        "supported_prior is set only by a judgement of supported; without one it is never set. "
+        "The result returns the counted facts and each card's appraisal beside the label.",
         SupportArgs,
         _judge_support,
         mutates=True,
