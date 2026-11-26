@@ -135,6 +135,7 @@ def _records(premises):
             by=by,
             stage="experiment_design",
             reason="" if by == "researcher" else f"{column} is plausibly assessed before",
+            answer_ref=f"gate:order-{column}" if by == "researcher" else None,
             evidence_refs=[PASSAGE] if how == "grounded" else [],
             time_reading=(
                 TimeReading(ref=PASSAGE, tier="before", agrees=True) if how == "grounded" else None
