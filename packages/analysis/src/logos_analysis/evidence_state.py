@@ -96,12 +96,16 @@ def evidence_state(
         return _state("execution_error", "no_estimate", reason=reason, **where)
     if bad_diagnostics:
         return _state(
-            "diagnostics_failed", "bad_diagnostic", diagnostics=list(bad_diagnostics), **where
+            "diagnostics_failed",
+            "bad_diagnostic",
+            diagnostics=list(bad_diagnostics),
+            verdict=verdict,
+            **where,
         )
     if computation == _DIFFERS:
-        return _state("computations_differ", "second_path_differs", **where)
+        return _state("computations_differ", "second_path_differs", verdict=verdict, **where)
     if computation != _AGREED:
-        return _state("computed_once", "second_path_not_run", **where)
+        return _state("computed_once", "second_path_not_run", verdict=verdict, **where)
     if unsealed and (verdict in ("supported", "contradicted") or verdict in _NOT_SUPPORTED):
         return _state("not_enough_evidence", "confirmation_rows_unsealed", verdict=verdict, **where)
     if verdict == "supported":
