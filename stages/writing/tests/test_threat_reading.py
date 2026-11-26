@@ -295,3 +295,54 @@ def test_a_reading_the_researcher_changed_at_the_lock_may_cite_their_reason():
     # with no comment, the same ref cites nothing the record holds
     again = _read(first, second)
     assert again["vt.confounding"]["applies"] == "unclear"
+
+
+def test_both_readers_are_told_a_check_that_bounds_a_threat_tests_it_only_in_part():
+    from logos_writing.threat_reading import SECOND_READ, THREAT_READ
+
+    for prompt in (THREAT_READ, SECOND_READ):
+        said = " ".join(prompt.split())
+        assert "sensitivity analysis" in said and "rules" in said
+        # the principle is general; what a threat's own checks are is the bank's mitigation
+        assert "E-value" not in said
+    said = " ".join(SECOND_READ.split())
+    assert (
+        'how strong the mechanism would have to be to change a result bounds it: "partly"' in said
+    )
+
+
+def test_a_reporting_guideline_the_bank_lacks_is_proposed_when_a_second_reader_agrees():
+    from logos_writing.threat_reading import AddedStandard, ThreatRead, standard_items
+
+    standard = {
+        "name": "TRIPOD+AI",
+        "why": "the question asks how well an outcome can be predicted",
+        "ground": "the record's question asks for prediction",
+        "refs": ["protocol.question"],
+    }
+    ThreatRead.model_validate({"readings": [], "added_standards": [standard]})
+    assert AddedStandard.model_validate(standard).name == "TRIPOD+AI"
+    (item,) = standard_items([standard])
+    assert "TRIPOD+AI" in item and "Proposed to the bank" in item
+
+
+def test_only_a_guideline_on_a_ground_the_record_holds_and_borne_out_is_kept():
+    keep = {
+        "name": "TRIPOD+AI",
+        "why": "it predicts an outcome",
+        "ground": "the population",
+        "refs": ["protocol.population"],
+    }
+    doubted = {**keep, "name": "CONSORT"}
+    loose = {**keep, "name": "STARD", "refs": ["protocol.nowhere"]}
+    first = {"readings": [], "added_standards": [keep, doubted, loose]}
+    second = {
+        "verdicts": [
+            _verdict("TRIPOD+AI"),
+            _verdict("CONSORT", "disagree"),
+            _verdict("STARD"),
+        ]
+    }
+    found: list = []
+    read_threats(_ask(first, second), CTX, THREATS, STUDY, EVIDENCE, standards=found)
+    assert [s["name"] for s in found] == ["TRIPOD+AI"]

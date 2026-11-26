@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any, Literal
 
 from logos_engine import AskOption, RunContext, StepResult
+from logos_engine.context import OptionFact
 from pydantic import BaseModel, Field
 
 from logos_writing import checkpoints, craft, patterns
@@ -24,6 +25,7 @@ from logos_writing.desk import editor_comments, kept_plan
 from logos_writing.feedback import Feedback
 from logos_writing.limit_weighing import ASIDE_TABLE
 from logos_writing.paper import (
+    READS_LITTLE,
     OutlineSection,
     ParagraphContract,
     SectionContracts,
@@ -342,19 +344,29 @@ class Planner:
         restated = recalls(
             plan, self.sections, frame, [x for s in skeleton_of.slots for x in s.statements]
         ) + story_recalls(plan.section_id, frame)
-        prints = printable(plan.section_id, plan.statements, sec["obligations"], frame)
+        prints = printable(
+            plan.section_id, plan.statements, sec["obligations"], frame, READS_LITTLE
+        )
         slotted = {x for s in skeleton_of.slots for x in s.statements}
         mine = {
             k: v
             for k, v in frame.statements.items()
             if k in plan.statements or k in restated or k in slotted
         }
-        venue = bank_writing.venue_steps_brief(ctx, plan.section_id, plan.moves)
+        venue = (
+            bank_writing.venue_steps_brief(ctx, plan.section_id, plan.moves)
+            if ctx.settings.plan_by_moves
+            else None
+        )
         order = self.limit_order(plan.statements) if plan.section_id == "limitations" else []
-        weigh = self.alternatives() if plan.section_id == "discussion" else []
+        weigh = (
+            self.alternatives()
+            if plan.section_id == "discussion" and ctx.settings.discussion_alternatives
+            else []
+        )
         held = (
             theories(frame.atoms, cards_of(ctx))
-            if plan.section_id == "discussion" and frame.atoms
+            if plan.section_id == "discussion" and frame.atoms and ctx.settings.discussion_theories
             else []
         )
         restated = [*restated, *(a["statement"] for a in weigh if a["statement"] not in restated)]
@@ -387,7 +399,8 @@ class Planner:
             "sentence_rules": self.contract["sentence_rules"],
             **(
                 {"bank_plan": bank_plan}
-                if (bank_plan := bank_writing.plan_brief(ctx, plan.section_id, plan.moves))
+                if ctx.settings.plan_by_moves
+                and (bank_plan := bank_writing.plan_brief(ctx, plan.section_id, plan.moves))
                 else {}
             ),
             "skeleton": skeleton_of.as_json(),
@@ -410,6 +423,11 @@ class Planner:
             ),
             **({"venue_steps": venue} if venue else {}),
             **({"limit_order": order} if order else {}),
+            **(
+                {"limit_weights": weights}
+                if plan.section_id == "limitations" and (weights := limit_weights(ctx))
+                else {}
+            ),
             **(
                 {
                     "aside_table": {
@@ -786,9 +804,14 @@ class Planner:
         if self._alternatives is not None:
             return self._alternatives
         from logos_writing.steps.axis import THREAT_TABLE
+        from logos_writing.threat_reading import bearing, strongest
         from logos_writing.threat_reading import statement_id as threat_statement
-        from logos_writing.threat_reading import unchecked as open_threats
 
+        hypotheses = [
+            s.hypothesis_id
+            for s in self.frame.statements.values()
+            if getattr(s, "type", None) == "finding" and getattr(s, "hypothesis_id", None)
+        ]
         table = (
             self.ctx.read_json("axis", THREAT_TABLE).get("threats") or []
             if self.ctx.exists("axis", THREAT_TABLE)
@@ -802,14 +825,33 @@ class Planner:
                 "mechanism": t["mechanism"],
                 "direction": t.get("direction", ""),
                 "checked_in_part": t.get("checks", []),
+                "bears_on": t.get("bears_on", []),
+                # The finding's other explanation to meet first: the gravest threat on it.
+                "strongest_for": [
+                    h
+                    for h in hypotheses
+                    if (top := strongest(table, h)) is not None and top["threat"] == t["threat"]
+                ],
             }
-            for t in open_threats(table)
+            for t in bearing(table, set(hypotheses))
             if (sid := threat_statement(t["threat"])) in self.frame.statements
         ]
         self._alternatives = []
         if not found:
             return self._alternatives
         names = ", ".join(a["threat"] for a in found)
+        explain_facts = [
+            OptionFact(
+                name="threats that apply and no check tests fully",
+                value=len(found),
+                ref=", ".join(t["threat_id"] for t in found),
+            ),
+            OptionFact(
+                name="of them tested in part by a check of the record",
+                value=sum(bool(t["checked_in_part"]) for t in found),
+                ref="axis/ThreatTable.json",
+            ),
+        ]
         decided = research_decision(
             self.ctx,
             "D-explain",
@@ -823,6 +865,7 @@ class Planner:
                     description="The Discussion sets each threat beside the record's reading of "
                     "the finding it bears on, with which way it would move the result",
                     source_refs=[t["threat_id"] for t in found],
+                    facts=explain_facts,
                 ),
                 AskOption(
                     id="limits_only",
@@ -830,6 +873,7 @@ class Planner:
                     description="The Discussion explains the findings by the record's reading "
                     "alone; the threats are stated only in the Limitations",
                     source_refs=[t["threat_id"] for t in found],
+                    facts=explain_facts,
                 ),
             ],
             "weigh",
@@ -876,6 +920,19 @@ class Planner:
         self._limit_order = []
         if len(limits) < 2 or ranked == limits:
             return self._limit_order
+        order_facts = [
+            OptionFact(
+                name="limits no check of the record tests",
+                value=sum(rank(x) == 0 for x in limits),
+                ref=", ".join(x for x in limits if rank(x) == 0),
+            ),
+            OptionFact(
+                name="limits tested only in part",
+                value=sum(rank(x) == 1 for x in limits),
+                ref=", ".join(x for x in limits if rank(x) == 1),
+            ),
+            OptionFact(name="limits in all", value=len(limits)),
+        ]
         decided = research_decision(
             self.ctx,
             "D-limits",
@@ -888,12 +945,14 @@ class Planner:
                     "tested only in part, then the claims the record withholds, then the part of "
                     "the question the study does not answer, then the rest",
                     source_refs=ranked,
+                    facts=order_facts,
                 ),
                 AskOption(
                     id="as_planned",
                     label="As the plan has them: " + ", ".join(limits),
                     description="The order the outline gave them",
                     source_refs=limits,
+                    facts=order_facts,
                 ),
             ],
             "by_threat",
@@ -1437,6 +1496,22 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
     return SynthesisPlan(comparisons=kept), [f"synthesis: {p}" for p in left]
 
 
+def limit_weights(ctx: RunContext) -> list[dict[str, Any]]:
+    """How each limitation the Limitations discuss was weighed at the lock: the claims it could
+    change, which way, how much, and what would resolve it."""
+    from logos_writing.steps.evaluate import LIMIT_PLAN
+
+    if not ctx.exists("evaluate", LIMIT_PLAN):
+        return []
+    plan = ctx.read_json("evaluate", LIMIT_PLAN)
+    keep = ("statement", "changes", "bears_on", "direction", "size", "remedy", "threat")
+    return [
+        {k: w.get(k) for k in keep if w.get(k) not in (None, "", [])}
+        for w in plan.get("weights") or []
+        if w.get("place") != "supplement"
+    ]
+
+
 def stance_decision(ctx: RunContext, synthesis):
     """How the paper stands against the prior studies it can compare with: as the plan reads
     each one (agreeing, differing, extending), or setting each beside this study as another
@@ -1460,6 +1535,21 @@ def stance_decision(ctx: RunContext, synthesis):
             x for c in compared for x in (c.card_id, c.hypothesis_id, c.statement_id) if x
         )
     )
+    stance_facts = [
+        OptionFact(
+            name="prior studies compared on a comparable measure",
+            value=len(compared),
+            ref="contracts/SynthesisPlan.json",
+        ),
+        OptionFact(
+            name="of them on the same measure, comparable in size",
+            value=sum(c.comparability == "size" for c in compared),
+        ),
+        OptionFact(
+            name="of them in the same direction as this study",
+            value=sum(c.direction == "same" for c in compared),
+        ),
+    ]
     decided = research_decision(
         ctx,
         "D-stance",
@@ -1471,6 +1561,7 @@ def stance_decision(ctx: RunContext, synthesis):
                 description="Each prior study is said to agree with, differ from or extend this "
                 "one, as far as the comparability class of its measure allows",
                 source_refs=refs,
+                facts=stance_facts,
             ),
             AskOption(
                 id="beside",
@@ -1479,6 +1570,7 @@ def stance_decision(ctx: RunContext, synthesis):
                 description="No stance is taken: the Discussion sets each study's measure and "
                 "finding beside this one",
                 source_refs=refs,
+                facts=stance_facts,
             ),
         ],
         "as_planned",
@@ -1715,9 +1807,23 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             },
             summary=f"Outline of {len(tree.sections)} sections and {len(nodes)} paragraphs",
         )
+    # The bank's techniques of the steps the plan took, read against the plan and the record:
+    # a section's writer is given only those that apply, each with its ground.
+    from logos_writing.technique_reading import TECHNIQUE_TABLE, read_techniques
+
+    techniques = read_techniques(
+        ask,
+        ctx,
+        bank_writing.technique_items(ctx, out, planner.step_choices),
+        [{k: p.get(k) for k in ("paragraph_id", "section_id", "job", "moves")} for p in out],
+        brief(frame.evidence, case_of(ctx)),
+        frame.evidence.ledger,
+        ledger_lines(frame.evidence),
+    )
     return StepResult(
         outputs={
             MANUSCRIPT_TREE: tree.model_dump(mode="json"),
+            TECHNIQUE_TABLE: {"techniques": techniques},
             OUTLINE_READ_JSON: {"rounds": planner.outline_read},
             STEP_PLAN: {"sections": planner.step_choices},
             DECISIONS: {"decisions": planner.decisions},

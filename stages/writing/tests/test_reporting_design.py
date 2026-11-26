@@ -37,3 +37,46 @@ def test_the_standards_follow_the_design_chosen_at_the_frame_else_the_plans():
     )
     assert design_standards(bank, pkg) == ["STROBE"]
     assert design_standards(None, pkg) == []
+
+
+def test_the_checklist_finds_population_outcome_and_inputs_by_the_records_own_names():
+    """No topic's words: what counts as naming the outcome or the inputs comes from the record,
+    so a study of another field is read the same way."""
+    import json
+
+    from logos_contract.artifacts import ExperimentResultPackage
+
+    from logos_writing.package.reporting import (
+        RESOLVERS,
+        _input_words,
+        _outcome_words,
+        _population_words,
+    )
+
+    from .support.data import erp_bytes, f2_regression_bytes
+
+    for raw in (erp_bytes(), f2_regression_bytes()):
+        pkg = ExperimentResultPackage.model_validate(json.loads(raw))
+        spec = pkg.protocol.specification
+        c = SimpleNamespace(pkg=pkg)
+        held = getattr(spec, "outcome", None)
+        outcome = (getattr(held, "source_columns", None) or [""])[0]
+        if outcome and len(outcome) > 3:
+            assert outcome.lower() in _outcome_words(c).replace("\\", "")
+        first_input = spec.inputs[0].name if spec.inputs else ""
+        word = next((w for w in first_input.split() if len(w) > 3 and w.isalpha()), "")
+        if word:
+            assert word.lower() in _input_words(c)
+        assert isinstance(_population_words(c), str)
+    for item in ("population", "outcome", "inputs", "external_text", "intended_use"):
+        assert item in RESOLVERS
+
+
+def test_no_resolver_of_the_checklist_holds_a_topics_words():
+    import inspect
+
+    from logos_writing.package import reporting
+
+    source = inspect.getsource(reporting).lower()
+    for word in ("students", "dropout", "graduate", "enrolment", "semester", "tutor"):
+        assert f"|{word}" not in source and f"({word}" not in source

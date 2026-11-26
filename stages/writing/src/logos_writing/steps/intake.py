@@ -274,8 +274,36 @@ def package_checks(pkg, evidence, sources: list[Source]) -> list[dict[str, Any]]
     return checks
 
 
+#: The stage that made what each kind of issue is about: writing never fixes the record, it
+#: says what is wrong and which stage must fix it.
+STAGE_OF = {
+    "deferred_hypothesis": "hypothesis",
+    "unused_input": "experiment_design",
+    "withheld_file": "execution",
+    "missing_item": "execution",
+    "source_data_conflict": "execution",
+}
+
+
+def owner_stage(kind: str) -> str | None:
+    """The stage that must resolve an issue of this kind; a source the paper may not quote is
+    the hypothesis stage's, whose cards and the case's references the sources come from."""
+    if kind in STAGE_OF:
+        return STAGE_OF[kind]
+    if kind.startswith("source_"):
+        return "hypothesis"
+    return None
+
+
 def issues(pkg, sources: list[Source]) -> list[dict[str, Any]]:
-    """What the paper cannot use, and why."""
+    """What the paper cannot use, and why, each with the stage that must resolve it."""
+    return [
+        {**i, "stage": stage} if (stage := owner_stage(i["kind"])) else i
+        for i in _issues(pkg, sources)
+    ]
+
+
+def _issues(pkg, sources: list[Source]) -> list[dict[str, Any]]:
     spec = pkg.protocol.specification
     out = [
         {"kind": "deferred_hypothesis", "id": h.hypothesis_id, "why": h.reason or ""}

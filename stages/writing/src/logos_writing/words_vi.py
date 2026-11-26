@@ -37,6 +37,15 @@ add_words(
             "Các mối đe dọa tới tính hợp lệ của thiết kế, như hai người đọc xét trên bản ghi (muốn "
             "đổi một kết luận, hãy viết bình luận kèm lý do):"
         ),
+        w.REOPEN_HEAD: (
+            "Các quyết định khoa học đã có (muốn chọn cách khác cho một quyết định, hãy trả lời "
+            "kèm reopen: quyết định, cách chọn và lý do; bài được viết lại từ bước ra quyết định "
+            "đó):"
+        ),
+        w.PLAN_FAILS_HEAD: (
+            "Các quy tắc cứng của kế hoạch lập luận đang không đạt (duyệt không khóa được kế hoạch "
+            "khi còn quy tắc không đạt; kế hoạch quay lại bước statement cùng các lỗi này):"
+        ),
         w.ASIDE_HEAD: (
             "Các giới hạn được cân là không làm đổi kết luận nào, ghi kèm lý do vào bảng phụ lục "
             "thay vì bàn trong bài (muốn giữ một giới hạn trong phần Limitations, hãy viết bình "

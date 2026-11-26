@@ -763,3 +763,31 @@ def test_what_three_or_more_reviewed_studies_show_together_is_a_locked_backgroun
     assert reviewed_together_problems(blocked, reviewed)
     assert reviewed_together_problems(one_each, reviewed[:2]) == []
     assert "how they stand together" in STATEMENTS
+
+
+def test_a_conclusion_drawn_only_from_exploratory_results_is_sent_back():
+    from logos_writing.steps.axis import exploratory_claim_problems
+
+    statements = {
+        "FX": Statement(
+            statement_id="FX", type="finding", status="tested", text="x", keys=["X1-gain"]
+        ),
+        "F1": Statement(
+            statement_id="F1", type="finding", status="tested", text="y", keys=["H1-main"]
+        ),
+        "C2": Statement(
+            statement_id="C2", type="conclusion", status="proposed", text="z", links_from=["FX"]
+        ),
+        "C1": Statement(
+            statement_id="C1",
+            type="conclusion",
+            status="proposed",
+            text="w",
+            keys=["H1.verdict"],
+            links_from=["F1", "FX"],
+        ),
+    }
+    (told,) = exploratory_claim_problems("C2", statements, {"X1-gain"})
+    assert "rests only on exploratory analyses (X1-gain)" in told
+    # one confirmatory finding under it is enough; a verdict alone is no result
+    assert exploratory_claim_problems("C1", statements, {"X1-gain"}) == []

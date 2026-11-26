@@ -19,6 +19,7 @@ as checked.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import random
 import re
@@ -62,6 +63,8 @@ from logos_writing.paper import (
 from logos_writing.style import (
     FUNCTION_WORDS,
     SPECULATION,
+    places,
+    setting_nouns,
     split_sentences,
     stems,
     strength_of,
@@ -73,12 +76,21 @@ from logos_writing.verbalize import without_ids
 
 Check = Literal["code", "entailed", "speculative", "template", "dropped", "failed", "pending"]
 KEPT = ("code", "entailed", "speculative", "template", "dropped")
-#: Words that widen a claim past the study; a premise must say them too.
-WIDE = re.compile(
-    r"\b(all|every|always|never|generally|universally|in general|any (?:setting|institution)|"
-    r"other (?:institutions|universities|countries|settings|cohorts)|everywhere)\b",
-    re.I,
-)
+
+
+@functools.cache
+def wide(extra: tuple[str, ...] = ()) -> re.Pattern[str]:
+    """Words that widen a claim past the study; a premise must say them too. ``extra``: the
+    setting nouns the record states (``setting_nouns``)."""
+    where = places(extra)
+    return re.compile(
+        rf"\b(all|every|always|never|generally|universally|in general|any (?:{where})|"
+        rf"other (?:{where})|everywhere)\b",
+        re.I,
+    )
+
+
+WIDE = wide()
 SPECULATE_SECTIONS = ("discussion", "limitations")
 #: A widening word inside a denial ("does not establish ... other institutions") widens nothing.
 DENIED = re.compile(
@@ -653,7 +665,8 @@ def code_problems(item: Item, shared: dict[str, str], frame: Frame) -> list[str]
     plain = _render(item.text, frame)
     known = " ".join([*item.own.values(), *shared.values()]).lower()
     out = []
-    for m in WIDE.finditer(plain):
+    settings = tuple(setting_nouns(frame.evidence.pkg.protocol.specification.population))
+    for m in wide(settings).finditer(plain):
         word = m[0].lower()
         clause = re.split(r"[.;:,]", plain[: m.start()])[-1]
         if word not in known and not DENIED.search(clause):

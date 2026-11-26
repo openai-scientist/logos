@@ -1,36 +1,72 @@
 """Before the researcher locks the claims, the lock shows where they disagree with what the record
-and the stage found: a claim of prediction no analysis measures, an approved threat that applies
-with no full check and no place in the plan, and an approved threat the record cannot settle."""
+and the stage found: a claim of a kind the question asks that no confirmatory analysis answers,
+an approved threat that applies with no full check and no place in the plan, and an approved
+threat the record cannot settle."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from logos_writing.gate_words import INCONSISTENT_HEAD, lock_prompt
+from logos_writing.question_reading import QUESTION_TABLE
 from logos_writing.steps.axis import THREAT_TABLE
 from logos_writing.steps.evaluate import inconsistencies
 
-from .test_question_scope import _pkg
+from .test_question_scope import _pkg, _read
 
 
 class Ctx:
-    def __init__(self, threats=None):
+    def __init__(self, threats=None, question=None):
         self.threats = threats
+        self.question = question
 
     def exists(self, step, name):
+        if (step, name) == ("data_report", QUESTION_TABLE):
+            return self.question is not None
         return (step, name) == ("axis", THREAT_TABLE) and self.threats is not None
 
     def read_json(self, step, name):
+        if step == "data_report":
+            return self.question
         return {"threats": self.threats}
+
+
+def _claims(**kinds):
+    """The bank's reading of each claim's kind, as the lock has it."""
+    return SimpleNamespace(
+        claims=[
+            SimpleNamespace(statement_id=sid, claim_type=SimpleNamespace(value=kind))
+            for sid, kind in kinds.items()
+        ]
+    )
 
 
 def _claim(sid, text, type_="conclusion"):
     return {"statement_id": sid, "type": type_, "text": text, "label": "IN"}
 
 
-def test_a_claim_of_prediction_no_analysis_measures_is_shown_at_the_lock():
+def test_a_claim_of_a_kind_no_confirmatory_analysis_answers_is_shown_at_the_lock():
     pkg = _pkg(confirmatory_predicts=False, exploratory_predicts=False)
-    found = inconsistencies(Ctx(), pkg, [_claim("C1", "The record predicts dropout well.")])
-    assert found == ["C1 speaks of prediction, which no analysis of the record measures"]
-    assert not inconsistencies(Ctx(), pkg, [_claim("C1", "Approved units go with less dropout.")])
+    ctx = Ctx(question=_read(pkg))
+    claim = [_claim("C1", "The record tells dropout apart.")]
+    found = inconsistencies(ctx, pkg, claim, _claims(C1="ct.predictive"))
+    assert found == [
+        "C1 makes a Predictive claim, which no confirmatory analysis of the record answers"
+    ]
+    # the kind is the bank's reading of the claim, never a word of its text
+    worded = [_claim("C1", "The record predicts dropout well.")]
+    assert not inconsistencies(ctx, pkg, worded, _claims(C1="ct.correlational"))
+    explored = _pkg(confirmatory_predicts=False, exploratory_predicts=True)
+    (said,) = inconsistencies(
+        Ctx(question=_read(explored)), explored, claim, _claims(C1="ct.predictive")
+    )
+    assert "only analyses added after the lock address it" in said
+
+
+def test_a_reading_of_the_question_not_borne_out_is_shown_at_the_lock():
+    pkg = _pkg(confirmatory_predicts=False, exploratory_predicts=False)
+    found = inconsistencies(Ctx(question=_read(pkg, agree=False)), pkg, [_claim("C1", "x")])
+    assert found and all(f.startswith("the reading of the question is unsettled") for f in found)
 
 
 def test_an_approved_threat_that_applies_unchecked_and_unstated_is_shown():
@@ -100,3 +136,12 @@ def test_the_lock_shows_each_threat_as_read_and_where_the_paper_puts_it():
     assert "- Reactivity: does not apply (g); no check of the record tests it; set aside" in text
     shown = CATALOGS["vi"].text(text)
     assert "bài nêu nó là một giới hạn" in shown and "Các mối đe dọa tới tính hợp lệ" in shown
+
+
+def test_the_lock_names_the_plans_failing_hard_rules():
+    text = lock_prompt(
+        {"labels": [], "not_written": [], "plan_fails": ["gap-question: no gap motivates it"]}
+    )
+    assert "Hard rules of the argument plan that fail" in text
+    assert "- gap-question: no gap motivates it" in text
+    assert "Hard rules" not in lock_prompt({"labels": [], "not_written": []})

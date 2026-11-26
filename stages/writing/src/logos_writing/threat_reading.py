@@ -16,8 +16,9 @@ not write the reading, says whether the cited record gives the answer (a ``no`` 
 not rule out, or an answer that mistakes whether an analysis addressed the threat for whether it
 applies, it does not bear out), and whether each check tests the threat's mechanism as its
 mitigation says (``tests``), tests a part of it (``partly``, with what stays untested), or does
-not. A reading the second reader does not bear out is ``unclear``; a check it does not find
-testing the mechanism is dropped.
+not. A check that bounds a threat without ruling it out (a sensitivity analysis) tests it in
+part. A reading the second reader does not bear out is ``unclear``; a check
+it does not find testing the mechanism is dropped.
 
 What each answer does, by the entry's status:
 
@@ -60,14 +61,20 @@ id of one of "checks", or a field of "study" or "bank_design" by its dotted path
 ("protocol.population", "assurance.conditions.1", "case.intent", "bank_design.0.assignment"). A
 "yes" or "no" that cites nothing the record holds is read as "unclear".
 
-"checks": the ids of "checks" whose result tests this threat's mechanism the way its mitigation
-says; empty when none does. An analysis is no check of a threat just because it exists:
+"checks": the ids of "checks" whose result tests this threat's mechanism, the way its mitigation
+says, fully or in part; empty when none does. A check rules a threat out only when its result
+shows the mechanism cannot change the claim; one that bounds it (a sensitivity analysis says how
+strong the mechanism would have to be to change the claim, not that it is absent) tests it in
+part, and the threat stays a limitation. An analysis is no check of a threat just because it exists:
 adjusting for measured covariates does not test confounding by unmeasured ones, and the main
 analysis does not test its own power. A check that tests part of the mechanism counts; say in
 "why" which part.
 
 "direction": if the threat holds, which way it moves the result (toward no effect, away from it,
-either way) and why, in one sentence; "unknown" when the record cannot say.
+either way) and why, in one sentence; "unknown" when the record cannot say. "bears_on": the ids
+of the hypotheses of "study" whose result the threat could change if it holds (a threat of how
+one exposure was measured bears on that exposure's hypothesis only); empty when it bears on
+every one.
 
 A threat whose status is "draft" is a suggestion of where to look: read it as any other; it never
 applies because it is listed. For a draft entry, say also in "entry_holds" whether its own
@@ -80,7 +87,11 @@ they change, with their reason, is read again on that reason, which you cite by 
 
 "added": a threat the list lacks that the record shows applies to this study, with its name, its
 mechanism, the check that would test it ("mitigation"), and ground, refs, checks and direction as
-above. Only a threat the record bears out; an empty list is a good answer."""
+above. Only a threat the record bears out; an empty list is a good answer.
+
+"added_standards": a reporting guideline that a study of this kind is asked to follow (by its
+name) which the design's entries ("bank_design") do not name, with "why" it applies and its
+ground and refs as above. Only one the record bears out; an empty list is a good answer."""
 
 SECOND_READ = """\
 You check another reader's reading of threats to validity against the same record, as a second
@@ -89,10 +100,16 @@ name):
 - "reading": "agree" when the record its refs cite gives its answer; "disagree" when it does
   not, when a "no" rests on the record saying nothing of the threat's conditions, or when the
   answer mistakes whether an analysis addressed the threat for whether the threat applies;
-- "checks": for each check the reading names, "tests" when the check's result tests the threat's
-  mechanism the way its mitigation says, "partly" when it tests a part of it (say in "untested"
-  what stays untested), "not" when it does not test the mechanism;
-- "entry_holds": for a draft entry, whether its own reasoning stands for a study of this kind.
+- "checks": for each check the reading names, "tests" when the check's result rules the threat's
+  mechanism out for the claims it bears on (or shows it cannot change them); "partly" when the
+  check bounds the mechanism without ruling it out, tests only part of it, or covers only some of
+  the claims (say in "untested" what stays open). A sensitivity analysis that says how strong the
+  mechanism would have to be to change a result bounds it: "partly".
+  A check done the way the mitigation says is not by that alone a check that rules the threat
+  out. "not" when it does not test the mechanism;
+- "entry_holds": for a draft entry, whether its own reasoning stands for a study of this kind;
+- a reporting guideline the reader added (kind "reporting guideline"): "agree" when the record
+  shows the study is of the kind the guideline covers, and the design's entries do not name it.
 Say why, from the record."""
 
 Applies = Literal["yes", "no", "unclear"]
@@ -106,6 +123,7 @@ class ThreatReading(BaseModel):
     refs: list[str] = Field(default_factory=list, description="Ids of the record the ground cites")
     checks: list[str] = Field(default_factory=list, description="Ids of checks that test it")
     direction: str = Field(default="", max_length=300)
+    bears_on: list[str] = Field(default_factory=list, description="Hypothesis ids")
     entry_holds: bool = True
     entry_note: str = Field(default="", max_length=300)
     why: str = Field(default="", max_length=400)
@@ -119,11 +137,20 @@ class AddedThreat(BaseModel):
     refs: list[str] = Field(default_factory=list)
     checks: list[str] = Field(default_factory=list)
     direction: str = Field(default="", max_length=300)
+    bears_on: list[str] = Field(default_factory=list, description="Hypothesis ids")
+
+
+class AddedStandard(BaseModel):
+    name: str = Field(min_length=3, max_length=120)
+    why: str = Field(min_length=10, max_length=400)
+    ground: str = Field(min_length=5, max_length=500)
+    refs: list[str] = Field(default_factory=list)
 
 
 class ThreatRead(BaseModel):
     readings: list[ThreatReading]
     added: list[AddedThreat] = Field(default_factory=list)
+    added_standards: list[AddedStandard] = Field(default_factory=list)
 
 
 class CheckVerdict(BaseModel):
@@ -242,11 +269,13 @@ def read_problems(
     ids: set[str],
     record: dict[str, Any],
     ledger: Any,
+    hypotheses: set[str] | None = None,
 ) -> list[str]:
     """What code checks of a reading: each threat read once, a ground and refs the record holds
     for every answer that is not "unclear", and checks that are checks of the record."""
     wanted = [t["id"] for t in threats]
     said = [r.threat for r in out.readings]
+    hypotheses = hypotheses if hypotheses is not None else set()
     problems = [f"read threat {t}" for t in wanted if t not in said]
     problems += [f"{t} is not one of the threats given" for t in said if t not in wanted]
     problems += [f"{t} is read twice" for t in dict.fromkeys(said) if said.count(t) > 1]
@@ -266,6 +295,12 @@ def read_problems(
                     f"{name}: the record holds no {', '.join(gone)}; cite a ledger key, a check "
                     "id or a field of the study by its dotted path"
                 )
+        foreign = [h for h in getattr(r, "bears_on", []) if hypotheses and h not in hypotheses]
+        if foreign:
+            problems.append(
+                f"{name}: {', '.join(foreign)} is no hypothesis of the study; name hypothesis ids "
+                "in bears_on, or leave it empty"
+            )
         wrong = [c for c in r.checks if c not in ids]
         if wrong:
             problems.append(
@@ -288,6 +323,7 @@ def read_threats(
     designs: list[dict[str, Any]] = (),
     ledger_lines: list[str] = (),
     comments: list[Any] = (),
+    standards: list[dict] | None = None,
 ) -> list[dict]:
     """The table of the threats: each threat (and each the reader added), whether it applies and
     on what ground, the checks of the record that test it and how fully, which way it would move
@@ -300,6 +336,7 @@ def read_threats(
     pkg, ledger = evidence.pkg, evidence.ledger
     catalogue = check_catalogue(pkg)
     ids = {c["id"] for c in catalogue}
+    hypotheses = {h.hypothesis_id for h in pkg.protocol.specification.hypotheses}
     record = {**study, "bank_design": list(designs), "researcher": list(comments)}
     task = {
         "kind": "threat_read",
@@ -317,14 +354,19 @@ def read_threats(
         system=THREAT_READ,
         task=task,
         schema=ThreatRead,
-        check=lambda o, final: read_problems(o, threats, ids, record, ledger),
+        check=lambda o, final: read_problems(o, threats, ids, record, ledger, hypotheses),
     )
     wanted = {t["id"] for t in threats}
     readings = {r.threat: r for r in first.readings if r.threat in wanted}
     added = {f"new.{_slug(a.name)}": a for a in first.added}
+    proposed = {s.name: s for s in first.added_standards}
     shown = [
         *(r.model_dump(mode="json") for r in readings.values()),
         *({"threat": a.name, **a.model_dump(mode="json")} for a in added.values()),
+        *(
+            {"threat": s.name, "kind": "reporting guideline", **s.model_dump(mode="json")}
+            for s in proposed.values()
+        ),
     ]
     second, _ = ask(
         ctx,
@@ -341,7 +383,8 @@ def read_threats(
     )
     verdicts = {v.threat: v for v in second.verdicts}
     table = [
-        _row(t, readings.get(t["id"]), verdicts.get(t["id"]), record, ledger, ids) for t in threats
+        _row(t, readings.get(t["id"]), verdicts.get(t["id"]), record, ledger, ids, hypotheses)
+        for t in threats
     ]
     for tid, a in added.items():
         entry = {
@@ -360,9 +403,25 @@ def read_threats(
             refs=a.refs,
             checks=a.checks,
             direction=a.direction,
+            bears_on=a.bears_on,
         )
-        table.append(_row(entry, reading, verdicts.get(a.name), record, ledger, ids))
+        table.append(_row(entry, reading, verdicts.get(a.name), record, ledger, ids, hypotheses))
+    if standards is not None:
+        for name, s in proposed.items():
+            v = verdicts.get(name)
+            if v and v.reading == "agree" and held_refs(s.refs, record, ledger, ids):
+                standards.append({"name": name, "why": s.why, "ground": s.ground, "refs": s.refs})
     return table
+
+
+def standard_items(standards: list[dict]) -> list[str]:
+    """The reporting guidelines a reader found apply that the bank does not tie to the design:
+    checklist suggestions, and proposals to the bank."""
+    return [
+        f"A reporting guideline the bank does not tie to this design may apply ({s['ground']}): "
+        f"{s['name']}. {s['why']} Proposed to the bank."
+        for s in standards
+    ]
 
 
 def _row(
@@ -372,8 +431,10 @@ def _row(
     record: dict[str, Any],
     ledger: Any,
     ids: set[str],
+    hypotheses: set[str] = frozenset(),
 ) -> dict[str, Any]:
-    """One threat's line of the table, from the first reading and the second reader's verdict."""
+    """One threat's line of the table, from the first reading and the second reader's verdict.
+    ``hypotheses``: the study's hypothesis ids, the only ones a threat may bear on."""
     agreed = bool(v and v.reading == "agree")
     refs = held_refs(r.refs, record, ledger, ids) if r is not None else []
     applies: str = "unclear"
@@ -419,6 +480,7 @@ def _row(
         "coverage": coverage,
         "untested": untested,
         "direction": r.direction if r is not None else "",
+        "bears_on": [h for h in (r.bears_on if r is not None else []) if h in hypotheses],
         "second_reader": "agree" if agreed else "disagree" if v else "none",
         "entry_holds": holds,
         "why": why or "",
@@ -429,6 +491,26 @@ def unchecked(table: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The threats that apply and that no check of the record tests fully: the limitations the
     paper states."""
     return [t for t in table if t["applies"] == "yes" and t["coverage"] != "full"]
+
+
+def bearing(table: list[dict[str, Any]], hypotheses: set[str]) -> list[dict[str, Any]]:
+    """The threats that apply, with no check testing them fully, that bear on any of these
+    hypotheses (a threat whose reading names none bears on every one), gravest first: none of
+    them checked before one checked in part, a bank-approved entry before a draft."""
+    found = [
+        t for t in unchecked(table) if not t.get("bears_on") or set(t["bears_on"]) & hypotheses
+    ]
+    return sorted(
+        found,
+        key=lambda t: (t["coverage"] != "none", t.get("status") != "approved"),
+    )
+
+
+def strongest(table: list[dict[str, Any]], hypothesis: str) -> dict[str, Any] | None:
+    """The other explanation a finding of this hypothesis must meet first: the gravest threat
+    that bears on it."""
+    found = bearing(table, {hypothesis})
+    return found[0] if found else None
 
 
 def undecided(table: list[dict[str, Any]]) -> list[dict[str, Any]]:

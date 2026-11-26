@@ -101,24 +101,26 @@ def test_limits_already_in_order_ask_nothing():
 def test_a_prediction_question_nothing_measures_asks_to_send_the_study_back():
     from logos_writing.steps.data_report import scope_decision
 
-    from .test_question_scope import _pkg
+    from .test_question_scope import _pkg, _read
 
     light = Ctx(InteractionMode.light, answer="send_back")
-    found = scope_decision(light, _pkg(confirmatory_predicts=False, exploratory_predicts=False))
+    pkg = _pkg(confirmatory_predicts=False, exploratory_predicts=False)
+    found = scope_decision(light, pkg, _read(pkg))
     assert light.asked and found["recommended"] == "send_back" and found["answer"] == "send_back"
 
 
 def test_a_prediction_measured_after_the_lock_is_written_as_exploratory_without_asking():
     from logos_writing.steps.data_report import scope_decision
 
-    from .test_question_scope import _pkg
+    from .test_question_scope import ASKED, _pkg, _read
 
     light = Ctx(InteractionMode.light)
-    found = scope_decision(light, _pkg(confirmatory_predicts=False, exploratory_predicts=True))
+    pkg = _pkg(confirmatory_predicts=False, exploratory_predicts=True)
+    found = scope_decision(light, pkg, _read(pkg))
     assert light.asked == [] and found["answer"] == "write" and found["by"] == "agent"
-    assert (
-        scope_decision(light, _pkg(confirmatory_predicts=True, exploratory_predicts=True)) is None
-    )
+    assert ASKED in found["question"]  # the question's own words
+    pkg = _pkg(confirmatory_predicts=True, exploratory_predicts=True)
+    assert scope_decision(light, pkg, _read(pkg)) is None
 
 
 def test_the_discussion_weighs_an_unchecked_threat_that_applies_as_another_explanation():
@@ -204,3 +206,23 @@ def test_every_decision_is_shown_with_the_package_with_what_each_way_rests_on():
     text = research_decisions_markdown(taken)
     assert "Decided by the assistant: A way." in text and "Why: rests on X1" in text
     assert "- A way (taken). What follows: what follows. Rests on: H1-main" in text
+
+
+def test_each_way_offered_carries_the_figures_code_computed_and_the_package_shows_them():
+    from logos_engine.context import OptionFact
+
+    from logos_writing.steps.data_report import scope_decision
+    from logos_writing.steps.export import research_decisions_markdown
+
+    from .test_question_scope import _pkg, _read
+
+    pkg = _pkg(confirmatory_predicts=False, exploratory_predicts=True)
+    found = scope_decision(Ctx(InteractionMode.light), pkg, _read(pkg))
+    facts = {f["name"]: f for f in found["options"][0]["facts"]}
+    assert facts["parts of the question no confirmatory analysis answers"]["value"] == 1
+    assert facts["analyses added after the lock that address them"]["value"] >= 1
+    assert found["options"][1]["facts"] == found["options"][0]["facts"]
+    way = AskOption(id="a", label="A", facts=[OptionFact(name="limits in all", value=3, ref="x")])
+    taken = research_decision(Ctx(InteractionMode.light), "D-limits", "Order?", [way], "a", "w")
+    text = research_decisions_markdown([taken])
+    assert "as code computed them:" in text and "- limits in all: 3 (x)" in text

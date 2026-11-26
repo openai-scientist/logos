@@ -25,6 +25,7 @@ from logos_writing.feedback import Feedback
 from logos_writing.frame import BOUNDING
 from logos_writing.paper import (
     STILL_OPEN,
+    exploratory_keys,
     foreign_verdict_problems,
     own_words,
     shared_verdict_problems,
@@ -54,13 +55,15 @@ from logos_writing.steps.common import (
 )
 from logos_writing.story import deferred_gap
 from logos_writing.structure import IMPLICATION_LAST, left_open
-from logos_writing.style import CAUSAL, plain, split_sentences
+from logos_writing.style import CAUSAL, places, plain, setting_nouns, split_sentences
 from logos_writing.synthesis import SETS_BESIDE, comparable_results, untested_measures
 from logos_writing.threat_reading import (
     bank_feedback,
     limitation_text,
     read_threats,
+    standard_items,
     statement_id,
+    unchecked,
 )
 from logos_writing.threat_reading import checklist_items as threat_checklist
 from logos_writing.threat_reading import unchecked as unchecked_threats
@@ -76,12 +79,136 @@ NEW_PREFIX = {
     "comparison": "CMP",
 }
 STATUS_OF = {"supported": "supported", "not_shown": "inconclusive", "contradicted": "contradicted"}
-#: A claim about other sites or everyone, which one site cannot carry.
-WIDER = re.compile(
-    r"\b(other|any|all|every)\s+(institutions?|universities|polytechnics|schools|colleges|"
-    r"countries|settings|populations|sites|hospitals)\b|\bgenerali[sz](e|es|ed|ation)\b",
-    re.I,
-)
+
+
+def exploratory_claim_problems(sid: str, statements: dict, explored: set[str]) -> list[str]:
+    """A conclusion or an implication rests on a confirmatory result: one whose every value, down
+    the statements it is drawn from, is of an exploratory analysis (added after the lock, or
+    marked exploratory) raises a claim no locked analysis tested."""
+    from logos_writing.argument import rested_on
+
+    keys, _ = rested_on(statements, [sid])
+    results = {k for k in keys if not k.endswith((".verdict", ".claim"))}
+    if not results or not results <= explored:
+        return []
+    return [
+        "it rests only on exploratory analyses ("
+        + ", ".join(sorted(results))
+        + "), which raise no claim: report them as an exploratory note in the Results, and draw "
+        "the conclusions from the confirmatory findings"
+    ]
+
+
+#: The way a threat that applies with no full check is followed up, as the researcher decides.
+CHECK_WAYS = ("future_work", "request")
+
+
+def check_requests(ctx: RunContext, table: list[dict], pkg=None) -> list[dict]:
+    """For each threat that applies and no check of the record tests fully, whether to ask the
+    experiment design for the check its mitigation names: a check planned after the results were
+    seen, so it is recorded with the outcome accessed, is exploratory, and raises no claim. Only
+    the researcher may ask for it (a guided run); otherwise it is the paper's next step."""
+    from logos_engine import StepError
+
+    from logos_writing.steps.common import research_decision
+
+    primary = {
+        h.hypothesis_id
+        for h in (pkg.protocol.specification.hypotheses if pkg is not None else [])
+        if h.priority == "primary"
+    }
+    out = []
+    for t in unchecked(table):
+        if not (t.get("mitigation") or "").strip():
+            continue
+        # A threat at the root of the design: approved in the bank, applying, checked by nothing,
+        # and bearing on a primary hypothesis. Sending the study back is the researcher's to
+        # choose, as for a question the plan does not answer.
+        root = (
+            t.get("status") == "approved"
+            and t["coverage"] == "none"
+            and (not t.get("bears_on") or bool(set(t["bears_on"]) & primary))
+        )
+        decided = research_decision(
+            ctx,
+            f"D-check-{t['threat']}",
+            f"The threat '{t['name']}' applies ({t['ground']}) and no check of the record "
+            "tests it fully. Ask the experiment design for the check its mitigation names?",
+            [
+                AskOption(
+                    id="future_work",
+                    label="State it as a limitation, with the check as the next step",
+                    description="The Limitations name the check as what would resolve it; "
+                    "no analysis is added",
+                    source_refs=[t["threat"], *t.get("refs", [])],
+                ),
+                AskOption(
+                    id="request",
+                    label=f"Ask the experiment design for the check: {t['mitigation']}",
+                    description="The request is recorded with the outcome already seen; the "
+                    "check is exploratory and raises no claim of this paper",
+                    source_refs=[t["threat"], *t.get("refs", [])],
+                ),
+                *(
+                    [
+                        AskOption(
+                            id="send_back",
+                            label="Send the study back to the experiment design to plan for "
+                            "the threat before the paper is written",
+                            description="Writing stops here; the design plans how to rule "
+                            "the threat out, locks it, and the study runs again",
+                            source_refs=[t["threat"], *t.get("refs", [])],
+                        )
+                    ]
+                    if root
+                    else []
+                ),
+            ],
+            "future_work",
+            "a check chosen after the results were seen is exploratory; asking for one, or "
+            "sending the study back, is the researcher's to decide",
+            researchers_own=root,
+        )
+        out.append(decided)
+        if decided["answer"] == "send_back":
+            raise StepError(
+                "SEND_BACK_TO_DESIGN",
+                f"The researcher sent the study back: the threat '{t['name']}' applies, no check "
+                "of the record tests it, and it bears on a primary hypothesis. Send the run back "
+                "to the experiment design to plan for it, then write the paper.",
+            )
+    return out
+
+
+def check_amendments(taken: list[dict], table: list[dict]) -> list[dict]:
+    """The checks the researcher asked the experiment design for, as amendment requests: each
+    planned after the outcome was seen, exploratory, and raising no claim."""
+    by = {f"D-check-{t['threat']}": t for t in table}
+    return [
+        {
+            "threat": by[d["stop"]]["threat"],
+            "check": by[d["stop"]].get("mitigation"),
+            "why": d.get("why", ""),
+            "requested_by": d.get("by"),
+            "outcome_accessed": True,
+            "analysis_class": "exploratory",
+            "raises_claim": False,
+        }
+        for d in taken
+        if d.get("stop") in by and d.get("answer") == "request"
+    ]
+
+
+def wider(extra: tuple[str, ...] = ()) -> re.Pattern[str]:
+    """A claim about other sites or everyone, which one site cannot carry; ``extra``: the setting
+    nouns the record states (``style.setting_nouns``)."""
+    return re.compile(
+        rf"\b(other|any|all|every)\s+({places(extra)})\b|\bgenerali[sz](e|es|ed|ation)\b",
+        re.I,
+    )
+
+
+WIDER = wider()
 
 
 #: The study's own setting, as the researchers' case states it: the statement the paper opens on.
@@ -355,19 +482,23 @@ INPUTS_LOOKED_AT = re.compile(
 )
 
 
-def scope_sentence(pkg, explored: bool) -> str:
-    """What the paper answers of a question that asks how well the outcome can be predicted when
-    no confirmatory analysis measures prediction: what the locked analyses estimate, and that
-    the prediction part is answered only by exploratory analyses added after the lock, or not
-    at all. No value: the Introduction names results, the Results report them."""
+def scope_sentence(pkg, explored: bool, reading: dict | None = None) -> str:
+    """What the paper answers of a question that asks a kind of claim no confirmatory analysis
+    answers (``reading``: the question read against the bank's claim types): what the locked
+    analyses estimate, and that the part of the question asking that kind, in the question's own
+    words, is answered only by exploratory analyses added after the lock, or not at all. No
+    value: the Introduction names results, the Results report them."""
+    from logos_writing.question_reading import unanswered
+
     estimands = list(
         dict.fromkeys(a.estimand for a in pkg.analyses() if a.analysis_class == "confirmatory")
     )
+    asked = "; ".join(f"“{k['words']}”" for k in unanswered(reading)) or "the rest of it"
     text = "This study answers the question through " + "; ".join(estimands) + ", which the "
-    text += "locked analyses estimate; it does not test how well the outcome can be predicted"
+    text += f"locked analyses estimate; it does not answer by a confirmatory analysis {asked}"
     if explored:
         return text + (
-            ": analyses added after the lock measure that, and so are exploratory and reported "
+            ": analyses added after the lock address that, and so are exploratory and reported "
             "as such."
         )
     return text + ", which the study leaves unanswered."
@@ -397,7 +528,7 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
                 statement_id="O-scope",
                 type="objective",
                 status="approved",
-                text=scope_sentence(pkg, bool(scope.requires)),
+                text=scope_sentence(pkg, bool(scope.requires), evidence.question),
                 links_from=["Q1"],
             )
         )
@@ -615,8 +746,8 @@ def library_statements(pkg) -> list[Statement]:
     texts = {
         "LIB-use-1": "A ranking supports a decision by people; it does not decide who receives "
         "support.",
-        "LIB-use-2": "The ranking is not intended for decisions about admission, grading or "
-        "sanctions.",
+        "LIB-use-2": f"The ranking is not intended for any other decision about a {unit}: not to "
+        f"deny a {unit} a service, nor to assess or sanction one.",
         "LIB-harm-1": f"A {unit} wrongly flagged may receive unneeded contact, and a {unit} "
         "wrongly not flagged may miss support.",
         "LIB-fair-1": f"Performance may differ between groups of {unit}s that this study did not "
@@ -671,15 +802,17 @@ def restated_limit_problems(text: str, seeds: dict) -> list[str]:
     )
 
 
-def from_gap_problems(s: StatementOut, research: dict, pkg=None) -> list[str]:
+def from_gap_problems(
+    s: StatementOut, research: dict, pkg=None, metrics: list[dict] = ()
+) -> list[str]:
     """A gap says only what the study answers: every measure it names is one a confirmatory
     analysis of a tested hypothesis reports (``pkg``: the package that says which), known by its
-    protocol name or by the fixed families of measures (discrimination, calibration, error), so
+    protocol name, by the names of the bank entry it is, or by an aspect of prediction, so
     a reader is never promised what no result of the paper speaks to. With ``research``, the
     gaps the hypothesis stage found before the study, a gap is worded from them: it names them,
     each known, and cites only sources of the cards that show them."""
     out: list[str] = []
-    named = untested_measures(s.text, pkg) if pkg is not None else []
+    named = untested_measures(s.text, pkg, metrics) if pkg is not None else []
     if named:
         out.append(
             f"it names {', '.join(f'“{m}”' for m in named)}, which no confirmatory analysis of "
@@ -805,6 +938,22 @@ def comparison_statement_problems(
 
 class RegistryOut(BaseModel):
     statements: list[StatementOut] = Field(min_length=1)
+    #: Statements of the writer's own an earlier answer gave that this one takes back: every
+    #: other statement an earlier answer gave stays as last given.
+    withdrawn: list[str] = Field(default_factory=list)
+
+
+def merged(out: RegistryOut, kept: dict[str, StatementOut], seeds: Iterable[str]) -> RegistryOut:
+    """The answer with the writer's own statements an earlier answer gave and this one leaves
+    out, as last given: a writer that sends only what it changes never loses the rest. A
+    statement it withdraws is gone; the fixed statements are code's to keep (``seeds``)."""
+    fixed = set(seeds)
+    given = {s.statement_id for s in out.statements}
+    gone = set(out.withdrawn)
+    held = [
+        s for sid, s in kept.items() if sid not in given and sid not in gone and sid not in fixed
+    ]
+    return out.model_copy(update={"statements": [*out.statements, *held], "withdrawn": []})
 
 
 class SpanCheck(BaseModel):
@@ -936,6 +1085,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         design_entries(bank, record_design(evidence.pkg)),
         ledger_lines(evidence),
         feedback.load(ctx, GATE) or [],
+        standards := [],
     )
     for t in unchecked_threats(threat_table):
         sid = statement_id(t["threat"])
@@ -990,7 +1140,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)
         ]
 
+    explored = exploratory_keys(evidence)
+
     def check(out: RegistryOut, final: bool) -> list[str]:
+        out = remember(out)
         problems: list[str] = []
         given = {s.statement_id: s for s in out.statements}
         # A fixed statement the answer leaves out stays as code has it, when its draft can stand
@@ -1050,13 +1203,23 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                         f"study left untested is a limitation, stated as LIM-{hid}"
                     )
             if s.type == "gap" and s.status != "blocked":
-                problems += [f"{where}: {p}" for p in from_gap_problems(s, research, evidence.pkg)]
+                problems += [
+                    f"{where}: {p}"
+                    for p in from_gap_problems(s, research, evidence.pkg, frame.bank_metrics)
+                ]
             if s.type == "comparison" and s.status != "blocked":
                 problems += [
                     f"{where}: {p}" for p in comparison_statement_problems(s, given, pairs)
                 ]
             if s.type == "conclusion" and s.status != "blocked":
                 problems += [f"{where}: {p}" for p in open_in_conclusion_problems(s.text)]
+            if s.type in ("conclusion", "implication") and s.status != "blocked":
+                problems += [
+                    f"{where}: {p}"
+                    for p in exploratory_claim_problems(
+                        s.statement_id, {**seeds, **given}, explored
+                    )
+                ]
             if s.type == "gap" and not frame.cards and s.status != "blocked":
                 problems.append(
                     f"{where}: no gap without literature cards: what prior studies leave open is "
@@ -1107,9 +1270,27 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             )
         return problems
 
+    # The writer's own statements as last given, across its answers and its calls: one it leaves
+    # out of a later answer stays, one it withdraws is gone.
+    kept: dict[str, StatementOut] = {}
+
+    def remember(out: RegistryOut) -> RegistryOut:
+        whole = merged(out, kept, seeds)
+        kept.clear()
+        kept.update({s.statement_id: s for s in whole.statements if s.statement_id not in seeds})
+        return whole
+
+    # The fixed statements whose draft breaks a rule of every statement: the writer words them in
+    # its first answer, told why, rather than learning it from a rejected answer.
+    to_word = {
+        sid: found[0]
+        for sid, s in seeds.items()
+        if sid not in worded and (found := seed_problems(s))
+    }
     task = {
         "kind": "statements",
         "fixed": [s.model_dump(mode="json", exclude={"origin"}) for s in seeds.values()],
+        **({"to_word": to_word} if to_word else {}),
         "obligations": [o.as_json() for o in evidence.obligations],
         "ceiling": ceiling.model_dump(mode="json"),
         "study": brief(evidence, case_of(ctx)),
@@ -1127,6 +1308,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     out, left = ask(
         ctx, name, role="stage", system=STATEMENTS, task=task, schema=RegistryOut, check=check
     )
+    out = remember(out)
     # A second reader, who never wrote them, reads each source sentence and then what a
     # statement says of it; a statement its sentences do not bear out is worded again once.
     words = {g.gap_id: g.text for g in research.values()}
@@ -1145,6 +1327,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             schema=RegistryOut,
             check=check,
         )
+        out = remember(out)
         checks, unchecked = source_checks(
             ctx, f"source-check-{len(comments)}-again", out.statements, spans, words
         )
@@ -1220,13 +1403,14 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 blocked_reason=s.blocked_reason,
             )
     # What the ceiling forbids is blocked, whoever wrote it.
+    settings = tuple(setting_nouns(evidence.pkg.protocol.specification.population))
     for sid, s in list(registry.items()):
         if s.type not in ("conclusion", "implication") or s.status == "blocked":
             continue
         reason = None
         if ceiling.causes == "never" and CAUSAL.search(s.text):
             reason = "a causal claim the study design cannot carry"
-        elif sites <= 1 and WIDER.search(s.text):
+        elif sites <= 1 and wider(settings).search(s.text):
             reason = "a claim beyond the one site the record covers"
         elif ceiling.strength == "none":
             reason = "the data report is blocked, so nothing may be concluded"
@@ -1234,7 +1418,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             registry[sid] = s.model_copy(update={"status": "blocked", "blocked_reason": reason})
     registry = reanchored(registry)
 
-    decisions = []
+    decisions = check_requests(ctx, threat_table, evidence.pkg)
     asked = 0
     for s in list(registry.values()):
         if s.type != "finding" or s.status != "inconclusive" or asked >= 3:
@@ -1289,8 +1473,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             DECISIONS: {"decisions": decisions},
             THREAT_TABLE: {
                 "threats": threat_table,
-                "checklist": threat_checklist(threat_table),
-                "bank_feedback": bank_feedback(threat_table),
+                "checklist": threat_checklist(threat_table) + standard_items(standards),
+                "bank_feedback": bank_feedback(threat_table)
+                + [
+                    {"standard": s["name"], "kind": "proposed", "ground": s["ground"]}
+                    for s in standards
+                ],
+                "proposed_standards": standards,
             },
         },
         gaps=[f"statements: {p}" for p in left],

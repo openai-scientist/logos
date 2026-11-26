@@ -3673,3 +3673,42 @@ def test_a_paragraph_placed_again_keeps_codes_joint_answer_as_it_was():
     once = with_core(written, contract, frame)
     assert len(once.sentences) == 2 and frame.trusted(once.sentences[1])
     assert with_core(once, contract, frame) == once
+
+
+def test_a_claim_carried_to_other_settings_of_the_kind_the_record_names_is_caught():
+    """The places a claim may not be carried to include the setting the record states, in the
+    record's own noun, not only the nouns of a fixed list."""
+    from logos_writing.paper import scope_problems
+    from logos_writing.steps.axis import wider as axis_wider
+    from logos_writing.style import setting_nouns
+    from logos_writing.verify import wide
+
+    settings = tuple(
+        setting_nouns(
+            "Students who entered one of 17 degrees at one Portuguese polytechnic, 2008/09"
+        )
+    )
+    assert settings == ("polytechnic(?:e?s)?",)
+    said = "The first-semester record flags dropout in other polytechnics."
+    assert scope_problems(said, [], ()) == []
+    assert scope_problems(said, [], settings)
+    assert axis_wider(settings).search(said) and not axis_wider().search(said)
+    assert wide(settings).search(said) and not wide().search(said)
+    # a record that states no setting adds nothing; the places of every field still count
+    assert setting_nouns("all rows") == []
+    assert scope_problems("It holds in other institutions.", [], ())
+
+
+def test_the_introduction_and_related_work_read_only_the_values_their_statements_carry():
+    """They report none of the study's results, so their writers are not given the whole ledger;
+    the rule on what each section prints is unchanged."""
+    from logos_writing.paper import PRINTS_LITTLE, READS_LITTLE, printable
+    from logos_writing.steps.common import ledger_lines
+
+    frame = _frame()
+    for section in ("introduction", "related_work"):
+        allowed = printable(section, [], [], frame, READS_LITTLE)
+        assert allowed is not None and not allowed & set(frame.ledger)
+        assert len(ledger_lines(frame.evidence, allowed)) < len(ledger_lines(frame.evidence))
+        assert section not in PRINTS_LITTLE and printable(section, [], [], frame) is None
+    assert printable("results", [], [], frame, READS_LITTLE) is None

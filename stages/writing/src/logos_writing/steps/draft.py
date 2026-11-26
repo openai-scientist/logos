@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from logos_engine import AskOption, RunContext, StepError, StepResult
+from logos_engine.context import OptionFact
 
 from logos_writing import checkpoints, craft, style
 from logos_writing.bank.mapping import abstract_step_problems
@@ -29,6 +30,7 @@ from logos_writing.journal import BOUNDS_USE, use_bounds
 from logos_writing.limit_weighing import aside_problems
 from logos_writing.moves import recipes_for
 from logos_writing.paper import (
+    READS_LITTLE,
     STORY_ROLES,
     DraftParagraph,
     Frame,
@@ -584,6 +586,14 @@ def conclusion_decision(ctx: RunContext, frame: Frame) -> dict[str, Any] | None:
         return None
     standing = [j for j in frame.evidence.judgements if j.verdict in TESTED and not j.withheld]
     held = [j.hypothesis_id for j in frame.evidence.judgements if j.withheld]
+    facts = [
+        OptionFact(
+            name="claims of the record that stand",
+            value=len(standing),
+            ref=", ".join(f"{j.hypothesis_id}.verdict" for j in standing),
+        ),
+        OptionFact(name="claims the producer withholds", value=len(held), ref=", ".join(held)),
+    ]
     options = [
         AskOption(
             id="answer",
@@ -591,6 +601,7 @@ def conclusion_decision(ctx: RunContext, frame: Frame) -> dict[str, Any] | None:
             description="The Conclusion says what the decision can rest on, no more strongly "
             "than the claims allow, and what it cannot rest on yet",
             source_refs=[f"{j.hypothesis_id}.verdict" for j in standing],
+            facts=facts,
         ),
         AskOption(
             id="not_yet",
@@ -598,6 +609,7 @@ def conclusion_decision(ctx: RunContext, frame: Frame) -> dict[str, Any] | None:
             description="The Conclusion says the decision cannot rest on this study yet and "
             "names the evidence it would need",
             source_refs=[f"{j.hypothesis_id}.verdict" for j in standing] + held,
+            facts=facts,
         ),
     ]
     why = (
@@ -684,6 +696,12 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             outputs={SECTION_JSON: {"section_id": section_id, "paragraphs": []}, **outputs}
         )
     common = common_context(ctx, frame)
+    if section_id == "limitations":
+        from logos_writing.steps.contracts import limit_weights
+
+        weights = limit_weights(ctx)
+        if weights:
+            common["limit_weights"] = weights
     if section_id == "conclusion":
         decided = conclusion_decision(ctx, frame)
         if decided is not None:
@@ -701,6 +719,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
         [x for p in contracts for x in p.statements],
         [o for p in contracts for o in p.obligations],
         frame,
+        READS_LITTLE,
     )
     if allowed is not None:
         planned = {re.sub(r"\.(ci|lo|hi)$", "", k) for p in contracts for k in p.keys}

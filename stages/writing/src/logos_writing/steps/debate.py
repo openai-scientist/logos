@@ -382,6 +382,23 @@ def restated_problems(
     ]
 
 
+def upheld_on_result_problems(r: Ruling, x: Exchange | None, frame: Frame) -> list[str]:
+    """A finding of a hypothesis is a result of the record, which stands above any judgement of
+    it: a challenge the record does not meet limits how far it holds (a concession), and only
+    the record itself, by a ledger key or a check it names, can show the result wrong."""
+    claim = frame.statements.get(x.claim_id) if x is not None else None
+    if claim is None or claim.type != "finding" or not claim.hypothesis_id:
+        return []
+    checks = {c.check_id for c in frame.evidence.pkg.results.checks}
+    if any(g in frame.ledger or g in checks for g in r.grounds):
+        return []
+    return [
+        f"{r.exchange_id}: {claim.statement_id} is a result of the record; a challenge the record "
+        "does not meet is conceded with the qualifier it needs, and upheld only when a ledger key "
+        "or a check of the record, named in grounds, shows the result wrong"
+    ]
+
+
 def check_rulings(
     o: JudgeOut, open_: list[Exchange], exchanges: dict[str, Exchange], frame: Frame
 ) -> list[str]:
@@ -400,6 +417,8 @@ def check_rulings(
             problems.append(f"{r.exchange_id}: outcome is answered, conceded, upheld or undecided")
         if r.outcome == "conceded" and not r.qualifier.strip():
             problems.append(f"{r.exchange_id}: a concession gives its qualifier")
+        if r.outcome == "upheld":
+            problems += upheld_on_result_problems(r, asked.get(r.exchange_id), frame)
         if r.outcome == "answered" and r.qualifier.strip():
             problems.append(
                 f"{r.exchange_id}: an answered challenge adds no qualifier: the claim stands as "

@@ -13,7 +13,7 @@ from logos_engine import RunContext
 
 from logos_writing.bank.claims import BankClaim, BankClaims, lower
 from logos_writing.bank.data import Bank
-from logos_writing.bank.guidance import conflicts, paper_rules, section_guidance
+from logos_writing.bank.guidance import conflicts, paper_rules, section_guidance, step_techniques
 from logos_writing.bank.mapping import steps_of
 from logos_writing.bank.threats import record_design
 from logos_writing.paper import Paper, ParagraphContract
@@ -127,12 +127,86 @@ def section_brief(
                 for m in guide["moves"]
             ],
         }
+    table = technique_table(ctx)
+    if table is not None:
+        guide = _read_techniques(guide, section_id, table)
     return {
         "release": bank.release,
         **{k: v for k, v in guide.items() if k != "all_rules"},
         "words": words_for(bank, section_id),
         **({"steps_not_taken": sorted(skipped)} if skipped else {}),
     }
+
+
+def technique_items(
+    ctx: RunContext,
+    planned: list[dict[str, Any]],
+    choices: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """The bank's techniques of every step the plan's sections take, each with its section and
+    step, for a reader to say which apply. ``planned``: the paragraphs of the plan with their
+    section and moves; ``choices``: each section's choice of the steps that are not obligatory.
+    Empty for a run without a snapshot."""
+    got = _bank(ctx)
+    if got is None:
+        return []
+    bank, frame = got
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for p in planned:
+        section = p["section_id"]
+        skipped = {c["step"] for c in choices.get(section, []) if not c.get("take")}
+        for move in p.get("moves") or []:
+            for step_id in steps_of(section, move, frame.blueprint):
+                if step_id in skipped:
+                    continue
+                for t in step_techniques(bank, step_id):
+                    if (section, step_id, t["id"]) in seen:
+                        continue
+                    seen.add((section, step_id, t["id"]))
+                    entry = bank.get("techniques", t["id"]) or {}
+                    out.append(
+                        {
+                            **{k: t[k] for k in ("id", "name", "principle", "how")},
+                            "status": entry.get("status"),
+                            "section": section,
+                            "step": step_id,
+                        }
+                    )
+    return out
+
+
+def technique_table(ctx: RunContext) -> list[dict[str, Any]] | None:
+    """The reading of the techniques, or None for a run planned before it was read."""
+    from logos_writing.technique_reading import TECHNIQUE_TABLE
+
+    if not ctx.exists("contracts", TECHNIQUE_TABLE):
+        return None
+    return list(ctx.read_json("contracts", TECHNIQUE_TABLE).get("techniques") or [])
+
+
+def _read_techniques(guide: dict[str, Any], section_id: str, table: list[dict]) -> dict:
+    """The guide with only the techniques the reading found to apply at each step, each with
+    its ground: one that does not apply, or whose reading is unclear, is not given."""
+    from logos_writing.technique_reading import applying
+
+    moves = []
+    for m in guide["moves"]:
+        steps = []
+        for s in m["steps"]:
+            kept = applying(table, section_id, s["step"])
+            steps.append(
+                {
+                    **s,
+                    "techniques": [
+                        {**t, "ground": kept[t["id"]]["ground"]}
+                        for t in s.get("techniques") or []
+                        if t["id"] in kept
+                    ],
+                }
+            )
+        moves.append({**m, "steps": steps})
+    return {**guide, "moves": moves}
 
 
 def step_plan(ctx: RunContext) -> dict[str, list[dict[str, Any]]]:

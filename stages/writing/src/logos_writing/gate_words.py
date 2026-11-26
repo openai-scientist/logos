@@ -69,6 +69,45 @@ THREATS_HEAD = (
     "change a reading, write a comment with your reason):"
 )
 THREAT_LINE = "- {name}: {reading} ({ground}); {checked}; {place}"
+#: Beside a threat the bank approved whose source no one checked.
+SOURCE_UNCHECKED = " (approved in the bank; its source is not checked)"
+
+
+def _unchecked(t: dict[str, Any]) -> bool:
+    return t.get("status") == "approved" and t.get("verification") in (None, "unverified")
+
+
+#: The hard rules of the argument plan that fail: approving does not lock a plan that breaks
+#: one; with a send-back left, the plan goes back to the statements with them.
+PLAN_FAILS_HEAD = (
+    "Hard rules of the argument plan that fail (approving does not lock the plan while one fails; "
+    "it goes back to the statements with them):"
+)
+#: The scientific decisions taken so far, which the researcher may take another way.
+REOPEN_HEAD = (
+    "Scientific decisions taken so far (to take one another way, answer with reopen: the "
+    "decision, the way and why; the paper is written again from the step that takes it):"
+)
+REOPEN_LINE = "- {stop}: {question} Taken by {who}: {label}. Ways: {ways}"
+
+
+def reopen_lines(taken: list[dict]) -> str:
+    """The decisions taken so far, each with its ways, for a gate's prompt."""
+    if not taken:
+        return ""
+    lines = [
+        REOPEN_LINE.format(
+            stop=d["stop"],
+            question=d["question"],
+            who="you" if d.get("by") == "researcher" else "the assistant",
+            label=next((o["label"] for o in d["options"] if o["id"] == d["answer"]), d["answer"]),
+            ways=", ".join(o["id"] for o in d["options"]),
+        )
+        for d in taken
+    ]
+    return f"\n{REOPEN_HEAD}\n" + "\n".join(lines)
+
+
 #: The limits weighed as changing no claim, which the supplementary table lists.
 ASIDE_HEAD = (
     "Limitations weighed as changing no claim, listed with why in the supplementary table "
@@ -100,7 +139,7 @@ def threat_line(t: dict[str, Any]) -> str:
     else:
         place = PLACE_ASIDE if t["applies"] == "no" else PLACE_LIST
     return THREAT_LINE.format(
-        name=t["name"],
+        name=t["name"] + (SOURCE_UNCHECKED if _unchecked(t) else ""),
         reading=READING_WORDS.get(t["applies"], t["applies"]),
         ground=t.get("ground") or t.get("why") or "no ground in the record",
         checked=checked,
@@ -148,6 +187,10 @@ def lock_prompt(labels: dict[str, Any]) -> str:
     if inconsistent:
         lines.append(INCONSISTENT_HEAD)
         lines += [f"- {x}" for x in inconsistent]
+    fails = labels.get("plan_fails", [])
+    if fails:
+        lines.append(PLAN_FAILS_HEAD)
+        lines += [f"- {x}" for x in fails]
     aside = labels.get("aside_limits", [])
     if aside:
         lines.append(ASIDE_HEAD)

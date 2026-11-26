@@ -41,31 +41,13 @@ from logos_writing.comparability import (
 from logos_writing.tokens import TOKEN, cite_keys
 
 SYNTHESIS_PLAN = "SynthesisPlan.json"
-#: The fixed families of the measures of tabular models, each with its measures and the names
-#: each goes by: a measure a text names is known by its protocol name or by these.
-MEASURE_FAMILIES: dict[str, tuple[tuple[str, ...], ...]] = {
-    "discrimination": (
-        (
-            "AUROC",
-            "AUC",
-            "ROC-AUC",
-            "AUC-ROC",
-            "ROC AUC",
-            "area under the ROC curve",
-            "area under the receiver operating characteristic curve",
-        ),
-    ),
-    "calibration": (("Brier",), ("ECE", "expected calibration error")),
-    "error": (
-        ("MAE", "mean absolute error"),
-        ("RMSE", "root mean squared error", "root mean square error"),
-    ),
-}
-#: How a text names a family of measures without naming one of them.
-FAMILY_WORDS = {
-    "discrimination": re.compile(r"\bdiscriminat\w*", re.I),
-    "calibration": re.compile(r"\bcalibrat\w*", re.I),
-    "error": re.compile(r"\berrors?\b", re.I),
+#: Words a text uses for an aspect of how well a model predicts without naming a measure, each
+#: with the bank's metric entries that measure that aspect. The bank's entries do not yet say
+#: which aspect each measures, so this grouping of its ids is code's until they do.
+ASPECTS: dict[str, tuple[re.Pattern[str], tuple[str, ...]]] = {
+    "discrimination": (re.compile(r"\bdiscriminat\w*", re.I), ("met.roc-auc",)),
+    "calibration": (re.compile(r"\bcalibrat\w*", re.I), ("met.brier-score", "met.ece")),
+    "error": (re.compile(r"\berrors?\b", re.I), ("met.mae", "met.rmse")),
 }
 
 
@@ -74,26 +56,22 @@ def _says(term: str, text: str) -> bool:
     return bool(re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", text, re.I))
 
 
-def metric_names(metric) -> list[str]:
+def _entry(metric, entries: list[dict]) -> dict | None:
+    """The bank metric entry a protocol metric is, by its name."""
+    ref = metric_ref(metric.name, entries)
+    return next((e for e in entries if e["id"] == ref.entry_id), None)
+
+
+def metric_names(metric, entries: list[dict] = ()) -> list[str]:
     """The names a protocol metric goes by: its name, its name without the operating point it is
-    taken at ("recall" of "recall at 20% flagged"), its id in words, and the other names of the
-    fixed measure it is."""
+    taken at ("recall" of "recall at 20% flagged"), its id in words, and the name and other names
+    of the bank entry it is."""
     head = re.split(r"\s+(?:at|@)\s+|\s*\(", metric.name, maxsplit=1)[0].strip()
     names = [metric.name, head, metric.metric_id.replace("_", " ")]
-    for members in MEASURE_FAMILIES.values():
-        for measure in members:
-            if any(_says(m, n) for m in measure for n in names[:1] + names[2:]):
-                names += list(measure)
+    entry = _entry(metric, list(entries))
+    if entry is not None:
+        names += [entry.get("name") or "", *(entry.get("aliases") or [])]
     return list(dict.fromkeys(n for n in names if n))
-
-
-def family_of(metric) -> str | None:
-    """The fixed family a protocol metric belongs to, if any."""
-    names = [metric.name, metric.metric_id.replace("_", " ")]
-    for family, members in MEASURE_FAMILIES.items():
-        if any(_says(m, n) for measure in members for m in measure for n in names):
-            return family
-    return None
 
 
 def tested_metrics(pkg) -> list:
@@ -108,25 +86,26 @@ def tested_metrics(pkg) -> list:
     return [m for m in spec.metrics if m.metric_id in used]
 
 
-def untested_measures(text: str, pkg) -> list[str]:
+def untested_measures(text: str, pkg, metrics: list[dict] = ()) -> list[str]:
     """The measures a text names that no confirmatory analysis of a tested hypothesis reports:
-    a protocol metric by its name, a measure of the fixed families, or a family itself
-    (discrimination, calibration, error) none of whose measures the study tested."""
+    a metric of the protocol, by its name or by the names of the bank entry it is
+    (``metrics``: the bank's metric entries of the run's frame), or an aspect of prediction
+    (discrimination, calibration, error) none of whose bank measures the study tested."""
     spec = pkg.protocol.specification
+    entries = [m for m in metrics if isinstance(m.get("id"), str)]
     tested = tested_metrics(pkg)
-    allowed = {n.lower() for m in tested for n in metric_names(m)}
-    families = {f for m in tested if (f := family_of(m))}
+    allowed = {n.lower() for m in tested for n in metric_names(m, entries)}
+    tested_ids = {e["id"] for m in tested if (e := _entry(m, entries)) is not None}
     out: list[str] = []
     for m in spec.metrics:
-        if m not in tested and _says(m.name, text):
-            out.append(m.name)
-    for family, members in MEASURE_FAMILIES.items():
-        for measure in members:
-            named = [n for n in measure if _says(n, text)]
-            if named and not {n.lower() for n in measure} & allowed:
-                out.append(named[0])
-        if FAMILY_WORDS[family].search(text) and family not in families:
-            out.append(family)
+        if m in tested:
+            continue
+        named = [n for n in metric_names(m, entries) if n.lower() not in allowed and _says(n, text)]
+        if named:
+            out.append(named[0])
+    for word, (pattern, ids) in ASPECTS.items():
+        if pattern.search(text) and not set(ids) & tested_ids:
+            out.append(word)
     return list(dict.fromkeys(out))
 
 

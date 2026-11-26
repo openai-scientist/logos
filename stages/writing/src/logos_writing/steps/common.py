@@ -211,9 +211,15 @@ def research_decision(
     rests on and what follows, the way taken, by whom, and why."""
     from logos_contract import InteractionMode
 
+    from logos_writing import reopen
+
     asked = ctx.mode != InteractionMode.auto and (ctx.settings.stage_reviews or researchers_own)
     chosen, by, note = recommended, "agent", ""
-    if asked:
+    again = reopen.chosen(ctx, stage)
+    if again is not None and again["answer"] in {o.id for o in options}:
+        # The researcher opened the decision again at a later gate and chose this way.
+        chosen, by, note = again["answer"], "researcher", again["why"]
+    elif asked:
         answer = ctx.ask(question, options, recommended, why, counted=False)
         chosen, by, note = answer.option_id, answer.by, answer.text or ""
     return {
@@ -225,6 +231,11 @@ def research_decision(
                 "label": o.label,
                 **({"consequence": o.description} if getattr(o, "description", "") else {}),
                 **({"rests_on": list(o.source_refs)} if getattr(o, "source_refs", None) else {}),
+                **(
+                    {"facts": [f.model_dump(mode="json") for f in o.facts]}
+                    if getattr(o, "facts", None)
+                    else {}
+                ),
             }
             for o in options
         ],
@@ -233,6 +244,7 @@ def research_decision(
         "by": by,
         "why": note or why,
         "research": True,
+        **({"reopened": True} if again is not None and chosen == again["answer"] else {}),
     }
 
 
@@ -386,7 +398,14 @@ def all_sources(ctx: RunContext) -> list[Source]:
 
 def evidence_of(ctx: RunContext) -> Evidence:
     """The evidence, less the analyses the researcher chose to leave out of the paper."""
-    evidence = build_evidence(package_of(ctx))
+    from logos_writing.question_reading import QUESTION_TABLE
+
+    question = (
+        ctx.read_json("data_report", QUESTION_TABLE)
+        if ctx.exists("data_report", QUESTION_TABLE)
+        else None
+    )
+    evidence = build_evidence(package_of(ctx), question)
     evidence.rationales = rationales_of(hypotheses) if (hypotheses := hypotheses_of(ctx)) else {}
     if ctx.exists("data_report", DECISIONS):
         dropped = set(ctx.read_json("data_report", DECISIONS).get("left_out_analyses", []))
@@ -1094,10 +1113,37 @@ def statements_brief(statements: dict[str, Statement]) -> list[dict[str, Any]]:
 
 
 def threat_checklist(ctx: RunContext) -> list[str]:
-    """The checklist items of the threats to validity, as the statements step read them: those
-    the record cannot say apply, and those the reader found that the bank lacks."""
+    """The checklist items of the bank's entries the run read: the threats to validity the record
+    cannot say apply, those the reader found that the bank lacks, and the techniques the plan and
+    the record cannot settle."""
     from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.technique_reading import TECHNIQUE_TABLE
+    from logos_writing.technique_reading import checklist_items as technique_items
 
-    if not ctx.exists("axis", THREAT_TABLE):
-        return []
-    return list(ctx.read_json("axis", THREAT_TABLE).get("checklist") or [])
+    out: list[str] = []
+    if ctx.exists("axis", THREAT_TABLE):
+        out += list(ctx.read_json("axis", THREAT_TABLE).get("checklist") or [])
+    if ctx.exists("contracts", TECHNIQUE_TABLE):
+        out += technique_items(ctx.read_json("contracts", TECHNIQUE_TABLE).get("techniques") or [])
+    return out
+
+
+def bank_feedback_of(ctx: RunContext) -> dict[str, list[dict[str, Any]]]:
+    """What the run tells the bank's admin: the draft entries read as applying on a checked
+    ground, entries whose reasoning did not stand, and threats the bank lacks; the entries to
+    review first."""
+    from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.technique_reading import TECHNIQUE_TABLE
+    from logos_writing.technique_reading import bank_feedback as technique_feedback
+
+    threats = (
+        list(ctx.read_json("axis", THREAT_TABLE).get("bank_feedback") or [])
+        if ctx.exists("axis", THREAT_TABLE)
+        else []
+    )
+    techniques = (
+        technique_feedback(ctx.read_json("contracts", TECHNIQUE_TABLE).get("techniques") or [])
+        if ctx.exists("contracts", TECHNIQUE_TABLE)
+        else []
+    )
+    return {"threats": threats, "techniques": techniques}

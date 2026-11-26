@@ -163,3 +163,66 @@ def test_the_lock_takes_the_split_as_the_researcher_decides(monkeypatch):
     guided = Ctx(InteractionMode.light, stage_reviews=True, answer="all")
     _, aside, decided = place_limits(guided, ENTRIES, {}, frame)
     assert aside == [] and decided["by"] == "researcher"
+
+
+def test_a_limit_the_researcher_names_at_the_lock_stays_in_the_limitations():
+    seen: list = []
+
+    def ask(ctx, name, *, role, system, task, schema, check):
+        seen.append(task)
+        if schema is LimitWeighing:
+            out = {"weights": [_weight(e["statement_id"], "no") for e in ENTRIES[1:]]}
+        else:
+            out = {
+                "verdicts": [{"statement": w["statement"], "agree": True} for w in task["weighed"]]
+            }
+        return schema.model_validate(out), []
+
+    comment = {"text": "keep LIM-condition-2 in the Limitations: the list serves later cohorts"}
+    rows, aside = weigh_limits(ask, CTX, ENTRIES, {}, [], [], [comment])
+    assert "LIM-condition-2" not in aside and "LIM-condition-1" in aside
+    assert seen[0]["researcher_comments"] == [comment]
+    assert next(r for r in rows if r["statement"] == "LIM-condition-2")["kept_by_code"]
+
+
+def test_each_limit_is_tied_to_the_threat_of_the_bank_it_is_a_case_of():
+    threats = [{"threat": "vt.missing-data", "name": "Missing data"}]
+    first = {
+        "weights": [
+            _weight("LIM-condition-1", "yes", bears_on=["C1"], threat="vt.missing-data"),
+            _weight("LIM-condition-2", "yes", bears_on=["C1"], threat="vt.made-up"),
+            _weight("LIM-threat-confounding", "yes", bears_on=["C1"]),
+            _weight("LIM-question-scope", "yes", bears_on=["C1"]),
+        ]
+    }
+    out = LimitWeighing.model_validate(first)
+    ids = [e["statement_id"] for e in ENTRIES[1:]]
+    found = weigh_problems(out, ids, {"C1"}, {"vt.missing-data"})
+    assert found == ["LIM-condition-2: vt.made-up is not one of the threats given"]
+    rows, _ = weigh_limits(_ask(first), CTX, ENTRIES, {}, [], threats)
+    by = {r["statement"]: r for r in rows}
+    assert by["LIM-condition-1"]["threat"] == "vt.missing-data"
+    assert by["LIM-condition-2"]["threat"] == "" and by["LIM-question-scope"]["threat"] == ""
+
+
+def test_each_limit_says_how_much_it_could_move_the_result_and_the_limitations_read_it():
+    from logos_writing.limit_weighing import WEIGH
+    from logos_writing.prompts import CONTRACTS, SECTION
+    from logos_writing.steps.contracts import limit_weights
+    from logos_writing.steps.evaluate import LIMIT_PLAN
+
+    assert '"size"' in WEIGH
+    first = {
+        "weights": [
+            _weight("LIM-condition-1", "yes", bears_on=["C1"], size="within the interval"),
+            *(_weight(e["statement_id"], "yes", bears_on=["C1"]) for e in ENTRIES[2:]),
+        ]
+    }
+    rows, _ = weigh_limits(_ask(first), CTX, ENTRIES, {}, [], [])
+    plan = {"weights": [*rows, {"statement": "LIM-x", "place": "supplement", "changes": "no"}]}
+    ctx = Ctx(InteractionMode.light)
+    ctx.files[("evaluate", LIMIT_PLAN)] = plan
+    weights = limit_weights(ctx)
+    by = {w["statement"]: w for w in weights}
+    assert by["LIM-condition-1"]["size"] == "within the interval" and "LIM-x" not in by
+    assert all('"limit_weights"' in p for p in (CONTRACTS, SECTION))

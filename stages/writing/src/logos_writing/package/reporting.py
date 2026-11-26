@@ -444,10 +444,87 @@ def _whole(c: Context, item: Item) -> tuple[State, str, str, bool]:
     )
 
 
+#: Words too common to tell that a sentence speaks of the record's population, outcome or inputs.
+_COMMON = frozenset(
+    [
+        "with",
+        "from",
+        "that",
+        "this",
+        "made",
+        "than",
+        "into",
+        "each",
+        "have",
+        "their",
+        "there",
+        "what",
+        "when",
+        "which",
+        "other",
+        "made",
+        "while",
+        "about",
+        "after",
+        "before",
+        "above",
+        "below",
+        "between",
+        "under",
+        "over",
+        "only",
+        "also",
+        "more",
+        "most",
+        "less",
+        "such",
+        "same",
+    ]
+)
+
+
+def _named(*texts: str | None) -> str:
+    """The record's own words for a thing (its population, outcome, inputs), as alternatives of a
+    pattern: the checklist finds the item by how this record names it, whatever the topic."""
+    words = {
+        w.lower()
+        for t in texts
+        if t
+        for w in re.findall(r"[A-Za-z][A-Za-z-]{3,}", t)
+        if w.lower() not in _COMMON
+    }
+    return "|".join(sorted(map(re.escape, words)))
+
+
+def _either(generic: str, named: str) -> str:
+    return rf"\b({generic}{'|' + named if named else ''})\w*\b"
+
+
+def _population_words(c: Context) -> str:
+    spec = c.pkg.protocol.specification
+    return _named(spec.population, *(u.name for u in spec.units))
+
+
+def _outcome_words(c: Context) -> str:
+    spec = c.pkg.protocol.specification
+    outcome = getattr(spec, "outcome", None)
+    return _named(
+        getattr(outcome, "definition", None),
+        *(getattr(outcome, "source_columns", None) or []),
+        *(k for d in c.pkg.provenance.data for k in (d.classes or {})),
+    )
+
+
+def _input_words(c: Context) -> str:
+    return _named(*(g.name for g in c.pkg.protocol.specification.inputs))
+
+
 RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = {
     "whole": _whole,
     "population": lambda c, i: _found(
-        c, r"\b(population|students|entered|cohort)\b", ("data", "methods", "introduction")
+        c,
+        _either(r"population|entered|eligib|includ", _population_words(c)),
+        ("data", "methods", "introduction"),
     ),
     "intro": lambda c, i: _section(c, "introduction", "the argument for it"),
     "data_section": lambda c, i: _section(c, "data", "the argument for it"),
@@ -467,7 +544,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     "environment": lambda c, i: _found(
         c, r"\b(environment|lockfile|runtime|python|pinned)\b", ("code_availability", "methods")
     ),
-    "outcome": lambda c, i: _found(c, r"\b(outcome|dropout|graduate|class)\w*\b", ("data",)),
+    "outcome": lambda c, i: _found(c, _either(r"outcome|class", _outcome_words(c)), ("data",)),
     "sample": lambda c, i: _found(c, r"\b(rows|records|left)\b", ("data",)),
     "missing": lambda c, i: _held(
         _found(c, r"\bmissing\b", ("data", "methods"), gap=r"missing"),
@@ -504,7 +581,9 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         else ("missing", "", "the robustness check is not reported", True)
     ),
     "inputs": lambda c, i: _found(
-        c, r"\b(known at|group|input|enrolment|semester)\b", ("methods", "data")
+        c,
+        _either(r"known at|group|input|predictor|covariate|adjust", _input_words(c)),
+        ("methods", "data"),
     ),
     "metrics": lambda c, i: _found(c, r"\bmetric\b", ("methods",)),
     "uncertainty": lambda c, i: _found(c, r"\b(interval|bootstrap|resampl)\w*\b", ("methods",)),
@@ -524,8 +603,8 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     ),
     "external_text": lambda c, i: _found(
         c,
-        r"\b(one institution|external|other institutions|"
-        r"single)\b",
+        r"\b(one (?:institution|site|setting|source|centre|center)|single|external|"
+        r"other (?:institutions|sites|settings|sources|populations))\b",
         ("limitations", "discussion"),
     ),
     "conditions": lambda c, i: (
@@ -545,7 +624,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     ),
     "intended_use": lambda c, i: _found(
         c,
-        r"\b(intended|support|tutor|decision|users?)\b",
+        r"\b(intended|support|decision|users?)\b",
         ("introduction", "discussion", "methods"),
     ),
     "fairness": lambda c, i: _held(

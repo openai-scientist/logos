@@ -8,6 +8,7 @@ here are the hard rules of the stage; each is stated in the prompt of the step i
 
 from __future__ import annotations
 
+import functools
 import re
 from collections import Counter
 from collections.abc import Iterable
@@ -798,7 +799,10 @@ class Frame:
             for p in carried_pointer_problems(s.text, [c.keys for c in carried], self.shown)
         ]
         if claims:
-            problems += [f"{where}: {p}" for p in scope_problems(s.text, claims)]
+            settings = tuple(
+                style.setting_nouns(self.evidence.pkg.protocol.specification.population)
+            )
+            problems += [f"{where}: {p}" for p in scope_problems(s.text, claims, settings)]
         problems += [
             f"{where}: {p}"
             for p in craft.hard_problems(
@@ -1995,21 +1999,28 @@ def typed_verdict_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     return out
 
 
-#: Words that carry a result past the sample the record holds.
-WIDER = re.compile(
-    r"\b(?:generally|in general|universally|in (?:other|all|any) (?:institutions?|universities|"
-    r"settings?|countries|populations?|contexts?)|across (?:institutions|universities|settings|"
-    r"countries))\b",
-    re.I,
-)
+@functools.cache
+def wider(extra: tuple[str, ...] = ()) -> re.Pattern[str]:
+    """Words that carry a result past the sample the record holds; ``extra``: the setting nouns
+    the record states (``style.setting_nouns``)."""
+    where = style.places(extra)
+    return re.compile(
+        rf"\b(?:generally|in general|universally|in (?:other|all|any) (?:{where})|"
+        rf"across (?:{where}))\b",
+        re.I,
+    )
+
+
+WIDER = wider()
 #: Words that hold such a phrase back: a limit, a doubt or a question.
 HELD_BACK = re.compile(r"\b(?:not|may|might|whether|cannot|unknown|untested|remains?)\b", re.I)
 
 
-def scope_problems(text: str, claims: list[Statement]) -> list[str]:
+def scope_problems(text: str, claims: list[Statement], settings: tuple[str, ...] = ()) -> list[str]:
     """A claim stays within the sample of the record unless its statement says otherwise: "in
-    other institutions" or "generally" is said only as a limit or a question."""
-    found = WIDER.search(style.plain(text))
+    other institutions" or "generally" is said only as a limit or a question. ``settings``: the
+    setting nouns the record states, beside the places of every field."""
+    found = wider(settings).search(style.plain(text))
     if not found or HELD_BACK.search(text):
         return []
     if any(found[0].lower() in (c.approved_text or c.text).lower() for c in claims):
@@ -2453,6 +2464,11 @@ def typed_numbers(evidence: Evidence) -> TypedNumbers:
     protocol += [level for f in spec.factors for level in f.levels]
     protocol += [x for d in pkg.provenance.data for x in (d.version, d.license, d.citation)]
     protocol += fitting
+    # The checks of the analyses, each with the assumption and the threshold the plan set
+    # before the results ("every column's VIF below 10"): the record's own words.
+    checked = [c.assumption for c in res.checks if getattr(c, "assumption", "")]
+    protocol += checked
+    names += checked
     parameters = {m[0] for text in protocol for m in NUMERAL.finditer(text)}
     # A name the protocol gives with a number ("end of semester 2") is the same name spelled
     # out ("semester two", "semester-two"), not a typed result.
@@ -3932,7 +3948,7 @@ def section_length_problems(
 
 
 #: Words by which a title says a prediction model is studied.
-MODEL_TITLE = re.compile(r"\b(predict|early warning|model|risk)\w*\b", re.I)
+MODEL_TITLE = re.compile(r"\b(predict|forecast|classif|model|risk|score)\w*\b", re.I)
 
 
 def model_title_problems(title: str, frame: Frame) -> list[str]:
@@ -4289,15 +4305,23 @@ def _result(key: str) -> str:
 #: (A name of its own: the sections whose points are made once, ``DISCUSSING``, hold the
 #: Conclusion too, and one name for both left that check blind to the Conclusion.)
 PRINTS_LITTLE = ("discussion", "limitations")
+#: The sections whose writers read only the values their own statements carry: those that
+#: discuss the results, and the Introduction and Related work, which report none of them (the
+#: Introduction's own rule names a result in words).
+READS_LITTLE = (*PRINTS_LITTLE, "introduction", "related_work")
 
 
 def printable(
-    section_id: str, statements: Iterable[str], obligations: Iterable[str], frame: Frame
+    section_id: str,
+    statements: Iterable[str],
+    obligations: Iterable[str],
+    frame: Frame,
+    sections: tuple[str, ...] = PRINTS_LITTLE,
 ) -> set[str] | None:
     """The values a section that discusses the results may print: the main point's (in the
     Discussion), and those of its statements and obligations that code does not print itself.
     None: the section may print any value."""
-    if section_id not in PRINTS_LITTLE:
+    if section_id not in sections:
         return None
     out: set[str] = set()
     message = frame.story.message if frame.story else None

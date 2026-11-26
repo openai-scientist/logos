@@ -87,6 +87,15 @@ class WritingSettings(BaseModel):
     lay_summary: bool = True
     #: Whether an editor screens the finished draft before any reviewer reads it.
     desk_screen: bool = True
+    # Each change whose gain is a hypothesis has a switch, so its effect can be measured by
+    # turning it off alone on the same record (an ablation); on is the stage as built.
+    #: The Discussion weighs the threats that apply and no check tests as other explanations.
+    discussion_alternatives: bool = True
+    #: The Discussion is given the theories the sources state, each said to be drawn on before
+    #: or after the results.
+    discussion_theories: bool = True
+    #: Each section's paragraphs are planned from the bank's moves and steps of the venue.
+    plan_by_moves: bool = True
     # The numbers below hold the prose where the books give none: the stage's own defaults, each
     # a soft rule, kept for the revision and never failing a checkpoint.
     #: The fewest and most sentences of a body paragraph: fewer leaves its idea undeveloped,

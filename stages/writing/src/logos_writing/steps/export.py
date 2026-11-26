@@ -42,6 +42,7 @@ from logos_writing.steps.common import (
     VERIFICATION,
     VERIFIER,
     ask,
+    bank_feedback_of,
     conflicts_of,
     decisions_of,
     frame_of,
@@ -245,11 +246,29 @@ def research_decisions(ctx: RunContext) -> list[dict]:
             found.extend(d for d in rows if isinstance(d, dict) and d.get("research"))
 
     take("data_report")
+    take("axis")
     take("evaluate", LIMIT_PLAN)
     take("contracts")
     for section in SECTION_ORDER:
         take(step_of(section))
     return found
+
+
+def upstream_issues(ctx: RunContext) -> dict[str, list[dict]]:
+    """The issues of the record the paper could not resolve, by the stage that must resolve them,
+    as the intake found them."""
+    from logos_writing.steps.common import INTAKE_ISSUES
+
+    found = (
+        ctx.read_json("intake", INTAKE_ISSUES)["issues"]
+        if ctx.exists("intake", INTAKE_ISSUES)
+        else []
+    )
+    out: dict[str, list[dict]] = {}
+    for i in found:
+        if i.get("stage"):
+            out.setdefault(i["stage"], []).append({k: v for k, v in i.items() if k != "stage"})
+    return out
 
 
 def research_decisions_markdown(taken: list[dict]) -> str:
@@ -271,6 +290,18 @@ def research_decisions_markdown(taken: list[dict]) -> str:
         lines += [f"## {d['question']}", "", f"Decided by {who}: {chosen['label']}.", ""]
         if d.get("why"):
             lines += [f"Why: {d['why']}", ""]
+        facts = {
+            (f["name"], str(f.get("value")), f.get("ref") or ""): f
+            for o in d["options"]
+            for f in o.get("facts") or []
+        }
+        if facts:
+            lines.append("The figures behind the ways offered, as code computed them:")
+            lines += [
+                f"- {f['name']}: {f.get('value')}" + (f" ({f['ref']})" if f.get("ref") else "")
+                for f in facts.values()
+            ]
+            lines.append("")
         for o in d["options"]:
             mark = " (taken)" if o["id"] == d["answer"] else ""
             line = f"- {o['label']}{mark}"
@@ -373,6 +404,21 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     files["verification.json"] = json.dumps(verification, indent=2).encode()
     files["VerificationSheet.json"] = json.dumps({"rows": rows}, indent=2).encode()
     files["OpenIssues.md"] = issues.encode()
+    # The bank's draft entries this run bore out, for its admin to review first.
+    files["BankFeedback.json"] = json.dumps(bank_feedback_of(ctx), indent=2).encode()
+    # What the record gets wrong, for the stage that made it: writing never fixes the record.
+    files["UpstreamIssues.json"] = json.dumps(upstream_issues(ctx), indent=2).encode()
+    # The checks the researcher asked the experiment design for, after seeing the results.
+    from logos_writing.steps.axis import THREAT_TABLE, check_amendments
+
+    table = (
+        ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+        if ctx.exists("axis", THREAT_TABLE)
+        else []
+    )
+    files["AmendmentRequests.json"] = json.dumps(
+        {"requests": check_amendments(taken, table)}, indent=2
+    ).encode()
     tree = tree_of(ctx)
     if tree is not None:
         manifest = skeleton_manifest(

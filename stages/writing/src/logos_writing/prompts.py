@@ -216,8 +216,12 @@ axis: gap, question, objective, background, hypothesis, assumption, finding, not
 exploratory result, or what a table of the record shows), conclusion, implication, limitation.
 
 The statements the record fixes are given with their id, type and status. Word each of them in one
-plain sentence where its draft needs it (keep id, type and status); send the ones you word or
-change and every new one, and code keeps each other one as given. Then add, with new ids: the gap
+plain sentence where its draft needs it (keep id, type and status): "to_word" names each fixed
+statement whose draft cannot stand as it is, with why, so send each of those worded in your first
+answer; send the ones you word or
+change and every new one, and code keeps each other one as given. A statement of your own that an
+earlier answer gave stays as you last gave it when you leave it out: send only what you change, and
+name in "withdrawn" any of your own you take back. Then add, with new ids: the gap
 (GAP1, ...) with the sources that show it; background statements (BG1, ...) with their sources;
 one or two conclusions (C1, ...) that follow from the findings and lift them to the level of the
 research question: what the findings answer about the question asked, one step of reasoning past
@@ -392,6 +396,11 @@ the reply using only the record:
   concession on the same claim and the limitations the exchange rests on do not say (checked by
   code). A qualifier of no word of its own is the stated limit again: rule answered by it.
 - upheld: the challenge stands and nothing in the record meets it; the claim is attacked.
+  A finding of a hypothesis is a result of the record, not a reading of it: a challenge to how far
+  it holds that nothing in the record meets is conceded, with the qualifier it needs ("assuming
+  the rows are independent"); rule it upheld only when the record shows the result itself is
+  wrong, and name in "grounds" the ledger key or check of the record that shows it (checked by
+  code).
 - undecided: the record cannot settle it either way.
 Say why in one or two sentences, naming the grounds.
 """
@@ -404,7 +413,8 @@ instance of the circumstance and the claim an instance of the consequence (The C
 11.2, 11.4.5), never the data and the claim said again (judged by the critics) and never naming
 this study's hypotheses, analyses, treatments or values (checked by code)), backing (what
 supports the warrant), qualifier (how strongly and how widely the claim holds), rebuttals (the
-conditions under which it fails: every upheld challenge and the relevant limitations), and the
+conditions under which it fails: every upheld challenge, each threat "threats" gives for the
+claim, and the relevant limitations), and the
 claim itself. The qualifier is the limit the claim's own sentence carries: the one condition or
 hedge readers would most plausibly think of (The Craft of Research 8.3.1), such as "within the
 tested splits" or "assuming …". What the claim does not show ("not an endorsement …", "does not
@@ -804,7 +814,11 @@ hypothesis is among those it was drawn on before any result ("drawn_on_before");
 hypothesis it is a reading after the results, and the paper says so in those words.
 With "weigh" (the Discussion), weigh each as another explanation of the finding it bears on,
 beside the reading the record gives: recall its limitation statement, say its mechanism, and say
-what in the record makes it more or less likely.
+what in the record makes it more or less likely. Weigh first, for each finding, the one whose
+"strongest_for" names its hypothesis: the strongest other explanation of that finding.
+With "limit_weights" (the Limitations), each limitation's paragraph says which claim it could
+change ("bears_on"), which way ("direction") and how much ("size"), and what would resolve it
+("remedy"), from those weights; a size the weights call "unknown" is said to be unknown.
 A paragraph of the Limitations takes one threat: its topic sentence states the threat (at most
 two of its limitation statements), each further
 limit of that threat in a sentence of its own that says what it bounds (role evidence; checked by
@@ -945,7 +959,10 @@ contract). Follow the contract: do not carry a statement
 the contract does not give, do not cite outside it, and meet each obligation with the keys it
 requires. Never write what a contract lists under "needs": it is on the authors' list to
 complete. With "decision_answer" (the Conclusion), the conclusion gives that answer to the
-decision the study serves, in its own words and within the claims' bounds. Use the glossary
+decision the study serves, in its own words and within the claims' bounds. With
+"limit_weights" (the Limitations), each limitation says which claim it could change, which way
+and how much, as its weight says ("unknown" said as unknown), and what would resolve it. Use the
+glossary
 terms. Word claims as the wording table says; a statement's
 "approved_text" is its claim as the researcher approved it, at its strength and with its
 qualifier: say the claim as it does, without its values where the section prints none.
@@ -1089,7 +1106,7 @@ such as a deviation the Methods report or a verdict said again (checked by code)
   gain alike"), never what the study found, and the sentence ends on the objection. The answer is
   said once, in the next sentence, which carries the acknowledgment too and answers from the
   grounds the statement names (the check, the record or the value it rests on): "But the
-  course-level interval, which resamples students of a course together, stayed above zero"
+  cluster-level interval, which resamples the units of a cluster together, stayed above zero"
   (checked by code: an objection's sentence that also answers it, followed by a sentence that
   answers again, is rejected). A conceded objection is granted plainly, never argued away. A
   closing sentence follows only when the record gives what the claim still holds or what stays

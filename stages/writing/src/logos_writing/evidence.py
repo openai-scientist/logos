@@ -44,21 +44,6 @@ WITHHELD_CLAIMS = ("inconclusive", "invalid")
 #: The obligation kinds whose words are the record's own: a limitation worded from one keeps
 #: the record's numbers and cites only the keys the record names.
 RECORD_WORDED = ("condition", "violated_assumption", "withheld_claim", "question_scope")
-#: Words of a question that asks how well something can be predicted.
-PREDICTION_ASKED = re.compile(
-    r"\b(?:predict\w*|how well|forecast\w*|early[- ]warning|at risk of)\b", re.I
-)
-#: Measures of how well a model predicts, by the names a protocol gives them: of a class or a
-#: probability, and of a number (the errors of a regression and the share of variance it
-#: explains). A coefficient measures an association, not a prediction.
-PREDICTIVE_MEASURE = re.compile(
-    r"\b(?:AUROC|AUC|ROC|c-statistic|Brier|calibration|recall|precision|F1|accuracy|"
-    r"sensitivity|specificity|log[- ]loss|RMSE|RMSD|MSE|MAE|MedAE|s?MAPE|R2|R²|R-squared|"
-    r"coefficient of determination|(?:mean|median) (?:absolute|squared) (?:percentage )?error|"
-    r"prediction error)(?![\w-])",
-    re.I,
-)
-
 VERDICT_WORDS: dict[str, str] = {
     "supported": "supported",
     "not_shown": "not shown",
@@ -245,6 +230,9 @@ class Evidence:
     #: Why each chosen number of a hypothesis is what it is, in the hypothesis stage's words;
     #: empty when that stage's artifact did not reach the run.
     rationales: dict[str, str] = field(default_factory=dict)
+    #: The reading of the question against the bank's claim types and metric entries, once the
+    #: run has read it (``question_reading``); empty before.
+    question: dict[str, Any] = field(default_factory=dict)
 
     def keys_of(self, record_id: str) -> list[str]:
         return [k for k, e in self.ledger.items() if e.source == record_id]
@@ -810,43 +798,47 @@ def grouped_conditions(
     return out
 
 
-def question_scope(pkg: ExperimentResultPackage) -> Obligation | None:
-    """What the paper owes when the question asks how well the outcome can be predicted and no
-    confirmatory analysis measures prediction: the study answers another question, and says so.
-    The analyses added after the lock that measure prediction are cited as exploratory; without
-    them the paper says that part of the question is not answered. None when the question asks
-    no prediction, or a confirmatory analysis measures it."""
-    spec = pkg.protocol.specification
-    asked = " ".join(x for x in (spec.question, spec.objective) if x)
-    if not PREDICTION_ASKED.search(asked):
+def _lower_first(text: str) -> str:
+    """A sentence carried on after "because": its first word in lower case, unless it is a name
+    or an id ("H1", "UCI")."""
+    if len(text) > 1 and text[0].isupper() and text[1].islower():
+        return text[0].lower() + text[1:]
+    return text
+
+
+def question_scope(
+    pkg: ExperimentResultPackage, reading: dict[str, Any] | None = None
+) -> Obligation | None:
+    """What the paper owes when the question asks a kind of claim no confirmatory analysis
+    answers: the study answers another question, and says so. ``reading``: the reading of the
+    question against the bank's claim types and metric entries (``question_reading``), which
+    says the kinds asked and the analyses answering each. The analyses added after the lock that
+    answer such a kind are cited as exploratory; without them the paper says that part of the
+    question is not answered. None without a reading, or when every kind asked has a
+    confirmatory analysis answering it."""
+    from logos_writing.question_reading import answering, unanswered
+
+    missing = unanswered(reading)
+    if not missing:
         return None
-    by_id = {m.metric_id: m for m in spec.metrics}
-
-    def predictive(a) -> bool:
-        m = by_id.get(a.metric_id)
-        return m is not None and bool(PREDICTIVE_MEASURE.search(f"{m.name} {m.definition}"))
-
     analyses = pkg.analyses()
-    if any(a.analysis_class == "confirmatory" and predictive(a) for a in analyses):
-        return None
-    added = {
-        a.analysis_id for a in analyses if a.analysis_class != "confirmatory" and predictive(a)
-    }
+    added = {a for k in missing for a in answering(reading, k["claim_type"], False)}
     keys = [
         c.comparison_id
         for c in pkg.results.comparisons
         if c.analysis_id in added and c.role == "primary"
     ]
+    asked = "; ".join(f"“{k['words']}”" for k in missing)
     what = (
-        "The question asks how well the outcome can be predicted, but no confirmatory analysis "
-        "measures prediction: the locked analyses estimate "
+        f"The question asks {asked}, but no confirmatory analysis answers that part of it: the "
+        "locked analyses estimate "
         + ", ".join(
             dict.fromkeys(a.estimand for a in analyses if a.analysis_class == "confirmatory")
         )
     )
     if keys:
         what += (
-            "; analyses added after the lock, and so exploratory, measure it ("
+            "; analyses added after the lock, and so exploratory, address it ("
             + ", ".join(f"{{{{{k}}}}}" for k in keys)
             + ")."
         )
@@ -858,7 +850,10 @@ def question_scope(pkg: ExperimentResultPackage) -> Obligation | None:
 
 
 def build_obligations(
-    pkg: ExperimentResultPackage, ledger: dict[str, Entry], judgements: list[Judgement]
+    pkg: ExperimentResultPackage,
+    ledger: dict[str, Entry],
+    judgements: list[Judgement],
+    question: dict[str, Any] | None = None,
 ) -> list[Obligation]:
     res = pkg.results
     out: list[Obligation] = []
@@ -911,8 +906,9 @@ def build_obligations(
                 Obligation(
                     f"claim-{j.hypothesis_id}",
                     "withheld_claim",
-                    f"{j.hypothesis_id}: the decision rule reads {{{{{key}}}}}, but the claim "
-                    f"stays {{{{{claim}}}}}: {j.claim_reason.rstrip('.')}.",
+                    f"By its decision rule, {j.hypothesis_id} was {{{{{key}}}}}, but its claim "
+                    f"stays {{{{{claim}}}}}, for the reason the record gives: "
+                    f"{_lower_first(j.claim_reason.rstrip('.'))}.",
                     "limitations",
                     [[claim]],
                 )
@@ -1035,7 +1031,7 @@ def build_obligations(
     ]
     for oid, condition in grouped_conditions(kept, analysed_columns(pkg)):
         out.append(Obligation(oid, "condition", condition, "limitations"))
-    scope = question_scope(pkg)
+    scope = question_scope(pkg, question)
     if scope is not None:
         out.append(scope)
     # Units the exclusion rule left out bound the population the results describe: the model
@@ -1326,7 +1322,9 @@ def derived_entries(
     return out
 
 
-def build_evidence(pkg: ExperimentResultPackage) -> Evidence:
+def build_evidence(
+    pkg: ExperimentResultPackage, question: dict[str, Any] | None = None
+) -> Evidence:
     ledger = build_ledger(pkg)
     judgements, assumed = judge_hypotheses(pkg)
     derived_entries(ledger, pkg, judgements)
@@ -1346,4 +1344,5 @@ def build_evidence(pkg: ExperimentResultPackage) -> Evidence:
                 f"assessment of the claim of {j.hypothesis_id}, beside its verdict",
                 j.hypothesis_id,
             )
-    return Evidence(pkg, ledger, judgements, build_obligations(pkg, ledger, judgements), assumed)
+    obligations = build_obligations(pkg, ledger, judgements, question)
+    return Evidence(pkg, ledger, judgements, obligations, assumed, question=dict(question or {}))

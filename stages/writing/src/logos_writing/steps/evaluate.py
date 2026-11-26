@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from typing import Any
 
 from logos_contract import InteractionMode
 from logos_engine import RunContext, StepError, StepResult
@@ -356,26 +357,40 @@ def plan_view(plan: ArgumentPlan, shown) -> list[str]:
     return out
 
 
-def inconsistencies(ctx: RunContext, pkg, statements: list[dict]) -> list[str]:
+def inconsistencies(ctx: RunContext, pkg, statements: list[dict], claims: Any = None) -> list[str]:
     """Where the claims to lock disagree with what the record and the stage found, each with its
-    ground: a claim of prediction no analysis of the record measures, a threat the bank approved
-    that applies with no full check and no place in the plan, and one the record cannot say
-    applies. Shown at the lock, before the researcher approves."""
+    ground: a claim of a kind the question asks that no confirmatory analysis answers (the kind
+    each claim makes is the bank's reading of it, ``claims``), what of the reading of the question
+    a second reader did not bear out, a threat the bank approved that applies with no full check
+    and no place in the plan, and one the record cannot say applies. Shown at the lock, before the
+    researcher approves."""
     from logos_writing.evidence import question_scope
+    from logos_writing.question_reading import QUESTION_TABLE, unanswered, unsettled
     from logos_writing.steps.axis import THREAT_TABLE
     from logos_writing.threat_reading import statement_id as threat_statement
     from logos_writing.threat_reading import unchecked, undecided
 
     out = []
     kept = [e for e in statements if e.get("label") != "OUT"]
-    scope = question_scope(pkg)
-    if scope is not None and not scope.requires:
-        out += [
-            f"{e['statement_id']} speaks of prediction, which no analysis of the record measures"
-            for e in kept
-            if e["type"] in ("conclusion", "implication")
-            and re.search(r"\bpredict\w*", e.get("text") or "", re.I)
-        ]
+    reading = (
+        ctx.read_json("data_report", QUESTION_TABLE)
+        if ctx.exists("data_report", QUESTION_TABLE)
+        else None
+    )
+    missing = {k["claim_type"]: k for k in unanswered(reading)}
+    scope = question_scope(pkg, reading)
+    explored = bool(scope and scope.requires)
+    kinds = {
+        c.statement_id: c.claim_type.value for c in (claims.claims if claims is not None else [])
+    }
+    out += [
+        f"{e['statement_id']} makes a {missing[kinds[e['statement_id']]]['name']}, which no "
+        "confirmatory analysis of the record answers"
+        + (": only analyses added after the lock address it, as exploratory" if explored else "")
+        for e in kept
+        if e["type"] in ("conclusion", "implication") and kinds.get(e["statement_id"]) in missing
+    ]
+    out += [f"the reading of the question is unsettled: {u}" for u in unsettled(reading)]
     if ctx.exists("axis", THREAT_TABLE):
         held = {e["statement_id"] for e in kept}
         table = ctx.read_json("axis", THREAT_TABLE).get("threats") or []
@@ -400,20 +415,33 @@ LIMIT_PLAN = "LimitPlan.json"
 
 
 def place_limits(
-    ctx: RunContext, statements: list[dict], cards: dict, frame
+    ctx: RunContext, statements: list[dict], cards: dict, frame, comments: list = ()
 ) -> tuple[list[dict], list[str], dict | None]:
     """The weighing of the limitations, the limits that go to the supplementary table, and the
-    researcher's decision on the split (none when no limit changes no claim)."""
-    from logos_engine.context import AskOption
+    researcher's decision on the split (none when no limit changes no claim). ``comments``: the
+    researcher's comments at the claims lock; a limit they name stays in the Limitations."""
+    from logos_engine.context import AskOption, OptionFact
 
     from logos_writing.limit_weighing import ASIDE_TABLE, weigh_limits
 
     weights, minor = weigh_limits(
-        ask, ctx, statements, cards, ledger_lines(frame.evidence), threat_rows(ctx)
+        ask, ctx, statements, cards, ledger_lines(frame.evidence), threat_rows(ctx), comments
     )
     if not minor:
         return weights, [], None
     stated = [w["statement"] for w in weights if w["statement"] not in minor]
+    facts = [
+        OptionFact(
+            name="limitations that could change a claim",
+            value=len(stated),
+            ref=", ".join(stated),
+        ),
+        OptionFact(
+            name="limitations weighed as changing none, a second reader agreeing",
+            value=len(minor),
+            ref=", ".join(minor),
+        ),
+    ]
     decided = research_decision(
         ctx,
         "D-limits-place",
@@ -429,11 +457,13 @@ def place_limits(
                 + f"; {ASIDE_TABLE} lists "
                 + ", ".join(minor),
                 source_refs=minor,
+                facts=facts,
             ),
             AskOption(
                 id="all",
                 label=f"Discuss all {len(weights)} in the Limitations",
                 description="Every limitation gets its place in the Limitations section",
+                facts=facts,
             ),
         ],
         "weighed",
@@ -651,10 +681,12 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         if e["type"] == "gap" and e.get("label") != "OUT"
     }
     answered = contradicted_gaps(ask, ctx, gap_texts, all_sources(ctx)) if gap_texts else []
-    inconsistent = inconsistencies(ctx, package_of(ctx), statements)
+    inconsistent = inconsistencies(ctx, package_of(ctx), statements, read)
     # Each limitation weighed by whether it could change a claim: those that change none go to a
     # supplementary table, with why, as the researcher approves; the rest are the Limitations.
-    weights, aside, placed = place_limits(ctx, statements, cards, frame)
+    weights, aside, placed = place_limits(
+        ctx, statements, cards, frame, feedback.load(ctx, "lock_claims") or []
+    )
     aside_entries = [
         {**e, "weight": next(w for w in weights if w["statement"] == e["statement_id"])}
         for e in statements
@@ -724,6 +756,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 "answered_gaps": answered,
                 "inconsistent": inconsistent,
                 "threats": threat_rows(ctx),
+                "plan_fails": [
+                    f"{r.rule}: {r.note}" for r in card.rows if r.kind == "H" and not r.passed
+                ],
                 "aside_limits": [
                     {"statement_id": e["statement_id"], "why": e["weight"]["why"]}
                     for e in aside_entries

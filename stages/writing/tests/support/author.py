@@ -630,6 +630,10 @@ class Script:
     threats_apply: tuple[str, ...] = ()
     #: The limitations the weigher finds change no claim; every other one may change a claim.
     limits_aside: tuple[str, ...] = ()
+    #: The claim types the question reader says the question asks, each read from the whole
+    #: question; the analyses whose metric's bank entry is in ``kinds_answered`` answer them.
+    question_kinds: tuple[str, ...] = ()
+    kinds_answered: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The statement writer sends only the statements it worded or added, never a fixed one
     #: as it was given.
     only_changed: bool = False
@@ -716,6 +720,54 @@ class Author:
 
     def _threat_read_check(self, task: dict) -> dict:
         return {"verdicts": [{"threat": r["threat"], "reading": "agree"} for r in task["readings"]]}
+
+    def _question_read(self, task: dict) -> dict:
+        kinds = self.script.question_kinds
+        return {
+            "asked": [
+                {"claim_type": k, "words": task["question"], "why": "the question asks it"}
+                for k in kinds
+            ],
+            "analyses": [
+                {
+                    "analysis_id": a["analysis_id"],
+                    "metric_entry": a["proposed_entry"] or "",
+                    "answers": [
+                        k
+                        for k in kinds
+                        if (a["proposed_entry"] or "") in self.script.kinds_answered.get(k, ())
+                    ],
+                    "why": "by what its metric measures on which data",
+                }
+                for a in task["analyses"]
+            ],
+        }
+
+    def _question_read_check(self, task: dict) -> dict:
+        reading = task["reading"]
+        items = [k["claim_type"] for k in reading["asked"]]
+        items += [a["analysis_id"] for a in reading["analyses"]]
+        return {"verdicts": [{"item": i, "agree": True} for i in items]}
+
+    def _technique_read(self, task: dict) -> dict:
+        """Each technique applies, on the ground of a paragraph of its section."""
+        first = {}
+        for p in task["plan"]:
+            first.setdefault(p["section_id"], p["paragraph_id"])
+        return {
+            "readings": [
+                {
+                    "key": t["key"],
+                    "applies": "yes" if t["section"] in first else "unclear",
+                    "ground": "the paragraph's job takes this step",
+                    "refs": [first[t["section"]]] if t["section"] in first else [],
+                }
+                for t in task["techniques"]
+            ]
+        }
+
+    def _technique_read_check(self, task: dict) -> dict:
+        return {"verdicts": [{"key": r["key"], "agree": True} for r in task["readings"]]}
 
     def _limit_weigh(self, task: dict) -> dict:
         return {
@@ -2026,7 +2078,8 @@ class Author:
         abstract = " ".join(_pad([start], task["abstract_words"][0] + 5))
         return {
             "title": _locked(
-                f"Early warning of student dropout from first-semester records: {terms[0]}", terms
+                f"Early prediction of student dropout from first-semester records: {terms[0]}",
+                terms,
             ),
             "abstract": _locked(abstract, terms),
             # Phrases the paper uses: a keyword is how a reader finds what it is about.

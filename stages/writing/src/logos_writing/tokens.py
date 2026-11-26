@@ -46,8 +46,45 @@ NUMBER_WORDS = {
     )
 }
 WORD_NUMBER = re.compile(r"\b(" + "|".join(NUMBER_WORDS) + r")\b", re.I)
-#: Words that name one thing by its number: a count right after one reads as that thing's id.
-ID_WORDS = ("course", "run", "seed", "split", "id", "cohort", "degree", "fold", "model")
+#: Words that name one thing by its number in any study: a count right after one reads as that
+#: thing's id. The record adds its own (``id_words``).
+ID_WORDS = ("run", "seed", "split", "id", "fold", "model", "version", "group", "cluster", "batch")
+#: A word the record's own labels put before a number ("course 171", "site 4").
+_NUMBERED = re.compile(r"\b([A-Za-z]{3,})\s+\d")
+_NOT_NAMES = frozenset(
+    [
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "over",
+        "than",
+        "that",
+        "this",
+        "was",
+        "were",
+        "are",
+        "its",
+        "of",
+        "at",
+        "in",
+        "on",
+        "to",
+        "by",
+    ]
+)
+
+
+def id_words(ledger: dict[str, Entry]) -> frozenset[str]:
+    """The words that name one thing by its number: those of any study, and those the record's
+    own labels put before a number, so a field's units (a course, a ward, a store) are read as
+    the record names them, never from a list of one field."""
+    found = {m.lower() for e in ledger.values() for m in _NUMBERED.findall(e.label)}
+    return frozenset(ID_WORDS) | (found - _NOT_NAMES)
+
+
 #: Nouns a count prints with: typed again right after a count, the reader sees them twice.
 COUNT_NOUNS = {
     *("row", "record", "run", "seed", "split", "case", "participant", "observation"),
@@ -222,12 +259,15 @@ def count_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     """A count read as an id ("course {{A4-171.n}}"), and a count whose noun is typed again
     after it ("{{A4-171.n}} dropouts" prints "34 dropouts dropouts")."""
     out = []
+    named: frozenset[str] | None = None
     for m in TOKEN.finditer(text):
         entry = ledger.get(m[1])
         if entry is None or entry.kind != "count":
             continue
         before = re.search(r"([A-Za-z]+)\s*$", text[: m.start()])
-        if before and before[1].lower() in ID_WORDS:
+        if before and named is None:
+            named = id_words(ledger)
+        if before and before[1].lower() in (named or ()):
             out.append(
                 f"{{{{{m[1]}}}}} prints a count ({render_value(entry, None)}), not the "
                 f"{before[1].lower()} id; type the {before[1].lower()}'s own name as the package "
