@@ -51,202 +51,66 @@ def test_a_column_the_researcher_said_the_exposure_changed_is_refused_whatever_t
     assert ws.get(state.ADJUSTMENT) is None
 
 
-def _standing_before(tmp_path, column):
-    """A workbench run in which no default, confounder or timeline holds ``column``, and an
-    earlier stage's agent placed it before the exposure on a checked passage while the role it
-    gave it for the pair is cannot tell (it could not say whether the column changes either end);
-    the design is then built again."""
-    from logos_contract.handoff_decisions import (
-        COLUMN_TIME,
-        COVARIATE_ROLE,
-        Decision,
-        RolePart,
-        RoleParts,
-        TimePart,
-        role_of,
-        role_subject,
-    )
-    from logos_engine.decisions import OBJECT
-
-    from logos_experiment_design.workbench import build
-    from logos_experiment_design.workspace import hypothesis_of
-
-    hypothesis_set = world.set_dict()
-    for h in hypothesis_set["hypotheses"]:
-        h["confounders"] = []
-    ctx, ws, _ = _built(tmp_path, hypothesis_set=hypothesis_set, drop_default=("H1",))
-    world.open_timeline(ws, column)
-    h1 = hypothesis_of(ws, "H1")
-    passage = "passage:document:codebook.pdf"
-    no, unsure = RolePart(answer="no", sentence="s"), RolePart(answer="cannot_tell", sentence="s")
-    parts = RoleParts(
-        exposure_changes_it=no,
-        outcome_changes_it=no,
-        it_changes_exposure=unsure,
-        it_changes_outcome=unsure,
-        fixed=TimePart(answer="before", sentence="s", source=passage),
-    )
-    at = "2026-01-01T00:00:00Z"
-    held = [
-        Decision(
-            id=f"column_time:{column}#1",
-            kind=COLUMN_TIME,
-            subject=column,
-            value="before",
-            by="agent",
-            reason=f"{column}: recorded at the first contact.",
-            evidence_refs=[passage],
-            status="standing",
-            stage="dataset",
-            at=at,
-        ),
-        Decision(
-            id=f"covariate_role:{role_subject(h1['exposure'][0], h1['outcome'][0], column)}#1",
-            kind=COVARIATE_ROLE,
-            subject=role_subject(h1["exposure"][0], h1["outcome"][0], column),
-            value=role_of(parts),
-            by="agent",
-            reason="the parts",
-            status="proposed",
-            stage="hypothesis",
-            at=at,
-            parts=parts,
-        ),
-    ]
-    assert role_of(parts) == "cannot_tell"
-    records = [*(ws.get(OBJECT) or []), *(d.model_dump(mode="json") for d in held)]
-    ws.put(OBJECT, records, state.Actor.code)
-    with bound_workspace(ws):
-        build.rebuild(ctx, ws, h1)
-    return ctx, ws, [column]
-
-
-@pytest.mark.parametrize(
-    ("change", "enters"),
-    [
-        # a common cause in parts is a proposal the researcher has not confirmed: it stays out
-        ({}, False),
-        ({"fixed": {"answer": "cannot_tell", "sentence": REASON}}, False),
-        ({"contested": True}, False),
-        # positive control: fixed before the exposure on a checked passage, its role cannot tell:
-        # the exploration rows relate it to both ends, so it enters as a stated premise, and the
-        # design without it stays a locked comparison
-        ({"standing": "WorkExp"}, True),
-    ],
-)
-def test_an_agents_parts_alone_never_place_a_column_in_the_main_program(tmp_path, change, enters):
-    from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, role_subject
-
-    from logos_experiment_design import ledger, timing
-    from logos_experiment_design.workspace import hypothesis_of, mapping
-
-    if column := change.get("standing"):
-        ctx, ws, columns = _standing_before(tmp_path, column)
-    else:
-        column = "Country"
-        ctx, ws, columns = _open_country(tmp_path, "")
-        parts = {**PARTS, **{k: v for k, v in change.items() if k != "contested"}}
-        h1 = hypothesis_of(ws, "H1")
-        if change.get("contested"):
-            ledger.write(
-                ws,
-                kind=COVARIATE_ROLE,
-                subject=role_subject(h1["exposure"][0], h1["outcome"][0], "Country"),
-                value="contested",
-                by="agent",
-                reason="two readings of its parts disagree",
-            )
-        reason = "Country is a common cause."
-        send = {"hypothesis_id": "H1", "covariates": columns, "reason": reason}
-        result = world.call(ctx, ws, "set_adjustment", **send, order_parts={"Country": parts})
-        assert "error" not in result
-    assert (column in mapping(ws, "programs")["H1"]["covariates"]) is enters
-    # S4: the order the main program rests on stays the agent's, never confirmed
-    order = in_force(ledger.records(ws), COLUMN_TIME, column)
-    assert order is None or (order.by, order.status) in {
-        ("agent", "proposed"),
-        ("agent", "standing"),
-    }
-    with bound_workspace(ws):
-        without = [f for f in timing.code_forks(ws, "H1") if column not in f["program"].covariates]
-    if change.get("standing"):
-        # the design without it is a locked comparison of the kind the verdict rule reads
-        assert [f["comparison"] for f in without if f.get("column") == column] == [
-            timing.COLUMN_KIND
-        ]
-
-
-@pytest.mark.parametrize(
-    ("word", "answers", "unbarred", "enters", "limit"),
-    [
-        # the researcher ruled it before the exposure and the agent cannot tell whether it changes
-        # the exposure: it enters on the agent's set and the plan states the part as a limit
-        ("before", {"it_changes_exposure": "cannot_tell"}, True, True, True),
-        (
-            "before",
-            {"it_changes_exposure": "cannot_tell", "fixed": "cannot_tell"},
-            True,
-            True,
-            True,
-        ),
-        # controls: a part that says the exposure changes it (a step) stays barred on an agent's
-        # word; the researcher's own order still places it; a column the exposure could have
-        # changed (recorded after it) is never in the main program
-        ("before", {"exposure_changes_it": "yes"}, False, True, False),
-        ("changed", {"it_changes_exposure": "cannot_tell"}, False, False, False),
-    ],
-)
-def test_a_column_ruled_before_the_exposure_enters_with_its_unsure_part_as_a_limit(
-    tmp_path, word, answers, unbarred, enters, limit
+@pytest.mark.parametrize("agent_set", [True, False])
+def test_the_agents_set_is_the_main_set_and_only_what_it_chose_becomes_the_researchers(
+    tmp_path, agent_set
 ):
-    from logos_contract.handoff_decisions import (
-        COVARIATE_ROLE,
-        RolePart,
-        RoleParts,
-        TimePart,
-        parts_words,
-        role_of,
-        role_subject,
-    )
+    """S4: a column nobody ordered enters on the agent's reason and its order stays the agent's,
+    stated in the plan as unconfirmed; approving the plan makes the agent's set the researcher's
+    decision, and never turns code's default into one (positive control: the agent's set does)."""
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, COLUMN_TIME, in_force
 
     from logos_experiment_design import ledger
-    from logos_experiment_design.workspace import hypothesis_of, mapping
-
-    ctx, ws, columns = _open_country(tmp_path, word)
-    h1 = hypothesis_of(ws, "H1")
-    said = {
-        "exposure_changes_it": "no",
-        "outcome_changes_it": "no",
-        "it_changes_exposure": "yes",
-        "it_changes_outcome": "yes",
-        "fixed": "before",
-        **answers,
-    }
-    parts = RoleParts(
-        **{k: RolePart(answer=said[k], sentence="s") for k in list(said)[:4]},
-        fixed=TimePart(answer=said["fixed"], sentence="s"),
-    )
-    ledger.write(
-        ws,
-        kind=COVARIATE_ROLE,
-        subject=role_subject(h1["exposure"][0], h1["outcome"][0], "Country"),
-        value=role_of(parts),
-        by="agent",
-        reason=parts_words(parts),
-        parts=parts,
-    )
-    send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}
-    result = world.call(ctx, ws, "set_adjustment", **send, order_parts={"Country": PARTS})
-    held = (mapping(ws, "programs").get("H1") or {}).get("covariates") or []
-    assert ("Country" in held) is enters
-    if word == "before":
-        assert (ledger.role_problem(ws, "H1", "Country") is None) is unbarred
     from logos_experiment_design.plan import assemble
+    from logos_experiment_design.workspace import mapping
 
-    unsure = [g["field"] for g in assemble(ws).open_gaps if g["kind"] == "column_role_unsure"]
-    assert ("H1.Country" in unsure) is limit
-    if not enters and "error" not in result:
-        assert "Country" in result["not_in_main_program"]
+    ctx, ws, columns = _open_country(tmp_path, "")
+    if agent_set:
+        send = {
+            "hypothesis_id": "H1",
+            "covariates": columns,
+            "reason": "Country is a common cause.",
+        }
+        assert "error" not in world.call(ctx, ws, "set_adjustment", **send)
+        assert mapping(ws, "programs")["H1"]["covariates"] == columns
+        order = in_force(ledger.records(ws), COLUMN_TIME, "Country")
+        assert (order.by, order.status) == ("agent", "proposed")
+        entry = assemble(ws).robustness["H1"]
+        assert "Country" in entry["timing_agent_order"]
+        assert entry["timing_agent_order"]["Country"]
+    ledger.approve_adjustments(ws)
+    held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
+    assert (held.by, held.status) == (
+        ("researcher", "confirmed") if agent_set else ("code", "proposed")
+    )
+
+
+def test_a_stored_timing_line_stops_naming_a_column_the_researcher_placed_since(tmp_path):
+    """One owner for the timing: the researcher's records. A line stored when the question was asked
+    is read through them, so the plan never says a placed column is unconfirmed (positive control:
+    the line stands until they place it)."""
+    from logos_experiment_design import ledger, timing
+
+    ctx, ws, _ = _built(tmp_path)
+    line = {
+        "kind": "unknown",
+        "column": "Age",
+        "hypotheses": ["H1"],
+        "decision": "",
+        "reason": "stored at the question",
+        "reopen": timing.REOPEN,
+    }
+    ws.put(timing.KEY, {**(ws.get(timing.KEY) or {}), "decided_by_code": [line]}, state.Actor.code)
+
+    def named():
+        with bound_workspace(ws):
+            return [x["column"] for x in timing.timing_entry(ws, "H1").get("code_decided", [])]
+
+    assert "Age" in named()
+    ledger.researcher_order(ws, "Age", "before")
+    assert "Age" not in named()
+    with bound_workspace(ws):
+        assert timing.timing_entry(ws, "H1")["timing_answers"]["Age"] == "before"
 
 
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):

@@ -93,9 +93,11 @@ design would allow: for each column that moves the estimate, state its role in p
 (order_parts of set_adjustment): can the exposure change it, can the outcome change it, can it
 change the exposure, can it change the outcome, when it is fixed; cannot_tell is an answer.
 Your parts are your reason for the order, and the order is the time they give. They are a proposal:
-the timing question shows your order to the researcher with your sentence, and a column whose
-order nobody confirmed enters the main program only once the researcher confirms it, or when it
-stands on a passage code checked. Which columns are open is your judgment too: each column whose
+the timing question shows your order to the researcher with your sentence. A column nobody ordered
+enters the main program on your reason, and the plan states it as an order nobody confirmed and
+holds a comparison without it; only a column the researcher or a record places after the exposure
+is refused. Your set is the main one: code's default stands only when you propose none, and the
+plan says it is code's. Which columns are open is your judgment too: each column whose
 parts tie it to both the exposure and the outcome, or that you cannot place, has the answer
 under each of its orders locked beside the main program, so a reader sees what your choice cost.
 When those answers agree, the claim holds under every order; when they disagree, the claim

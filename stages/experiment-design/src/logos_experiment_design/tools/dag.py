@@ -115,22 +115,12 @@ def order_is_open(ws: Workspace, hid: str, name: str) -> bool:
 
 def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
     """Whether ``name`` may stand before the exposure: the timeline, with the researcher's
-    answers, says so, or, with ``agent``, nobody ordered it either way and an agent's order of it
-    stands on a checked ground (``ledger.standing_orders``), or the researcher's own role admits
-    it, or its order is ruled before and the parts of an agent's role do not contradict it; such
-    an order stays a premise. A role an agent stated in parts places nothing: it is a proposal
-    the timing question puts to the researcher."""
+    answers, says so, or, with ``agent``, nobody ordered it either way. An order only the agent
+    argues for stays a premise the plan states (``timing_agent_order``) and a comparison without
+    the column holds; the only bar is an order someone confirmed against it."""
     if _placed_before(ws, hid, name):
         return True
-    if not agent or not order_is_open(ws, hid, name):
-        return False
-    return (
-        name in ledger.standing_orders(ws, hid)
-        or ledger.researcher_admits(ws, hid, name)
-        # an order ruled before the exposure that no part of the agent's role contradicts: a part
-        # left cannot tell stays a stated limit (``ledger.role_limits``)
-        or (ledger.ruled_before(ws, name) and ledger.role_problem(ws, hid, name) is None)
-    )
+    return agent and order_is_open(ws, hid, name)
 
 
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
@@ -179,9 +169,6 @@ def barred_reason(
                 f"it came after {' or '.join(exposure)}: {ground_words(late)}; adjusting for it "
                 "would hide part of the effect"
             )
-        problem = ledger.role_problem(ws, hid, name) if agent else None
-        if problem and order_is_open(ws, hid, name):
-            return f"{NOT_PLACED}, and an agent's word cannot place it: {problem}"
         return NOT_PLACED
     return None
 

@@ -98,13 +98,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: bộ điều chỉnh đề xuất {column} nhưng mã để nó ra ngoài chương trình chính: {why}; "
         "ước lượng có thể mang sai lệch do nó, nên đây vẫn là một giới hạn",
     ),
-    "column_role_unsure": (
-        "{hid}: {column} is adjusted for on its order before {exposure}, but the agent could not "
-        "tell its part {parts} in the role between {exposure} and {outcome}; this stays a limit",
-        "{hid}: {column} được điều chỉnh vì nó có trước {exposure}, nhưng tác nhân chưa xác định "
-        "được phần {parts} trong vai trò của nó giữa {exposure} và {outcome}; đây vẫn là một "
-        "giới hạn",
-    ),
     "diagram_not_built": (
         "{hid}: no causal diagram ({error}), so the claim stays an association",
         "{hid}: chưa có sơ đồ nhân quả ({error}), nên kết luận vẫn chỉ là một mối liên quan",
@@ -287,7 +280,6 @@ KIND_LABELS = {
     "rival_not_adjusted": "giả thuyết đối thủ chưa điều chỉnh",
     "common_cause_left_out": "nguyên nhân chung bị để ngoài bộ điều chỉnh",
     "proposed_column_refused": "cột được đề xuất bị mã từ chối",
-    "column_role_unsure": "vai trò của cột điều chỉnh chưa rõ",
     DIAGRAM_GAPS[0]: "chưa có sơ đồ nhân quả",
     DIAGRAM_GAPS[1]: "sơ đồ nhân quả không đứng vững",
     "sesoi_not_set": "chưa đặt ngưỡng tác động",
