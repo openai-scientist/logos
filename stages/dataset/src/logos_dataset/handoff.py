@@ -436,7 +436,7 @@ def _covered_rows(rows: list[dict[str, Any]], records: list[Decision]) -> list[d
 
 #: The limits of data the author provided: how the package says where it came from, and the one
 #: statement it cannot make for the author. Neither is a question.
-_BY_AUTHOR = "source: the data were provided by the author"
+_SOURCE_NOT_STATED = "source: the researcher did not state where the data came from"
 _ETHICS_TO_COME = "ethics/consent statement: to be provided by the author"
 
 
@@ -463,7 +463,9 @@ def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
     found = {p: ledger.in_force(records, ORIGIN_PART, p) for p in parts}
     given = {p: r.value for p, r in found.items() if r is not None}
     if "data_kind" in given or not uploaded(ws):
-        return record.origin_of(given or None)
+        # the data are the author's own only when the researcher said so
+        by_author = {"provided_by": "author"} if given.get("data_kind") == "own_unpublished" else {}
+        return {**record.origin_of(given or None), **by_author}
     read, quotes = _read_for_upload(ws)
     proposed = {p: v for p, v in read.items() if p not in given and p in record.FIELDS}
     published = next((p for p in record.PUBLISHED_PARTS if p in proposed), None)
@@ -478,12 +480,10 @@ def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
         **{record.STATE_PREFIX + p: "proposed" for p in proposed},
     }
     origin = record.origin_of(own)
-    extra = [_BY_AUTHOR] + (
-        [] if published or "ethics" in {*given, *proposed} else [_ETHICS_TO_COME]
-    )
+    extra = [] if published else [_SOURCE_NOT_STATED]
+    extra += [] if published or "ethics" in {*given, *proposed} else [_ETHICS_TO_COME]
     return {
         **origin,
-        "provided_by": "author",
         "quotes": {
             **{p: q for p, q in quotes.items() if p in proposed},
             **({"data_kind": quotes[published]} if published and published in quotes else {}),

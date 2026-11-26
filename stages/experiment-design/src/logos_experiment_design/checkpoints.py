@@ -74,7 +74,9 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The plan records your answer for each column. A column the exposure could "
         "have changed leaves the adjustment; one that came first joins it.",
         risk="If you do not know, code keeps its default, adds a comparison for that column and "
-        "the plan says the timing is not confirmed. No verdict is limited by that.",
+        "the plan says the timing is not confirmed. A column related to the exposure that no one "
+        "placed holds the claim at an association at most, and the extra comparison can lower "
+        "how well the result is supported.",
     ),
     "experiment_design.record_prior_knowledge": Checkpoint(
         idea=(

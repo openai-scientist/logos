@@ -817,12 +817,13 @@ def _proposed_any(items: list[dict[str, Any]]) -> bool:
 
 
 _OWED_OPTIONS = {
-    "after": ("After the exposure", "Confirms the time of the outcome as yours."),
-    "before": ("Before the exposure", "Confirms the time of the outcome as yours."),
+    # the first answer is the default of an unanswered question: it asserts nothing
     "unknown": (
         "Not known: it stays unplaced",
         "Nothing is placed; the time of the outcome stays a limit.",
     ),
+    "after": ("After the exposure", "Confirms the time of the outcome as yours."),
+    "before": ("Before the exposure", "Confirms the time of the outcome as yours."),
 }
 _OWED_WHY = (
     "only you know when the outcome was recorded; it decides what the comparison means, and the "
@@ -1082,7 +1083,7 @@ def _ask_times(
     if owed_item is not None and exposure:
         options = _owed_options()
         question = _owed_question(owed_item, exposure)
-        cards.append((question, options, options[-1], [owed_item], _OWED_WHY))
+        cards.append((question, options, options[0], [owed_item], _OWED_WHY))
     if rest and _proposed_any(rest):
         options = _time_options()
         cards.append((_time_question(rest, exposure), options, options[-1], rest, _TIME_WHY))

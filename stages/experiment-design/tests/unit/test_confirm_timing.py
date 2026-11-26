@@ -266,6 +266,39 @@ def test_what_the_researcher_types_in_each_round_joins_what_they_typed_before(
         assert (held.by, held.value) == ("researcher", tier)
 
 
+def test_an_order_the_researcher_confirms_for_a_column_not_on_the_question_is_recorded(
+    at_timing, monkeypatch
+):
+    """The echo shows every line the researcher confirmed, so a line for a column the question did
+    not list is their decision too (S4), and it is recorded as theirs."""
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine import statements
+
+    ctx, ws = at_timing
+    ws.put("limits", {**(ws.get("limits") or {}), "max_questions": 1}, Actor.code)
+
+    def read(ctx, name, **kwargs):
+        reply = json.loads(kwargs["task"])["reply"]
+        found = [
+            statements._Item(kind="order", column=c, value="before", quote=reply)
+            for c in ("Age", "Country", "EdLevel", "OrgSize", "WorkExp")
+        ]
+        return SimpleNamespace(output=statements._Read(items=found))
+
+    monkeypatch.setattr(statements, "run_call_blocking", read)
+    asked(
+        ctx,
+        ws,
+        ("researcher", "other", "every one of them came before"),
+        ("researcher", "record", ""),
+    )
+    for column in ("Age", "Country", "EdLevel", "OrgSize", "WorkExp"):
+        held = in_force(ledger.records(ws), COLUMN_TIME, column)
+        assert (held.by, held.value) == ("researcher", "before")
+
+
 EARLIER_RUN = "run-earlier-0001"
 
 

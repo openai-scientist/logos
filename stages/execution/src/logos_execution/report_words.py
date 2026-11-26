@@ -908,6 +908,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "r_deviations": ("## Deviations", "## Các điểm lệch khỏi kế hoạch"),
     "r_none_recorded": ("None recorded.", "Không ghi nhận điểm nào."),
     "r_robustness": ("## Robustness", "## Độ vững"),
+    "r_limits": (
+        "## Limits recorded in the plan and the data",
+        "## Giới hạn ghi trong kế hoạch và dữ liệu",
+    ),
+    "r_robust_attempted": (
+        "The search on the exploration rows tried {n} sensitivity checks: {failed} failed in code "
+        "({reasons}) and {empty} computed no estimate. They are exploratory and are not "
+        "robustness forks of the confirmatory result.",
+        "Quá trình tìm kiếm trên hàng khám phá đã thử {n} kiểm tra độ nhạy: {failed} lỗi trong "
+        "mã ({reasons}) và {empty} không tính được ước lượng. Chúng mang tính thăm dò và không "
+        "phải nhánh độ vững của kết quả xác nhận.",
+    ),
     "r_road_head": ("## How this study was done", "## Nghiên cứu này được thực hiện thế nào"),
     "r_prior_recorded": (
         "you recorded what you had already seen of the data",
@@ -1017,10 +1029,23 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "r_road_family": (
         "- The p values of the family of {family} hypotheses were adjusted together. Method: "
-        "the Holm correction, which keeps the chance of a false positive across the whole "
-        "family at the chosen level.",
+        "the {correction} correction{property}.",
         "- Các giá trị p của nhóm {family} giả thuyết được hiệu chỉnh chung. Phương pháp: hiệu "
-        "chỉnh Holm, giữ khả năng dương tính giả của cả nhóm ở mức đã chọn.",
+        "chỉnh {correction}{property}.",
+    ),
+    "r_road_fwer": (
+        ", which controls the family-wise error rate: the chance of at least one false positive "
+        "across the whole family stays at the chosen level",
+        ", kiểm soát tỉ lệ sai lầm theo nhóm: khả năng có ít nhất một dương tính giả trong cả "
+        "nhóm được giữ ở mức đã chọn",
+    ),
+    "r_road_fdr": (
+        ", which controls the false discovery rate: the expected share of false positives among "
+        "the results called positive stays at the chosen level; it does not bound the chance of "
+        "any false positive",
+        ", kiểm soát tỉ lệ phát hiện sai: tỉ lệ kỳ vọng dương tính giả trong các kết quả được "
+        "gọi là dương tính được giữ ở mức đã chọn; nó không giới hạn khả năng có một dương tính "
+        "giả nào đó",
     ),
     "r_road_single": (
         "- One planned hypothesis was tested, so no correction across planned hypotheses was "
@@ -1188,6 +1213,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "ranked above the others.",
         "Không nút nào của {hid} tính được độ khớp trên các hàng giữ lại trong giới hạn đã "
         "khóa, nên không hướng thử nào được xếp trên các hướng còn lại.",
+    ),
+    "choose_fit_gap": (
+        "Of its {total} nodes, {runner} were not computed by the runner, {code} failed in code "
+        "and {computed} computed an estimate; {baseline} of those is the registry baseline, which "
+        "has no held-out fit by design.",
+        "Trong {total} nút của nó, {runner} nút không được bộ chạy tính, {code} nút lỗi trong mã "
+        "và {computed} nút tính được ước lượng; {baseline} trong số đó là mốc so sánh của sổ "
+        "đăng ký, vốn không có độ khớp trên hàng giữ lại theo thiết kế.",
     ),
     "choose_type_hint": (
         "To choose, pick an option or type the numbers, for example 1 or 1,2.",

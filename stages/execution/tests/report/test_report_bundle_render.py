@@ -86,3 +86,31 @@ def test_every_number_in_the_report_is_a_number_of_the_bundle_or_the_plan():
     stray = [n for n in NUMBER.findall(text) if n not in allowed]
     assert stray == []
     assert NUMBER.findall(text)  # the check saw numbers
+
+
+def test_sensitivity_checks_of_the_search_that_failed_are_stated_when_no_fork_ran():
+    """S6: a robustness-stage node that failed or computed nothing is never reported as no
+    attempt: the record names how many were tried and why they failed."""
+    from logos_contract.tree import ResearchTree, TreeNode
+
+    bundle, _ = scenario.bundle()
+    nodes = [
+        TreeNode(
+            node_id=f"n{i}",
+            stage="robust",
+            kind="robustness",
+            hypothesis_id="H1",
+            status="buggy",
+            reason_code="no_runner",
+        )
+        for i in range(3)
+    ]
+    kept = bundle.model_copy(
+        update={
+            "robustness": [],
+            "research_tree": ResearchTree(nodes=nodes, counts={"tried": 3, "buggy": 3}),
+        }
+    )
+    text = results_md(kept, s.plan())
+    assert "no_runner x3" in text
+    assert "no_runner" not in results_md(bundle.model_copy(update={"robustness": []}), s.plan())
