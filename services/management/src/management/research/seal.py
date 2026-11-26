@@ -22,6 +22,7 @@ from management.authority.models import AuthorityReceipt
 from management.authority.service import digest_of, record_decision
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
+from management.research import partitions
 from management.research.case import load
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal, RunnerJob
@@ -203,7 +204,17 @@ async def seal_confirmatory(db, app_state, run, plan: RunArtifact) -> bool:
         opened = await db.scalar(
             select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
         )
-        return opened is None
+        if opened is not None:
+            return False
+        # the one place a confirmatory seal is decided: not on rows another run already opened
+        rows = await run_split_digest(db, app_state, run)
+        if rows is not None and (
+            spent := await partitions.spent_part(
+                db, run, snapshot_sha256=load(run).dataset.snapshot_sha256, rows=rows
+            )
+        ):
+            raise spent.error()
+        return True
     if reason := await confirmation_touched(db, app_state, run):
         raise APIError(
             409,
@@ -278,6 +289,15 @@ async def write_seal(
     seal.receipt_id = receipt.id
     db.add(seal)
     await db.flush()
+    if seal.confirmatory and seal.split_mask_sha256 is not None:
+        await partitions.append(
+            db,
+            run,
+            part=partitions.CONFIRMATION,
+            state="sealed",
+            snapshot_sha256=seal.snapshot_sha256,
+            rows=seal.split_mask_sha256,
+        )
     return seal
 
 

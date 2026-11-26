@@ -41,6 +41,16 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Type your teach-back sentence with it; the plan and programs are pinned.",
         "Gõ câu nhắc lại của bạn cùng lúc; kế hoạch và các chương trình được ghim lại.",
     ),
+    "option_exploratory": (
+        "Lock this plan as exploratory",
+        "Khóa kế hoạch này như một kế hoạch khám phá",
+    ),
+    "option_exploratory_does": (
+        "Every row is used and no result is a confirmatory claim; the confirmation rows stay "
+        "spent. You are asked to lock it next.",
+        "Mọi dòng đều được dùng và không kết quả nào là kết luận xác nhận; phần xác nhận vẫn "
+        "coi như đã dùng. Bạn sẽ được hỏi khóa ngay sau đó.",
+    ),
     "lock_note": (
         "Locking records the plan before any result. It does not make the plan correct: a flaw in "
         "the plan stays in every result.",
@@ -152,6 +162,28 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "adjusted_for": ("  Adjusted for: {columns}.", "  Điều chỉnh theo: {columns}."),
     "level_line": ("  Level {alpha}; {detect}.", "  Mức ý nghĩa {alpha}; {detect}."),
     "rows_line": ("Rows: {rows}.", "Dòng dữ liệu: {rows}."),
+    "partition_unseen": (
+        "Confirmation rows: no earlier run opened the results held for them.",
+        "Phần xác nhận: chưa có lần chạy nào trước đó mở kết quả giữ cho phần này.",
+    ),
+    "partition_sealed": (
+        "Confirmation rows: an earlier lock fixed them and no results were opened yet.",
+        "Phần xác nhận: một lần khóa trước đã cố định phần này và chưa có kết quả nào được mở.",
+    ),
+    "partition_spent": (
+        "Confirmation rows: {count} earlier run(s) on this file already opened the results held "
+        "for them ({own} of them yours), so a test on them confirms nothing and the Platform "
+        "refuses to lock one. You choose: lock an exploratory plan, or start again from a new "
+        "version of the file.",
+        "Phần xác nhận: {count} lần chạy trước trên tệp này đã mở kết quả giữ cho phần này "
+        "({own} lần là của bạn), nên một phép kiểm trên đó không xác nhận được gì và Nền tảng từ "
+        "chối khóa nó. Bạn quyết định: khóa một kế hoạch khám phá, hoặc bắt đầu lại từ một phiên "
+        "bản mới của tệp.",
+    ),
+    "partition_reserve": (
+        "Reserve rows: {n}, kept apart; no recorded lock has opened them.",
+        "Phần dự trữ: {n} dòng, để riêng; chưa có lần khóa nào được ghi nhận đã mở chúng.",
+    ),
     "split_all_rows": (
         "no confirmation part, by your choice: every row is used, and every result is exploratory",
         "không có phần xác nhận, theo lựa chọn của bạn: mọi dòng đều được dùng, và mọi kết quả đều "
