@@ -8,6 +8,7 @@ from .actions import (
     InboxItem,
     InboxKind,
     Outcome,
+    answer_ref,
     answer_text,
     answered_by,
 )
@@ -99,6 +100,7 @@ __all__ = [
     "ask_question",
     "owed",
     "agent_fix",
+    "answer_ref",
     "answer_text",
     "answered_by",
     "bound_workspace",

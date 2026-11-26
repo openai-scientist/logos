@@ -12,6 +12,7 @@ from logos_contract.actions import ActionGroup, ActionType, PermissionPolicy, Pr
 from pydantic import BaseModel
 
 from logos_engine.agent import Tool
+from logos_engine.answering import under_answer
 from logos_engine.harness import (
     ActionPipeline,
     Actor,
@@ -139,7 +140,8 @@ async def test_a_task_for_the_outcome_cannot_change_a_locked_object(locked):
     ctx = _ctx(FollowsTask(), item_max_attempts=1)
     ws = Workspace(ctx)
     if locked:
-        ws.put("lock", {"a": "cm"}, Actor.user)
+        with under_answer("gate:lock"):
+            ws.put("lock", {"a": "cm"}, Actor.user)
     pipeline = _pipeline(ctx, ws, [_lock_of_a(ws)])
     status = await work(ctx, replace(PAIR, repair_turns=2), ws, pipeline)
     outcomes = {e.action: e.outcome for e in pipeline.entries()}

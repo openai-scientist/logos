@@ -64,7 +64,7 @@ def add(
     if unknown := [c for c in named if c not in dictionary]:
         return {"error": f"{', '.join(unknown)} is not a column of the table"}
     words = " ".join(statement.split())
-    by, refs = "agent", []
+    by, refs, quoted = "agent", [], {}
     if request_id:
         request = next((r for r in requests.open_of(ws) if r["id"] == request_id), None)
         if request is None:
@@ -74,7 +74,9 @@ def add(
                 "error": "the statement is words of the researcher's request, copied as they "
                 "typed them"
             }
+        # the statement is found word for word in their request: their own quote stands for it
         by, refs = "researcher", [f"request:{request['id']}"]
+        quoted = {"answer_ref": f"quote:request:{request['id']}"}
     predicts = " ".join(observable.split())
     found = write(
         kind=RIVAL,
@@ -90,6 +92,7 @@ def add(
         by=by,
         reason=f"{words} (predicts: {predicts})" if predicts else words,
         evidence_refs=refs,
+        **quoted,
     )
     if found is None:
         return {"error": "the record of this rival was refused: a stronger record of it stands"}

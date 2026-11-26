@@ -93,7 +93,15 @@ def test_a_check_that_gave_no_answer_is_not_shown_as_checked(monkeypatch):
 
 def _said(ws: Workspace, by: str, value: str, column: str = "Age") -> None:
     reason = "stated" if by == "agent" else "said at the selection"
-    found = ledger.note(ws, kind="column_time", subject=column, value=value, by=by, reason=reason)
+    found = ledger.note(
+        ws,
+        kind="column_time",
+        subject=column,
+        value=value,
+        by=by,
+        reason=reason,
+        **({"answer_ref": "gate:selection"} if by == "researcher" else {}),
+    )
     assert found is None
 
 

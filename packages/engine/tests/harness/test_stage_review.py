@@ -225,6 +225,7 @@ def _records(made: tuple[str | None, str | None]) -> list[dict]:
             reason="stated",
             stage="toy",
             at=datetime.now(UTC).date().isoformat(),
+            answer_ref="gate:g1" if by == "researcher" else None,
         ).model_dump(mode="json")
         for subject, by in zip(SUBJECTS, made, strict=True)
         if by
@@ -327,7 +328,7 @@ def test_only_a_request_the_model_found_is_kept_and_a_reading_of_requests_counts
         )
         statements.take(None, ws, NOTE, frame, "k")
         assert len(requests.open_of(ws)) == kept
-        ws.put(requests.REQUESTS, None, Actor.user)
+        ws.put(requests.REQUESTS, None, Actor.code)
     assert statements.Reading(requests=(NOTE,))
 
 

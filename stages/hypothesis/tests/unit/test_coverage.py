@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from logos_contract import InteractionMode
+from logos_engine.answering import under_answer
 from logos_engine.harness import Actor, Workspace
 
 from logos_hypothesis.evidence.models import Concept, Peco, Protocol
@@ -126,7 +127,8 @@ def test_the_set_handed_over_is_approved_only_by_the_researchers_accept():
     assert not check_selected_set(ws).ok
     assert "H1, H2, H3" in handed_set_lines(ws)[0]
     assert set_awaits_approval(ws)  # the review question is asked again while this holds
-    approve_handed_set(ws, "ask_user-3")
+    with under_answer("gate:accept"):
+        approve_handed_set(ws, "ask_user-3")
     stored = ws.get("selected_set")
     assert stored["approved_by"] == "researcher" and stored["gate_id"] == "ask_user-3"
     assert check_selected_set(ws).ok and handed_set_lines(ws) == []
@@ -146,7 +148,8 @@ def test_an_auto_run_that_hands_over_an_unapproved_set_says_so_once(mode, accept
     said: list[str] = []
     ctx = SimpleNamespace(mode=mode, assume=lambda question, *rest: said.append(question))
     if accepted:
-        approve_handed_set(ws, "ask_user-1")
+        with under_answer("gate:accept"):
+            approve_handed_set(ws, "ask_user-1")
     assume_handed_set(ctx, ws)  # type: ignore[arg-type]
     assert said == [SET_BY_POLICY] * assumed
     assert not check_selected_set(ws).ok or accepted  # the gap stays: nothing was approved

@@ -124,7 +124,7 @@ def add(ws: Workspace, quotes: Sequence[str], stage: str) -> list[dict[str, Any]
         found.append(request)
         added.append(request)
     if added:
-        ws.put(REQUESTS, {"requests": found}, Actor.user)
+        ws.put(REQUESTS, {"requests": found}, Actor.code)
     return added
 
 
@@ -257,7 +257,7 @@ def reopen(ws: Workspace, text: str) -> list[str]:
             )
             reopened.append(r["id"])
     if reopened:
-        ws.put(REQUESTS, {"requests": found}, Actor.user)
+        ws.put(REQUESTS, {"requests": found}, Actor.code)
     return reopened
 
 
@@ -366,7 +366,7 @@ def answer(
         request.update(state=DONE, entry=entry.action)
     else:
         return {"error": "the outcome is done or declined"}
-    ws.put(REQUESTS, {"requests": found}, Actor.user)
+    ws.put(REQUESTS, {"requests": found}, Actor.agent)
     return {"ok": True, "request": request_id, "state": request["state"]}
 
 
@@ -379,7 +379,7 @@ def close(ws: Workspace, request_id: str, entry: str) -> bool:
     if request is None:
         return False
     request.update(state=DONE, entry=entry)
-    ws.put(REQUESTS, {"requests": found}, Actor.user)
+    ws.put(REQUESTS, {"requests": found}, Actor.code)
     return True
 
 

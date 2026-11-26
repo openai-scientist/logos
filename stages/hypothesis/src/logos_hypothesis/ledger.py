@@ -349,6 +349,7 @@ def record_kind(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
 def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
     """Record the decisions of a stored hypothesis; why any of them was refused."""
     hid, cards = h["id"], [f"card:{c}" for c in h.get("card_ids") or []]
+    requested = [f"request:{h['requested_by']}"] if h.get("requested_by") else []
     refused = [
         note(
             ws,
@@ -357,7 +358,7 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             value=h["prediction"],
             by=by,
             reason=str(h.get("direction_reason") or ""),
-            evidence_refs=cards,
+            evidence_refs=[*cards, *requested],
         ),
     ]
     refused += record_kind(ws, h, by)

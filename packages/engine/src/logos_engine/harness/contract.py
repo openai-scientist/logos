@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from ..answering import ResearcherAnswerRequired, current_answer_ref
 from .host import HarnessHost
 
 if TYPE_CHECKING:
@@ -103,6 +104,12 @@ class Workspace:
         return versions[-1] if versions else None
 
     def put(self, name: str, value: Any, actor: Actor) -> int:
+        """Add a version of ``name``. A put as ``Actor.user`` is the researcher's own act and is
+        refused (``ResearcherAnswerRequired``) unless an explicit researcher answer is running."""
+        if actor is Actor.user and not current_answer_ref.get():
+            raise ResearcherAnswerRequired(
+                f"{name} is written as the researcher's, and no researcher answer is running"
+            )
         with self._lock:
             versions = self._versions.setdefault(name, [])
             value = _as_reloaded(value)

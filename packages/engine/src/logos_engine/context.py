@@ -46,6 +46,7 @@ from logos_contract import (
 from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, Field, SecretStr
 
+from .answering import noted
 from .ask_text import (
     ASK_MAX_CHARS,
     IN_REPORT,
@@ -348,12 +349,19 @@ class Answer(BaseModel):
     option_id: str
     label: str
     text: str  # what the researcher typed; empty unless they chose ``other``
-    by: Literal["researcher", "agent"]
+    by: Literal["researcher", "agent", "code"]
     #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
     #: edits to what it showed); empty when they only chose.
     params: dict[str, Any] = Field(default_factory=dict)
     #: The id of the gate the researcher answered; empty for an answer no gate carried.
     gate_id: str = ""
+
+    def ref(self, scope: str = "") -> str:
+        """The id a decision cites as standing on this answer: the gate it answered, else
+        ``answer:<scope>:<option>``. Empty unless the researcher gave it."""
+        if self.by != "researcher":
+            return ""
+        return f"gate:{self.gate_id}" if self.gate_id else f"answer:{scope}:{self.option_id}"
 
 
 # (question, options shown, recommended id, why, the answer) -> writes one decision log line.
@@ -1025,20 +1033,22 @@ class RunContext:
         cite_ids: Collection[str] = (),
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
-        return self._blocking(
-            self.ask_async(
-                question,
-                options,
-                recommended,
-                why,
-                counted=counted,
-                sealed=sealed,
-                header=header,
-                action=action,
-                yours=yours,
-                held=held,
-                as_written=as_written,
-                cite_ids=cite_ids,
+        return noted(
+            self._blocking(
+                self.ask_async(
+                    question,
+                    options,
+                    recommended,
+                    why,
+                    counted=counted,
+                    sealed=sealed,
+                    header=header,
+                    action=action,
+                    yours=yours,
+                    held=held,
+                    as_written=as_written,
+                    cite_ids=cite_ids,
+                )
             )
         )
 
@@ -1072,7 +1082,12 @@ class RunContext:
             cite_ids=cite_ids,
         )
 
-    async def ask_async(
+    async def ask_async(self, *args: Any, **kwargs: Any) -> Answer:
+        """``_ask_async``, and the researcher's answer stays the answer the code that follows in
+        this step rests on (``logos_engine.answering``)."""
+        return noted(await self._ask_async(*args, **kwargs))
+
+    async def _ask_async(
         self,
         question: str,
         options: list[AskOption],

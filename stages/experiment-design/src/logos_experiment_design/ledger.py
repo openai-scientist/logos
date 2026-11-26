@@ -905,6 +905,7 @@ def approve_adjustments(ws: Workspace) -> None:
             subject=h["id"],
             value=approved,
             by="researcher",
+            proposed_by="agent",
             reason="the main set approved with the plan" + (f". Roles: {said}" if said else ""),
             evidence_refs=pair_ref(h),
         )

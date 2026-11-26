@@ -63,6 +63,7 @@ def test_an_agents_answer_never_overrules_the_researchers_record(by, changes):
         by=by,
         stage="toy",
         reason="need follows the homework",
+        answer_ref="gate:g1" if by == "researcher" else None,
     )
     raised = Challenge(id="toy-review-1", stage="toy", issue="the dictionary dates need first")
     held = decisions.challenge(held, target.id, raised)

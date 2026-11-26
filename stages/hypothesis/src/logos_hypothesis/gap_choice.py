@@ -14,6 +14,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
+from logos_engine.answering import under_answer
 from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
@@ -474,6 +475,7 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     chosen = ws.get(gaps.SELECTED)
     on_map = {(c["exposure"], c["outcome"]) for c in found["ranked"]}
     if chosen is None or any((c["exposure"], c["outcome"]) not in on_map for c in chosen["cells"]):
+        carried = None
         if ranked:
             own = _outcome_gaps(ws, ranked)
             asked = _question_gaps(ws, ranked)
@@ -488,8 +490,9 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
                 chosen["proposed"] = list(args.ids)  # nobody vetoed or confirmed the proposal
         else:
             chosen = {"ids": [], "cells": [], "confirmed": False, "by": "code"}
-        ws.put(gaps.SELECTED, chosen, Actor.user if chosen["confirmed"] else Actor.code)
-        ledger.record_gaps(ws, chosen)
+        with under_answer(earlier.carried_ref(ws, earlier.GAPS_TOPIC) if carried else ""):
+            ws.put(gaps.SELECTED, chosen, Actor.user if chosen["confirmed"] else Actor.code)
+            ledger.record_gaps(ws, chosen)
     for gap in ranked:
         explained = {a["gap_id"] for a in ws.get(gaps.ANATOMY) or []}
         if gap["id"] in chosen["ids"] and gap["id"] not in explained:

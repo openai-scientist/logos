@@ -26,6 +26,7 @@ from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
 from logos_contract.handoff_dataset import TIME_TIERS, Confirmation
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
+from logos_engine.answering import under_answer
 from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
@@ -298,11 +299,17 @@ def _put_card(ctx: Any, card: list[tuple[str, list[dict[str, Any]]]]) -> Any:
     )
 
 
+def _earlier_ref(kind: str, at: str) -> str:
+    """The id a reused answer stands on: the confirmation the researcher gave on this file."""
+    return f"earlier:{kind}@{at}"
+
+
 def _finish_card(ws: Workspace, left: list[dict[str, Any]], answer: Any, now: str) -> None:
     if answer.option_id == KEEP_ALL and answer.by == "researcher":
-        for item in left:
-            _apply(ws, item)
-        _record(ws, left, now, earlier=False)
+        with under_answer(answer.ref("confirmations")):
+            for item in left:
+                _apply(ws, item)
+            _record(ws, left, now, earlier=False)
 
 
 @dataclass
@@ -340,10 +347,11 @@ def apply_early(ws: Workspace, early: Early) -> None:
         # an answer applied here changes what a screening reads; a card left to its own question
         # writes only that it was asked, which no screening reads
         wait_for_derived((screen.DERIVED,))
-    for item in early.reused:
-        _apply(ws, item)
     if early.reused:
-        _record(ws, early.reused, early.now, earlier=True)
+        with under_answer(_earlier_ref("confirmations", early.reused[0]["at"])):
+            for item in early.reused:
+                _apply(ws, item)
+            _record(ws, early.reused, early.now, earlier=True)
     for card, answer in early.cards:
         left = [m for _, members in card for m in members]
         _mark_asked(ws, left)
@@ -524,7 +532,9 @@ def ask_orders(ctx: Any, ws: Workspace) -> None:
         asked = [*held["asked"], f"{ORDER_KIND}:{column}"]
         put(ws, OBJECT, {**held, "asked": asked}, Actor.code)
         if kept is not None:
-            _record(ws, [{"kind": ORDER_KIND, "column": column, "answer": kept}], at, reused)
+            ref = _earlier_ref(ORDER_KIND, at) if reused else answer.ref("order")
+            with under_answer(ref):
+                _record(ws, [{"kind": ORDER_KIND, "column": column, "answer": kept}], at, reused)
 
 
 def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
@@ -647,9 +657,14 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
         held = recorded(ws)
         put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
         if kept is not None:
-            _record(
-                ws, [{"kind": outcome_floor.KIND, "column": column, "answer": kept}], at, reused
-            )
+            ref = _earlier_ref(outcome_floor.KIND, at) if reused else answer.ref("floor")
+            with under_answer(ref):
+                _record(
+                    ws,
+                    [{"kind": outcome_floor.KIND, "column": column, "answer": kept}],
+                    at,
+                    reused,
+                )
 
 
 def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any] | None:
@@ -927,8 +942,9 @@ def ask_timing(ctx: Any, ws: Workspace, said: str = "") -> None:
         if found is not None and found["answer"].get("tier") in TIME_WORDS:
             reused.append(found)
     if reused:
-        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
-        _record(ws, reused, now, earlier=True)
+        with under_answer(_earlier_ref(TIME_KIND, reused[0]["at"])):
+            _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
+            _record(ws, reused, now, earlier=True)
     done = {r["column"] for r in reused}
     left = [i for i in items if i["column"] not in done]
     decided: list[dict[str, Any]] = []
@@ -1073,8 +1089,9 @@ def _write_time_answer(
         for line in _typed_times(answer.text or "", {i["column"] for i in known})[1]:
             ws.note_decided(line)
     if given is not None:
-        _apply_times(ws, known, given)
-        _record(ws, _time_records(given), now, earlier=False)
+        with under_answer(answer.ref("timing")):
+            _apply_times(ws, known, given)
+            _record(ws, _time_records(given), now, earlier=False)
     elif typed:
         why = "no typed line named a column of the timeline and a time word"
         ctx.assume(question, [o.label for o in options], fallback.label, why)

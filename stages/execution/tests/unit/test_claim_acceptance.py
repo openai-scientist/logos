@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.actions import FLOORS, ActionGroup, Level, PermissionPolicy, Presence, Preset
+from logos_engine.answering import under_answer
 from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace
 from logos_engine.harness.actions import _answer_text, _answered_by
 from logos_engine.harness.spec import _gaps
@@ -43,7 +44,8 @@ def answered(by: str, text: str = ""):
     """The words the pipeline gives a tool when the one who approved it has answered."""
     who, said = _answered_by.set(by), _answer_text.set(text)
     try:
-        yield
+        with under_answer("answer:test" if by == "researcher" else ""):
+            yield
     finally:
         _answered_by.reset(who)
         _answer_text.reset(said)
@@ -148,6 +150,7 @@ def test_a_prior_look_declared_after_the_lock_limits_the_claim_and_keeps_the_pla
         value="seen",
         by="researcher",
         reason="An earlier run already showed the result.",
+        answer_ref="gate:teach-back",
     )
     weak, unrecorded, _now = judged()
     assert weak is not None and unrecorded is False

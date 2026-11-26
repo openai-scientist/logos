@@ -50,6 +50,7 @@ def test_a_look_the_researcher_stated_at_an_earlier_stage_holds_the_claim_back(t
         by="researcher",
         reason="An earlier run on this file gave the opposite of my prediction.",
         status="confirmed",
+        answer_ref="quote:said:prior-look",
         stage="hypothesis",
         at="2026-11-24",
     )

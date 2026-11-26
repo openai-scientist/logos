@@ -51,6 +51,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from ..answering import noted, under_answer
 from ..context import OTHER_OPTION, Answer, AskOption, OptionFact
 from ..redact import scrub
 from .contract import Workspace, current_unit
@@ -425,10 +426,11 @@ class Questions:
         token = current_unit.set(f"question:{question.key}")
         try:
             async with self.writing(question.feeds):
-                if inspect.iscoroutinefunction(question.on_answer):
-                    await question.on_answer(self._ws, answer)
-                else:
-                    await asyncio.to_thread(question.on_answer, self._ws, answer)
+                with under_answer(answer.ref(f"question:{question.key}")):
+                    if inspect.iscoroutinefunction(question.on_answer):
+                        await question.on_answer(self._ws, answer)
+                    else:
+                        await asyncio.to_thread(question.on_answer, self._ws, answer)
         finally:
             current_unit.reset(token)
         return answer
@@ -560,7 +562,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     no work step) the question passes the same checks and goes straight to the run's gate."""
     queue = current_questions()
     if queue is not None:
-        return ctx._blocking(queue.ask_for(question))
+        return noted(ctx._blocking(queue.ask_for(question)))
     from .loop import current_workspace
 
     ws = current_workspace()
@@ -579,8 +581,9 @@ def ask_question(ctx: Any, question: Question) -> Answer:
         **({"sealed": True} if ask.sealed else {}),
         **({"as_written": True} if ask.as_written else {}),
     )
-    question.on_answer(ws, answer)
-    return answer
+    with under_answer(answer.ref(f"question:{question.key}")):
+        question.on_answer(ws, answer)
+    return noted(answer)
 
 
 def owed(ctx: Any) -> bool:
@@ -635,7 +638,8 @@ async def ask_or_decide(
     taken = next(o for o in ask.options if o.id == ask.recommended)
     reason = ask.why or why or WHY
     ctx.assume(ask.text, [o.label for o in ask.options], taken.label, reason)
-    answer = Answer(option_id=taken.id, label=taken.label, text="", by="agent")
+    # the recommendation is code's, taken as it stands: nobody weighed it, so it is not the agent's
+    answer = Answer(option_id=taken.id, label=taken.label, text="", by="code")
     queue = current_questions()
     token = current_unit.set(f"question:{question.key}")
     try:

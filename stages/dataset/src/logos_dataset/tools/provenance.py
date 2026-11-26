@@ -19,6 +19,7 @@ from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import ORIGIN_PART
 from logos_engine import Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
@@ -476,7 +477,8 @@ def ask_provenance(ctx: Any, ws: Any, said: str = "") -> None:
             break
         question, options, answer = _present(ctx, ws)
     if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
-        _record(ws, _stored(_merged(ws, ProvenanceArgs())))
+        with under_answer(answer.ref("provenance")):
+            _record(ws, _stored(_merged(ws, ProvenanceArgs())))
     elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
         why = "a typed answer that states no part of the record is not an approval of it"
         ctx.assume(question, [o.label for o in options], options[1].label, why)
@@ -497,7 +499,8 @@ def _decide(ws: Any) -> None:
             else (stored[name] if stored.get(STATE_PREFIX + name) == "confirmed" else NOT_STATED)
             for name in FIELDS
         }
-        put(ws, "provenance", _stored(parts), Actor.user)
+        with under_answer("quote:provenance"):  # each part is the researcher's words, quoted
+            put(ws, "provenance", _stored(parts), Actor.user)
         put(ws, PROPOSED, {**read, "read": said, "parts": {}, "shown": True}, Actor.code)
     stored = ws.get("provenance") or {}
     open_ = [part for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"]

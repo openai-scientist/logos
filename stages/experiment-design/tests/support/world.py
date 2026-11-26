@@ -727,12 +727,14 @@ TEACH_BACK = "The design compares remote and in-person developers and cannot sho
 def lock(ctx: StubCtx, ws: Workspace, said: str = TEACH_BACK, by: str = "researcher") -> Any:
     """The answer of ``by`` that approves the lock, with the sentence ``said``, as the pinned gate
     passes it to the tool."""
+    from logos_engine.answering import under_answer  # noqa: PLC0415
     from logos_engine.harness.actions import _answer_text, _answered_by  # noqa: PLC0415
 
     # the gate passes on only the words a researcher typed
     who, typed = _answered_by.set(by), _answer_text.set(said if by == "researcher" else "")
     try:
-        return call(ctx, ws, "lock_plan")
+        with under_answer("answer:test" if by == "researcher" else ""):
+            return call(ctx, ws, "lock_plan")
     finally:
         _answered_by.reset(who)
         _answer_text.reset(typed)

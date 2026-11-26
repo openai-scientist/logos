@@ -91,6 +91,7 @@ def test_a_rival_the_researcher_added_joins_the_plan_rivals_with_who_wrote_it(pr
         value=value,
         by="researcher",
         reason=statement,
+        answer_ref="quote:request:Q1",
     )
     listed = rivals_of(h, None, frozenset(), ledger.records(ws))
     assert listed[: len(named)] == named and all("by" not in r for r in named)

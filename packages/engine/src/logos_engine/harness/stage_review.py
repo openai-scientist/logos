@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 
+from ..answering import under_answer
 from ..ask_text import ASK_MAX_CHARS, with_background
 from ..budget import StageCapReached
 from ..context import Answer, AskOption
@@ -680,10 +681,11 @@ async def ask_stage_review(
             review.closed = review.accepted = True
             if asked_again:
                 settle_once()
-            if on_approved is not None:
-                on_approved(ws, answer.gate_id)
-            if on_accepted is not None:
-                on_accepted(ws)
+            with under_answer(answer.ref("stage_review")):
+                if on_approved is not None:
+                    on_approved(ws, answer.gate_id)
+                if on_accepted is not None:
+                    on_accepted(ws)
             break
         if note is None:
             # accepting over an open request: the agent answers each one first, then the
@@ -703,7 +705,8 @@ async def ask_stage_review(
             from_note = [r["id"] for r in made]
         review.rounds += 1
         review.notes.append(note)
-        ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
+        with under_answer(answer.ref("stage_review")):
+            ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
         journal.save()
         if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
             # the researcher's own words, read by code before the agent revises

@@ -451,6 +451,12 @@ def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list
             value=claim.value if claim else None,
             by="researcher" if accepted.by == "user" else "agent",
             reason=accepted.teach_back,
+            # their sentence, stored when they accepted, is the answer the record rests on
+            **(
+                {"answer_ref": f"quote:teach_back:{accepted.hypothesis_id}"}
+                if accepted.by == "user"
+                else {}
+            ),
         )
     return records
 
