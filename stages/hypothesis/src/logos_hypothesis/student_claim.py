@@ -20,6 +20,7 @@ from logos_contract.language import NAMES
 from logos_contract.words import DIRECTION_WORDS
 from logos_engine import Tool
 from logos_engine.agent import Finish
+from logos_engine.answering import under_answer
 from logos_engine.context import OTHER_OPTION, AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.actions import MAX_REFUSALS
@@ -251,7 +252,8 @@ def _carried(ctx: RunContext, ws: Workspace, dictionary: dict[str, dict[str, Any
         return False
     if not isinstance(claim, dict) or claim_refusal(claim, dictionary) is not None:
         return False
-    ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+    with under_answer(earlier.ref(found)):
+        ws.put(KEY, {"status": "stated", **claim}, Actor.user)
     earlier.note_carried(ctx, ws, earlier.CLAIM_TOPIC, found, claim_words(claim))
     return True
 
@@ -425,9 +427,10 @@ def _proposed_take(
                 "question_by": "researcher" if decided.get("question") else "agent",
             }
         )
-        ws.put(KEY, {"status": "stated", **claim, **proposed}, Actor.user)
+        with under_answer(answer.ref("student_claim")):
+            ws.put(KEY, {"status": "stated", **claim, **proposed}, Actor.user)
+            record_parts(ws, claim, prefilled)
         earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word({**claim, **proposed}))
-        record_parts(ws, claim, prefilled)
     return refusal
 
 
@@ -456,9 +459,10 @@ def _take(
         k: v.strip() if k in QUESTION_PARTS and isinstance(v, str) else v for k, v in claim.items()
     }
     if (refusal := claim_refusal(claim, dictionary)) is None:
-        ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+        with under_answer(answer.ref("student_claim")):
+            ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+            record_parts(ws, claim, prefilled)
         earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
-        record_parts(ws, claim, prefilled)
     return refusal
 
 

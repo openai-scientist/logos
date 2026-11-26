@@ -10,6 +10,7 @@ asked once, and the mediator rival stays a stated limit either way."""
 from __future__ import annotations
 
 from logos_engine import AskOption
+from logos_engine.answering import under_answer
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.harness import Ask, QuestionRefused, Workspace
 
@@ -93,13 +94,16 @@ def _decide(ctx: RunContext, ws: Workspace, hid: str, column: str) -> str | None
     if said.by != "researcher":
         return None
     typed = said.text.strip()
+    ref = said.ref(f"mediated:{hid}:{column}")
     if said.option_id == REMOVE:
-        ledger.answer_mediated(
-            ws, hid, column, ledger.LEFT_OUT, typed or f"removed {column}: it may be a mediator"
-        )
+        with under_answer(ref):
+            ledger.answer_mediated(
+                ws, hid, column, ledger.LEFT_OUT, typed or f"removed {column}: it may be a mediator"
+            )
         return REMOVE
     if said.option_id in (KEEP, OTHER_OPTION.id) and typed:
-        ledger.answer_mediated(ws, hid, column, ledger.KEPT_ADJUSTING, typed)
+        with under_answer(ref):
+            ledger.answer_mediated(ws, hid, column, ledger.KEPT_ADJUSTING, typed)
         return KEEP
     return None
 

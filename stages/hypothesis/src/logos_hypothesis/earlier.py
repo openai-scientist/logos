@@ -272,6 +272,17 @@ def earlier_answer(ctx: RunContext, ws: Workspace, topic: str) -> EarlierAnswer 
     return found if found is not None and same_question(found.question, asked) else None
 
 
+def ref(answer: EarlierAnswer) -> str:
+    """The id of the researcher's earlier answer a record stands on when code carries it."""
+    return f"earlier:{answer.run_id}:{answer.record_id}"
+
+
+def carried_ref(ws: Workspace, topic: str) -> str:
+    """``ref`` of the earlier answer code noted as used for ``topic``; empty when none was."""
+    held = (ws.get(CARRIED) or {}).get(topic) or {}
+    return f"earlier:{held['run_id']}:{held['record_id']}" if held else ""
+
+
 def keep(ctx: RunContext, ws: Workspace, topic: str, word: str) -> None:
     """Tell the Platform the researcher's answer, so a later run on this file can use it."""
     if asked := research_question(ws):

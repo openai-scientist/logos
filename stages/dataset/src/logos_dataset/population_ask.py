@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_contract.actions import Presence
+from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor
 from logos_engine.harness.checkpoint import frame
@@ -142,6 +143,8 @@ def chosen(
         "levels": picked["levels"] if picked else None,
         "by": by,
         "early": not question_rows(ws),
+        # the researcher's answer this record stands on, for each later write of it
+        **({"answer_ref": answer.ref("population")} if by == "researcher" else {}),
     }
 
 
@@ -157,4 +160,7 @@ def ask_before_the_map(ctx: RunContext, ws: Any, offered: list[dict[str, Any]]) 
         header=CHECKPOINTS[ACTION].in_language(ctx.language).header,
     )
     record = chosen(ctx, ws, offered, answer)
-    ws.put(population.ANSWER, record, Actor.user if record["by"] == "researcher" else Actor.code)
+    with under_answer(record.get("answer_ref", "")):
+        ws.put(
+            population.ANSWER, record, Actor.user if record["by"] == "researcher" else Actor.code
+        )

@@ -37,6 +37,7 @@ def _settled(by):
         by=by,
         stage="hypothesis",
         reason="severity is judged at intake and shapes both",
+        answer_ref="gate:g1" if by == "researcher" else None,
     )
     held, _ = record(
         held,
@@ -46,6 +47,7 @@ def _settled(by):
         by=by,
         stage="hypothesis",
         reason="judged at intake",
+        answer_ref="gate:g2" if by == "researcher" else None,
     )
     before = {
         k: in_force(held, k, s) for k, s in ((COVARIATE_ROLE, SUBJECT), (COLUMN_TIME, "severity"))
@@ -95,7 +97,10 @@ def test_a_record_resting_on_a_proposed_or_overruled_record_does_not_stand(groun
     )
     if ground == "overruled":
         held, _ = record(
-            held, kind=MECHANISM, subject="H1", value="later", by="researcher", stage="dataset"
+            held, kind=MECHANISM, subject="H1", value="later",
+            by="researcher",
+            stage="dataset",
+            answer_ref="gate:g3",
         )
     held, built = record(
         held,

@@ -17,6 +17,7 @@ from logos_contract.artifacts import DataSource
 from logos_contract.jobs import IngestReport, ProfileResult
 from logos_contract.runs import ArtifactRef, InteractionMode
 from logos_engine import InputFile
+from logos_engine.answering import under_answer
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
@@ -286,10 +287,11 @@ def asks(ws: Workspace, question: str) -> None:
 def as_researcher() -> Iterator[None]:
     """Run the calls inside as an action the researcher approved after seeing it."""
     token = _answered_by.set("researcher")
-    try:
-        yield
-    finally:
-        _answered_by.reset(token)
+    with under_answer("answer:test"):
+        try:
+            yield
+        finally:
+            _answered_by.reset(token)
 
 
 def confirmed(ctx: StubCtx, ws: Workspace, check_id: str) -> None:

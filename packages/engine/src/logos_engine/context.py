@@ -349,12 +349,19 @@ class Answer(BaseModel):
     option_id: str
     label: str
     text: str  # what the researcher typed; empty unless they chose ``other``
-    by: Literal["researcher", "agent"]
+    by: Literal["researcher", "agent", "code"]
     #: What the researcher sent with the answer beyond a choice (a step's own decisions, such as
     #: edits to what it showed); empty when they only chose.
     params: dict[str, Any] = Field(default_factory=dict)
     #: The id of the gate the researcher answered; empty for an answer no gate carried.
     gate_id: str = ""
+
+    def ref(self, scope: str = "") -> str:
+        """The id a decision cites as standing on this answer: the gate it answered, else
+        ``answer:<scope>:<option>``. Empty unless the researcher gave it."""
+        if self.by != "researcher":
+            return ""
+        return f"gate:{self.gate_id}" if self.gate_id else f"answer:{scope}:{self.option_id}"
 
 
 # (question, options shown, recommended id, why, the answer) -> writes one decision log line.

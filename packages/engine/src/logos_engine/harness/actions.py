@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
+from ..answering import current_answer_ref
 from ..ask_text import split_background
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
 from ..narrate import narrate
@@ -62,6 +63,13 @@ def answered_by() -> str:
     approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
     when a default stands in. A tool that records a statement as the researcher's reads this."""
     return _answered_by.get()
+
+
+def answer_ref() -> str:
+    """The id of the researcher answer that lets the running action go on; empty when no
+    researcher answered (a default stands in, or the agent acts alone). A tool that records a
+    decision as the researcher's cites it."""
+    return current_answer_ref.get()
 
 
 def answer_text() -> str:
@@ -489,6 +497,14 @@ class ActionPipeline:
         token = _answered_by.set(by)
         typed = answer.text.strip() if answer is not None and by == "researcher" else ""
         said = _answer_text.set(typed)
+        ref = ""
+        if by == "researcher":
+            ref = (
+                answer.ref(f"{action.name}:{_digest(args)}")
+                if answer is not None
+                else f"call:{action.name}:{_digest(args)}"
+            )
+        ref_token = current_answer_ref.set(ref)
         try:
             await run()
         except ToolRefused as refused:
@@ -507,6 +523,7 @@ class ActionPipeline:
         finally:
             _answered_by.reset(token)
             _answer_text.reset(said)
+            current_answer_ref.reset(ref_token)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(

@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -207,16 +208,17 @@ def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
         return refuse(str(exc))
     by_researcher = said.by == "researcher"
     answer = {"option_id": said.option_id, "label": said.label, "text": said.text.strip()}
-    _record(
-        ws,
-        {
-            **entry,
-            "answer": answer,
-            "by": said.by,
-            "status": "answered" if by_researcher else "not_answered",
-        },
-        by_researcher,
-    )
+    with under_answer(said.ref(key)):
+        _record(
+            ws,
+            {
+                **entry,
+                "answer": answer,
+                "by": said.by,
+                "status": "answered" if by_researcher else "not_answered",
+            },
+            by_researcher,
+        )
     return accepted(
         answer=answer,
         by=said.by,

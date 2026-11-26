@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from logos_contract.actions import ActionGroup, ActionType
+from logos_engine.answering import under_answer
 from logos_engine.harness import bound_workspace
 
 from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING
@@ -78,7 +79,8 @@ def test_the_agents_set_is_the_main_set_and_only_what_it_chose_becomes_the_resea
         entry = assemble(ws).robustness["H1"]
         assert "Country" in entry["timing_agent_order"]
         assert entry["timing_agent_order"]["Country"]
-    ledger.approve_adjustments(ws)
+    with under_answer("gate:lock"):  # the lock is the researcher's approval
+        ledger.approve_adjustments(ws)
     held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
     assert (held.by, held.status) == (
         ("researcher", "confirmed") if agent_set else ("code", "proposed")
@@ -107,7 +109,8 @@ def test_a_stored_timing_line_stops_naming_a_column_the_researcher_placed_since(
             return [x["column"] for x in timing.timing_entry(ws, "H1").get("code_decided", [])]
 
     assert "Age" in named()
-    ledger.researcher_order(ws, "Age", "before")
+    with under_answer("gate:timing"):
+        ledger.researcher_order(ws, "Age", "before")
     assert "Age" not in named()
     with bound_workspace(ws):
         assert timing.timing_entry(ws, "H1")["timing_answers"]["Age"] == "before"
@@ -203,6 +206,7 @@ def _said(tmp_path, role, placed):
     h1 = hypothesis_of(ws, "H1")
     pair = role_subject(h1["exposure"][0], h1["outcome"][0], "Country")
     said = {"by": "researcher", "evidence_refs": ["said:said:8806eccac99c"], "status": "confirmed"}
+    said["answer_ref"] = "quote:said:8806eccac99c"
     said |= {"stage": "hypothesis", "at": "2026-11-22", "reason": "các cột này có trước"}
     held = []
     if role:
@@ -396,6 +400,7 @@ def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_r
         "status": "confirmed",
         "stage": "experiment_design",
         "at": "2026-11-18T10:00:00",
+        "answer_ref": "gate:run-earlier-0001:adjustment",
         "evidence_refs": [
             "carried:run-earlier-0001:rec-adj",
             *ledger.pair_ref(hypothesis_of(ws, "H1")),

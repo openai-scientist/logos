@@ -670,6 +670,7 @@ def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: st
                 by="researcher",
                 reason=s.quote,
                 evidence_refs=[f"said:{key}"],
+                answer_ref=f"quote:{key}",
             )
         except DecisionRefused as exc:
             logger.info("a confirmed statement was not written: %s", exc)

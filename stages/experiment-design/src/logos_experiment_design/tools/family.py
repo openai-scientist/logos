@@ -13,6 +13,7 @@ from logos_contract.handoff_decisions import (
     parts_words,
 )
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace
 from logos_engine.harness.contract import current_unit
@@ -254,20 +255,22 @@ def _owed_ask(columns: list[str]) -> Ask:
     )
 
 
-def _owed(ctx: RunContext, hid: str, owed: list[str]) -> str | None:
+def _owed(ctx: RunContext, hid: str, owed: list[str]) -> tuple[str | None, str]:
     """The researcher's decision on the common causes of theirs placed before the exposure that
     the set of ``hid`` leaves out: ``ADJUST``, their reason to leave them out, or None when they
-    gave neither (nobody answered, or no reason). The reason is the text they typed, as typed:
-    only "other" carries text."""
+    gave neither (nobody answered, or no reason), with the answer it rests on. The reason is the
+    text they typed, as typed: only "other" carries text."""
     try:
         said = ask_researcher(ctx, f"owed:{hid}:{','.join(owed)}", lambda _: _owed_ask(owed))
     except QuestionRefused:
-        return None
+        return None, ""
     if said.by != "researcher":
-        return None
+        return None, ""
+    ref = said.ref(f"owed:{hid}")
     if said.option_id == ADJUST:
-        return ADJUST
-    return (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
+        return ADJUST, ref
+    typed = (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
+    return typed, ref
 
 
 #: The name of the comparison design that holds the agent's set when the main set is the one the
@@ -314,7 +317,7 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     if owed := [c for c in ledger.owed_columns(ws, hid) if c not in columns and c not in dropped]:
         # S4: a common cause the researcher placed before the exposure leaves the set only by
         # their decision, with their reason
-        decided = _owed(ctx, hid, owed)
+        decided, ref = _owed(ctx, hid, owed)
         if decided is None:
             return refuse(
                 f"the set leaves out {', '.join(owed)}, which the researcher named a common cause "
@@ -325,8 +328,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
             columns += owed
         else:
             # their leaving out is a record of its own on each column: the set stays the agent's
-            for column in owed:
-                ledger.leave_out(ws, hid, column, decided)
+            with under_answer(ref):
+                for column in owed:
+                    ledger.leave_out(ws, hid, column, decided)
     # a column said to be a step between the exposure and the outcome stays in the set only by the
     # researcher's answer, asked once; one they removed never returns
     columns, refusal = mediated.settle(ctx, ws, hid, columns)

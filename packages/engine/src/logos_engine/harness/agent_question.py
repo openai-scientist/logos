@@ -28,6 +28,7 @@ from logos_contract.actions import ActionGroup, ActionType, Presence
 from pydantic import BaseModel, Field
 
 from ..agent import Tool
+from ..answering import under_answer
 from ..ask_text import agent_text_problems, citable_ids, show_marks
 from ..context import Answer, AskOption, RunContext
 from .contract import Actor, Workspace
@@ -292,16 +293,17 @@ def _run(
         return {"error": str(exc)}
     by_researcher = said.by == "researcher"
     answer = {"option_id": said.option_id, "label": said.label, "text": said.text.strip()}
-    _record(
-        ws,
-        {
-            **entry,
-            "answer": answer,
-            "by": said.by,
-            "status": "answered" if by_researcher else "not_answered",
-        },
-        by_researcher,
-    )
+    with under_answer(said.ref(key)):
+        _record(
+            ws,
+            {
+                **entry,
+                "answer": answer,
+                "by": said.by,
+                "status": "answered" if by_researcher else "not_answered",
+            },
+            by_researcher,
+        )
     return accepted(
         answer=answer,
         by=said.by,

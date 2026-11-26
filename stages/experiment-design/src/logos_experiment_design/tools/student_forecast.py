@@ -14,6 +14,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.handoff_decisions import STUDENT_FORECAST
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import (
@@ -114,6 +115,7 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
         return refuse("the student forecasts are recorded already")
     given: dict[str, float] = {}
     unread: list[str] = []
+    refs: list[str] = []
     for h in hypotheses_of(ws):
         # a forecast the student gave in an earlier run stands: the lock note changes it
         earlier = researcher_answer(ledger.records(ws), STUDENT_FORECAST, h["id"])
@@ -134,16 +136,20 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
             return refuse(str(exc))
         if answer.by != "researcher":
             continue
-        if answer.option_id == EVEN:
-            given[h["id"]] = EVEN_PROBABILITY
-            remember(ws, h["id"], EVEN_PROBABILITY)
-        elif answer.option_id != SKIP:
-            if (value := probability_of(answer.text)) is None:
-                unread.append(h["id"])
-            else:
-                given[h["id"]] = value
-                remember(ws, h["id"], value)
-    put(ws, KEY, given, Actor.user)
+        refs.append(answer.ref(f"{KEY}:{h['id']}"))
+        with under_answer(refs[-1]):
+            if answer.option_id == EVEN:
+                given[h["id"]] = EVEN_PROBABILITY
+                remember(ws, h["id"], EVEN_PROBABILITY)
+            elif answer.option_id != SKIP:
+                if (value := probability_of(answer.text)) is None:
+                    unread.append(h["id"])
+                else:
+                    given[h["id"]] = value
+                    remember(ws, h["id"], value)
+    # the forecasts are the researcher's only when an answer of this call gave them
+    with under_answer(refs[0] if refs else ""):
+        put(ws, KEY, given, Actor.user if refs else Actor.code)
     return {"ok": True, "recorded": sorted(given), "not_read": unread}
 
 

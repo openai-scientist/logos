@@ -4,6 +4,7 @@ model's answer and auto mode confirm nothing."""
 import pytest
 from logos_contract.artifacts import PROJECT_VIEWS, carried_from
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
+from logos_engine.answering import under_answer
 from logos_engine.harness import Actor
 
 from logos_experiment_design import ledger
@@ -316,6 +317,7 @@ def settled(column: str, exposure: str) -> dict:
             "stage": "platform",
             "at": "2026-11-18T10:00:00",
             "evidence_refs": [f"carried:{EARLIER_RUN}:rec-{column}"],
+            "answer_ref": f"gate:{EARLIER_RUN}:{column}",
         },
         "run_id": EARLIER_RUN,
         "record_id": f"rec-{column}",
@@ -344,7 +346,8 @@ def test_an_order_settled_in_an_earlier_run_holds_only_for_its_exposure(
     }
     ctx.inputs = [*ctx.inputs, input_file(tmp_path, PROJECT_VIEWS, "views.json", views)]
     if own_word:
-        ledger.researcher_order(ws, "Age", own_word)
+        with under_answer("gate:timing"):
+            ledger.researcher_order(ws, "Age", own_word)
     script(ctx, world.timing_reply(ws, columns=list(asked_again)))
     before = len(ctx.asked)
 
@@ -381,7 +384,8 @@ def test_orders_the_researcher_wrote_as_records_are_read_by_the_premises_and_the
         assert barred_reason(ws, "H1", "Age", "JobSat", agent=False).startswith(NOT_PLACED)
         assert barred_reason(ws, "H1", "Age", "JobSat") is None
         for column, word in (("Country", "before"), ("WorkExp", "before"), ("Age", "after")):
-            ledger.researcher_order(ws, column, word)
+            with under_answer("gate:timing"):
+                ledger.researcher_order(ws, column, word)
         assert {"Country", "WorkExp"} <= settled(ws, "H1")
         assert not {"Country", "WorkExp"} & set(open_columns(ws, "H1"))
         reason = barred_reason(ws, "H1", "Age", "JobSat")
@@ -412,6 +416,7 @@ def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_expo
             by="researcher",
             reason="Country drives both",
             stage="hypothesis",
+            answer_ref="quote:said",
         )
         ledger.imply_orders(ws)
         implied = in_force(ledger.records(ws), COLUMN_TIME, "Country")
@@ -421,7 +426,8 @@ def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_expo
         assert "Country" not in asked_now and "WorkExp" in asked_now
         assert "Country" in planned_set(ws, "H1")
         # the researcher's own word on the order wins, and the disagreement is stated
-        ledger.researcher_order(ws, "Country", "after")
+        with under_answer("gate:timing"):
+            ledger.researcher_order(ws, "Country", "after")
         ledger.imply_orders(ws)
         assert in_force(ledger.records(ws), COLUMN_TIME, "Country").value == "after"
         assert "Country" in ledger.order_conflicts(ws)
@@ -466,6 +472,7 @@ def test_a_tier_the_researcher_confirmed_in_an_earlier_stage_is_not_asked_again(
             by="researcher",
             reason=f"what the researcher said in the {stage} stage",
             stage=stage,
+            answer_ref="quote:said",
             evidence_refs=["said:said:8806eccac99c"],  # the shape stored in run2a
         )
     held = ledger.records(ws)
@@ -537,6 +544,7 @@ def test_the_timing_gap_names_only_the_columns_nobody_placed(at_timing, placed_b
                 reason="what the researcher said in the hypothesis stage",
                 stage="hypothesis",
                 evidence_refs=["said:said:8806eccac99c"],
+                answer_ref="quote:said",
             )
     open_ = [item.column for item in ranked_columns(ws)]
     _note_open_timing(ws)

@@ -178,6 +178,7 @@ def _settled(finding: ResearchFinding, orders: Mapping[str, SettledPremise]) -> 
         by="researcher",
         reason=f"{order_words(order)}. The researcher stated the order: {where}; {SETTLED_FROM}.",
         evidence_refs=[r for p in premises for r in p.record.evidence_refs[:1]],
+        answer_ref=newest.record_id,
         status="confirmed",
         stage="platform",
         at=newest.settled_at,

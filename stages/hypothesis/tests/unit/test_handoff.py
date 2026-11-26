@@ -11,6 +11,7 @@ from logos_contract.handoff import (
     content_hash,
 )
 from logos_contract.handoff_decisions import role_subject
+from logos_engine.answering import under_answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
@@ -186,7 +187,8 @@ def with_hypotheses(ws: Workspace) -> Workspace:
         confounders=[{"name": "age", "column": "Age"}],
         constructs=[],
     )
-    assert "id" in record_hypothesis(ws, other, Actor.user), "the cell must be testable"
+    with under_answer("gate:added"):
+        assert "id" in record_hypothesis(ws, other, Actor.user), "the cell must be testable"
     return ws
 
 
@@ -473,6 +475,7 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
         value="common_cause",
         by="researcher",
         reason="said at the selection",
+        answer_ref="gate:selection",
     )
     assert refused is None
     reached = build_hypothesis_set(ws).hypotheses[0].confounders
@@ -523,7 +526,8 @@ def test_prior_support_is_set_only_by_a_judgement_that_cites_stored_cards():
 
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
     ws = workspace()
-    assert "id" in record_hypothesis(ws, args(), Actor.user)
+    with under_answer("gate:added"):
+        assert "id" in record_hypothesis(ws, args(), Actor.user)
     before = ws.get("hypotheses")[0]
     other = {"prediction": "< 0", "statement": "Remote developers report lower job satisfaction."}
     assert "error" in record_hypothesis(ws, args(**other), Actor.agent)  # no difference stated

@@ -9,6 +9,7 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Finish, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import (
@@ -164,7 +165,8 @@ def _confirm_typed(ctx: RunContext, ws: Workspace, said_text: str) -> dict[str, 
     words = [*(getattr(revision, "notes", None) or ()), *earlier, answer_text()]
     if why := _refusal(ws, said_text, words):
         return refuse(why)
-    return accepted(confirmed=own_roles(ws), said=said_text)
+    with under_answer("quote:researcher_notes"):  # the sentence is theirs, found word for word
+        return accepted(confirmed=own_roles(ws), said=said_text)
 
 
 def _refusal(ws: Workspace, said_text: str, words: list[str]) -> str | None:
@@ -246,7 +248,8 @@ def read_note(ctx: RunContext, ws: Workspace, note: str) -> bool:
     )
     if why:
         return False
-    own_roles(ws)
+    with under_answer("quote:researcher_notes"):  # the sentence is theirs, found word for word
+        own_roles(ws)
     return True
 
 

@@ -16,6 +16,7 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
 from logos_engine import Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
@@ -639,13 +640,19 @@ def set_population(ws: Any) -> None:
                 "levels": answer["levels"],
             }
         )
-    put(ws, "question_map", kept, Actor.user if by == "researcher" else Actor.code)
+    with under_answer(answer.get("answer_ref", "")):
+        put(ws, "question_map", kept, Actor.user if by == "researcher" else Actor.code)
 
 
 def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     """Store the answer to who the question is about and put it in the map, with the roles and the
     split that follow from the map. Before a map exists the answer is only stored: the map takes it
     when it is stored (``set_population``)."""
+    with under_answer(answer.get("answer_ref", "")):
+        _record_population(ctx, ws, answer)
+
+
+def _record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     if not question_rows(ws):
         put(
             ws,

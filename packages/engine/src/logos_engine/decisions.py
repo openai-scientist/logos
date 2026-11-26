@@ -80,6 +80,7 @@ from logos_contract.handoff_decisions import (
 )
 from logos_contract.words import DIRECTION_WORDS, TIER_WORDS, VERDICT_WORDS
 
+from logos_engine.answering import current_answer_ref
 from logos_engine.harness import Actor, Workspace
 
 __all__ = [
@@ -338,6 +339,8 @@ def record(
     time_reading: TimeReading | None = None,
     rests_on: Sequence[str] = (),
     verified: bool = False,
+    proposed_by: DecisionBy | None = None,
+    answer_ref: str | None = None,
 ) -> tuple[list[Decision], Decision]:
     """``records`` with a new decision, and the record in force for its subject afterwards.
     ``derived`` and ``guess`` set its status (``status_for``); ``parts`` and ``readings`` are the
@@ -345,8 +348,17 @@ def record(
     ``time_reading`` the independent reading of the passage an order cites. ``rests_on`` names
     the records it rests on: when one of them does not stand (``stands``), an agent's or code's
     record is proposed. ``verified`` says code checked the source the record cites (the words are
-    in a passage it holds), which is a ground for a premise. Raises ``DecisionRefused`` when it
-    may not overrule the record in force."""
+    in a passage it holds), which is a ground for a premise. ``proposed_by`` is who first offered
+    the value when another decides it. A researcher's record needs the id of their explicit
+    answer (``answer_ref``, or ``quote:<ref>`` for their words): without one it takes the answer
+    that lets the running action go on, and with none it is refused. Raises ``DecisionRefused``
+    when it may not overrule the record in force, or names a researcher no answer stands behind."""
+    if by == "researcher" and not (answer_ref and answer_ref.strip()):
+        answer_ref = current_answer_ref.get()
+        if not answer_ref:
+            raise DecisionRefused(
+                f"the researcher's {kind} of {subject} needs the explicit answer it rests on"
+            )
     found = list(records)
     current = in_force(found, kind, subject)
     n = len(of_kind(found, kind, subject)) + 1
@@ -381,6 +393,8 @@ def record(
         evidence_refs=list(evidence_refs),
         status=status,  # type: ignore[arg-type]
         rests_on=list(dict.fromkeys(rests_on)),
+        proposed_by=proposed_by if proposed_by != by else None,
+        answer_ref=answer_ref or None,
         stage=stage,
         # the day, as a confirmation keeps it: the list holds the order, and two runs of the same
         # answers on one day publish the same records
