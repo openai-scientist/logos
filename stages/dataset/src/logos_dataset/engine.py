@@ -78,7 +78,7 @@ from logos_dataset.items import dictionary_call
 from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
-from logos_dataset.tools import ACTIONS, confirm, dataset_tools, provenance_words, roles
+from logos_dataset.tools import ACTIONS, confirm, dataset_tools, leads, provenance_words, roles
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.provenance import _decide as decide_provenance
@@ -104,7 +104,11 @@ row: you see names, labels, types, value counts and the aggregates your tools re
 between 1 and min_cell minus 1, and a count that would give one back by subtraction, is never shown.
 
 Your goal: the data card says, for each part of the question, what the data holds and where it
-falls short, and every limit is stated. Choose the order of the work yourself. contract_status
+falls short, and every limit is stated. Investigate before you record: what a column measures,
+what a 0 or a code means, how the outcome was defined and whether a column is part of that
+definition are questions you answer from the data (scan_relations) and from what you know; a
+record is where you write the answer, with the mark model for what you assume from knowledge.
+Choose the order of the work yourself. contract_status
 shows what code finds unmet and why; each row is feedback, and an item no tool of yours can repair
 is a stated limit: say so with cannot_repair and the reason (name the item in a task for an
 outcome). A task may carry a draft that code built from the data card or from the question; edit
@@ -233,17 +237,26 @@ def _meaning_task(ws: Workspace) -> str:
     if not limits_of(ws).outcome_tasks:
         return ""
     return (
-        "Understand these data as they bear on the researcher's question, and leave what a "
-        "researcher should know before they form hypotheses: what each column means, what the "
-        "table can and cannot answer, and any structure you find that touches the question, "
-        "such as groups of the exposure that differ on other columns (a possible selection), a "
-        "column that may modify an effect, or a second population in the rows. Look at the data "
-        "with the tools you have and judge what is worth the time: the researcher's questions "
-        "come first, and leads come after the meaning is settled. scan_relations shows how "
-        "columns relate on the exploration rows before you decide. Record each such structure "
-        "with record_leads: the numbers come from code on the exploration rows, you write why it "
-        "matters and what is uncertain. A lead never changes the question. Recording no lead is "
-        "a valid result when the data show none."
+        "Find out what these data can say about the researcher's question, and leave what a "
+        "researcher should know before they form hypotheses. Ask of the data, and of what you "
+        "know of the field, these questions: What does each column measure, in what unit, and "
+        "how? How was the outcome defined, and is a column part of that definition, so that "
+        "its relation with the outcome holds by construction and says nothing about the "
+        "world? What does a 0 or a code in each column mean: a real value, or a missing value "
+        "written as a number? Do the missing values depend on other columns or on the outcome? "
+        "Is a column a mediator, a confounder or a consequence of the exposure, and which "
+        "groups of the exposure differ on other columns (a possible selection)? Which "
+        "question is worth asking of this table, and which is not? scan_relations answers such "
+        "questions on the exploration rows: the distribution of columns, the share of empty "
+        "cells by group when a value is read as missing (treat_as_missing, nothing is "
+        "changed), the association, the balance of the groups, the repetition between "
+        "columns, and the association of two columns given a third. State what you assume "
+        "from knowledge as an assumption, with the mark model; a statement of a meaning or a "
+        "unit that no document makes is yours, not the documentation's. Record each structure "
+        "you find with record_leads: code computes the numbers on the exploration rows, you "
+        "write why it matters and what is uncertain. A lead never changes the question. "
+        "Recording no lead is a valid result when the data show none. The records of the "
+        "dictionary and the question map are where you write what you found."
     )
 
 
@@ -253,25 +266,31 @@ def _validity_task(ws: Workspace) -> str:
     if not limits_of(ws).outcome_tasks:
         return ""
     return (
-        "Find the anomalies and the structures in these data that matter for the researcher's "
-        "topic or question, and decide what to do with each: a check that shows it, a recipe "
-        "step that corrects it, a plan requirement that carries it to the design, or a limit "
-        "you state and leave. Judge what matters for the question, not what is merely odd. The "
-        "rows below are feedback on that work; a row with a boundary must still be met. "
-        "Finding nothing that matters is a valid result when you say why."
+        "Find out which values in these data cannot be what they look like, and what each does "
+        "to the researcher's question. Write each check from what you know a quantity can "
+        "take (a bound code cannot derive from the values the file holds, since a range built "
+        "from them cannot fail) and read which rows break it: a value that breaks a bound may "
+        "be a missing value written as a number. Test such a reading on the exploration rows "
+        "with scan_relations before you act on it. Then decide what to do with each finding: "
+        "a check that shows it, a recipe step that corrects it, a plan requirement that "
+        "carries it to the design, or a limit you state and leave. Judge what matters for the "
+        "question, not what is merely odd. The rows below are feedback on that work; a row "
+        "with a boundary must still be met. Finding nothing that matters is a valid result "
+        "when you say why."
     )
 
 
 OUTCOMES = (
     ContractOutcome(
         "meaning",
-        "every column has a meaning, a type and a time axis, and the question names its columns",
+        "understand what each column measures, how the outcome was defined and which question "
+        "the table can answer",
         task=_meaning_task,
     ),
     ContractOutcome(
         "validity",
-        "every anomaly has a correct check, every validity anomaly has a recipe step or a plan "
-        "requirement, and every open column of a word read as missing has an answer",
+        "find which values cannot be what they look like, what the zeros and missing values "
+        "mean, and what each does to the question",
         task=_validity_task,
     ),
 )
@@ -425,9 +444,12 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
 
 
 def _review_lines(ws: Workspace) -> list[str]:
-    """The lines of the stage review: the verdict, then what the agent read of the documentation."""
+    """The lines of the stage review: the verdict, what the agent read of the documentation, then
+    the leads it found in the data."""
     lines = end_of_stage_lines(ws)
-    return [*lines, *provenance_words.review_lines(ws)] if lines else lines
+    if not lines:
+        return lines
+    return [*lines, *provenance_words.review_lines(ws), *leads.review_lines(ws)]
 
 
 def _table_limits(ws: Workspace) -> list[str]:

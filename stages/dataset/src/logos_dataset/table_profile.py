@@ -120,6 +120,9 @@ def refresh(
         "fraction": split["fractions"]["exploration"],
         "note": "every column, the outcome included, on the exploration rows only; no confirmation "
         "row is read",
+        # a 0 or a code the file does not declare is a value here: whether it means a missing
+        # value is for the agent to find in the data, not for this count
+        "missing_share_counts": "empty cells only",
     }
     if "marginals" not in answer:
         reason = str(answer.get("error") or "the table could not answer")

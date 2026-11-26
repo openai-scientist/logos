@@ -492,14 +492,20 @@ def _decide(ws: Any) -> None:
         put(ws, "provenance", _stored(parts), Actor.user)
         put(ws, PROPOSED, {**read, "read": said, "parts": {}, "shown": True}, Actor.code)
     stored = ws.get("provenance") or {}
-    proposed = [
-        record.label(part) for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"
-    ]
-    if proposed:
+    open_ = [part for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"]
+    # a part is read from a document or a catalogue only when it is quoted or proposed from one;
+    # the others are what the agent assumed, with no document behind them
+    quoted = {*proposals(ws), "collected_how", "collected_when"}
+    said = []
+    if documented := [record.label(p) for p in open_ if p in quoted]:
+        said.append(f"a document or catalogue states {short_list(documented)}")
+    if assumed := [record.label(p) for p in open_ if p not in quoted]:
+        said.append(f"the stage assumed {short_list(assumed)} with no document behind it")
+    if said:
         ws.note_decided(
-            f"Where the data came from: the documents state {short_list(proposed)}; these stay "
-            "proposals, not confirmed by you, and a part nobody stated stays a limit. To confirm "
-            "or correct one, say it in your note."
+            f"Where the data came from: {'; '.join(said)}; these stay proposals, not confirmed by "
+            "you, and a part nobody stated stays a limit. To confirm or correct one, say it in "
+            "your note."
         )
 
 
