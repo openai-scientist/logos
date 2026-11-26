@@ -53,7 +53,7 @@ from .context import (
 )
 from .disclosure import disclosure_problem
 from .harness.timing import emit_span
-from .i18n import presenter_for
+from .i18n import REWRITING_ENGINES, presenter_for
 from .narrate import narrate
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
@@ -189,7 +189,11 @@ class Runner:
             history=history,
             max_loops=dict(spec.max_loops),
         )
-        self.ctx.bind_presenter(presenter_for(request.language))
+        self.ctx.bind_presenter(
+            presenter_for(
+                request.language, spec.rewrites_gates or spec.engine_key in REWRITING_ENGINES
+            )
+        )
 
     # -- entry --------------------------------------------------------------------------
 

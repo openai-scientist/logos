@@ -138,6 +138,9 @@ class EngineSpec:
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
+    # A model rewrites each question into the run's language before the gate shows it. Off: the
+    # stage writes its gates in that language itself. The writing engine is on whatever this says.
+    rewrites_gates: bool = False
     # Upload each declared output but the primary as soon as the step that wrote it is done, and
     # again when a rerun changes it; False uploads them once, when the run publishes.
     deliver_each_step: bool = False
