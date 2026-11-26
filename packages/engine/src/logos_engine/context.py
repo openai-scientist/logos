@@ -10,7 +10,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
@@ -1022,6 +1022,7 @@ class RunContext:
         yours: bool = False,
         held: Sequence[str] | None = None,
         as_written: bool = False,
+        cite_ids: Collection[str] = (),
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
         return self._blocking(
@@ -1037,6 +1038,7 @@ class RunContext:
                 yours=yours,
                 held=held,
                 as_written=as_written,
+                cite_ids=cite_ids,
             )
         )
 
@@ -1047,10 +1049,16 @@ class RunContext:
         return not isinstance(self._presenter, AsWritten)
 
     def text_problems(
-        self, question: str, options: Sequence[AskOption], why: str, held: Sequence[str]
+        self,
+        question: str,
+        options: Sequence[AskOption],
+        why: str,
+        held: Sequence[str],
+        cite_ids: Collection[str] = (),
     ) -> list[str]:
         """What keeps the words an agent wrote for the researcher from going out: a number that is
-        not in ``held`` (the values of the workspace and the question's own data), a prompt too
+        not in ``held`` (the values of the workspace and the question's own data) or in a sentence
+        that cites one of ``cite_ids``, a prompt too
         long for the gate, and, when nothing translates it, a language other than the run's."""
         return agent_text_problems(
             [
@@ -1061,6 +1069,7 @@ class RunContext:
             held,
             shown=split_background(question)[0],
             language=None if self.translates else self.language,
+            cite_ids=cite_ids,
         )
 
     async def ask_async(
@@ -1078,6 +1087,7 @@ class RunContext:
         yours: bool = False,
         held: Sequence[str] | None = None,
         as_written: bool = False,
+        cite_ids: Collection[str] = (),
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
         the option that asks more). The prompt shows the part of ``question`` before its
@@ -1112,7 +1122,9 @@ class RunContext:
             )
         if recommended not in ids:
             raise ValueError("recommended must be the id of one of the options")
-        if held is not None and (found := self.text_problems(question, options, why, held)):
+        if held is not None and (
+            found := self.text_problems(question, options, why, held, cite_ids)
+        ):
             raise ValueError("; ".join(found))
         async with self._ask_lock:
             n = self._asked

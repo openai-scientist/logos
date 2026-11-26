@@ -43,6 +43,7 @@ class _Ctx:
     def __init__(self, *answers: Answer):
         self.answers = list(answers)
         self.asked: list[str] = []
+        self.language = "en"
         self.request = SimpleNamespace(
             permission_policy=None, interaction_mode=InteractionMode.light, stage_key="hypothesis"
         )

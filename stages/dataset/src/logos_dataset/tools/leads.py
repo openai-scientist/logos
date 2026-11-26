@@ -22,7 +22,7 @@ from typing import Any, Literal
 from logos_contract import TableRecipe
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
-from logos_engine.ask_text import agent_text_problems
+from logos_engine.ask_text import agent_text_problems, citable_ids
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe
@@ -269,7 +269,10 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
         return refuse(why_not)
     held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
     if found := agent_text_problems(
-        [t for n in args.leads for t in (n.why, n.uncertainty)], held, language=ctx.language
+        [t for n in args.leads for t in (n.why, n.uncertainty)],
+        held,
+        language=ctx.language,
+        cite_ids=citable_ids(ws),
     ):
         return refuse("; ".join(found))
     if not args.leads:

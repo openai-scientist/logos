@@ -45,7 +45,8 @@ async def test_a_restart_while_asking_reopens_the_same_question_without_new_mode
     async with EngineHarness(to_engine_spec(TOY_WITH_PINNED), tmp_path, client_factory=model) as h:
         run_id = await h.create(mode="light")
         gate = await _gate(h, run_id)
-        assert 'toy.select_set {"ids": ["a"]}' in gate["prompt"]  # what is approved is shown
+        # the action is named by its label; its arguments never reach the researcher as raw JSON
+        assert "select set" in gate["prompt"] and '"ids"' not in gate["prompt"]
         assert "permission settings" not in gate["prompt"]  # the researcher never set any
         calls = model.calls
 

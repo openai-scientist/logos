@@ -186,6 +186,35 @@ def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
 
 
 @pytest.mark.parametrize(
+    ("explicit", "researchers"), [(False, 0), (True, 2)]  # True: the positive control
+)
+def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_researcher(
+    state, explicit, researchers
+):
+    """S4: the default of the outcome card is unknown and of the grouped card is leave; taking the
+    default records no time as the researcher's, while an explicit accept does."""
+    ctx, ws = state
+    mapped(ctx, ws)
+    one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
+    chosen = iter(["time_say_before", confirmations.TIME_ACCEPT])
+
+    def ask(question, options, recommended, why, **_):
+        option = next(chosen) if explicit else recommended
+        return Answer(option_id=option, label=option, text="", by="researcher")
+
+    ctx.ask = ask
+    confirmations.ask_timing(ctx, ws)
+
+    held = [
+        r
+        for r in ledger.held(ws)
+        if r.kind == COLUMN_TIME and r.by == "researcher" and r.status == "confirmed"
+    ]
+    assert len(held) == researchers
+
+
+@pytest.mark.parametrize(
     ("option", "typed", "remote_work", "file_states"),
     [
         (confirmations.TIME_ACCEPT, "", "before", False),  # every tier shown becomes theirs

@@ -1,10 +1,10 @@
 """The words of each question the researcher meets in the hypothesis stage."""
 
 from logos_engine.harness import Checkpoint
-from logos_engine.harness.requests import checkpoint_words
+from logos_engine.harness.checkpoint import done_by_labels, worded
 from logos_engine.i18n import add_words
 
-CHECKPOINTS: dict[str, Checkpoint] = {
+_EN: dict[str, Checkpoint] = {
     "hypothesis.draft_protocol": Checkpoint(
         decides="Write the plan for the literature review: the question, what counts as a match "
         "and where to search.",
@@ -161,26 +161,194 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     ),
 }
 
-#: What each checkpoint's request is done by, as a phrase after "đã xong bởi".
-_LABELS_VI = {
-    "hypothesis.draft_protocol": "viết kế hoạch tổng quan tài liệu",
-    "hypothesis.accept_protocol": "khóa kế hoạch tổng quan tài liệu",
-    "hypothesis.review_round": "chạy một vòng tổng quan: tìm bài, sàng, điền thẻ bằng chứng và "
-    "đánh giá chất lượng",
-    "hypothesis.build_map": "dựng bản đồ bằng chứng",
-    "hypothesis.write_brief": "viết điều các nghiên cứu nói về từng cặp biến",
-    "hypothesis.dictionary_columns": "liệt kê các cột của từ điển dữ liệu",
-    "hypothesis.state_claim": "ghi lại điều khẳng định bạn muốn kiểm định",
-    "hypothesis.record_claim": "lưu điều khẳng định bạn nêu thành một giả thuyết",
-    "hypothesis.select_gaps": "chọn khoảng trống tài liệu mà các giả thuyết sẽ giải quyết",
-    "hypothesis.record_gaps": "lưu và giải thích các khoảng trống bạn đã chọn",
-    "hypothesis.propose": "đề xuất một giả thuyết trên một ô của bản đồ bằng chứng",
-    "hypothesis.check_prior_art": "tìm bài đã kiểm định giả thuyết này",
-    "hypothesis.judge_prior_support": "nói các nghiên cứu trước có ủng hộ giả thuyết không",
-    "hypothesis.ask_again": "hỏi lại bạn một câu đã trả lời ở lần chạy trước",
-    "hypothesis.confirm_covariate_roles": "nói mỗi cột thứ ba là gì với yếu tố và kết quả",
-    "hypothesis.add_rival": "thêm một giải thích đối lập của giả thuyết",
-    "hypothesis.select_set": "chọn các giả thuyết đi tiếp sang thiết kế thí nghiệm",
+#: The same frames written in Vietnamese; the researcher of a Vietnamese run reads these.
+_VI: dict[str, Checkpoint] = {
+    "hypothesis.draft_protocol": Checkpoint(
+        decides="Viết kế hoạch cho phần tổng quan tài liệu: câu hỏi, điều gì được tính là phù "
+        "hợp và tìm ở đâu.",
+        why="Một kế hoạch bằng văn bản giữ cho việc tìm kiếm trung thực. Sau này bạn có thể cho "
+        "thấy vì sao một bài được giữ hay bị loại.",
+        if_approved="Kế hoạch được lưu thành một phiên bản mới. Bạn có thể đổi nó cho đến khi "
+        "khóa.",
+        risk="Tiêu chí quá hẹp hoặc quá rộng sẽ bỏ sót bài hữu ích hoặc cho lọt bài yếu.",
+        done_by="viết kế hoạch tổng quan tài liệu",
+    ),
+    "hypothesis.accept_protocol": Checkpoint(
+        decides="Khóa kế hoạch cho phần tổng quan tài liệu.",
+        why="Việc tìm và sàng chỉ bắt đầu từ một kế hoạch đã khóa, nên kế hoạch không thể bị "
+        "bẻ theo các bài tìm được.",
+        if_approved="Phiên bản mới nhất được khóa và việc tìm kiếm có thể bắt đầu. Một thay đổi "
+        "về sau được ghi như một bản sửa đổi.",
+        risk="Nếu kế hoạch có điểm yếu, mọi bước tìm và sàng sau đó đều thừa hưởng nó.",
+        done_by="khóa kế hoạch tổng quan tài liệu",
+    ),
+    "hypothesis.review_round": Checkpoint(
+        decides="Chạy một vòng tổng quan tài liệu: tìm bằng các chuỗi của kế hoạch đã khóa, sàng "
+        "các bài mới, điền một thẻ bằng chứng cho mỗi bài được giữ và đánh giá các thẻ.",
+        why="Các bài nó tìm thấy, giữ lại và đọc là bằng chứng mà các giả thuyết dựa vào. Một "
+        "thẻ ghi điều một bài tìm thấy, trong một trích dẫn bạn kiểm tra được.",
+        if_approved="Các bài mới được thêm thành bản ghi, mỗi bài được đánh dấu là giữ hoặc loại "
+        "kèm lý do, và mỗi bài được giữ có một thẻ và một đánh giá. Code giữ các số đếm và kiểm "
+        "tra mỗi trích dẫn có trong bản tóm tắt.",
+        risk="Các chuỗi tìm có thể bỏ sót bài liên quan, một bài bị loại nhầm sẽ mất khỏi bằng "
+        "chứng, và một thẻ hay đánh giá từ bản tóm tắt có thể thiếu chi tiết của bài đầy đủ.",
+        done_by="chạy một vòng tổng quan: tìm bài, sàng, điền thẻ bằng chứng và đánh giá chất "
+        "lượng",
+    ),
+    "hypothesis.build_map": Checkpoint(
+        decides="Dựng bản đồ bằng chứng.",
+        why="Bản đồ cho thấy yếu tố và kết quả nào đã có nghiên cứu và đâu còn khoảng trống.",
+        if_approved="Code đếm các thẻ theo chủ đề và tìm các khoảng trống. Có thể chạy lại.",
+        risk="Một bản đồ dựng trên ít thẻ hoặc thẻ yếu có thể cho thấy một khoảng trống chỉ là "
+        "khoảng trống của việc tìm kiếm của bạn.",
+        done_by="dựng bản đồ bằng chứng",
+    ),
+    "hypothesis.write_brief": Checkpoint(
+        decides="Viết điều các nghiên cứu nói về từng cặp biến: các yếu tố thứ ba tác động lên "
+        "cả hai, chiều hướng dự kiến và các thẻ để trích.",
+        why="Bảng dữ liệu không cho biết những cột nào khác là nguyên nhân của cả yếu tố lẫn kết "
+        "quả. Các nghiên cứu thì cho biết, và bước thiết kế đọc phần này làm điểm xuất phát.",
+        if_approved="Mỗi yếu tố và chiều hướng được ghi cùng các nghiên cứu nó dựa vào. Code "
+        "thêm độ lớn của tác động khi một nghiên cứu báo cáo số nó quy đổi được.",
+        risk="Một yếu tố đọc sai từ một nghiên cứu có thể khiến thiết kế điều chỉnh nhầm cột. "
+        "Bạn có thể bác từng mục.",
+        done_by="viết điều các nghiên cứu nói về từng cặp biến",
+    ),
+    "hypothesis.dictionary_columns": Checkpoint(
+        decides="Liệt kê các cột của từ điển dữ liệu.",
+        why="Tên, kiểu, trục thời gian và vai trò của các cột định hướng yếu tố và kết quả mà "
+        "một giả thuyết nêu.",
+        if_approved="Danh sách được đọc từ từ điển dữ liệu. Không có gì bị đổi.",
+        risk="Không có gì ngoài chi phí đọc; không dòng dữ liệu nào được hiển thị.",
+        done_by="liệt kê các cột của từ điển dữ liệu",
+    ),
+    "hypothesis.state_claim": Checkpoint(
+        decides="Nêu điều khẳng định bạn muốn kiểm định, hoặc bỏ qua và để phần tổng quan đề "
+        "xuất các điều khẳng định.",
+        why="Một điều khẳng định bạn cố định trước phần tổng quan là một phép kiểm định xác "
+        "nhận. Phần tổng quan thêm các điều khẳng định nó tìm thấy trong tài liệu bên cạnh của "
+        "bạn.",
+        if_approved="Điều khẳng định của bạn, hoặc điều phần tổng quan đề xuất và bạn chấp "
+        "thuận, được đưa vào phần tổng quan làm giả thuyết đầu tiên. Nó chỉ được đánh dấu là "
+        "của bạn khi chính bạn nêu. Không bước nào gỡ nó đi.",
+        risk="Một cột là khóa, được đo sau kết quả hoặc lặp lại kết quả làm điều khẳng định yếu. "
+        "Các kiểm tra cho thấy điều này, và điều khẳng định vẫn ở lại cho đến khi bạn chọn khác.",
+        otherwise="Bỏ qua: phần tổng quan tự đề xuất các điều khẳng định và ghi rằng bạn không "
+        "nêu điều nào.",
+        yours=True,
+        done_by="ghi lại điều khẳng định bạn muốn kiểm định",
+    ),
+    "hypothesis.record_claim": Checkpoint(
+        decides="Lưu điều khẳng định bạn nêu thành một giả thuyết.",
+        why="Điều khẳng định vào phần tổng quan với các trường như mọi giả thuyết, do code viết "
+        "từ câu trả lời của bạn.",
+        if_approved="Điều khẳng định được lưu làm giả thuyết đầu tiên. Code kiểm tra nó như mọi "
+        "giả thuyết khác và liệt kê mỗi kiểm tra nó không qua như một khoảng trống đã biết.",
+        risk="Một điều khẳng định không có bài nào hỗ trợ sẽ không qua các kiểm tra cần bài. Nó "
+        "được giữ và khoảng trống được nêu.",
+        done_by="lưu điều khẳng định bạn nêu thành một giả thuyết",
+    ),
+    "hypothesis.select_gaps": Checkpoint(
+        decides="Chọn khoảng trống tài liệu mà các giả thuyết sẽ giải quyết.",
+        why="Giả thuyết chỉ được đề xuất cho các khoảng trống bạn chọn, nên lựa chọn này quyết "
+        "định nghiên cứu có thể nói gì.",
+        if_approved="Các khoảng trống bạn nêu được giữ, và mỗi khoảng trống được giải thích "
+        "trong sáu câu. Điều khẳng định bạn nêu và kết quả bạn chấp thuận luôn có khoảng trống "
+        "riêng.",
+        risk="Một khoảng trống chỉ có vẻ còn mở vì việc tìm kiếm hẹp có thể dẫn đến một nghiên "
+        "cứu lặp lại công trình đã biết.",
+        otherwise="Lấy mọi khoảng trống câu hỏi của bạn nhắc tới, hoặc khoảng trống xếp hạng "
+        "cao nhất khi nó không nêu khoảng trống nào, và lượt chạy ghi rằng bạn chưa xác nhận.",
+        done_by="chọn khoảng trống tài liệu mà các giả thuyết sẽ giải quyết",
+    ),
+    "hypothesis.record_gaps": Checkpoint(
+        decides="Lưu các khoảng trống bạn đã chọn và giải thích từng khoảng trống.",
+        why="Lời giải thích của một khoảng trống cho thấy điều đã biết, điều còn thiếu và một "
+        "kết quả sẽ có nghĩa gì, để một điều khẳng định truy ngược được về nó.",
+        if_approved="Code lưu lựa chọn của bạn. Một mô hình viết lời giải thích, và code kiểm "
+        "tra các trích dẫn, các cột và các kết quả của nó.",
+        risk="Một lời giải thích không qua kiểm tra vẫn được giữ và nêu như một khoảng trống đã "
+        "biết của bước này.",
+        done_by="lưu và giải thích các khoảng trống bạn đã chọn",
+    ),
+    "hypothesis.propose": Checkpoint(
+        decides="Đề xuất một giả thuyết trên một ô của bản đồ bằng chứng.",
+        why="Giả thuyết là một điều khẳng định mà dữ liệu của bạn có thể kiểm định. Nó phải dựa "
+        "trên các thẻ.",
+        if_approved="Giả thuyết được lưu. Code đặt mã, loại và khoảng tác động mà các nghiên "
+        "cứu trước gợi ý.",
+        risk="Một giả thuyết có thể nghe hợp lý nhưng dựa trên bằng chứng mỏng hoặc trên các cột "
+        "đo thứ khác.",
+        done_by="đề xuất một giả thuyết trên một ô của bản đồ bằng chứng",
+    ),
+    "hypothesis.check_prior_art": Checkpoint(
+        decides="Tìm một bài đã kiểm định giả thuyết này.",
+        why="Nếu một bài đã kiểm định nó trên cùng tổng thể, nghiên cứu của bạn là một lần lặp "
+        "lại.",
+        if_approved="Code tìm trong tài liệu. Một bài được xác nhận sẽ đánh dấu giả thuyết là "
+        "lặp lại. Giả thuyết vẫn ở lại.",
+        risk="Việc tìm có thể bỏ sót một bài, hoặc thấy một bài không thật sự kiểm định cùng "
+        "điều đó.",
+        done_by="tìm bài đã kiểm định giả thuyết này",
+    ),
+    "hypothesis.judge_prior_support": Checkpoint(
+        decides="Nói các nghiên cứu trước của một giả thuyết có ủng hộ nó không, trích các thẻ.",
+        why="Code đếm các nghiên cứu, độ chắc chắn, tổng thể và chiều hướng của chúng; việc tất "
+        "cả cộng lại có phải là ủng hộ hay không là một phán đoán về chất lượng và độ liên "
+        "quan.",
+        if_approved="Phán đoán và lý do được lưu cùng giả thuyết, và phần ủng hộ trước đó nêu "
+        "các dữ kiện bên cạnh.",
+        risk="Một phán đoán có thể dựa vào một nghiên cứu không hợp với tổng thể của bạn; các "
+        "dữ kiện ở ngay bên cạnh để bạn thấy điều đó.",
+        done_by="nói các nghiên cứu trước có ủng hộ giả thuyết không",
+    ),
+    "hypothesis.ask_again": Checkpoint(
+        decides="Hỏi lại bạn một câu mà lượt chạy này đã trả lời bằng câu trả lời của bạn từ "
+        "lượt chạy trước.",
+        why="Câu trả lời trước của bạn đã được dùng để bạn không bị hỏi hai lần; bạn nói muốn "
+        "đổi nó.",
+        if_approved="Code quên câu trả lời trước và hỏi bạn, kèm điều bạn đã nói.",
+        risk="Một điều khẳng định hoặc lựa chọn khoảng trống đã đổi có thể đổi các giả thuyết "
+        "agent đã đề xuất.",
+        done_by="hỏi lại bạn một câu đã trả lời ở lần chạy trước",
+    ),
+    "hypothesis.confirm_covariate_roles": Checkpoint(
+        decides="Nói mỗi cột thứ ba là gì đối với yếu tố và kết quả.",
+        why="Thiết kế chỉ điều chỉnh một cột theo vai trò bạn đứng sau. Một vai trò chưa ai xác "
+        "nhận là một đề xuất, và một xung đột giữa các cách đọc là việc của bạn xử lý.",
+        if_approved="Mỗi vai trò bạn xác nhận hoặc nêu được ghi là của bạn, kèm nguồn. Vai trò "
+        "bạn bỏ lại vẫn là đề xuất.",
+        risk="Một cột gọi là nguyên nhân chung nhưng thật ra là bước trung gian giữa hai biến sẽ "
+        "che một phần tác động khi thiết kế điều chỉnh theo nó.",
+        done_by="nói mỗi cột thứ ba là gì với yếu tố và kết quả",
+    ),
+    "hypothesis.add_rival": Checkpoint(
+        decides="Thêm một giải thích đối lập của một giả thuyết, bằng lời đã được đưa ra.",
+        why="Một giải thích đối lập nêu trước khi thấy kết quả có thể được kiểm công bằng với "
+        "kết quả sau này. Giải thích bạn gõ được ghi là của bạn; giải thích agent thêm được ghi "
+        "là của agent.",
+        if_approved="Giải thích đối lập được ghi kèm người viết, đi cùng các giả thuyết và nhập "
+        "vào các giải thích đối lập của kế hoạch.",
+        risk="Một giải thích đối lập không nêu cột nào của bảng vẫn là một giới hạn đã nêu; bảng "
+        "không phân biệt được nó với giả thuyết.",
+        done_by="thêm một giải thích đối lập của giả thuyết",
+    ),
+    "hypothesis.select_set": Checkpoint(
+        idea=(
+            "Một điều khẳng định cố định từ trước là phép kiểm định xác nhận; điều tìm thấy khi "
+            "nhìn dữ liệu là khám phá và có giá trị thấp hơn (Wagenmakers và cs., 2012)."
+        ),
+        decides="Chọn các giả thuyết đi tiếp sang thiết kế thí nghiệm, và giả thuyết nào là chính.",
+        why="Chỉ các giả thuyết được chọn mới được thiết kế và kiểm định. Giả thuyết chính mang "
+        "điều khẳng định chính của nghiên cứu.",
+        if_approved="Bộ được chuyển sang bước sau. Một điều khẳng định bạn nêu hoặc chấp thuận "
+        "luôn ở trong đó, kể cả khi nó không qua một kiểm tra mà câu hỏi nêu.",
+        risk="Một lựa chọn vì kết quả trông hứa hẹn, hoặc quá rộng, làm yếu điều nghiên cứu có "
+        "thể khẳng định.",
+        header="Giả thuyết",
+        done_by="chọn các giả thuyết đi tiếp sang thiết kế thí nghiệm",
+    ),
 }
-_english = checkpoint_words(CHECKPOINTS)
-add_words("vi", labels={_english(action): said for action, said in _LABELS_VI.items()})
+
+CHECKPOINTS: dict[str, Checkpoint] = {name: worded(en, vi=_VI[name]) for name, en in _EN.items()}
+add_words("vi", labels=done_by_labels(CHECKPOINTS, "vi"))

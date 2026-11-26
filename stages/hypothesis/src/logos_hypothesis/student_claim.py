@@ -147,6 +147,7 @@ def question(
     refusal: str = "",
     before: str = "",
     decided: dict[str, str] | None = None,
+    language: str = "en",
 ) -> str:
     """The question in the frame of a decision. The columns come from the dictionary by code;
     ``before`` is the researcher's earlier answer when it is asked again so they can change it.
@@ -173,8 +174,10 @@ def question(
     number = {1: "one answer", 2: "two answers", 3: "three answers", 4: "four answers"}.get(
         len(left), f"{len(left)} answers"
     )
-    asked = f"send {number}: {', '.join(left[:-1])} and {left[-1]}." if len(left) > 1 else (
-        f"send {number}: {left[0]}."
+    asked = (
+        f"send {number}: {', '.join(left[:-1])} and {left[-1]}."
+        if len(left) > 1
+        else (f"send {number}: {left[0]}.")
     )
     if decided:
         # each decided part is shown with the researcher's own words, and a value typed in its
@@ -188,7 +191,9 @@ def question(
         + (f"{before} It is asked again so you can keep it or change it. " if before else "")
         + f"{columns}To state a claim, choose State a claim and {asked}"
     )
-    return render(CHECKPOINTS[STATE_CLAIM.name], content, approve=_OPTIONS[0].label)
+    return render(
+        CHECKPOINTS[STATE_CLAIM.name], content, approve=_OPTIONS[0].label, language=language
+    )
 
 
 def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) -> str | None:
@@ -215,9 +220,7 @@ def claim_word(claim: dict[str, Any]) -> str:
     parts = (*QUESTION_PARTS, "outcome", "exposure", "direction")
     # who proposed it stays with it, so a later run does not take it for the student's own words
     kept = {k: claim[k] for k in ("proposed_by", "question_by") if claim.get(k)}
-    return json.dumps(
-        {**{k: claim[k] for k in parts}, **kept}, sort_keys=True, ensure_ascii=False
-    )
+    return json.dumps({**{k: claim[k] for k in parts}, **kept}, sort_keys=True, ensure_ascii=False)
 
 
 def claim_words(claim: dict[str, Any]) -> str:
@@ -533,7 +536,12 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         if draft is not None:
             asked, options = proposal_ask(draft)
             answer = ctx.ask(
-                asked, options, options[0].id, _WHY, counted=False, yours=True,
+                asked,
+                options,
+                options[0].id,
+                _WHY,
+                counted=False,
+                yours=True,
                 header=PROPOSED_HEADER,
             )
             if answer.by != "researcher":  # an auto run states no claim
@@ -548,7 +556,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
             ) is None:
                 return
             continue
-        asked = question(dictionary, refusal, decided=decided)
+        asked = question(dictionary, refusal, decided=decided, language=ctx.language)
         answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
@@ -587,7 +595,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
             ) is None:
                 return
             continue
-        asked = question(dictionary, refusal, before, decided)
+        asked = question(dictionary, refusal, before, decided, ctx.language)
         answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
@@ -646,8 +654,7 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
             else {}
         ),
         "statement": (
-            f"{who}: exposure {exposure}, outcome {outcome}; expects "
-            f"{DIRECTION_WORDS[direction]}."
+            f"{who}: exposure {exposure}, outcome {outcome}; expects {DIRECTION_WORDS[direction]}."
         ),
         "claim_type": claim_type,
         "exposure": exposure_key,

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from logos_engine.harness import Checkpoint
-from logos_engine.harness.requests import checkpoint_words
+from logos_engine.harness.checkpoint import done_by_labels, worded
 from logos_engine.i18n import add_words
 
 _WORDS: dict[str, Checkpoint] = {
@@ -403,8 +403,50 @@ HEADERS: dict[str, str] = {
 #: The topic label of the question at the end of the stage.
 STAGE_REVIEW_HEADER = "Stage review"
 
-CHECKPOINTS: dict[str, Checkpoint] = {
-    name: replace(words, header=HEADERS[name]) for name, words in _WORDS.items()
+#: The topic label of the question at the end of the stage, in Vietnamese.
+STAGE_REVIEW_HEADER_VI = "Rà soát bước"
+
+#: The topic label of each question in Vietnamese, at most 12 characters.
+_HEADERS_VI: dict[str, str] = {
+    "dataset.describe_columns": "Ý nghĩa cột",
+    "dataset.set_dictionary_row": "Cột",
+    "dataset.confirm_key_meaning": "Cột khóa",
+    "dataset.set_source_attributes": "Nguồn",
+    "dataset.set_survey_design": "Khảo sát",
+    "dataset.set_provenance": "Nguồn gốc",
+    "dataset.state_blank_meaning": "Ô trống",
+    "dataset.confirm_sensitive": "Nhạy cảm",
+    "dataset.propose_check": "Kiểm tra",
+    "dataset.replace_check": "Kiểm tra",
+    "dataset.record_no_rule": "Không quy tắc",
+    "dataset.write_recipe_step": "Làm sạch",
+    "dataset.record_requirement": "Yêu cầu",
+    "dataset.answer_word": "Từ",
+    "dataset.confirm_rule": "Quy tắc",
+    "dataset.propose_questions": "Câu hỏi",
+    "dataset.map_question": "Câu hỏi",
+    "dataset.confirm_roles": "Vai trò",
+    "dataset.explain_finding": "Phát hiện",
+    "dataset.quote_method": "Phương pháp",
+    "dataset.add_card_line": "Dòng thẻ",
+    "dataset.group_labels": "Nhóm nhãn",
+    "dataset.propose_variant": "Biến thể",
+    "dataset.record_leads": "Gợi ý",
+    "dataset.scan_relations": "Quan hệ",
+    "dataset.read_sample": "Dòng mẫu",
+    "dataset.undo_kind_fix": "Hoàn tác",
+    "dataset.encode_order": "Thứ tự",
+    "dataset.ask_population": "Đối tượng",
+    "dataset.confirm_timing": "Thời điểm",
+    "dataset.confirm_floor": "Số 0",
+    "dataset.confirm_provenance": "Nguồn gốc",
+    "dataset.define_outcome": "Kết quả",
+    "dataset.join_public_data": "Nối dữ liệu",
+    "dataset.harmonise_pair": "Ghép cặp",
+    "dataset.accept_fitness": "Kết luận",
+    "dataset.read_document": "Tài liệu",
+    "dataset.search_public_data": "Tìm kiếm",
+    "dataset.import_public_data": "Nhập dữ liệu",
 }
 
 #: What each checkpoint's request is done by, as a phrase after "đã xong bởi".
@@ -449,5 +491,364 @@ _LABELS_VI = {
     "dataset.search_public_data": "tìm bộ dữ liệu ở các kho dữ liệu công khai",
     "dataset.import_public_data": "nhập một bộ dữ liệu công khai làm dữ liệu chính của lượt chạy",
 }
-_english = checkpoint_words(CHECKPOINTS)
-add_words("vi", labels={_english(action): said for action, said in _LABELS_VI.items()})
+
+#: What each checkpoint says in Vietnamese: decision, why, what approving does, risk, and the
+#: idea and what follows a refusal where the English frame has them.
+_FRAMES_VI: dict[str, dict[str, str]] = {
+    "dataset.describe_columns": {
+        "decides": "Để một mô hình viết ý nghĩa các cột của dữ liệu bạn.",
+        "why": "Ý nghĩa rõ ràng của mỗi cột giúp các bước sau không đọc sai dữ liệu.",
+        "if_approved": "Mô hình đọc tên cột, nhãn và số lần xuất hiện của giá trị, không bao giờ "
+        "đọc một dòng dữ liệu, và viết ý nghĩa cho mỗi cột chưa có.",
+        "risk": "Mô hình có thể đoán sai ý nghĩa, và ý nghĩa sai có thể dẫn các bước sau đi lạc.",
+    },
+    "dataset.set_dictionary_row": {
+        "decides": "Đổi ý nghĩa hoặc cách dùng của một cột.",
+        "why": "Ý nghĩa, kiểu, đơn vị và vai trò của một cột quyết định phân tích đối xử với nó "
+        "thế nào.",
+        "if_approved": "Thay đổi được lưu vào từ điển dữ liệu. Một quy tắc bạn thêm, như khoảng "
+        "hợp lệ, được chạy ngay trên bảng như một kiểm tra dữ liệu.",
+        "risk": "Một vai trò hay kiểu sai có thể khiến phân tích sau dùng cột theo cách sai.",
+    },
+    "dataset.confirm_key_meaning": {
+        "decides": "Xác nhận ý nghĩa mô hình nêu cho một cột khóa.",
+        "why": "Một cột khóa xác định các dòng hoặc nối hai nguồn, nên ý nghĩa sai có thể nối sai "
+        "dòng.",
+        "if_approved": "Ý nghĩa được đánh dấu là bạn đã xác nhận và được giữ.",
+        "risk": "Nếu ý nghĩa sai, các phép nối và số đếm xây trên khóa này sai mà không có cảnh "
+        "báo.",
+    },
+    "dataset.set_source_attributes": {
+        "idea": "Tính giá trị ngoài mẫu là kết quả đi xa đến đâu ngoài những người được đo. Nó "
+        "phụ thuộc vào cách thu thập dữ liệu và mẫu đại diện cho ai (Shadish, Cook và "
+        "Campbell, 2002).",
+        "decides": "Nêu dữ liệu của bạn được thu thập thế nào và thuộc về nhóm lớn hơn nào.",
+        "why": "Dữ liệu đến từ tự báo cáo, một dụng cụ hay hồ sơ làm đổi mức đáng tin của kết "
+        "quả, và nhóm lớn hơn cho biết kết quả nói thay cho ai.",
+        "if_approved": "Phần nêu được lưu. Kết luận về việc dữ liệu có hợp với câu hỏi của bạn "
+        "đọc nó.",
+        "risk": "Một phần nêu quá thuận lợi làm dữ liệu trông hợp hơn thực tế.",
+    },
+    "dataset.set_survey_design": {
+        "decides": "Nói một cột là trọng số, cụm hay tầng của khảo sát của bạn.",
+        "why": "Một số cột trông như trọng số khảo sát, cụm chọn mẫu (như một trường học) hoặc "
+        "tầng. Chỉ bạn biết mẫu được chọn thế nào. Kết quả bỏ qua thiết kế có thể quá chính xác "
+        "hoặc lệch.",
+        "if_approved": "Cột được lưu là phần đó của thiết kế khảo sát trên thẻ dữ liệu, và các "
+        "phân tích sau dùng nó. Trả lời không nếu nó không thuộc thiết kế.",
+        "risk": "Một câu trả lời sai khiến mọi phân tích sau gán trọng số hoặc nhóm các dòng "
+        "sai. Không có câu trả lời, các phân tích không dùng cột này như một phần của thiết kế "
+        "và thẻ dữ liệu nói rõ điều đó.",
+    },
+    "dataset.set_provenance": {
+        "decides": "Xác nhận hoặc sửa nguồn gốc dữ liệu của bạn: ai thu thập, khi nào, ở đâu và "
+        "thế nào; cách chọn người tham gia; một dòng là gì; giấy phép và cách trích dẫn nếu có; "
+        "và từng nhóm cột được đo ra sao. Điều tài liệu nói đã được điền sẵn để bạn kiểm tra. "
+        "Chỉ trả lời điều bạn biết.",
+        "why": "Phần phương pháp cần những điều này, và chỉ bạn biết chúng, nên trợ lý không được "
+        "đoán. Mỗi phần đều tùy chọn và không gì chờ nó.",
+        "if_approved": "Câu trả lời của bạn được lưu và in trên thẻ dữ liệu và trong bản chụp "
+        "dữ liệu, và các câu nêu về nguồn đi kèm được xác nhận. Phần bạn bỏ trống được ghi là "
+        "bạn không nêu và được liệt kê như một giới hạn của dữ liệu.",
+        "risk": "Một câu trả lời sai đặt một câu nêu sai về nguồn gốc dữ liệu lên thẻ.",
+    },
+    "dataset.state_blank_meaning": {
+        "decides": "Nói một ô trống của một cột có nghĩa gì, dựa trên một câu trong tài liệu của "
+        "bạn.",
+        "why": "Một khảo sát có thể cố ý để trống một ô, ví dụ khi câu trả lời trống nghĩa là "
+        "không. Câu trích từ tài liệu là lý do.",
+        "if_approved": "Ý nghĩa và đoạn trích được ghi lên thẻ dữ liệu như một điểm còn mở. Không "
+        "ô nào được điền.",
+        "risk": "Một ý nghĩa đọc sai dẫn bạn đến cách đọc sai các ô trống đó.",
+    },
+    "dataset.confirm_sensitive": {
+        "decides": "Nói một cột có chứa thuộc tính nhạy cảm của một người không.",
+        "why": "Code đã đánh dấu cột này từ tên hoặc giá trị là giới tính, dân tộc hay chủng "
+        "tộc, thu nhập, sức khỏe hoặc tôn giáo. Chỉ bạn biết nó có phải vậy không.",
+        "if_approved": "Dấu được xác nhận trên thẻ dữ liệu. Trả lời không để bỏ dấu. Một khác "
+        "biệt tìm thấy giữa các nhóm của một cột được đánh dấu sẽ được viết là khác biệt quan "
+        "sát giữa các nhóm, không phải đặc tính của nhóm.",
+        "risk": "Một câu trả lời sai để một cột nhạy cảm không được đánh dấu, hoặc đánh dấu một "
+        "cột vô hại. Không có câu trả lời, dấu của code giữ nguyên và thẻ nói nó chưa được xác "
+        "nhận.",
+    },
+    "dataset.propose_check": {
+        "decides": "Thêm một kiểm tra mà dữ liệu phải qua.",
+        "why": "Các kiểm tra tìm giá trị không thể đúng, như giá trị bất khả hoặc thiếu.",
+        "if_approved": "Code chạy kiểm tra ngay trên bảng. Các dòng không qua được ghi là một "
+        "bất thường. Bản thân dữ liệu không đổi.",
+        "risk": "Một kiểm tra chọn kém có thể đánh dấu giá trị tốt hoặc bỏ sót giá trị xấu.",
+    },
+    "dataset.replace_check": {
+        "decides": "Thay một kiểm tra trợ lý đề xuất bằng bản đã sửa.",
+        "why": "Một kiểm tra có quy tắc sai đánh dấu giá trị tốt, và hầu hết các dòng không qua "
+        "nó.",
+        "if_approved": "Code chạy kiểm tra mới ngay trên bảng và kiểm tra cũ thôi được tính. Một "
+        "bước làm sạch đã đặt giá trị thành thiếu theo kiểm tra cũ được hoàn lại.",
+        "risk": "Một quy tắc đã sửa mà quá lỏng có thể bỏ sót giá trị sai.",
+    },
+    "dataset.record_no_rule": {
+        "decides": "Ghi rằng một cột số không có khoảng hợp lệ hoặc không có đơn vị.",
+        "why": "Mỗi cột số cần một đơn vị, và mỗi biến số đồng biến cần một khoảng, hoặc một lý "
+        "do nêu rõ là không có; yếu tố hoặc kết quả luôn cần một khoảng.",
+        "if_approved": "Lý do được lưu và khoảng hoặc đơn vị còn thiếu được chấp nhận là chủ ý.",
+        "risk": "Nếu khoảng hoặc đơn vị có tồn tại, bỏ qua nó để giá trị sai lọt qua không bị "
+        "kiểm.",
+    },
+    "dataset.write_recipe_step": {
+        "decides": "Đổi một bước của công thức làm sạch: thêm hoặc hoàn lại, như được nêu.",
+        "why": "Làm sạch sửa các giá trị rõ ràng sai, và mỗi bước trả lời một bất thường tìm "
+        "thấy trong dữ liệu.",
+        "if_approved": "Một bước thêm vào nhập công thức, một bước hoàn lại rời khỏi nó, và bảng "
+        "đã làm sạch của mọi bước sau theo đó. Không bước nào chọn dòng.",
+        "risk": "Một bước sửa một giá trị thật ra đúng làm đổi kết quả của bạn, và hoàn lại một "
+        "bước đã sửa giá trị sai để giá trị đó sai.",
+    },
+    "dataset.record_requirement": {
+        "decides": "Báo cho kế hoạch phân tích rằng một quy tắc đã nêu loại một số giá trị của "
+        "một cột.",
+        "why": "Làm sạch không cắt các giá trị mà kế hoạch dựa vào, nên kế hoạch phải xử lý chúng.",
+        "if_approved": "Kế hoạch phân tích phải xử lý các giá trị này. Không giá trị nào đổi "
+        "bây giờ.",
+        "risk": "Một yêu cầu dựa trên quy tắc sai khiến kế hoạch coi giá trị đúng là sai.",
+    },
+    "dataset.answer_word": {
+        "decides": "Nói từ này có nghĩa gì trong các cột chứa nó.",
+        "why": "Bộ đọc tệp đọc từ này là một ô trống, nhưng trong các cột này nó có thể là một "
+        "câu trả lời thật. Một câu trả lời áp cho mọi cột được nêu.",
+        "if_approved": "Là không có câu trả lời: các ô vẫn trống và không gì đổi. Là một câu "
+        "trả lời thật: nó thành một câu trả lời trong các cột đó ở mọi bước sau.",
+        "risk": "Nếu từ bị đọc sai chiều, câu trả lời thật bị mất hoặc ô trống bị tính là câu "
+        "trả lời.",
+    },
+    "dataset.confirm_rule": {
+        "decides": "Nói một quy tắc về giá trị của một cột có đúng với dữ liệu của bạn không.",
+        "why": "Chỉ một quy tắc bạn xác nhận mới có thể đặt một giá trị thành thiếu.",
+        "if_approved": "Quy tắc được tính là của bạn, và các giá trị vi phạm nó có thể bị đặt "
+        "thành thiếu.",
+        "risk": "Nếu quy tắc sai, giá trị đúng có thể bị đặt thành thiếu.",
+    },
+    "dataset.propose_questions": {
+        "decides": "Để một mô hình gợi ý câu hỏi nghiên cứu cho dữ liệu của bạn.",
+        "why": "Câu hỏi tốt khớp với điều các cột trả lời được.",
+        "if_approved": "Một mô hình đọc thẻ dữ liệu và gợi ý các câu hỏi dùng tên cột thật. Code "
+        "đếm các dòng đầy đủ cho từng câu. Bạn vẫn là người chọn câu hỏi.",
+        "risk": "Một câu hỏi gợi ý có thể trông chắc nhưng dựa trên các cột yếu hoặc thiếu.",
+    },
+    "dataset.map_question": {
+        "decides": "Nối câu hỏi của bạn với các cột trả lời nó.",
+        "why": "Mỗi phần của câu hỏi, như yếu tố và kết quả, cần một cột đo nó, chính xác hoặc "
+        "chỉ như một cột thay thế.",
+        "if_approved": "Các liên kết được lưu và các cột nhận vai trò từ đó.",
+        "risk": "Một cột thay thế đo thứ khác có thể làm đổi ý nghĩa của câu hỏi.",
+    },
+    "dataset.confirm_roles": {
+        "decides": "Xác nhận cột nào là yếu tố nghiên cứu của câu hỏi bạn.",
+        "why": "Mọi con số sau đều nói về cột này và kết quả. Một cột chỉ trông như đúng khiến cả "
+        "nghiên cứu trả lời một câu hỏi khác. Kết quả được xác nhận khi bạn chấp thuận nó ở "
+        "câu hỏi kế tiếp.",
+        "if_approved": "Yếu tố được đánh dấu là bạn đã xác nhận, và thẻ dữ liệu thôi nói rằng "
+        "không ai xác nhận nó.",
+        "risk": "Một yếu tố sai được mang vào giả thuyết và thiết kế với tên bạn trên đó.",
+        "otherwise": "Gõ cột nào sai; agent sẽ nối lại câu hỏi.",
+    },
+    "dataset.explain_finding": {
+        "decides": "Nêu bằng lời lý do một phát hiện của bước sàng lọc đúng.",
+        "why": "Các ô trống theo cấu trúc của bảng hỏi có nghĩa khác với câu trả lời thiếu.",
+        "if_approved": "Câu được giữ bên cạnh phát hiện như một cách đọc tệp và đi vào các giới "
+        "hạn của câu hỏi. Nó không bao giờ được coi là một sự thật.",
+        "risk": "Một cách đọc nghe đúng có thể sai về lý do người ta không được hỏi.",
+    },
+    "dataset.quote_method": {
+        "decides": "Ghi lại tài liệu nói gì về cách dữ liệu hình thành.",
+        "why": "Cách tuyển người, thời điểm thu thập và cách đo một cột quyết định kết quả nói "
+        "thay cho ai.",
+        "if_approved": "Câu và đoạn trích được ghi lên thẻ dữ liệu như một cách đọc tài liệu. "
+        "Không giới hạn nào bị gỡ.",
+        "risk": "Một đoạn có thể bị đọc quá rộng, khiến một giới hạn của dữ liệu tưởng như được "
+        "gỡ.",
+    },
+    "dataset.add_card_line": {
+        "decides": "Đưa một giới hạn hoặc ghi chú bạn yêu cầu lên thẻ dữ liệu.",
+        "why": "Một yêu cầu trong ghi chú của bạn có thể đòi thẻ nói điều mà không kiểm tra nào "
+        "tính ra.",
+        "if_approved": "Dòng được đưa lên thẻ dữ liệu bằng lời của chính bạn, kèm yêu cầu đã đòi "
+        "nó; một giới hạn cũng nhập vào các giới hạn của bảng.",
+        "risk": "Một dòng nêu điều bạn nói, không phải điều dữ liệu cho thấy.",
+    },
+    "dataset.group_labels": {
+        "decides": "Đề xuất nhóm cho nhiều nhãn của một cột.",
+        "why": "Nhiều nhãn mỗi nhãn ít người thì quá mỏng để so sánh; gom chúng theo nghĩa làm "
+        "cho việc so sánh có thể.",
+        "if_approved": "Các nhóm được đưa lên thẻ dữ liệu như một đề xuất. Không cột nào được "
+        "tạo và dữ liệu không đổi.",
+        "risk": "Một cách gom có thể che một khác biệt giữa các nhãn mà câu hỏi của bạn quan tâm.",
+    },
+    "dataset.propose_variant": {
+        "decides": "Đưa ra các biến thể câu hỏi của bạn mà nhiều dòng hơn trả lời được.",
+        "why": "Phần lớn các dòng để trống một cột của câu hỏi, nên ít dòng trả lời được nó.",
+        "if_approved": "Các biến thể được đưa lên thẻ dữ liệu như các lựa chọn. Câu hỏi của bạn "
+        "không đổi và không gì được áp dụng.",
+        "risk": "Một cột thay thế có thể đo thứ khác với điều câu hỏi của bạn muốn nói.",
+    },
+    "dataset.record_leads": {
+        "decides": "Ghi lại những gì dữ liệu cho thấy có liên quan đến câu hỏi của bạn.",
+        "why": "Một khác biệt giữa các nhóm của câu hỏi, hoặc một cột có thể làm đổi tác động, "
+        "đáng biết trước khi lập giả thuyết.",
+        "if_approved": "Code tính từng quan hệ chỉ trên các dòng khám phá, và các gợi ý đi sang "
+        "bước giả thuyết như ghi chú khám phá. Câu hỏi của bạn không đổi.",
+        "risk": "Một quan hệ có thể do ngẫu nhiên hoặc do cách chọn người; một gợi ý không bao "
+        "giờ là một phát hiện.",
+    },
+    "dataset.scan_relations": {
+        "decides": "Xem các cột của câu hỏi bạn liên quan với các cột khác ra sao.",
+        "why": "Một khác biệt giữa các nhóm hoặc một cột lặp lại cột khác đáng biết trước khi "
+        "chọn gợi ý và câu hỏi.",
+        "if_approved": "Code tính các quan hệ chỉ trên các dòng khám phá; không gì được ghi và "
+        "câu hỏi của bạn không đổi.",
+        "risk": "Một quan hệ trên các dòng khám phá có thể do ngẫu nhiên; nó được đọc như một "
+        "gợi ý, không bao giờ là một phát hiện.",
+    },
+    "dataset.read_sample": {
+        "decides": "Xem vài dòng dữ liệu công khai để biết các ô được viết ra sao.",
+        "why": "Chỉ dữ liệu công khai đã có trên nền tảng mới được đọc theo cách này; mọi dữ "
+        "liệu khác chỉ ở dạng tổng hợp.",
+        "if_approved": "Các dòng được đọc cho lượt chạy này và không bao giờ được chép vào tệp "
+        "công bố.",
+        "risk": "Một dòng có thể chứa điều cá nhân ngay cả trong dữ liệu công khai, nên mã định "
+        "danh và văn bản tự do không bao giờ được đọc.",
+    },
+    "dataset.encode_order": {
+        "decides": "Mã hóa các nhãn chữ có thứ tự của một cột thành số.",
+        "why": "Một cột như số năm kinh nghiệm viết bằng chữ không đọc như số được cho đến khi "
+        "mỗi nhãn có một số.",
+        "if_approved": "Cách mã hóa được đưa lên thẻ dữ liệu như một đề xuất để bạn xác nhận. "
+        "Giá trị của cột không đổi.",
+        "risk": "Số của một nhãn mở như 'hơn năm mươi năm' chỉ là một mức sàn, nên trung bình có "
+        "thể ra quá thấp.",
+    },
+    "dataset.undo_kind_fix": {
+        "decides": "Hoàn tác một thay đổi code đã làm trên giá trị của một cột.",
+        "why": "Code đặt thành thiếu vài giá trị nằm ngoài giới hạn của loại cột, như tuổi vượt "
+        "quá mọi người; bạn có thể biết chúng đúng.",
+        "if_approved": "Các giá trị trở lại. Kiểm tra vẫn còn, và các giá trị không qua nó là "
+        "một phát hiện trên thẻ dữ liệu.",
+        "risk": "Một giá trị thật sự sai ở lại trong bảng và có thể kéo lệch một kết quả.",
+    },
+    "dataset.ask_population": {
+        "decides": "Nói câu hỏi của bạn nói về ai.",
+        "why": "Kết quả chỉ nói thay cho những người bạn chọn, nên lựa chọn này quyết định mọi "
+        "bước sau có thể đưa ra khẳng định về ai.",
+        "if_approved": "Những người bạn chọn thành tổng thể của câu hỏi. Bảng giữ mọi dòng, và "
+        "code đếm các dòng của tổng thể đó.",
+        "risk": "Một cột chỉ trông như đúng có thể thu hẹp câu hỏi vào nhầm người.",
+        "otherwise": "Lấy lựa chọn đầu tiên, và lượt chạy ghi rằng bạn chưa xác nhận.",
+    },
+    "dataset.confirm_timing": {
+        "decides": "Nói từng cột được ghi lại khi nào so với yếu tố nghiên cứu của bạn.",
+        "why": "Một cột đến trước, cùng lúc hay sau yếu tố quyết định nó có thể được điều chỉnh "
+        "hay chính nó là kết quả của yếu tố, và chỉ bạn có thể biết.",
+        "if_approved": "Các thời điểm bạn chấp nhận thành bản ghi đã xác nhận của bạn và các "
+        "bước sau không hỏi lại.",
+        "risk": "Một thời điểm sai có thể khiến một bước sau điều chỉnh theo một cột mà yếu tố "
+        "đã làm đổi.",
+        "otherwise": "Các thời điểm vẫn là đề xuất từ tài liệu và là một giới hạn của thẻ dữ liệu.",
+    },
+    "dataset.confirm_floor": {
+        "decides": "Nói các số 0 của kết quả là điểm thật hay giá trị thiếu.",
+        "why": "Một số 0 có thể là điểm thấp nhất hoặc một phép đo chưa bao giờ được thực hiện, "
+        "và chỉ bạn biết là cái nào.",
+        "if_approved": "Cách đọc của bạn được giữ cùng tệp. Các giá trị không bao giờ đổi.",
+        "risk": "Đọc điểm thật là thiếu, hoặc ngược lại, làm dịch ý nghĩa của kết quả.",
+        "otherwise": "Các số 0 vẫn là số 0 thật, kèm giới hạn của chúng, và một bước sau cũng "
+        "phân tích khi không có chúng.",
+    },
+    "dataset.confirm_provenance": {
+        "decides": "Xác nhận dữ liệu của bạn đến từ đâu, như đọc từ tài liệu và ghi chú của bạn.",
+        "why": "Chỉ bạn biết dữ liệu đến từ đâu, nên trợ lý không được đoán.",
+        "if_approved": "Câu trả lời của bạn được lưu trên thẻ dữ liệu và các câu nêu về nguồn đi "
+        "kèm được xác nhận.",
+        "risk": "Một câu trả lời sai đặt một câu nêu sai về nguồn gốc dữ liệu lên thẻ.",
+        "otherwise": "Thẻ dữ liệu nói rằng nguồn gốc không do bạn nêu.",
+    },
+    "dataset.define_outcome": {
+        "idea": "Một nghiên cứu trả lời một câu hỏi về một kết quả, nên bạn nêu tên nó trước khi "
+        "thấy kết quả. Nếu chọn kết quả sau khi nhìn, một mẫu hình ngẫu nhiên có thể bị tưởng "
+        "là phát hiện (Gelman và Loken, 2013).",
+        "decides": "Chọn cột kết quả của nghiên cứu bạn.",
+        "why": "Kết quả là điều bạn muốn giải thích. Mọi bước sau đều xây trên nó.",
+        "if_approved": "Cột được cố định làm kết quả. Code sau đó đánh dấu các cột dự đoán nó gần "
+        "như hoàn hảo.",
+        "risk": "Một kết quả sai nghĩa là cả nghiên cứu trả lời nhầm câu hỏi.",
+    },
+    "dataset.join_public_data": {
+        "decides": "Nối dữ liệu của bạn với một nguồn thứ hai qua khóa chung.",
+        "why": "Phép nối thêm các cột dữ liệu của bạn thiếu, nhưng cũng có thể làm mất hoặc nhân "
+        "đôi dòng.",
+        "if_approved": "Phép nối được ghi lại. Code tính có bao nhiêu dòng khớp và bao nhiêu "
+        "không.",
+        "risk": "Một khóa không có cùng nghĩa ở hai nguồn nối nhầm dòng.",
+    },
+    "dataset.harmonise_pair": {
+        "decides": "Ghép một cột của dữ liệu bạn với cột tương ứng của nguồn kiểm chứng.",
+        "why": "Nguồn kiểm chứng chỉ kiểm được một kết quả khi hai cột đo cùng một thứ theo cùng "
+        "một cách.",
+        "if_approved": "Cặp và cách ánh xạ giá trị được lưu. Không gì được nối.",
+        "risk": "Một cặp đo những thứ khác nhau làm phép kiểm trông tốt hơn hoặc tệ hơn thực tế.",
+    },
+    "dataset.accept_fitness": {
+        "decides": "Chấp nhận kết luận dữ liệu có hợp với câu hỏi của bạn không.",
+        "why": "Code tính kết luận từ bản đồ câu hỏi, cách chia dòng và cách dữ liệu được thu "
+        "thập.",
+        "if_approved": "Kết luận được ghi là đã chấp nhận.",
+        "risk": "Một kết luận có thể che các giới hạn quan trọng, và dữ liệu có thể không trả lời "
+        "tốt câu hỏi của bạn. Hãy đọc các giới hạn trước.",
+    },
+    "dataset.read_document": {
+        "decides": "Đọc tài liệu đi kèm bộ dữ liệu của bạn.",
+        "why": "Một quy tắc nêu ở đó có thể sửa một giá trị sai, và chỉ một đoạn thật sự có ở "
+        "đó mới được tính.",
+        "if_approved": "Trợ lý đọc văn bản. Không gì trong dữ liệu của bạn đổi.",
+        "risk": "Một tài liệu quét hoặc đọc được một phần cho ít điều để trích hơn, nên nhiều quy "
+        "tắc vẫn chỉ là phát hiện.",
+    },
+    "dataset.search_public_data": {
+        "decides": "Tìm bộ dữ liệu ở các kho dữ liệu công khai.",
+        "why": "Một bộ dữ liệu khác có thể thay dữ liệu thiếu, lấp một khoảng trống của câu hỏi "
+        "bạn hoặc cho thấy mẫu của bạn có điển hình không.",
+        "if_approved": "Code chỉ tìm trong mô tả của các kho và xếp hạng kết quả. Không gì được "
+        "tải về.",
+        "risk": "Một lần tìm có thể bỏ sót một bộ dữ liệu tốt, và một bộ xếp hạng cao vẫn có thể "
+        "hợp kém với câu hỏi của bạn.",
+    },
+    "dataset.import_public_data": {
+        "decides": "Nhập một bộ dữ liệu công khai làm dữ liệu chính của lượt chạy này.",
+        "why": "Lượt chạy này chưa có dữ liệu, nên một bộ dữ liệu công khai có thể thay vào.",
+        "if_approved": "Bộ dữ liệu được tải về và dùng làm nguồn chính của bạn. Nó còn tạm thời "
+        "cho đến khi bạn chấp nhận kết luận về độ phù hợp.",
+        "risk": "Một bộ dữ liệu bạn không thu thập có thể không khớp tổng thể của bạn hoặc dùng "
+        "giấy phép bạn không dùng được.",
+    },
+}
+
+
+def _vietnamese(name: str, english: Checkpoint) -> Checkpoint:
+    frame = _FRAMES_VI[name]
+    return Checkpoint(
+        decides=frame["decides"],
+        why=frame["why"],
+        if_approved=frame["if_approved"],
+        risk=frame["risk"],
+        idea=frame.get("idea", ""),
+        otherwise=frame.get("otherwise", ""),
+        header=_HEADERS_VI[name],
+        yours=english.yours,
+        done_by=_LABELS_VI[name],
+    )
+
+
+CHECKPOINTS: dict[str, Checkpoint] = {
+    name: worded(replace(words, header=HEADERS[name]), vi=_vietnamese(name, words))
+    for name, words in _WORDS.items()
+}
+add_words("vi", labels=done_by_labels(CHECKPOINTS, "vi"))

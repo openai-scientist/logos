@@ -111,6 +111,7 @@ def question(
     own: dict[str, list[str]] | None = None,
     asked: list[str] | None = None,
     proposal: tuple[list[str], str] | None = None,
+    language: str = "en",
 ) -> str:
     """The question in the frame of a decision. Every line comes from stored fields by code,
     except the agent's reason for its ``proposal`` (ids, reason), which is checked to hold no
@@ -137,7 +138,7 @@ def question(
     if found["left_out"]:
         content += f"\nCells the table cannot answer, left out: {len(found['left_out'])}"
     approve = _PROPOSED.label if proposal else _ASKED.label if asked else _OPTIONS[1].label
-    return render(CHECKPOINTS[SELECT_GAPS.name], content, approve=approve)
+    return render(CHECKPOINTS[SELECT_GAPS.name], content, approve=approve, language=language)
 
 
 def _student_cell(ws: Workspace) -> tuple[str, str] | None:
@@ -307,7 +308,7 @@ async def _decide(
     refusal = ""
     for _ in range(MAX_REFUSALS + 1):
         answer = await ctx.ask_async(
-            question(found, refusal, own, asked, proposal),
+            question(found, refusal, own, asked, proposal, ctx.language),
             options,
             recommended,
             _WHY,

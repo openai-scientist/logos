@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from logos_contract.handoff_dataset import Finding
-from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS, with_background
+from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS, citable_ids, with_background
 from logos_engine.harness import Actor, Workspace
 from logos_tables.quality import names_small, suppress_counts, suppress_together
 from logos_tables.screening.model import NOT_ROWS
@@ -497,11 +497,12 @@ def agent_question(said: str, block: str) -> str:
 def agent_words(ws: Workspace, said: str, block: str = "") -> dict[str, Any]:
     """The arguments of ``ctx.ask`` for a question the agent wrote: it goes to the gate as written,
     and every number in it must be a value of the workspace or of ``block``, the facts code adds
-    after the agent's words (S1). Nothing for a question code wrote."""
+    after the agent's words, or sit in a sentence that cites a source of the run (S1). Nothing for
+    a question code wrote."""
     if not said:
         return {}
     held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
-    return {"held": [*held, block], "as_written": True}
+    return {"held": [*held, block], "as_written": True, "cite_ids": citable_ids(ws)}
 
 
 def short_list(names: list[str], shown: int = 6) -> str:

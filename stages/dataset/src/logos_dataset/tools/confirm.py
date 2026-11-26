@@ -12,7 +12,7 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Tool
-from logos_engine.ask_text import agent_text_problems
+from logos_engine.ask_text import agent_text_problems, citable_ids
 from logos_engine.context import RunContext
 from logos_engine.harness import CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.permissions import policy_for
@@ -106,7 +106,9 @@ def _words(ctx: RunContext, ws: Workspace, args: AskArgs) -> str | dict[str, Any
     if not args.question.strip():
         return ""
     held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
-    found = agent_text_problems([args.question], held, language=ctx.language)
+    found = agent_text_problems(
+        [args.question], held, language=ctx.language, cite_ids=citable_ids(ws)
+    )
     return refuse("; ".join(found)) if found else args.question.strip()
 
 
