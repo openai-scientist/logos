@@ -1,4 +1,7 @@
-"""Markdown renders of the plan. They read only the plan object and never parse text back."""
+"""Markdown renders of the plan. They read only the plan object and never parse text back.
+
+The labels and the fact templates are in the language of the run (``sap_words``); every sentence
+that judges the design is the agent's own reason from the plan's records."""
 
 import hashlib
 from typing import Any
@@ -8,21 +11,10 @@ from logos_contract.handoff_decisions import ADJUSTMENT_SET, EXPOSURE_FORM, FAMI
 
 from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
+from logos_experiment_design.report.sap_words import language, t
 from logos_experiment_design.science.diagnosis import AT_SESOI
 from logos_experiment_design.timing import ceiling_words, timing_words
 
-NOT_DIAGNOSED = "not diagnosed"
-LABEL_SCOPE = (
-    "The label speaks of power only: the twin it was measured on holds no confounding and no "
-    "relation of the outcome to any variable, so it says nothing about whether the claim is true."
-)
-#: The missing-data handling beyond the complete cases. The limit is the execution stage's own
-#: setting, named in words so this stage reads no value from it.
-MISSING_DATA_SENSITIVITY = (
-    "- Missing-data sensitivity analysis: the main analysis uses the complete cases; when the "
-    "share of incomplete rows passes the limit of the execution stage's missing-data setting, a "
-    "sensitivity analysis on the missingness mechanism runs as well."
-)
 _SIGNIFICANT_DIGITS = 4
 
 
@@ -33,15 +25,15 @@ def render_hash(text: str) -> str:
 def fmt(value: Any) -> str:
     """Fixed formatting of a value: floats with four significant digits."""
     if value is None:
-        return "none"
+        return t("none")
     if isinstance(value, bool):
-        return "yes" if value else "no"
+        return t("yes") if value else t("no")
     if isinstance(value, float):
         if abs(value) >= 10**_SIGNIFICANT_DIGITS:
             return str(round(value))  # a bound like 1000000.0 reads in full, not as 1e+06
         return format(value, f".{_SIGNIFICANT_DIGITS}g")
     if isinstance(value, list):
-        return ", ".join(fmt(item) for item in value) if value else "none"
+        return ", ".join(fmt(item) for item in value) if value else t("none")
     return str(value)
 
 
@@ -70,115 +62,111 @@ def _diagnosis(plan: AnalysisPlan, hid: str) -> dict[str, Any] | None:
 def _contrast(exposure: dict[str, Any]) -> str:
     contrast = exposure.get("contrast")
     if isinstance(contrast, list) and len(contrast) == 2:
-        return f"{contrast[1]} compared with {contrast[0]}"
-    return "per unit of the exposure"
+        return t("contrast_pair", a=contrast[0], b=contrast[1])
+    return t("contrast_unit")
 
 
 def _filter_words(item: dict[str, Any]) -> str:
+    variable = item.get("variable")
     if item.get("levels"):
-        return f"{item.get('variable')} is one of {', '.join(item['levels'])}"
+        return t("filter_levels", variable=variable, levels=", ".join(item["levels"]))
     low, high = item.get("min"), item.get("max")
     if low is not None and high is not None:
-        return f"{item.get('variable')} from {fmt(low)} to {fmt(high)}"
+        return t("filter_range", variable=variable, low=fmt(low), high=fmt(high))
     if low is not None:
-        return f"{item.get('variable')} at least {fmt(low)}"
-    return f"{item.get('variable')} at most {fmt(high)}"
+        return t("filter_min", variable=variable, low=fmt(low))
+    return t("filter_max", variable=variable, high=fmt(high))
 
 
 def _transform_words(item: dict[str, Any]) -> str:
-    text = f"{item.get('kind')} of {', '.join(item.get('variables') or [])}"
+    text = t(
+        "transform_of", kind=item.get("kind"), variables=", ".join(item.get("variables") or [])
+    )
     if item.get("levels"):
-        text += f" (levels {', '.join(item['levels'])})"
+        text += t("transform_levels", levels=", ".join(item["levels"]))
     if item.get("into"):
-        text += f" into {item['into']}"
+        text += t("transform_into", into=item["into"])
     return text
 
 
 def _condition_words(condition: dict[str, Any]) -> str:
+    """The condition of a verdict, in words."""
     if condition.get("never"):
-        return "never"
+        return t("c_never")
     if condition.get("otherwise"):
-        return "none of the other conditions holds"
+        return t("c_otherwise")
     if condition.get("estimate_available") is False:
-        return "no estimate from the program or its fallbacks"
+        return t("c_no_estimate")
     parts: list[str] = []
     if "p_below_adjusted_alpha" in condition:
-        parts.append(
-            "p value below the adjusted alpha"
-            if condition["p_below_adjusted_alpha"]
-            else "p value not below the adjusted alpha"
-        )
+        parts.append(t("c_p_below" if condition["p_below_adjusted_alpha"] else "c_p_not_below"))
     if condition.get("sign") == "predicted":
-        parts.append("sign as predicted")
+        parts.append(t("c_sign_predicted"))
     elif condition.get("sign") == "opposite":
-        parts.append("sign opposite to the prediction")
+        parts.append(t("c_sign_opposite"))
     if "interval_within_sesoi" in condition:
-        parts.append(
-            "interval inside the SESOI margin"
-            if condition["interval_within_sesoi"]
-            else "interval not inside the SESOI margin"
-        )
+        parts.append(t("c_within" if condition["interval_within_sesoi"] else "c_not_within"))
     if condition.get("interval_outside_sesoi"):
-        parts.append("interval entirely outside the SESOI margin")
+        parts.append(t("c_outside"))
     if condition.get("predicted_size_ruled_out"):
-        parts.append("predicted size of the SESOI margin ruled out (one-sided test, adjusted)")
+        parts.append(t("c_ruled_out"))
     if "tost_p_below_adjusted_alpha" in condition:
         parts.append(
-            "equivalence shown inside the SESOI margin (two one-sided tests, adjusted)"
-            if condition["tost_p_below_adjusted_alpha"]
-            else "equivalence not shown inside the SESOI margin"
+            t("c_equivalence" if condition["tost_p_below_adjusted_alpha"] else "c_no_equivalence")
         )
     if condition.get("equivalence_interval_within_sesoi"):
-        parts.append("equivalence interval inside the SESOI margin")
+        parts.append(t("c_eq_within"))
     if condition.get("equivalence_interval_outside_sesoi"):
-        parts.append("equivalence interval entirely outside the SESOI margin")
+        parts.append(t("c_eq_outside"))
     return "; ".join(parts) if parts else fmt(condition)
 
 
 def _program_lines(program: dict[str, Any]) -> list[str]:
+    nothing = t("none")
     lines = [
-        f"- Family: {fmt(program.get('family'))}",
-        f"- Outcome: {fmt(program.get('outcome'))}",
-        f"- Exposure: {fmt(program.get('exposure'))}",
-        f"- Reference level: {fmt(program.get('reference_level'))}",
-        f"- Covariates: {fmt(program.get('covariates'))}",
+        t("p_family", v=fmt(program.get("family"))),
+        t("p_outcome", v=fmt(program.get("outcome"))),
+        t("p_exposure", v=fmt(program.get("exposure"))),
+        t("p_reference", v=fmt(program.get("reference_level"))),
+        t("p_covariates", v=fmt(program.get("covariates"))),
     ]
     filters = [_filter_words(item) for item in program.get("population") or []]
-    lines.append(f"- Population filters: {'; '.join(filters) if filters else 'none'}")
+    lines.append(t("p_filters", v="; ".join(filters) if filters else nothing))
     transforms = [_transform_words(item) for item in program.get("transforms") or []]
-    lines.append(f"- Transforms: {'; '.join(transforms) if transforms else 'none'}")
+    lines.append(t("p_transforms", v="; ".join(transforms) if transforms else nothing))
     fallbacks = [
-        f"{item.get('use')} when {item.get('when')}" for item in program.get("fallbacks") or []
+        t("fallback_when", use=item.get("use"), when=item.get("when"))
+        for item in program.get("fallbacks") or []
     ]
-    lines.append(f"- Fallbacks: {'; '.join(fallbacks) if fallbacks else 'none'}")
-    lines.append(f"- Alpha: {fmt(program.get('alpha'))}")
-    lines.append(f"- SESOI: {fmt(program.get('sesoi'))}")
-    lines.append(f"- Rows: {fmt(program.get('rows'))}")
+    lines.append(t("p_fallbacks", v="; ".join(fallbacks) if fallbacks else nothing))
+    lines.append(t("p_alpha", v=fmt(program.get("alpha"))))
+    lines.append(t("p_sesoi", v=fmt(program.get("sesoi"))))
+    lines.append(t("p_rows", v=fmt(program.get("rows"))))
     return lines
 
 
 def _dag_lines(dag: dict[str, Any] | None) -> list[str]:
     if not dag:
-        return ["No causal diagram: the claim is not causal."]
+        return [t("dag_none")]
     nodes = sorted(
-        f"{node['name']} ({'measured' if node.get('measured') else 'unmeasured'})"
+        t("dag_measured" if node.get("measured") else "dag_unmeasured", name=node["name"])
         for node in dag.get("nodes") or []
     )
     edges = sorted(f"{source} -> {target}" for source, target in dag.get("edges") or [])
     return [
-        f"- Nodes: {', '.join(nodes) if nodes else 'none'}",
-        f"- Edges: {', '.join(edges) if edges else 'none'}",
-        f"- Adjustment set: {fmt(sorted(dag.get('adjustment_set') or []))}",
-        *[f"- Limitation: {limit['text']}" for limit in dag.get("limitations") or []],
+        t("dag_nodes", v=", ".join(nodes) if nodes else t("none")),
+        t("dag_edges", v=", ".join(edges) if edges else t("none")),
+        t("dag_set", v=fmt(sorted(dag.get("adjustment_set") or []))),
+        *[t("limitation", text=limit["text"]) for limit in dag.get("limitations") or []],
     ]
 
 
 def _protocol_lines(item: dict[str, Any]) -> list[str]:
     protocol = item.get("protocol") or {}
     if not protocol:
-        return ["No protocol fields."]
+        return [t("protocol_none")]
     if item.get("claim_type") == "causal":
-        return _table(["Target trial element", "Specification"], sorted(protocol.items()))
+        return _table([t("th_target"), t("th_spec")], sorted(protocol.items()))
     return [f"- {key}: {_cell(value)}" for key, value in sorted(protocol.items())]
 
 
@@ -194,17 +182,20 @@ def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
     intercurrent = estimand.get("intercurrent") or {}
     return [
         *(
-            [f"- Your question, as you wrote it: {fmt(estimand['question_quote'])}"]
+            [t("e_quote", v=fmt(estimand["question_quote"]))]
             if estimand.get("question_quote")
             else []
         ),
-        f"- Population: {fmt(estimand.get('population'))}",
-        f"- Exposure: {fmt(exposure.get('variable'))}, contrast {_contrast(exposure)}",
-        f"- Outcome: {fmt(outcome.get('variable'))}, transform {fmt(outcome.get('transform'))}",
-        f"- Intercurrent events: {fmt(intercurrent.get('strategy'))}. "
-        f"{fmt(intercurrent.get('note'))}",
-        f"- Effect measure: {_effect_measure(estimand.get('effect_measure'))}",
-        f"- Summary measure: {fmt(estimand.get('summary_measure'))}",
+        t("e_population", v=fmt(estimand.get("population"))),
+        t("e_exposure", v=fmt(exposure.get("variable")), contrast=_contrast(exposure)),
+        t("e_outcome", v=fmt(outcome.get("variable")), transform=fmt(outcome.get("transform"))),
+        t(
+            "e_intercurrent",
+            strategy=fmt(intercurrent.get("strategy")),
+            note=fmt(intercurrent.get("note")),
+        ),
+        t("e_measure", v=_effect_measure(estimand.get("effect_measure"))),
+        t("e_summary", v=fmt(estimand.get("summary_measure"))),
     ]
 
 
@@ -219,67 +210,55 @@ def _interpretation_lines(item: dict[str, Any]) -> list[str]:
         for row in item.get("interpretation") or []
     ]
     if not rows:
-        return ["No interpretation table."]
-    return _table(["Verdict", "Condition", "Statement", "Next step"], rows)
+        return [t("interpretation_none")]
+    return _table([t("th_verdict"), t("th_condition"), t("th_statement"), t("th_next")], rows)
 
 
 def _decision_lines(item: dict[str, Any]) -> list[str]:
     rule = item.get("decision_rule") or {}
     if item.get("workbench") and not rule:
-        return [
-            "- No decision rule: no smallest effect that matters was set before the lock, so the "
-            "result is shown as an estimate with its interval and cannot be read against a "
-            "practical threshold."
-        ]
+        return [t("d_none")]
     if rule.get("sesoi") is None:
         return [
-            f"- Alpha: {fmt(rule.get('alpha'))}",
-            "- SESOI: none. No smallest effect that matters was set before the lock, so the "
-            "result is judged on its direction and cannot be read against a practical threshold.",
-            f"- Direction: {fmt(rule.get('direction'))}",
-            f"- Metric: {fmt(rule.get('metric'))}",
+            t("d_alpha", v=fmt(rule.get("alpha"))),
+            t("d_no_sesoi"),
+            t("d_direction", v=fmt(rule.get("direction"))),
+            t("d_metric", v=fmt(rule.get("metric"))),
         ]
     return [
-        f"- Alpha: {fmt(rule.get('alpha'))}",
-        f"- SESOI: {fmt(rule.get('sesoi'))} ({fmt(rule.get('sesoi_source'))})",
-        *([f"- SESOI unit: {rule['sesoi_unit']}"] if rule.get("sesoi_unit") else []),
+        t("d_alpha", v=fmt(rule.get("alpha"))),
+        t("d_sesoi", v=fmt(rule.get("sesoi")), source=fmt(rule.get("sesoi_source"))),
+        *([t("d_unit", v=rule["sesoi_unit"])] if rule.get("sesoi_unit") else []),
         *(
             [
-                f"- Smallest effect the design detects with power {fmt(rule.get('mde_power'))}: "
-                f"{fmt(rule['mde'])}, in the same unit as the SESOI"
-                + (
-                    "; the SESOI is smaller than it, so the design is not sure to find an effect "
-                    "as small as the SESOI."
-                    if rule["mde"] > rule["sesoi"]
-                    else "."
-                )
+                t("d_mde", power=fmt(rule.get("mde_power")), mde=fmt(rule["mde"]))
+                + (t("d_mde_smaller") if rule["mde"] > rule["sesoi"] else ".")
             ]
             if rule.get("mde") is not None
             else []
         ),
-        f"- SESOI source kind: {fmt(rule.get('sesoi_source_kind'))}"
-        + (f" (card {rule['sesoi_card_id']})" if rule.get("sesoi_card_id") else ""),
-        f"- Direction: {fmt(rule.get('direction'))}",
-        f"- Metric: {fmt(rule.get('metric'))}",
+        t("d_source_kind", v=fmt(rule.get("sesoi_source_kind")))
+        + (t("d_card", v=rule["sesoi_card_id"]) if rule.get("sesoi_card_id") else ""),
+        t("d_direction", v=fmt(rule.get("direction"))),
+        t("d_metric", v=fmt(rule.get("metric"))),
         *(
             [
-                f"- Limitation: nobody confirmed the SESOI {fmt(rule.get('sesoi'))}; "
-                + (
-                    "it is a generic small effect, not a value a researcher chose."
+                t(
+                    "d_unconfirmed_convention"
                     if rule.get("sesoi_source_kind") == "convention"
-                    else "its source, the scale of the outcome, was not checked against a reply "
-                    "of the researcher."
+                    else "d_unconfirmed_scale",
+                    v=fmt(rule.get("sesoi")),
                 )
             ]
             if rule.get("sesoi_unconfirmed")
             else []
         ),
         *(
-            f"- SESOI changed from {fmt(r['from'])} to {fmt(r['to'])}"
+            t("d_revised", a=fmt(r["from"]), b=fmt(r["to"]))
             + (
-                f" after a design diagnosis showed power {fmt(r['power_seen'])}"
+                t("d_revised_seen", power=fmt(r["power_seen"]))
                 if r.get("power_seen") is not None
-                else " before any design diagnosis"
+                else t("d_revised_blind")
             )
             for r in rule.get("sesoi_revisions") or []
         ),
@@ -293,34 +272,40 @@ def _workbench_lines(item: dict[str, Any]) -> list[str]:
         return []
     lines = []
     if item.get("second_path") == "computed_once":
-        lines.append(
-            "- Second path: none for this family. Its result is computed once, so no claim on "
-            "it can be assessed as supported."
-        )
+        lines.append(t("w_computed_once"))
     elif item.get("second_path") == "covered":
-        lines.append("- Second path: an independent recomputation covers this family.")
+        lines.append(t("w_covered"))
     answer = item.get("first_answer")
     if answer and "estimate" in answer:
         lines.append(
-            f"- First answer (exploration rows only, not a test): {fmt(answer['metric'])} "
-            f"{fmt(answer['estimate'])}, interval {fmt(answer['ci_low'])} to "
-            f"{fmt(answer['ci_high'])}, {fmt(answer['n_used'])} rows used of "
-            f"{fmt(answer['n_rows'])}. It is exploration: the confirmation rows were not read."
+            t(
+                "w_first",
+                metric=fmt(answer["metric"]),
+                estimate=fmt(answer["estimate"]),
+                low=fmt(answer["ci_low"]),
+                high=fmt(answer["ci_high"]),
+                used=fmt(answer["n_used"]),
+                rows=fmt(answer["n_rows"]),
+            )
         )
     elif answer:
-        lines.append(f"- First answer: none ({fmt(answer.get('reason'))}).")
+        lines.append(t("w_first_none", reason=fmt(answer.get("reason"))))
     for entry in item.get("tried_designs") or []:
         if "estimate" not in entry:
             continue
         what = (
-            f"adjusting only for {', '.join(entry['covariates'])}"
+            t("w_only", columns=", ".join(entry["covariates"]))
             if entry["covariates"]
-            else "with no adjustment"
+            else t("w_unadjusted")
         )
         lines.append(
-            "- Tried beside the plan (exploration rows only, not a test): the same design "
-            f"{what} gives {fmt(entry['estimate'])}, interval {fmt(entry['ci_low'])} to "
-            f"{fmt(entry['ci_high'])}."
+            t(
+                "w_tried",
+                what=what,
+                estimate=fmt(entry["estimate"]),
+                low=fmt(entry["ci_low"]),
+                high=fmt(entry["ci_high"]),
+            )
         )
     return lines
 
@@ -331,10 +316,10 @@ def _gap_lines(plan: AnalysisPlan) -> list[str]:
     undone = [g for g in plan.open_gaps if g["kind"] != "review_finding_open"]
     lines: list[str] = []
     if undone:
-        lines += ["## Chưa làm trước lock", "", *[f"- {g['text']}" for g in undone], ""]
+        lines += [t("h_undone"), "", *[f"- {g['text']}" for g in undone], ""]
     if reviewer:
         lines += [
-            "## Rủi ro reviewer nêu",
+            t("h_reviewer"),
             "",
             *[f"- {g['field']}: {g['text']}" for g in reviewer],
             "",
@@ -345,12 +330,19 @@ def _gap_lines(plan: AnalysisPlan) -> list[str]:
 def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
     entry = plan.robustness.get(hid) or {}
     if not entry:
-        return ["No robustness checks."]
+        return [t("r_none")]
     lines: list[str] = []
     forks = entry.get("forks") or []
     if forks:
         lines += _table(
-            ["Fork", "Purpose", "Decided by", "Change", "Reason", "Family"],
+            [
+                t("th_fork"),
+                t("th_purpose"),
+                t("th_decided_by"),
+                t("th_change"),
+                t("th_reason"),
+                t("th_family"),
+            ],
             [
                 [
                     fork.get("name"),
@@ -375,22 +367,26 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
                 "",
             ]
     else:
-        lines.append("No forks.")
+        lines.append(t("r_no_forks"))
     if ceiling := entry.get("claim_ceiling"):
         lines += [ceiling_words(str(ceiling)), ""]
     control = entry.get("negative_control") or {}
     if control.get("variable"):
-        lines.append(f"- Negative control: {control['variable']}. {fmt(control.get('reason'))}")
+        lines.append(t("r_control", v=control["variable"], reason=fmt(control.get("reason"))))
     else:
-        lines.append(f"- Negative control: none. {fmt(control.get('none_reason'))}")
+        lines.append(t("r_no_control", reason=fmt(control.get("none_reason"))))
     sensitivity = entry.get("sensitivity")
-    lines.append(f"- Sensitivity analysis: {fmt((sensitivity or {}).get('method'))}")
+    lines.append(t("r_sensitivity", v=fmt((sensitivity or {}).get("method"))))
     missing = entry.get("missing_data") or {}
     lines.append(
-        f"- Missing data: {fmt(missing.get('strategy'))}. {fmt(missing.get('mechanism_note'))}"
-        f" Anomalies: {fmt(missing.get('anomaly_ids'))}"
+        t(
+            "r_missing",
+            strategy=fmt(missing.get("strategy")),
+            note=fmt(missing.get("mechanism_note")),
+            anomalies=fmt(missing.get("anomaly_ids")),
+        )
     )
-    lines.append(MISSING_DATA_SENSITIVITY)
+    lines.append(t("r_missing_sensitivity"))
     return lines
 
 
@@ -398,7 +394,13 @@ def _code_decided_lines(plan: AnalysisPlan) -> list[str]:
     """Every decision code kept without asking the researcher, one line each, with the reason and
     how to reopen it."""
     return [
-        f"- {hid}: {line['decision']} Why: {line['reason']} {line['reopen']}"
+        t(
+            "decided_line",
+            hid=hid,
+            decision=line["decision"],
+            reason=line["reason"],
+            reopen=line["reopen"],
+        )
         for hid, entry in plan.robustness.items()
         for line in entry.get("code_decided") or []
     ]
@@ -415,33 +417,27 @@ def false_positive_words(null: dict[str, Any]) -> str:
     says it counted permutations of one twin."""
     rate, error = fmt(null.get("false_positive_rate")), fmt(null.get("mcse"))
     if "replicates" not in null:
-        return f"False-positive rate: {rate} over {fmt(null.get('permutations'))} permutations"
-    if null.get("measured_on") == AT_SESOI:
-        return (
-            f"False-positive rate: {rate} (Monte Carlo error {error}), the share of "
-            f"{fmt(null.get('replicates'))} simulated tables with the effect at the SESOI whose "
-            "interval lies inside the SESOI band"
-        )
-    return (
-        f"False-positive rate: {rate} (Monte Carlo error {error}), the share of "
-        f"{fmt(null.get('replicates'))} simulated tables with no effect (fresh twins whose outcome "
-        "is independent of every other column) on which the test is significant at the level"
-    )
+        return t("fp_old", rate=rate, n=fmt(null.get("permutations")))
+    key = "fp_sesoi" if null.get("measured_on") == AT_SESOI else "fp_null"
+    return t(key, rate=rate, error=error, n=fmt(null.get("replicates")))
 
 
 def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
     if not diagnosis:
-        return [NOT_DIAGNOSED]
-    if diagnosis.get("light"):
-        twin = diagnosis.get("twin") or {}
-        return [
-            f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
-            f"seed {fmt(twin.get('seed'))}",
-            f"- Golden output sha256: {fmt((diagnosis.get('golden') or {}).get('sha256'))}",
-            "- Light diagnosis: the twin and the golden output only. Power, false positives, "
-            "coverage and bias were not measured before the lock.",
-        ]
+        return [t("not_diagnosed")]
     twin = diagnosis.get("twin") or {}
+    twin_line = t(
+        "g_twin",
+        releases=fmt(twin.get("releases")),
+        n=fmt(twin.get("n")),
+        seed=fmt(twin.get("seed")),
+    )
+    if diagnosis.get("light"):
+        return [
+            twin_line,
+            t("g_golden_sha", v=fmt((diagnosis.get("golden") or {}).get("sha256"))),
+            t("g_light"),
+        ]
     fidelity = twin.get("fidelity") or {}
     planted = diagnosis.get("planted") or {}
     power = diagnosis.get("power") or {}
@@ -449,59 +445,77 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
     closed = diagnosis.get("closed_form")
     golden = diagnosis.get("golden") or {}
     lines = [
-        f"- Twin: built from releases {fmt(twin.get('releases'))}, {fmt(twin.get('n'))} rows, "
-        f"seed {fmt(twin.get('seed'))}",
-        f"- Fidelity: largest marginal total variation {fmt(fidelity.get('marginal_max_tv'))}, "
-        f"largest correlation difference {fmt(fidelity.get('correlation_max_abs_diff'))}, "
-        f"largest relative gap of a spread {fmt(fidelity.get('sd_max_rel_diff'))}",
-        f"- Planted effect recovery: planted {fmt(planted.get('theta'))} "
-        f"(strength {fmt(planted.get('gamma'))}), "
-        f"mean estimate {fmt(planted.get('mean_estimate'))}, bias {fmt(planted.get('bias'))} "
-        f"(Monte Carlo error {fmt(planted.get('mcse_bias'))}), "
-        f"coverage {fmt(planted.get('coverage'))}, "
-        f"{fmt(planted.get('reps'))} repetitions",
+        twin_line,
+        t(
+            "g_fidelity",
+            tv=fmt(fidelity.get("marginal_max_tv")),
+            corr=fmt(fidelity.get("correlation_max_abs_diff")),
+            sd=fmt(fidelity.get("sd_max_rel_diff")),
+        ),
+        t(
+            "g_planted",
+            theta=fmt(planted.get("theta")),
+            gamma=fmt(planted.get("gamma")),
+            mean=fmt(planted.get("mean_estimate")),
+            bias=fmt(planted.get("bias")),
+            mcse=fmt(planted.get("mcse_bias")),
+            coverage=fmt(planted.get("coverage")),
+            reps=fmt(planted.get("reps")),
+        ),
         f"- {false_positive_words(null)}",
-        f"- Power at the SESOI {fmt(diagnosis.get('sesoi'))}: {fmt(power.get('value'))} "
-        f"(Monte Carlo error {fmt(power.get('mcse'))}, {fmt(power.get('reps'))} repetitions, "
-        f"{fmt(power.get('n'))} rows)",
+        t(
+            "g_power",
+            sesoi=fmt(diagnosis.get("sesoi")),
+            value=fmt(power.get("value")),
+            mcse=fmt(power.get("mcse")),
+            reps=fmt(power.get("reps")),
+            n=fmt(power.get("n")),
+        ),
     ]
     if closed:
         lines.append(
-            f"- Closed-form cross-check: {fmt(closed.get('calculator'))} gives power "
-            f"{fmt(closed.get('power'))}"
+            t("g_closed", calculator=fmt(closed.get("calculator")), power=fmt(closed.get("power")))
         )
     sensitivity = diagnosis.get("sesoi_sensitivity")
     if sensitivity:
+        points = "; ".join(
+            t(
+                "g_point",
+                sesoi=fmt(p.get("sesoi")),
+                std=fmt(p.get("standardized_sesoi")),
+                power=fmt(p.get("power")),
+            )
+            for p in sensitivity.get("points") or []
+        )
         lines.append(
-            f"- Sensitivity of the power to the SESOI ({fmt(sensitivity.get('calculator'))}, "
-            f"outcome spread {fmt(sensitivity.get('sd'))}): "
-            + "; ".join(
-                f"{fmt(p.get('sesoi'))} ({fmt(p.get('standardized_sesoi'))} standard deviations) "
-                f"gives power {fmt(p.get('power'))}"
-                for p in sensitivity.get("points") or []
+            t(
+                "g_sensitivity",
+                calculator=fmt(sensitivity.get("calculator")),
+                sd=fmt(sensitivity.get("sd")),
+                points=points,
             )
         )
-    lines.append(f"- Golden output hash: {fmt(golden.get('sha256'))}")
+    lines.append(t("g_golden_hash", v=fmt(golden.get("sha256"))))
     split = diagnosis.get("split") or {}
     if split:
         lines.append(
-            f"- Split: {fmt(split.get('kind'))}, "
-            f"{fmt(split.get('n_confirmation'))} confirmation rows, "
-            f"agrees with the twin: {fmt(split.get('agrees'))}. {fmt(split.get('reason'))}"
+            t(
+                "g_split",
+                kind=fmt(split.get("kind")),
+                n=fmt(split.get("n_confirmation")),
+                agrees=fmt(split.get("agrees")),
+                reason=fmt(split.get("reason")),
+            )
         )
     if diagnosis.get("stopped_by_time_cap"):
-        lines.append(
-            "- The diagnosis stopped at its time cap: the repetitions and simulated tables above "
-            "are fewer than the stage asks for, so the power and the false-positive rate carry a "
-            "larger Monte Carlo error than planned."
-        )
+        lines.append(t("g_capped"))
     return lines
 
 
 def _external_lines(plan: AnalysisPlan) -> list[str]:
     external = plan.external_validation
     if not external:
-        return ["No external validation source."]
+        return [t("x_none")]
     lines: list[str] = []
     for hid in sorted(external):
         entry = external[hid]
@@ -509,10 +523,15 @@ def _external_lines(plan: AnalysisPlan) -> list[str]:
             f"{key} -> {value}" for key, value in sorted((entry.get("column_map") or {}).items())
         )
         lines.append(
-            f"- {hid}: source {fmt(entry.get('source_id'))}, columns {mapping or 'none'}, "
-            f"applied {fmt(entry.get('when'))}"
+            t(
+                "x_line",
+                hid=hid,
+                source=fmt(entry.get("source_id")),
+                mapping=mapping or t("none"),
+                when=fmt(entry.get("when")),
+            )
             + (
-                f", without the covariates {fmt(entry['unadjusted_for'])} (no counterpart)"
+                t("x_unadjusted", v=fmt(entry["unadjusted_for"]))
                 if entry.get("unadjusted_for")
                 else ""
             )
@@ -522,9 +541,16 @@ def _external_lines(plan: AnalysisPlan) -> list[str]:
 
 def _figure_lines(plan: AnalysisPlan) -> list[str]:
     if not plan.figure_slots:
-        return ["No figure slots."]
+        return [t("f_none")]
     return _table(
-        ["Id", "Placement", "Chart", "Question", "Standard", "Data source"],
+        [
+            t("th_id"),
+            t("th_placement"),
+            t("th_chart"),
+            t("th_question"),
+            t("th_standard"),
+            t("th_source"),
+        ],
         [
             [
                 slot.get("id"),
@@ -542,16 +568,15 @@ def _figure_lines(plan: AnalysisPlan) -> list[str]:
 def _family_lines(plan: AnalysisPlan) -> list[str]:
     structure = plan.family_structure
     if not structure:
-        return ["No family structure."]
+        return [t("fam_none")]
     return [
-        f"- Alpha: {fmt(structure.get('alpha'))}",
-        f"- Alpha of the power diagnosis of every hypothesis: "
-        f"{fmt(structure.get('secondary_power_alpha'))}",
-        f"- Primary hypothesis: {fmt(structure.get('primary'))}",
-        f"- Order: {fmt(structure.get('order'))}",
-        f"- Gatekeeping: {fmt(structure.get('gatekeeping'))}",
-        f"- Correction across the family: {fmt(structure.get('secondary_correction'))}",
-        f"- Rule: {fmt(structure.get('rule'))}",
+        t("fam_alpha", v=fmt(structure.get("alpha"))),
+        t("fam_secondary_alpha", v=fmt(structure.get("secondary_power_alpha"))),
+        t("fam_primary", v=fmt(structure.get("primary"))),
+        t("fam_order", v=fmt(structure.get("order"))),
+        t("fam_gate", v=fmt(structure.get("gatekeeping"))),
+        t("fam_correction", v=fmt(structure.get("secondary_correction"))),
+        t("fam_rule", v=fmt(structure.get("rule"))),
     ]
 
 
@@ -562,25 +587,25 @@ def _prior_lines(plan: AnalysisPlan) -> list[str]:
     prior = (items[0].get("prior_knowledge") if items else None) or {}
     status = prior.get("status")
     if status == "recorded":
-        return [f"The researcher states what they have already seen of this data: {prior['text']}"]
+        return [t("prior_recorded", text=prior["text"])]
     if status == "none_seen":
-        return ["The researcher states that they have seen none of the data values."]
-    why = prior.get("reason") or "no reply exists"
-    return [
-        "Prior knowledge of the researcher is not recorded: the plan has no statement of what "
-        f"they have already seen of this data ({why})."
-    ]
+        return [t("prior_none_seen")]
+    return [t("prior_not_recorded", why=prior.get("reason") or t("prior_no_reply"))]
 
 
 def aside_lines(item: dict[str, Any]) -> str:
     """One hypothesis the plan leaves out, as a limitation with its reason."""
-    how = {
-        "ok": "its test on the stand-in data did not pass",
-        "not_diagnosed": "its test on the stand-in data did not finish",
-    }.get(item["failure"], f"its program does not compute on the stand-in data ({item['failure']})")
-    line = f"- Limitation: {item['id']} is set aside; {how}. {item['reason']}"
+    failure = item["failure"]
+    how = (
+        t("aside_ok")
+        if failure == "ok"
+        else t("aside_unfinished")
+        if failure == "not_diagnosed"
+        else t("aside_other", failure=failure)
+    )
+    line = t("aside_line", id=item["id"], how=how, reason=item["reason"])
     if item.get("was_primary"):
-        line += f" It was the primary; the new primary is {item['new_primary']}."
+        line += t("aside_primary", new=item["new_primary"])
     return line
 
 
@@ -593,7 +618,7 @@ def _aside_lines(plan: AnalysisPlan) -> list[str]:
 
 
 def _pins(plan: AnalysisPlan) -> list[str]:
-    return [f"- {key}: {value}" for key, value in sorted(plan.pinned.items())] or ["- none"]
+    return [f"- {key}: {value}" for key, value in sorted(plan.pinned.items())] or [t("pins_none")]
 
 
 def _finish(lines: list[str]) -> str:
@@ -609,25 +634,57 @@ def _reasoned_lines(plan: AnalysisPlan, hid: str) -> list[str]:
         if record is None:
             continue
         value = record.value
-        shown = (", ".join(map(str, value)) or "none") if isinstance(value, list) else fmt(value)
+        shown = (", ".join(map(str, value)) or t("none")) if isinstance(value, list) else fmt(value)
         found.append(
-            f"- Decision {kind}: {shown}. Decided by {record.by}"
-            f" ({record.status}). Reason: {fmt(record.reason)}"
+            t(
+                "reasoned",
+                kind=kind,
+                shown=shown,
+                by=record.by,
+                status=record.status,
+                reason=fmt(record.reason),
+            )
         )
     return found
 
 
-def render_sap(plan: AnalysisPlan) -> str:
+def _unit_how(u: dict[str, Any]) -> str:
+    if u["how"] == "excludes":
+        return t("hy_unit_excludes")
+    if u["how"] == "keeps":
+        return t("hy_unit_keeps", reason=u["reason"])
+    return t("hy_unit_nothing")
+
+
+def _population_limit(r: dict[str, Any]) -> str:
+    why = r.get("why")
+    key = (
+        "hy_pop_unconfirmed"
+        if why == "unconfirmed"
+        else "hy_pop_not_filtered"
+        if why == "not_filtered"
+        else "hy_pop_no_levels"
+    )
+    return t(key, requirement=r["requirement"], column=r["column"])
+
+
+def render_sap(plan: AnalysisPlan, lang: str = "en") -> str:
+    """The plan as markdown in the language ``lang`` (``vi``, else English)."""
+    with language(lang):
+        return _render_sap(plan)
+
+
+def _render_sap(plan: AnalysisPlan) -> str:
     out: list[str] = [
-        "# Statistical analysis plan",
+        t("h_plan"),
         "",
-        f"Plan {plan.id}, version {plan.version}.",
+        t("plan_version", id=plan.id, version=plan.version),
         "",
-        "## Pinned inputs",
+        t("h_pinned"),
         "",
         *_pins(plan),
         "",
-        "## Data and split",
+        t("h_data"),
         "",
     ]
     rows: list[list[Any]] = []
@@ -638,13 +695,15 @@ def render_sap(plan: AnalysisPlan) -> str:
             [
                 item["id"],
                 (item.get("program") or {}).get("rows"),
-                split.get("kind", NOT_DIAGNOSED),
+                split.get("kind", t("not_diagnosed")),
                 split.get("n_confirmation"),
             ]
         )
-    out += _table(["Hypothesis", "Rows used", "Split kind", "Confirmation rows"], rows)
+    out += _table(
+        [t("th_hypothesis"), t("th_rows_used"), t("th_split_kind"), t("th_confirmation")], rows
+    )
     out += ["", *_prior_lines(plan)]
-    out += ["", "## Hypotheses", ""]
+    out += ["", t("h_hypotheses"), ""]
     out += _aside_lines(plan)
     for item in _hypotheses(plan):
         hid = item["id"]
@@ -652,135 +711,128 @@ def render_sap(plan: AnalysisPlan) -> str:
         out += [
             f"### {hid}: {item.get('statement', '')}",
             "",
-            f"- Claim type: {fmt(item.get('claim_type'))}",
-            f"- Role: {fmt(item.get('role'))}",
-            f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))} {LABEL_SCOPE}",
-            *[f"- Label limit: {limit}." for limit in _label_limits(plan, hid)],
+            t("hy_claim", v=fmt(item.get("claim_type"))),
+            t("hy_role", v=fmt(item.get("role"))),
+            t(
+                "hy_label",
+                label=fmt(item.get("label")),
+                reason=fmt(item.get("label_reason")),
+                scope=t("label_scope"),
+            ),
+            *[t("hy_label_limit", v=limit) for limit in _label_limits(plan, hid)],
             *_reasoned_lines(plan, hid),
             *_workbench_lines(item),
             *[
-                f"- Tail choice: {name} stays on its raw scale: {reason}."
+                t("hy_tail", name=name, reason=reason)
                 for name, reason in sorted((item.get("tail_choices") or {}).items())
             ],
             *[
-                f"- Limitation: the researcher asked to leave {name} out of the adjustment "
-                f"({reason}), so the estimate is not adjusted for it."
+                t("hy_waived", name=name, reason=reason)
                 for name, reason in sorted((item.get("waived_covariates") or {}).items())
             ],
             *[
-                f"- Limitation: the researcher asked to add {name} to the adjustment ({reason}); "
-                "code did not choose it, so the estimate is adjusted for it at their request."
+                t("hy_added", name=name, reason=reason)
                 for name, reason in sorted((item.get("added_covariates") or {}).items())
             ],
-            *[f"- Covariates: {text}" for text in item.get("covariate_notes") or []],
+            *[t("hy_covariates", v=text) for text in item.get("covariate_notes") or []],
             *collinearity.plan_lines(item),
             *[
-                f"- Limitation: {u['column']} looks recorded in another unit where {u['by']} is "
-                f"{', '.join(u['levels'])}; "
-                + (
-                    "the population excludes those rows."
-                    if u["how"] == "excludes"
-                    else f"the researcher asked to keep those rows ({u['reason']}), so the "
-                    "estimate mixes two units."
-                    if u["how"] == "keeps"
-                    else "nothing in the program handles it."
+                t(
+                    "hy_unit",
+                    column=u["column"],
+                    by=u["by"],
+                    levels=", ".join(u["levels"]),
+                    how=_unit_how(u),
                 )
                 for u in item.get("unit_limitations") or []
             ],
             *[
-                f"- Limitation: {b['column']} changes sharply where {b['by']} reaches "
-                f"{b['cut']:.0f}, which looks like a unit change; "
-                + (
-                    f"the population filters on {b['by']}."
-                    if b["how"] == "handled"
-                    else "the program keeps it, so values on the two sides may be in "
-                    "different units."
+                t(
+                    "hy_break",
+                    column=b["column"],
+                    by=b["by"],
+                    cut=f"{b['cut']:.0f}",
+                    how=t(
+                        "hy_break_handled" if b["how"] == "handled" else "hy_break_kept", by=b["by"]
+                    ),
                 )
                 for b in item.get("break_limitations") or []
             ],
             *[
-                f"- Limitation: the snapshot requires for the outcome {r['column']}: {r['what']}. "
-                "A filter on an outcome selects rows by the outcome, so the plan applies no "
-                "filter for it."
+                t("hy_outcome_req", column=r["column"], what=r["what"])
                 for r in item.get("outcome_requirements") or []
             ],
             *[
-                f"- Limitation: a share of {fmt(r['share'])} of the values of the outcome "
-                f"{r['column']} sit at the {r['end']} of its scale, so a change past that end "
-                "cannot show and the effect may be understated."
+                t("hy_floor", share=fmt(r["share"]), column=r["column"], end=r["end"])
                 for r in item.get("floor_ceiling_limitations") or []
             ],
             *[
-                f"- Limitation: the dataset stage found in the outcome {r['column']}: {r['text']}"
+                t("hy_outcome_issue", column=r["column"], text=r["text"])
                 for r in item.get("outcome_data_issues") or []
             ],
             *[
-                f"- Sensitivity request {r['id']} ({r['kind']}) on {r['column']}: {r['reason']}. "
-                "Execution runs the analysis both ways and reports both."
+                t(
+                    "hy_sensitivity",
+                    id=r["id"],
+                    kind=r["kind"],
+                    column=r["column"],
+                    reason=r["reason"],
+                )
                 for r in item.get("sensitivity_requests") or []
             ],
             # what the result speaks for, stated by code from the program
-            *([f"- Speaks for: {item['speaks_for']['words']}"] if item.get("speaks_for") else []),
-            *[
-                f"- Limitation: the question map sets the population ({r['requirement']}) through "
-                f"{r['column']}, "
-                + (
-                    "but the researcher has not approved it, so no filter applies it."
-                    if r.get("why") == "unconfirmed"
-                    else "and no level of it was chosen, so the result speaks for every row of "
-                    "the table."
-                    if r.get("why") == "not_filtered"
-                    else "a column with no levels, so no filter applies it."
-                )
-                for r in item.get("population_limitations") or []
-            ],
+            *(
+                [t("hy_speaks_for", v=item["speaks_for"]["words"])]
+                if item.get("speaks_for")
+                else []
+            ),
+            *[_population_limit(r) for r in item.get("population_limitations") or []],
             "",
-            "#### Estimand",
+            t("h_estimand"),
             "",
             *_estimand_lines(item.get("estimand") or {}),
             "",
-            "#### Protocol",
+            t("h_protocol"),
             "",
             *_protocol_lines(item),
             "",
-            "#### Causal diagram",
+            t("h_dag"),
             "",
             *_dag_lines(item.get("dag")),
             "",
-            "#### Program",
+            t("h_program"),
             "",
             *_program_lines(program),
             "",
-            "#### Decision rule",
+            t("h_decision"),
             "",
             *_decision_lines(item),
             "",
-            "#### Interpretation",
+            t("h_interpretation"),
             "",
             *_interpretation_lines(item),
             "",
         ]
-    out += ["## Family structure", "", *_family_lines(plan), "", "## Robustness", ""]
+    out += [t("h_family"), "", *_family_lines(plan), "", t("h_robustness"), ""]
     for item in _hypotheses(plan):
         out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
     if decided := _code_decided_lines(plan):
-        out += ["## Code decided for you", "", *decided, ""]
-    out += ["## Design diagnosis", ""]
+        out += [t("h_decided"), "", *decided, ""]
+    out += [t("h_diagnosis"), ""]
     for item in _hypotheses(plan):
         out += [f"### {item['id']}", "", *_diagnosis_lines(_diagnosis(plan, item["id"])), ""]
     out += [
-        "## External validation",
+        t("h_external"),
         "",
         *_external_lines(plan),
         "",
-        "## Figure slots",
+        t("h_figures"),
         "",
         *_figure_lines(plan),
         "",
         *_gap_lines(plan),
-        "## Deviations",
+        t("h_deviations"),
         "",
-        "A change after the lock is a deviation recorded by the execution stage. "
-        "Declared fallbacks switch automatically and are logged.",
+        t("deviations"),
     ]
     return _finish(out)

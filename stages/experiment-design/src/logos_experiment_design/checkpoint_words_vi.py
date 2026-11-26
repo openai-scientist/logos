@@ -1,24 +1,60 @@
-"""The words of the checkpoint questions of this stage, in Vietnamese.
+"""The Vietnamese frames of the checkpoints of this stage.
 
-Each entry is keyed by the English the checkpoint holds, so the gate shows the Vietnamese through
-``CATALOGS["vi"].text`` when no rewrite of the gate passes. Importing the module registers them."""
+``vi_frame(key, base)`` is the frame the researcher reads in a Vietnamese run, written whole; the
+checkpoint of ``checkpoints`` carries it beside its English frame. A checkpoint with no entry here
+shows its English frame."""
 
 from __future__ import annotations
 
-import re
+from dataclasses import replace
 
-from logos_engine.i18n import add_words
+from logos_engine.harness.checkpoint import Checkpoint
 
-from logos_experiment_design.checkpoints import CHECKPOINTS
-from logos_experiment_design.tools.lock import LOCK_NOTE, TEACH_BACK_ASK
+#: The topic label of each English header, in at most 12 characters.
+_HEADERS = {
+    "Margin": "Ngưỡng",
+    "Comparison": "So sánh",
+    "Adjustment": "Điều chỉnh",
+    "Population": "Quần thể",
+    "Neg. control": "Đối chứng âm",
+    "Own question": "Câu riêng",
+    "Kept design": "Thiết kế giữ",
+    "Extra design": "Thiết kế phụ",
+    "Try design": "Thử thiết kế",
+    "Power": "Lực kiểm",
+    "Family": "Họ mô hình",
+    "Lock": "Khóa",
+}
 
 
-def _checkpoint(key: str, **fields: str) -> dict[str, str]:
-    found = dict.__getitem__(CHECKPOINTS, key)
-    return {getattr(found, name): said for name, said in fields.items()}
+def _checkpoint(key: str, **fields: str) -> dict[str, dict[str, str]]:
+    return {key: fields}
 
 
-_WORDS: dict[str, str] = {
+def vi_frame(key: str, base: Checkpoint) -> Checkpoint | None:
+    """The Vietnamese frame of the checkpoint ``key`` whose English frame is ``base``."""
+    fields = _WORDS.get(key)
+    if fields is None:
+        return None
+    return replace(
+        base,
+        **fields,
+        header=_HEADERS.get(base.header, base.header),
+        done_by="",
+        said={},
+    )
+
+
+_WORDS: dict[str, dict[str, str]] = {
+    **_checkpoint(
+        "direction",
+        decides="Khóa kế hoạch và đồng ý hướng sẽ thử trên các dòng khám phá.",
+        why="Agent chỉ thử các cách này trên các dòng khám phá; chưa có gì được xác nhận.",
+        if_approved="Kế hoạch được khóa. Agent chạy các lần thử và cho bạn xem điều tìm được. "
+        "Sau đó bạn chọn kết quả nào, nếu có, để xác nhận trên các dòng niêm phong.",
+        risk="Một hướng bạn không muốn chỉ tốn một lượt thử, chưa phải một kết quả.",
+        otherwise="Chưa có gì bắt đầu. Trả lời không và gõ điều cần đổi.",
+    ),
     **_checkpoint(
         "experiment_design.lock_plan",
         decides="Khóa phép kiểm của kết quả đã chọn trên các dòng xác nhận.",
@@ -149,60 +185,3 @@ _WORDS: dict[str, str] = {
         risk="Nếu bạn không biết, đề xuất của agent quyết định so ai với ai.",
     ),
 }
-_LOCK = {
-    LOCK_NOTE: (
-        "Khóa là ghi lại kế hoạch trước mọi kết quả. Nó không làm kế hoạch đúng: một lỗi trong "
-        "kế hoạch sẽ nằm trong mọi kết quả."
-    ),
-    TEACH_BACK_ASK: (
-        "Trước khi đồng ý, hãy gõ một câu bằng lời của bạn nói thiết kế này cho biết được gì và "
-        "không cho biết được gì. Phép khóa ghi câu đó cùng kế hoạch."
-    ),
-    "You decide: lock this test, and type one sentence in your own words that says what it "
-    "can tell and what it cannot. Gaps and review points are in the stage report.": (
-        "Bạn quyết định: khóa phép kiểm này, và gõ một câu bằng lời của bạn nói nó cho biết được "
-        "gì và không cho biết được gì. Các khoảng trống và điểm cần xem lại nằm trong báo cáo "
-        "của bước này."
-    ),
-    "; power is not measured": "; lực kiểm định chưa được đo",
-    "smallest effect that matters ": "tác động nhỏ nhất đáng kể ",
-    "smallest effect that matters is not set": "tác động nhỏ nhất đáng kể chưa được đặt",
-    "; smallest effect the design detects at power ": (
-        "; tác động nhỏ nhất thiết kế phát hiện được với lực kiểm định "
-    ),
-    "no smallest effect that matters is set, so the result gives a direction only and no power "
-    "is measured": (
-        "chưa đặt tác động nhỏ nhất đáng kể, nên kết quả chỉ cho một chiều hướng và không đo "
-        "lực kiểm định"
-    ),
-    " The test accounts for that choice: it runs only on confirmation rows no try has touched.": (
-        " Phép kiểm tính đến lựa chọn đó: nó chỉ chạy trên các dòng xác nhận chưa lần thử nào "
-        "chạm tới."
-    ),
-    "Lock the test (recommended)": "Khóa phép kiểm (khuyến nghị)",
-    "Lock the test": "Khóa phép kiểm",
-    "Type your teach-back sentence with it; the plan and programs are pinned.": (
-        "Gõ câu nhắc lại của bạn cùng lúc; kế hoạch và các chương trình được ghim lại."
-    ),
-    "I object: the plan is not right yet": "Tôi phản đối: kế hoạch chưa đúng",
-    "Nothing is locked; choose Other and type what is wrong, and it stays open until the agent "
-    "has done it or declined it with a reason.": (
-        "Chưa khóa gì; hãy chọn Khác và gõ điều chưa đúng, nó còn mở cho đến khi agent làm xong "
-        "hoặc từ chối kèm lý do."
-    ),
-}
-add_words(
-    "vi",
-    phrases={**_WORDS, **_LOCK},
-    anchored=[
-        (
-            re.compile(r"^  Adjusted for: (.+)\.$", re.M),
-            lambda m: f"  Điều chỉnh theo: {'không cột nào' if m[1] == 'nothing' else m[1]}.",
-        ),
-        (
-            re.compile(r"^  Level (\S+); ", re.M),
-            lambda m: f"  Mức ý nghĩa {m[1]}; ",
-        ),
-        (re.compile(r"^Rows: (.+)\.$", re.M), lambda m: f"Dòng dữ liệu: {m[1]}."),
-    ],
-)

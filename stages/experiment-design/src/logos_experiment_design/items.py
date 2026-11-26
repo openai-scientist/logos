@@ -67,7 +67,7 @@ def check_programs(ws: Workspace) -> CheckResult:
 
 def render_hashes(ws: Workspace) -> dict[str, str]:
     # ``sap_sha256`` is a stored name; it covers the bytes of exp_plan.md
-    return {"sap_sha256": render_hash(render_sap(assemble(ws)))}
+    return {"sap_sha256": render_hash(render_sap(assemble(ws), ws.ctx.language))}
 
 
 READY = "the plan is ready; lock_plan locks it with the researcher's approval"

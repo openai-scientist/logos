@@ -31,6 +31,7 @@ from logos_experiment_design import (
     covariates,
     families,
     ledger,
+    lines_words,
     premises,
     programs,
     releases,
@@ -956,24 +957,20 @@ def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
     that design alone), and the limit when the smaller arm has too few rows for each parameter."""
     first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
     if "n_used" in first:
+        lang = ws.ctx.language
         reads = {
-            ", ".join(e["covariates"]) or "no adjustment": e["n_used"]
+            ", ".join(e["covariates"]) or lines_words.line("no_adjustment", lang): e["n_used"]
             for e in (ws.get(state.TRIED) or {}).get(hid, [])
             if "n_used" in e
         }
         beside = "; ".join(f"{k}: {n}" for k, n in reads.items())
         differ = any(n != first["n_used"] for n in reads.values())
         ws.note_decided(
-            f"{hid}: complete cases on the exploration rows: the main set reads {first['n_used']} "
-            f"of {first.get('n_rows')} rows"
-            + (f"; the designs beside it read {beside}" if beside else "")
-            + (
-                ". They do not read the same rows: a row missing a covariate leaves that design "
-                "alone, so a difference between them may come from the rows. The plan reads the "
-                "same complete rows for the main program and its adjustment forks."
-                if differ
-                else "."
+            lines_words.line(
+                "complete_cases", lang, hid=hid, used=first["n_used"], rows=first.get("n_rows")
             )
+            + (lines_words.line("complete_beside", lang, beside=beside) if beside else "")
+            + lines_words.line("complete_differ" if differ else "complete_same", lang)
         )
         wide = set(adjustment.wide_set(ws, row))
         used = next(
@@ -996,10 +993,13 @@ def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
             ws,
             "few_rows_per_parameter",
             f"{hid}.rows",
-            f"{hid}: the smaller arm of the exposure has about {thin:.1f} complete rows for each "
-            f"parameter of the main program, fewer than {adjustment.MIN_ROWS_PER_PARAMETER}; the "
-            "set is kept, the estimate is imprecise, and the plan adds the comparison "
-            f"{adjustment.MINIMAL_SET}",
+            say(
+                "few_rows_per_parameter",
+                hid=hid,
+                thin=f"{thin:.1f}",
+                floor=adjustment.MIN_ROWS_PER_PARAMETER,
+                name=adjustment.MINIMAL_SET,
+            ),
         )
 
 
@@ -1166,14 +1166,22 @@ def build_hypothesis(
             else:
                 refused[c] = why
                 ws.note_decided(
-                    f"{hid}: {c} is left out of the main set: {why}. A column the exposure could "
-                    "have changed biases the total effect; to reverse, place it before the "
-                    "exposure in the timing question."
+                    lines_words.line(
+                        "left_out_after",
+                        ws.ctx.language,
+                        hid=hid,
+                        column=c,
+                        why=lines_words.reason(why, ws.ctx.language),
+                    )
                 )
         if approved is not None:
             ws.note_decided(
-                f"{hid}: the main set is the one you approved at the lock of an earlier run "
-                f"({', '.join(covs) or 'no column'}); the agent was not asked to choose again."
+                lines_words.line(
+                    "set_carried",
+                    ws.ctx.language,
+                    hid=hid,
+                    columns=", ".join(covs) or lines_words.line("no_column", ws.ctx.language),
+                )
             )
     covs = collinearity.without_copies(ctx, ws, hid, exposure, covs)
     estimand = _estimand(ws, h, option, contrast)

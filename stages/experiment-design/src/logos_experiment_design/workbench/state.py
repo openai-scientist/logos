@@ -10,6 +10,8 @@ from typing import Any
 
 from logos_engine.harness import Actor, Workspace
 
+from logos_experiment_design.workbench.gap_words import at_word, kind_label
+
 #: The workspace object that marks the finished build of the design; the prelude step writes it.
 KEY = "workbench"
 #: The gaps of the design, each ``{kind, field, text}``.
@@ -106,7 +108,7 @@ def gap_text(gap: dict[str, Any]) -> str:
 
 def gap_line(gap: dict[str, Any]) -> str:
     """``kind at field: text``, for the stage report and the work log, where the key is a handle."""
-    return f"{gap['kind']} at {gap['field']}: {gap_text(gap)}"
+    return f"{kind_label(gap['kind'])} {at_word()} {gap['field']}: {gap_text(gap)}"
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:

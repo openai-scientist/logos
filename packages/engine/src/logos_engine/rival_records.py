@@ -32,15 +32,6 @@ SAME_PAIR_SO = ", so it is recorded as a rival of "
 SAME_PAIR_BY = "; it is checked by: "
 
 
-def same_pair_line(label: str, pair: str, hid: str, how: str) -> str:
-    """The decided line for ``label``, the student's hypothesis on ``pair`` (``a -> b``) of
-    ``hid``, recorded as a rival of ``hid`` and told apart from it by ``how``."""
-    return (
-        f"{label}{SAME_PAIR_OF}{pair}{SAME_PAIR_AS}{hid}{SAME_PAIR_SO}{hid}{SAME_PAIR_BY}"
-        f"{how.rstrip('.')}."
-    )
-
-
 def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 

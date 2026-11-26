@@ -3,7 +3,9 @@
 from typing import Any
 
 from logos_engine.harness import Checkpoint, current_workspace
+from logos_engine.harness.checkpoint import worded
 
+from logos_experiment_design.checkpoint_words_vi import vi_frame
 from logos_experiment_design.workspace import exploring
 
 CHECKPOINTS: dict[str, Checkpoint] = {
@@ -280,9 +282,16 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     ),
 }
 
+
 #: The first round asks one short question: the direction to try on the exploration rows. It
 #: locks no test, so it has no idea and no long frame.
-DIRECTION = Checkpoint(
+def _with_vi(key: str, base: Checkpoint) -> Checkpoint:
+    """``base`` with its Vietnamese frame, when ``checkpoint_words_vi`` has one."""
+    frame = vi_frame(key, base)
+    return worded(base, vi=frame) if frame is not None else base
+
+
+_DIRECTION = Checkpoint(
     decides="Lock the plan and approve the direction to try on the exploration rows.",
     why="The agent tries these approaches on the exploration rows only; nothing is confirmed.",
     if_approved="The plan is locked. The agent runs the tries and shows what it found. You "
@@ -291,6 +300,7 @@ DIRECTION = Checkpoint(
     otherwise="Nothing starts. Answer no and type what to change.",
     header="Lock",
 )
+DIRECTION = _with_vi("direction", _DIRECTION)
 
 
 class _ByRound(dict[str, Checkpoint]):
@@ -315,4 +325,4 @@ class _ByRound(dict[str, Checkpoint]):
         return found if found is default else self._pick(key, found)
 
 
-CHECKPOINTS = _ByRound(CHECKPOINTS)
+CHECKPOINTS = _ByRound({key: _with_vi(key, found) for key, found in CHECKPOINTS.items()})

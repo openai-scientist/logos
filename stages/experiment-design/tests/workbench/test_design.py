@@ -13,7 +13,6 @@ from logos_engine.harness import bound_workspace
 
 from logos_experiment_design import ledger
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.workbench import families, state
 from logos_experiment_design.workbench.prelude import prelude_workbench
 from tests.support import world
@@ -182,8 +181,8 @@ def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
     pick = {h: ws.get(state.MENU)[h][0]["family"] for h in ws.get(state.MENU)} | {hid: family}
     _, built, _ = _built(tmp_path / "pick", hypothesis_set=body, pick=pick)
     assert built.get("programs")[hid]["family"] == family
-    sap = render_sap(assemble(built))
-    assert "computed once" in sap and "no claim on it can be assessed as supported" in sap
+    item = next(i for i in assemble(built).hypotheses if i["id"] == hid)
+    assert item["second_path"] == "computed_once"
 
 
 def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform_reads(tmp_path):

@@ -1,16 +1,14 @@
 """The texts of the design's gaps, each a template with a key.
 
-Code writes a gap with ``say(key, **parameters)``: the English text is the first form of the
-template filled with the parameters, and the Vietnamese form is the second, found again by the
-catalog (``add_templates``) wherever the text is shown. A parameter is a name, a number or a reason
-another part of the code gave; those stay as they were written. Nothing here reads a result."""
+Code writes a gap with ``say(key, **parameters)``: the text is the template of the run's language
+filled with the parameters, so a gap is stored as the researcher reads it. A parameter is a name, a
+number or a reason another part of the code gave; those stay as they were written. Nothing here
+reads a result."""
 
 from __future__ import annotations
 
-import re
-
 from logos_analysis.finding import DIAGRAM_GAPS
-from logos_engine.i18n import add_templates, add_words
+from logos_engine.harness import current_workspace
 
 #: key -> (English, Vietnamese); ``{name}`` marks a parameter, the same names in both forms.
 TEMPLATES: dict[str, tuple[str, str]] = {
@@ -258,6 +256,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chưa ghi dự đoán về các kết luận trước khi khóa (record_student_forecasts "
         "hỏi người nghiên cứu)",
     ),
+    "reviewer_risk": (
+        "Risk the reviewer raised: {anchor}: {scenario}",
+        "Rủi ro người thẩm định nêu: {anchor}: {scenario}",
+    ),
+    "few_rows_per_parameter": (
+        "{hid}: the smaller arm of the exposure has about {thin} complete rows for each "
+        "parameter of the main program, fewer than {floor}; the set is kept, the estimate is "
+        "imprecise, and the plan adds the comparison {name}",
+        "{hid}: nhóm nhỏ hơn của yếu tố có khoảng {thin} dòng đủ dữ liệu cho mỗi tham số của "
+        "chương trình chính, ít hơn {floor}; bộ được giữ, ước lượng kém chính xác, và kế hoạch "
+        "thêm phép so sánh {name}",
+    ),
     "timing_not_asked": (
         "the researcher has not placed {columns} relative to the exposure, so the design "
         "adjusts only for the columns the timeline or their own answers place before it",
@@ -307,15 +317,26 @@ KIND_LABELS = {
 }
 
 
-def _kind(m: re.Match[str]) -> str:
-    return f"{KIND_LABELS.get(m['kind'], m['kind'])} tại {m['field']}: "
+def run_language() -> str:
+    """The language of the run whose tool is being called; English where no run is bound."""
+    try:
+        return current_workspace().ctx.language
+    except RuntimeError:
+        return "en"
 
 
-def say(key: str, **parameters: object) -> str:
-    """The English text of the gap ``key`` with its ``parameters``."""
-    return TEMPLATES[key][0].format(**parameters)
+def say(key: str, language: str | None = None, **parameters: object) -> str:
+    """The text of the gap ``key`` in ``language`` (the run's when none is given: ``vi``, else
+    English) with its ``parameters``."""
+    english, vietnamese = TEMPLATES[key]
+    return (vietnamese if (language or run_language()) == "vi" else english).format(**parameters)
 
 
-add_templates("vi", TEMPLATES.values())
-_KINDS = "|".join(map(re.escape, KIND_LABELS))
-add_words("vi", anchored=[(re.compile(rf"^(?P<kind>{_KINDS}) at (?P<field>\S+): ", re.M), _kind)])
+def kind_label(kind: str, language: str | None = None) -> str:
+    """The name of a kind of gap in the language of the run; its id in English."""
+    return KIND_LABELS.get(kind, kind) if (language or run_language()) == "vi" else kind
+
+
+def at_word(language: str | None = None) -> str:
+    """The word between the kind of a gap and its field in the plan's list of gaps."""
+    return "tại" if (language or run_language()) == "vi" else "at"
