@@ -9,7 +9,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import Inputs, Seal
+from logos_contract import EnvelopeEntry, Inputs, Seal, UnsealRequest, result_sha256
 from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.base import (
     EXECUTION_RESULTS,
@@ -23,11 +23,12 @@ from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
 from management.datasets.models import DatasetVersion
+from management.research import partitions
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal, RunnerJob
-from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
 from management.research.orchestrator import _with_run_seal
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
@@ -154,8 +155,9 @@ async def _stage(harness, run_id, key):
         )
 
 
-async def _accept(harness, client, session, project, run, fakes, key):
-    """Open the review gate of stage `key`, approve it and accept the stage."""
+async def _accept(harness, client, session, project, run, fakes, key, expect=200):
+    """Open the review gate of stage `key`, approve it and accept the stage; the accept answers
+    `expect`."""
     stage = await _stage(harness, run["id"], key)
     await fakes[key].open_review_gate(stage.engine_run_id)
     base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
@@ -168,10 +170,11 @@ async def _accept(harness, client, session, project, run, fakes, key):
     )
     assert approved.status_code == 200, approved.text
     accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
-    assert accepted.status_code == 200, accepted.text
+    assert accepted.status_code == expect, accepted.text
+    return accepted
 
 
-async def _sealed_run(env, *, finish=False):
+async def _sealed_run(env, *, finish=False, expect=200):
     """A run whose dataset and experiment design stages are accepted; the execution stage is
     running, or accepted with `finish`."""
     harness, client, session, project, version, fakes = env
@@ -188,11 +191,13 @@ async def _sealed_run(env, *, finish=False):
     )
     assert started.status_code == 201, started.text
     run = started.json()["data"]
-    for key in ("dataset", "experiment_design"):
-        await _accept(harness, client, session, project, run, fakes, key)
+    await _accept(harness, client, session, project, run, fakes, "dataset")
+    accepted = await _accept(
+        harness, client, session, project, run, fakes, "experiment_design", expect
+    )
     if finish:
         await _accept(harness, client, session, project, run, fakes, "execution")
-    return run
+    return run if expect == 200 else accepted
 
 
 async def _seals(harness):
@@ -281,6 +286,93 @@ async def test_a_lock_after_an_unseal_of_the_same_run_is_not_confirmatory_and_is
     assert second.split_mask_sha256 == first.split_mask_sha256
     labelled = fakes["execution"].requests[-1].inputs.prior_unseals
     assert any(run["id"] in p.run_ids for p in labelled) is unsealed
+
+
+async def _unseal(harness, run_id: str, gate: str) -> None:
+    """Hold one confirmatory result of the run's lock and open it with the researcher's approval,
+    through the engine routes."""
+    stage = await _stage(harness, run_id, "execution")
+    async with harness.factory() as db:
+        db.add(
+            StageDecision(
+                stage_run_id=stage.id,
+                gate_id=gate,
+                action="answer_gate",
+                payload={"option_id": "approve"},
+                actor="user",
+                decided_by_user_id=(await db.get(ResearchRun, UUID(run_id))).created_by_user_id,
+            )
+        )
+        await db.commit()
+    result = {"id": "H1-main"}
+    held = EnvelopeEntry(
+        lock_id=LOCK.id,
+        spec_hash=LOCK.spec_hash,
+        entry_id="H1-main",
+        kind="confirmatory",
+        job_id="job-1",
+        finished_at="2026-11-01T00:00:00.000000Z",
+        result=result,
+        result_sha256=result_sha256(result),
+    )
+    asked = UnsealRequest(
+        lock_id=LOCK.id,
+        spec_hash=LOCK.spec_hash,
+        entry_ids=["H1-main"],
+        approved_by="user",
+        approval_gate_id=gate,
+        contract_status={},
+    )
+    base = f"/api/v1/internal/engines/execution/runs/{stage.id}"
+    async with harness.client() as engine:
+        posted = await engine.post(
+            f"{base}/envelope", json=held.model_dump(mode="json"), headers=ENGINE_KEY
+        )
+        assert posted.status_code == 200, posted.text
+        opened = await engine.post(
+            f"{base}/unseal", json=asked.model_dump(mode="json"), headers=ENGINE_KEY
+        )
+    assert opened.status_code == 200, opened.text
+
+
+@pytest.mark.parametrize("unsealed", [False, True])  # False is the positive control
+async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken_on_fresh_ones(
+    env, unsealed
+):
+    harness, client, session, project, _, fakes = env
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[Lock], LOCK.model_dump_json().encode())
+    )
+    first = await _sealed_run(env)
+    if unsealed:
+        await _unseal(harness, first["id"], "ask_user-1")
+    await _accept(harness, client, session, project, first, fakes, "execution")
+
+    second = await _sealed_run(env, expect=409 if unsealed else 200)
+
+    seals = await _seals(harness)
+    if unsealed:
+        error = second.json()["error"]
+        assert (second.status_code, error["code"], error["reason"]) == (
+            409,
+            "INVALID_STATE",
+            "M05.PARTITION_SPENT",
+        )
+        assert [s.confirmatory for s in seals] == [True]
+        # the cause the refusal carries: the rule, the part and the earlier run
+        async with harness.factory() as db:
+            run = await db.scalar(select(ResearchRun).where(ResearchRun.id != UUID(first["id"])))
+            cause = await partitions.spent_part(
+                db, run, snapshot_sha256=seals[0].snapshot_sha256, rows=MASK
+            )
+        assert cause.detail() == {
+            "rule": "partition_spent",
+            "part": "confirmation",
+            "run_ids": [first["id"]],
+            "count": 1,
+        }
+    else:
+        assert [s.confirmatory for s in seals] == [True, True]
 
 
 async def test_a_stage_after_experiment_design_gets_the_seal_and_earlier_ones_do_not(env):

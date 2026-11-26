@@ -25,10 +25,12 @@ from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
 from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.research import partitions
+from management.research.case import load
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import RunnerJob
 from management.research.models import ResearchRun, StageDecision, StageRun
-from management.research.seal import latest_artifact, plan_explores
+from management.research.seal import latest_artifact, plan_explores, run_split_digest
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 LOCK_SCHEMA = HANDOFF_SCHEMAS[Lock]
@@ -402,4 +404,15 @@ async def unseal(
     )
     db.add(record)
     await db.flush()
+    # the confirmation rows are no longer unseen: later locks see it in the partition ledger
+    mask = await run_split_digest(db, app_state, run)
+    if mask is not None:
+        await partitions.append(
+            db,
+            run,
+            part=partitions.CONFIRMATION,
+            state="unsealed",
+            snapshot_sha256=load(run).dataset.snapshot_sha256,
+            rows=mask,
+        )
     return _released(record, rows)

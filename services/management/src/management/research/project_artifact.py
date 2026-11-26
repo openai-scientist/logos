@@ -15,6 +15,7 @@ from management.datasets.models import DatasetVersion
 from management.infra.file_store import put_json
 from management.research.case import load
 from management.research.models import ProjectRecord, ResearchRun, RunArtifact, StageRun
+from management.research.partitions import partition_views
 from management.research.platform_settings import load_platform_settings
 from management.research.project_record import backfill_project, snapshot_of
 from management.research.project_views import build_views
@@ -25,7 +26,7 @@ FILENAME = "project_views.json"
 
 
 async def _assemble(
-    db, run: ResearchRun, records, own: set[str], scope: str | None
+    db, run: ResearchRun, records, own: set[str], scope: str | None, partitions: list
 ) -> ProjectViews:
     settings = await load_platform_settings(db)
     problem = load(run).problem
@@ -37,7 +38,7 @@ async def _assemble(
             .where(ResearchRun.project_id == run.project_id)
         )
     }
-    return build_views(
+    views = build_views(
         records,
         run_id=str(run.id),
         run_files=files,
@@ -51,6 +52,7 @@ async def _assemble(
         own_stage_runs=own,
         scope=scope,
     )
+    return views.model_copy(update={"partitions": partitions})
 
 
 async def live_project_views(db, run: ResearchRun, scope: str) -> ProjectViews:
@@ -60,7 +62,8 @@ async def live_project_views(db, run: ResearchRun, scope: str) -> ProjectViews:
     records = (
         await db.scalars(select(ProjectRecord).where(ProjectRecord.project_id == run.project_id))
     ).all()
-    return await _assemble(db, run, records, set(), scope)
+    ledger = await partition_views(db, run, snapshot_of(run))
+    return await _assemble(db, run, records, set(), scope, ledger)
 
 
 async def build_project_views(
@@ -101,9 +104,10 @@ async def build_project_views(
                 if r.kind in ("test", "answer")
                 or (r.kind == "premise" and str(r.stage_run_id) in own)
             ]
-            if not records:
-                return None
-        return await _assemble(db, run, records, own, stage_key)
+        ledger = await partition_views(db, run, snapshot_of(run))
+        if not records and not ledger:
+            return None
+        return await _assemble(db, run, records, own, stage_key, ledger)
     except Exception as exc:
         logger.exception("project views of run %s could not be built", run.id)
         return ProjectViews(

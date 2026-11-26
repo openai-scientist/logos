@@ -22,6 +22,10 @@ __all__ = [
     "EarlierAnswer",
     "KeptAnswer",
     "ObjectPin",
+    "PARTITION_SPENT",
+    "PartitionPart",
+    "PartitionState",
+    "PartitionView",
     "ProjectRecordView",
     "ProjectRequest",
     "ProjectViews",
@@ -45,7 +49,15 @@ RecordKind = Literal[
     "rival",
     "object",
     "request",
+    "partition",
 ]
+#: The parts of a dataset file's rows, and the two states a part of the ledger moves through: it is
+#: ``sealed`` when a confirmatory seal fixes it, ``unsealed`` once the results held for it were
+#: opened and the rows are no longer unseen.
+PartitionPart = Literal["exploration", "confirmation", "reserve"]
+PartitionState = Literal["sealed", "unsealed"]
+#: The machine-readable cause of the refusal of a confirmatory seal on a part that is not unseen.
+PARTITION_SPENT = "partition_spent"
 #: Where a request goes: the researcher, or the scope of a stage.
 RequestTarget = Literal["researcher", "dataset", "hypothesis", "experiment_design", "execution"]
 RequestKind = Literal["question", "reopen", "revisit", "change_design", "other"]
@@ -238,6 +250,20 @@ class ClaimView(ContractModel):
     verdicts: list[ClaimVerdict] = Field(default_factory=list)
 
 
+class PartitionView(ContractModel):
+    """One part of the rows of the viewing run's dataset file, as the partition ledger holds it:
+    ``(snapshot_sha256, rows, part)`` and its state. ``run_ids`` are the runs of the viewing
+    project that unsealed it; ``count`` is every run, of any project, that did."""
+
+    snapshot_sha256: str
+    #: The split mask digest of the rows the part belongs to.
+    rows: str
+    part: PartitionPart
+    state: PartitionState
+    run_ids: list[str] = Field(default_factory=list)
+    count: int = Field(default=0, ge=0)
+
+
 class TriedCount(ContractModel):
     """How many times a procedure was tried on the same snapshot and rows: the project tried
     ledger. A stage reads it to raise the bar for a candidate."""
@@ -284,6 +310,11 @@ class ProjectViews(ContractModel):
     premises: list[SettledPremise] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The open requests addressed to the viewing scope (or to every scope that reads them).
     requests: list[ProjectRecordView] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The ledger of the parts of this run's dataset file that a lock fixed or an unseal opened,
+    #: in any project; empty while no part has been sealed.
+    partitions: list[PartitionView] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
     #: Why the views are incomplete, for example when building them failed.

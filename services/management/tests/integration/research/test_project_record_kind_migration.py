@@ -6,7 +6,7 @@ from pathlib import Path
 
 from management.research.models import ProjectRecord
 
-PATH = Path(__file__).parents[3] / "alembic/versions/20261126_0104_project_record_object_request.py"
+PATH = Path(__file__).parents[3] / "alembic/versions/20261127_0105_project_record_partition.py"
 
 
 def _load():
@@ -48,6 +48,6 @@ def test_the_migration_allows_the_kinds_of_the_model_and_goes_back(monkeypatch):
     migration.upgrade()
     assert _kinds(op.checks[-1]) == _kinds(model)
     migration.downgrade()
-    # positive control: the kinds before the migration lack these two, so the check can fail
-    assert _kinds(op.checks[-1]) == _kinds(model) - {"object", "request"}
-    assert any("'object', 'request'" in sql for sql in op.executed)
+    # positive control: the kinds before the migration lack this one, so the check can fail
+    assert _kinds(op.checks[-1]) == _kinds(model) - {"partition"}
+    assert any("'partition'" in sql for sql in op.executed)

@@ -733,7 +733,8 @@ def build_views(
     addressed to it."""
     every = ordered(records)
     # a premise reaches the run as a record it takes, never as a line of the records view
-    rows = [r for r in every if r.kind != "premise"]
+    # and the partition ledger reaches it as `partitions`, spanning projects
+    rows = [r for r in every if r.kind not in ("premise", "partition")]
     claims = claim_views(rows, viewer_snapshot)
     tried = tried_counts(rows)
     work = open_work(rows, claims)
