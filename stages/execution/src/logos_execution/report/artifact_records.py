@@ -23,7 +23,7 @@ _PUBLISHED = frozenset(
         names.STORY_FILE,
     }
 )
-_MEDIA = {".json": "application/json", ".md": "text/markdown"}
+_MEDIA ={".json": "application/json", ".md": "text/markdown"}
 
 
 def artifact_records(ctx: RunContext, own_file: str) -> list[dict[str, Any]]:

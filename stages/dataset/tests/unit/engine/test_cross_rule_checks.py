@@ -9,8 +9,6 @@ from tests.fixtures import pair
 from tests.support import as_researcher, call, mapped, prepared
 
 SKIP_ID = "cross:not_asked:Employment+RemoteWork"
-
-
 def _with_two_answers_of_the_unemployed() -> bytes:
     """The unemployed (every fifth row) skip RemoteWork; two of them answered it anyway."""
     frame = pair.primary_frame()

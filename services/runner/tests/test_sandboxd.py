@@ -65,11 +65,8 @@ async def chunks(data: bytes):
 KEYED = {SERVICE_KEY_HEADER: KEY}
 FOURTH = tar([("params.json", PARAMS), ("bundle.py", b""), ("input.parquet", b"x"), ("x", b"")])
 BAD_PARAMS = tar(
-    [
-        ("params.json", b'{"seconds": 1e9, "control": null}'),
-        ("bundle.py", b""),
-        ("input.parquet", b"x"),
-    ]
+    [("params.json", b'{"seconds": 1e9, "control": null}'), ("bundle.py", b""),
+     ("input.parquet", b"x")]
 )
 ROWS = [
     pytest.param({}, body(100), 401, id="no_key"),
@@ -100,27 +97,15 @@ async def test_sandboxd_runs_only_a_keyed_input_tar_within_the_body_cap(headers,
 
 
 ESTIMATE = {
-    "estimate": {
-        "value": 1.0,
-        "ci_low": 0.5,
-        "ci_high": 1.5,
-        "ci90_low": 0.6,
-        "ci90_high": 1.4,
-        "p_value": 0.01,
-        "n_used": 10,
-    },
+    "estimate": {"value": 1.0, "ci_low": 0.5, "ci_high": 1.5, "ci90_low": 0.6, "ci90_high": 1.4,
+                 "p_value": 0.01, "n_used": 10},
     "negative_control": None,
     "error": None,
 }
 SERVER = [
     # sandboxd stays busy past every try: the runner reports the sandbox, not a failed analysis
-    pytest.param(
-        429,
-        None,
-        SandboxError("sandbox_unavailable", "sandboxd stayed busy"),
-        BUSY_TRIES,
-        id="busy_past_every_try",
-    ),
+    pytest.param(429, None, SandboxError("sandbox_unavailable", "sandboxd stayed busy"),
+                 BUSY_TRIES, id="busy_past_every_try"),
     pytest.param(200, {"result": ESTIMATE}, ESTIMATE, 1, id="answered"),
 ]
 

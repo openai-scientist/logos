@@ -252,9 +252,9 @@ async def test_a_researcher_deletes_only_their_own_dataset(harness: Harness) -> 
         base = f"{PROJECTS}/{project['id']}/datasets"
 
         mine = (await upload_dataset(client, session, project["id"], name="Mine")).json()["data"]
-        theirs = (await upload_dataset(other_client, other, project["id"], name="Theirs")).json()[
-            "data"
-        ]
+        theirs = (
+            await upload_dataset(other_client, other, project["id"], name="Theirs")
+        ).json()["data"]
 
         denied = await other_client.delete(
             f"{base}/{mine['id']}", headers=mutation_headers(other["csrf_token"])

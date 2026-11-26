@@ -172,8 +172,6 @@ READABLE = (
 
 def _as_stored(_ws: Workspace, value: Any) -> Any:
     return value
-
-
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
 #: The most turns of a repair task: a contract item or a blocking review finding.
 REPAIR_TURNS = 12
@@ -415,9 +413,9 @@ def _claims_task(ws: Workspace) -> str:
         return ""
     return (
         "Develop the researcher's question into hypotheses worth testing. Start from what the "
-        'run holds: the object "snapshot" (the dataset hand-off with its findings and limits, '
+        "run holds: the object \"snapshot\" (the dataset hand-off with its findings and limits, "
         "and research leads when it has them), the evidence cards and the map, the brief, "
-        '"earlier_results" and "exploration_scans" when they exist, and the researcher\'s own '
+        "\"earlier_results\" and \"exploration_scans\" when they exist, and the researcher's own "
         "words. The researcher's own claim is one candidate and stays as it is: its columns, "
         "direction and words are theirs, but the line code wrote for it is a template, so write "
         "it as a scientific statement with write_student_statement. You may propose "

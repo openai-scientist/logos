@@ -186,8 +186,7 @@ def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
 
 
 @pytest.mark.parametrize(
-    ("explicit", "researchers"),
-    [(False, 0), (True, 2)],  # True: the positive control
+    ("explicit", "researchers"), [(False, 0), (True, 2)]  # True: the positive control
 )
 def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_researcher(
     state, explicit, researchers

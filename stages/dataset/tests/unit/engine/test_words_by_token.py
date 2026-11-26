@@ -9,8 +9,6 @@ from logos_dataset import items
 from tests.support import as_researcher, call, prepared
 
 _SIZE = 1000
-
-
 def _table(word: str, columns: list[str]) -> bytes:
     filled = ["yes"] * (_SIZE - 300) + [word] * 300
     return pd.DataFrame({c: filled for c in columns}).to_csv(index=False).encode()

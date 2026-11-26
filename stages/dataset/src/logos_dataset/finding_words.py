@@ -353,7 +353,9 @@ _CONSEQUENCES_VI = {
     "mixed_unit": "Các lượng được tính bằng nhiều loại tiền hoặc đơn vị: chúng không so sánh được "
     "cho đến khi được quy đổi.",
 }
-CONSEQUENCES: Templates = [(impact.CONSEQUENCES[key], vi) for key, vi in _CONSEQUENCES_VI.items()]
+CONSEQUENCES: Templates = [
+    (impact.CONSEQUENCES[key], vi) for key, vi in _CONSEQUENCES_VI.items()
+]
 
 _CLUSTERED_VI = (
     "các hồi quy tuyến tính và logistic gom sai số chuẩn theo đơn vị, nên khoảng tin cậy của "
@@ -523,7 +525,8 @@ _LIMITS: Templates = [
     (
         "it is not shown that the sample stands for the larger set (sampling: not stated, "
         "represents: not stated)",
-        "chưa chứng tỏ được mẫu đại diện cho nhóm lớn hơn (chọn mẫu: chưa nêu, đại diện: chưa nêu)",
+        "chưa chứng tỏ được mẫu đại diện cho nhóm lớn hơn (chọn mẫu: chưa nêu, đại diện: chưa "
+        "nêu)",
     ),
     (
         "how the source was collected and sampled is stated but not confirmed by the "
@@ -649,8 +652,10 @@ _PAIRS: Templates = [
         "kiểm tra {k} báo có vấn đề với {c_item}",
     ),
     (
-        "; {c} was recorded after {x}, so it is a possible mediator and not a column to adjust for",
-        "; {c} được ghi sau {x}, nên nó có thể là biến trung gian chứ không phải cột để điều chỉnh",
+        "; {c} was recorded after {x}, so it is a possible mediator and not a column to adjust "
+        "for",
+        "; {c} được ghi sau {x}, nên nó có thể là biến trung gian chứ không phải cột để điều "
+        "chỉnh",
     ),
     *[
         (
@@ -892,7 +897,9 @@ _MEASURE_MEANS_VI = {
 def _anomalies() -> Templates:
     from logos_dataset import anomalies
 
-    found: Templates = [(anomalies._COLUMN_REASONS[k], v) for k, v in _COLUMN_REASONS_VI.items()]
+    found: Templates = [
+        (anomalies._COLUMN_REASONS[k], v) for k, v in _COLUMN_REASONS_VI.items()
+    ]
     found += [(anomalies._MEASURE_MEANS[k], v) for k, v in _MEASURE_MEANS_VI.items()]
     found += [
         (
@@ -976,10 +983,8 @@ def _anomalies() -> Templates:
         "; một giá trị trung bình hoặc một hồi quy trên nó có thể chạy theo vài dòng, nên hãy đọc "
         "nó bằng một thước đo vững hoặc nêu giới hạn"
     )
-    far = (
-        "{n_c} values lie very far from the middle of the column",
-        "{n_c} giá trị nằm rất xa giữa của cột",
-    )
+    far = ("{n_c} values lie very far from the middle of the column", "{n_c} giá trị nằm rất xa "
+           "giữa của cột")
     for side, side_vi in (("left", "trái"), ("right", "phải")):
         lopsided = (
             f"its middle is lopsided, with a long {side} tail",

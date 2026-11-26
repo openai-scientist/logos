@@ -16,7 +16,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("auth_sessions", sa.Column("reauthenticated_at", sa.DateTime(timezone=True)))
+    op.add_column(
+        "auth_sessions", sa.Column("reauthenticated_at", sa.DateTime(timezone=True))
+    )
     op.drop_constraint("ck_email_otps_purpose", "email_otps", type_="check")
     op.create_check_constraint(
         "ck_email_otps_purpose", "email_otps", "purpose IN ('sign_in', 'reauth')"

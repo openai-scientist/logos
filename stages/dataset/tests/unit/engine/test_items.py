@@ -220,7 +220,6 @@ def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
 
 # -- numeric oddities found by code ---------------------------------------------------------------
 
-
 def test_the_split_is_red_when_a_unit_or_a_copy_has_rows_in_two_parts(state):
     ctx, ws = state
     mapped(ctx, ws)

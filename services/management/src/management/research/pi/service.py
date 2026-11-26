@@ -476,7 +476,9 @@ async def fail_consultation(db, consultation, code, message, *, app_state=None) 
         return
     if advises(consultation) and stage_run is not None:
         # Advice only: the stage shows it as degraded and the researcher accepts as usual.
-        set_advice(stage_run, "degraded", text=ADVICE_DEGRADED, consultation_id=consultation.id)
+        set_advice(
+            stage_run, "degraded", text=ADVICE_DEGRADED, consultation_id=consultation.id
+        )
         return
     await emit_attention(
         db,

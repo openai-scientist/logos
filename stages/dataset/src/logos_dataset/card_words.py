@@ -622,7 +622,9 @@ def _lines() -> Templates:
             "; một cách đọc tài liệu, chưa được xác nhận)",
         ),
     ]
-    found += [(f"\n- {en} of ", f"\n- {vi}") for en, vi in _CONFIRMED_KINDS_VI.items()]
+    found += [
+        (f"\n- {en} of ", f"\n- {vi}") for en, vi in _CONFIRMED_KINDS_VI.items()
+    ]
     found += [
         (
             "confirmed at an earlier run on the same file, {at}",

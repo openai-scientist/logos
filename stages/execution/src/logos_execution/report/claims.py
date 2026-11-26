@@ -369,7 +369,9 @@ def assumption_notes(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> l
     return [*_named_anomalies(snapshot, hypothesis, _ASSUMED_ANOMALIES), *one_read]
 
 
-def declared_prior(prior: Mapping[str, Any], records: Sequence[Decision]) -> Mapping[str, Any]:
+def declared_prior(
+    prior: Mapping[str, Any], records: Sequence[Decision]
+) -> Mapping[str, Any]:
     """The prior knowledge of a hypothesis: the locked plan's, or, when the plan holds no
     declaration, the researcher's ``prior_look`` record in force, made after the lock. The locked
     plan is never changed; the declaration is the researcher's word and no system record

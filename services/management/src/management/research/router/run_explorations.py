@@ -77,7 +77,7 @@ def _out(note: ExplorationNote) -> ExplorationOut:
     description=(
         "Only the exploration rows of the run's split reach the explorer; confirmation and "
         "reserve rows never do. The answer is kept as a note, labelled exploratory. An explorer "
-        'that fails or times out gives a note with `status` "error" and a short `message`, '
+        "that fails or times out gives a note with `status` \"error\" and a short `message`, "
         "not a 500. Answers 503 EXPLORER_OFF when no explorer is configured, 409 "
         "SPLIT_NOT_DECIDED before the dataset stage is accepted, 409 DATASET_IS_LOCAL for a "
         "file that stays on the researcher's machine, and 409 RUN_FINISHED for an ended run."

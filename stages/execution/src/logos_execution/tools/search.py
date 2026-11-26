@@ -26,7 +26,7 @@ _CODE = (
     "number per row of test; with an exposure in the main program also fit_exposure(train) -> "
     "model and predict_exposure(model, test) -> the probability of exposure (or the expected "
     "value of a continuous exposure) for each row of test; an exposure of two text levels is read "
-    'as 1 for the level that sorts last (case-folded) and 0 for the other, so "no" < "yes" '
+    "as 1 for the level that sorts last (case-folded) and 0 for the other, so \"no\" < \"yes\" "
     "makes yes the exposed level. It also defines analyze(frame) -> dict "
     "with the keys value, ci_low, ci_high, ci90_low, ci90_high, p_value and n_used: the estimate "
     "of the effect of the exposure on the outcome that the committed code gives on the "
