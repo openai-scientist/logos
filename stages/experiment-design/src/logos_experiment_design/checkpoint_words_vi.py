@@ -1,22 +1,60 @@
-"""The words of the checkpoint frames of this stage, in Vietnamese.
+"""The Vietnamese frames of the checkpoints of this stage.
 
-Each entry is keyed by the English the checkpoint holds, so the frame shows the Vietnamese through
-``CATALOGS["vi"].text``. Importing the module registers them. They move to the per-action frames
-of the engine when that API exists."""
+``vi_frame(key, base)`` is the frame the researcher reads in a Vietnamese run, written whole; the
+checkpoint of ``checkpoints`` carries it beside its English frame. A checkpoint with no entry here
+shows its English frame."""
 
 from __future__ import annotations
 
-from logos_engine.i18n import add_words
+from dataclasses import replace
 
-from logos_experiment_design.checkpoints import CHECKPOINTS
+from logos_engine.harness.checkpoint import Checkpoint
+
+#: The topic label of each English header, in at most 12 characters.
+_HEADERS = {
+    "Margin": "Ngưỡng",
+    "Comparison": "So sánh",
+    "Adjustment": "Điều chỉnh",
+    "Population": "Quần thể",
+    "Neg. control": "Đối chứng âm",
+    "Own question": "Câu riêng",
+    "Kept design": "Thiết kế giữ",
+    "Extra design": "Thiết kế phụ",
+    "Try design": "Thử thiết kế",
+    "Power": "Lực kiểm",
+    "Family": "Họ mô hình",
+    "Lock": "Khóa",
+}
 
 
-def _checkpoint(key: str, **fields: str) -> dict[str, str]:
-    found = dict.__getitem__(CHECKPOINTS, key)
-    return {getattr(found, name): said for name, said in fields.items()}
+def _checkpoint(key: str, **fields: str) -> dict[str, dict[str, str]]:
+    return {key: fields}
 
 
-_WORDS: dict[str, str] = {
+def vi_frame(key: str, base: Checkpoint) -> Checkpoint | None:
+    """The Vietnamese frame of the checkpoint ``key`` whose English frame is ``base``."""
+    fields = _WORDS.get(key)
+    if fields is None:
+        return None
+    return replace(
+        base,
+        **fields,
+        header=_HEADERS.get(base.header, base.header),
+        done_by="",
+        said={},
+    )
+
+
+_WORDS: dict[str, dict[str, str]] = {
+    **_checkpoint(
+        "direction",
+        decides="Khóa kế hoạch và đồng ý hướng sẽ thử trên các dòng khám phá.",
+        why="Agent chỉ thử các cách này trên các dòng khám phá; chưa có gì được xác nhận.",
+        if_approved="Kế hoạch được khóa. Agent chạy các lần thử và cho bạn xem điều tìm được. "
+        "Sau đó bạn chọn kết quả nào, nếu có, để xác nhận trên các dòng niêm phong.",
+        risk="Một hướng bạn không muốn chỉ tốn một lượt thử, chưa phải một kết quả.",
+        otherwise="Chưa có gì bắt đầu. Trả lời không và gõ điều cần đổi.",
+    ),
     **_checkpoint(
         "experiment_design.lock_plan",
         decides="Khóa phép kiểm của kết quả đã chọn trên các dòng xác nhận.",
@@ -147,4 +185,3 @@ _WORDS: dict[str, str] = {
         risk="Nếu bạn không biết, đề xuất của agent quyết định so ai với ai.",
     ),
 }
-add_words("vi", phrases=_WORDS)
