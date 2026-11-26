@@ -1,8 +1,9 @@
-"""What a stage wrote in English, read in the language the run's project is read in.
+"""What a stage wrote in another language, read in the language the run's project is read in.
 
-The agents of a Vietnamese run write to the researcher in Vietnamese; the documents code writes
-(a finding, a report) are English. When such a document is downloaded, each paragraph is put in
-Vietnamese by one call to the run's stage model, and code keeps a paragraph's translation only when
+The stage agents write in the run's language; a paragraph code or an older document left in
+another language is put in the run's language when the document is downloaded, by one call to the
+run's stage model. A paragraph already in the run's language, or one whose language cannot be
+told, is not sent. Code keeps a paragraph's translation only when
 it holds every number, every name in backticks and every column-like name of the English, as many
 times as the English does (S1). Any other paragraph stays as it was written. A table, a fenced
 block and a paragraph with no words are never sent.
@@ -22,7 +23,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
-from logos_contract.language import DEFAULT_LANGUAGE, NAMES, facts
+from logos_contract.language import DEFAULT_LANGUAGE, NAMES, detect_language, facts
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -86,13 +87,20 @@ def blocks(text: str) -> list[tuple[str, bool]]:
     return parts
 
 
+def _needs(paragraph: str, language: str) -> bool:
+    """Whether a paragraph is written in a language other than the run's. One already in the run's
+    language, or one whose language cannot be told (short or mixed), is left as written."""
+    written = detect_language(paragraph)
+    return written is not None and written != language
+
+
 async def translate(db: AsyncSession, app_state, run: ResearchRun, text: str) -> str:
     """``text`` in the run's language, paragraph by paragraph; as written in English when the
     project is read in English, the run has no tokens left or no model can be reached."""
     language = await run_language(db, run)
     if language == DEFAULT_LANGUAGE or language not in NAMES:
         return text
-    parts = blocks(text)
+    parts = [(p, sent and _needs(p, language)) for p, sent in blocks(text)]
     kept = await _kept(db, run, language, {_digest(p) for p, sent in parts if sent})
     missing = list(dict.fromkeys(p for p, sent in parts if sent and _digest(p) not in kept))
     if missing and run.tokens_used < run.token_budget:

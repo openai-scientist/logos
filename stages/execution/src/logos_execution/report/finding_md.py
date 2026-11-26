@@ -129,39 +129,6 @@ def _open_rivals(verdict: Mapping[str, Any]) -> list[str]:
     return [p.strip() for p in reason.split(_OPEN, 1)[1].split("; ") if p.strip()]
 
 
-def _bias_line(answer: Any, lang: str) -> str:
-    """How strong an unrecorded cause of both would have to be to explain the difference away,
-    for a difference between two groups, by the closed form of a binary unmeasured cause with no
-    interaction (VanderWeele and Arah, 2011): its effect on the outcome times how much more
-    common it is among the exposed equals the estimate."""
-    if answer.estimate is None or "between the two groups" not in answer.unit:
-        return ""
-    estimate, low = abs(answer.estimate), answer.ci_low
-    unit = answer.unit.split(" units", 1)[0]
-    joiner = _t("f_bias_or", lang)
-    examples = joiner.join(
-        _t(
-            "f_bias_example",
-            lang,
-            unit=unit,
-            effect=_n(effect, lang),
-            share=_n(100 * estimate / effect, lang),
-        )
-        for effect in (estimate * 1.5, estimate * 2.5)
-    )
-    to_zero = ""
-    if low is not None and answer.ci_high is not None and low > 0:
-        to_zero = _t("f_bias_to_zero", lang, low=_n(low, lang))
-    return _t(
-        "f_bias",
-        lang,
-        unit=unit,
-        estimate=_n(estimate, lang),
-        examples=examples,
-        to_zero=to_zero,
-    )
-
-
 def _credit(records: Sequence[Decision], premise: Any, lang: str) -> str:
     """Who made a premise, crediting the researcher when every column of a set code built is one
     they placed before the exposure."""
@@ -351,11 +318,6 @@ def _section(
     ]
 
     # what it shows and does not show
-    association = (finding.claim_kind or verdict.get("claim_ceiling")) in (
-        "associates",
-        "association",
-        "compares",
-    )
     named = list(dict.fromkeys(str(c.value) for c in unmeasured_causes(records, exposure, outcome)))
     settled = settled_order(records, exposure, outcome) if exposure and outcome else None
     shown_open = []
@@ -366,15 +328,6 @@ def _section(
             rival = _t("f_cause_unmeasured", lang, named=", ".join(named))
         shown_open.append(rival.split(": to explain", 1)[0])
     lines.append(_t("f_shows_head", lang))
-    if association and exposure:
-        lines.append(
-            _t(
-                "f_shows_association",
-                lang,
-                outcome=outcome or _t("f_the_outcome", lang),
-                exposure=exposure,
-            )
-        )
     if finding.claim_kind and finding.decided_by:
         lines.append(
             _t(
@@ -396,8 +349,6 @@ def _section(
                 ground=_ground(settled, lang),
             )
         )
-    if bias := _bias_line(answer, lang):
-        lines.append(f"- {bias}")
     for limit in finding.limits:
         if limit.changes_claim:
             continue
@@ -438,14 +389,6 @@ def _section(
     lines.append(_t("f_next_head", lang))
     if finding.settles is not None:
         lines.append(f"- {_coded(finding.settles.why or finding.settles.kind)}")
-    if named and exposure:
-        lines.append(_t("f_credit_named", lang, exposure=exposure, named=", ".join(named)))
-    elif shown_open and exposure:
-        lines.append(_t("f_credit_open", lang, exposure=exposure))
-    if finding.claim == "unsupported":
-        lines.append(_t("f_unsupported_next", lang))
-    if not finding.settles and not shown_open and finding.claim == "supported":
-        lines.append(_t("f_replicate", lang))
     lines.append("")
 
     facts = {f["key"]: f["value"] for f in (bundle.get("interpretation") or {}).get("facts") or []}

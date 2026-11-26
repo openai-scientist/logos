@@ -20,9 +20,9 @@ from tests.helpers.research import seed_artifact
 KEPT = "Of 346 students, 12 had no exam score."
 CHANGED = "The estimate is 0.42 (95% CI 0.10 to 0.74)."
 TABLE = "| n | 346 |\n|---|---|"
-FINDING = f"# Finding\n\n{KEPT}\n\n{CHANGED}\n\n{TABLE}\n"
+WRITTEN = "Số giờ tự học liên quan đến điểm thi của sinh viên."  # already in the run's language
+FINDING = f"# Finding\n\n{KEPT}\n\n{CHANGED}\n\n{WRITTEN}\n\n{TABLE}\n"
 VIETNAMESE = {
-    "# Finding": "# Kết quả",
     KEPT: "Trong 346 sinh viên, 12 em không có điểm thi.",
     CHANGED: "Ước lượng là 0.24 (KTC 95% 0.10 đến 0.74).",  # 0.42 became 0.24
 }
@@ -94,8 +94,10 @@ async def test_a_markdown_result_reads_in_vietnamese_with_every_number_kept(tmp_
         shown = first.content.decode()
         assert VIETNAMESE[KEPT] in shown and KEPT not in shown  # kept every number: translated
         assert CHANGED in shown and "0.24" not in shown  # changed a number: served as written
-        assert TABLE in shown and "# Kết quả" in shown
+        assert TABLE in shown and WRITTEN in shown
         assert again.content == first.content
-        assert sent == [["# Finding", KEPT, CHANGED]]  # one call; the table is never sent
+        # one call: only the English paragraphs; the table, the Vietnamese paragraph and the
+        # heading whose language cannot be told are never sent
+        assert sent == [[KEPT, CHANGED]]
         assert [(e.input_tokens, e.output_tokens) for e in booked] == [(70, 30)]
         assert run.tokens_used >= 100
