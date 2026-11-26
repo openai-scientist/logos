@@ -15,7 +15,7 @@ from logos_engine import AskOption
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Ask, QuestionRefused, Workspace
 
-from logos_experiment_design import adjustment, covariates, ledger, premises, timing
+from logos_experiment_design import adjustment, covariates, ledger, lines_words, premises, timing
 from logos_experiment_design.tools.common import ask_researcher
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import hypotheses_of, hypothesis_of, mapping, put
@@ -172,14 +172,17 @@ def reference_lines(ws: Workspace, hid: str) -> list[str]:
     found = []
     for column in (c for c in pre if c not in main):
         said = roles.get(column)
-        why = f"{said['role']}: {said['reason']}" if said else "the agent gave it no role"
+        lang = ws.ctx.language
+        why = (
+            lines_words.reason(f"{said['role']}: {said['reason']}", lang)
+            if said
+            else lines_words.line("no_role", lang)
+        )
         found.append(
-            f"{hid}: the comparison {name} adjusts for {column}, which the main set leaves out "
-            f"({why})"
+            lines_words.line("comparison_adds", lang, hid=hid, name=name, column=column, why=why)
         )
     found += [
-        f"{hid}: the main set adjusts for {column}, which the comparison {name} does not: the "
-        "timeline does not place it before the exposure"
+        lines_words.line("comparison_drops", ws.ctx.language, hid=hid, name=name, column=column)
         for column in main
         if column not in pre
     ]

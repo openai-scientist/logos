@@ -47,7 +47,7 @@ from logos_engine.harness import (
 from logos_engine.harness.questions import owed as asks_only_owed
 from pydantic import BaseModel
 
-from logos_experiment_design import covariates, ledger
+from logos_experiment_design import covariates, ledger, lines_words
 from logos_experiment_design.earlier import (
     OTHER_QUESTION,
     earlier_timing,
@@ -239,14 +239,18 @@ def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:
 def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     """The line that asks the order of one exposure and outcome, with what each word means."""
     exposure, outcome = _order_pair(ws, item)
-    return (
-        f"- {item.column}: when {outcome} came, relative to {exposure}, in "
-        f"{', '.join(item.hypotheses)}. {BEFORE}: {outcome} was recorded first, then {exposure}; "
-        f"{AFTER}: {outcome} was recorded after {exposure} ({exposure} could have changed it); "
-        f"{UNKNOWN}: you cannot say. If nobody confirms this order, the claim stands as an "
-        f"association at most."
-        f"{_evidence(ws, exposure)}{_evidence(ws, outcome)}{earlier}"
+    row = lines_words.line(
+        "order_row",
+        ws.ctx.language,
+        key=item.column,
+        outcome=outcome,
+        exposure=exposure,
+        hids=", ".join(item.hypotheses),
+        before=BEFORE,
+        after=AFTER,
+        unknown=UNKNOWN,
     )
+    return f"{row}{_evidence(ws, exposure)}{_evidence(ws, outcome)}{earlier}"
 
 
 def headline_of(ws: Workspace, listed: list[Ranked]) -> str:

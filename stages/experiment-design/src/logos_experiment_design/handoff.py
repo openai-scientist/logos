@@ -21,7 +21,7 @@ from logos_experiment_design.workspace import hypotheses_of
 
 
 def build_exp_plan(ws: Workspace) -> str:
-    return render_sap(assemble(ws))
+    return render_sap(assemble(ws), ws.ctx.language)
 
 
 def build_analysis_plan(ws: Workspace) -> AnalysisPlan:

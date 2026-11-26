@@ -21,6 +21,7 @@ from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design import plan as plan_module
 from logos_experiment_design.chosen import lock_lines as chosen_lock_lines
 from logos_experiment_design.earlier import carried_lines
+from logos_experiment_design.lock_words import say
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
 from logos_experiment_design.tools import described, folded, mediated, teach_back
 from logos_experiment_design.tools.aside import set_aside_words
@@ -68,18 +69,14 @@ class ReopenArgs(BaseModel):
 #: beyond the researcher's question, ``wide`` adds subgroups and modifiers from the columns the plan
 #: names, ``free`` lets the agent try every reasonable direction up to the tree caps.
 SCOPES = ("narrow", "wide", "free")
-_SCOPE_LABELS = {
-    "narrow": "Lock the plan; try only my question",
-    "wide": "Lock the plan; also try subgroups",
-    "free": "Lock the plan; try every direction",
-}
-_SCOPE_DOES = {
-    "narrow": "Only your question: no subgroup, no extra variable; the fewest tests.",
-    "wide": "Your question plus subgroups and modifiers from the plan's columns; more tests, "
-    "stricter BH correction.",
-    "free": "Every reasonable direction up to the tree caps; the most tests, the strictest BH "
-    "correction.",
-}
+
+
+def _scope_label(scope: str) -> str:
+    return say(f"scope_{scope}", current_workspace().ctx.language)
+
+
+def _scope_does_of(scope: str) -> str:
+    return say(f"does_{scope}", current_workspace().ctx.language)
 
 
 class ScopeNote(BaseModel):
@@ -115,20 +112,6 @@ class LockArgs(BaseModel):
     )
 
 
-AGENT_CHOICES = (
-    "What the agent chose in this design, each with its reason. These are not your answers: to "
-    "change one, answer no and type which."
-)
-AGENT_READING = (
-    "How the agent reads this design, in its own words. Code did not check these sentences; "
-    "where they differ from the lines above, the lines above are the plan:"
-)
-#: The head of the gaps in the lock question: what the plan locks without, as limits.
-GAPS_HEAD = "Not done before the lock; the plan locks with each as a limit the result states:"
-TEACH_BACK_ASK = (
-    "Before you approve, type one sentence in your own words that says what this design can tell "
-    "and what it cannot. The lock records it with the plan."
-)
 TEACH_BACK_MISSING = (
     "the lock needs the researcher's teach-back sentence: ask them to type one sentence that "
     "says what the design can tell and what it cannot in the answer that approves lock_plan, "
@@ -296,19 +279,17 @@ def _covariates(ws: Workspace, hid: str) -> list[str]:
 def _split_words(ws: Workspace) -> str:
     split = split_of(ws)
     fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    lang = ws.ctx.language
     if split_kind(ws) == ALL_ROWS:
-        return (
-            "no confirmation part, by your choice: every row is used, and every result is "
-            "exploratory"
-        )
+        return say("split_all_rows", lang)
     if not fractions:
-        return "no split: all rows are used for the confirmatory test"
+        return say("split_none", lang)
     parts = [
-        f"{name} {round(share * 100)}%" + (f" ({sizes[name]} rows)" if name in sizes else "")
+        f"{name} {round(share * 100)}%"
+        + (say("rows_count", lang, n=sizes[name]) if name in sizes else "")
         for name, share in fractions.items()
     ]
-    counted = "; the counts are of the rows with every question column filled" if sizes else ""
-    return ", ".join(parts) + counted
+    return ", ".join(parts) + (say("split_counted", lang) if sizes else "")
 
 
 def _unit_lines(ws: Workspace, hid: str) -> list[str]:
@@ -452,12 +433,6 @@ def capped_lines(ws: Workspace) -> list[str]:
     return lines
 
 
-LOCK_NOTE = (
-    "Locking records the plan before any result. It does not make the plan correct: a flaw in "
-    "the plan stays in every result."
-)
-
-
 def power_lines(ws: Workspace) -> list[str]:
     """What each design can detect, as the lock question shows it: the measured power at the
     smallest effect that matters and the label it allows, or in words that no power is measured
@@ -591,36 +566,39 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     risks.record_missing(ws)
     shown_elsewhere = {workbench.REVIEW_FINDING_OPEN}
     gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] not in shown_elsewhere]
+    lang = ws.ctx.language
     gaps += [
-        f"{hid}: no first answer ({answer.get('reason')})"
+        say("no_first_answer", lang, hid=hid, reason=answer.get("reason"))
         for hid, answer in (ws.get(workbench.FIRST_ANSWERS) or {}).items()
         if "estimate" not in answer
     ]
     reading = explanation.strip()
-    asked_head = "Your requests and where each stands:"
+    asked_head = say("asked_head", lang)
     chosen = choices.choice_lines(ws)
     foreseen = outlook.lines(ws)
     parts = [
         # the open decision leads: the foreseen claim, then each premise it rests on
-        "\n".join(["What this plan is likely to conclude:", *foreseen]) if foreseen else "",
+        "\n".join([say("likely_head", lang), *foreseen]) if foreseen else "",
         premise_words(ws),
         "\n".join(f"- {line}" for line in described.lines(ws)),
         plan_words(ws),
-        "\n".join([AGENT_CHOICES, *[f"- {line}" for line in chosen]]) if chosen else "",
+        "\n".join([say("agent_choices", lang), *[f"- {line}" for line in chosen]])
+        if chosen
+        else "",
         "\n".join(considered_lines(ws)),
         "\n".join(own_question_lines(ws)),
-        "\n".join(f"Set aside: {line}" for line in set_aside_words(ws)),
+        "\n".join(say("set_aside", lang, line=line) for line in set_aside_words(ws)),
         "\n".join(power_lines(ws)),
-        "\n".join([AGENT_READING, reading]) if reading else "",
+        "\n".join([say("agent_reading", lang), reading]) if reading else "",
         "\n".join(carried_lines(ws)),
-        "\n".join([GAPS_HEAD, *[f"- {g}" for g in gaps]]) if gaps else "",
+        "\n".join([say("gaps_head", lang), *[f"- {g}" for g in gaps]]) if gaps else "",
         "\n".join(capped_lines(ws)),
         "\n".join(risks.risk_lines(ws)),
         "\n".join([asked_head, *asked.lines(ws)]) if asked.held(ws) else "",
         "\n".join(folded.lines(ws)),
         "\n".join(teach_back.lines(ws)),
-        LOCK_NOTE,
-        TEACH_BACK_ASK,
+        say("lock_note", lang),
+        say("teach_back_ask", lang),
     ]
     return "\n\n".join(p for p in parts if p)
 
@@ -641,10 +619,13 @@ def _columns_words(ws: Workspace, hid: str) -> str:
     """The columns the design of ``hid`` adjusts for, a few by name."""
     dag = mapping(ws, "dags").get(hid)
     names = list((dag or {}).get("adjustment_set") or _covariates(ws, hid))
+    lang = ws.ctx.language
     if not names:
-        return "nothing"
+        return say("nothing", lang)
     shown = ", ".join(names[:_GATE_COLUMNS])
-    return shown + (f" and {len(names) - _GATE_COLUMNS} more" if len(names) > _GATE_COLUMNS else "")
+    if len(names) > _GATE_COLUMNS:
+        return say("columns_more", lang, names=shown, n=len(names) - _GATE_COLUMNS)
+    return shown
 
 
 def _exposure_outcome(ws: Workspace, h: dict[str, Any]) -> str:
@@ -654,15 +635,6 @@ def _exposure_outcome(ws: Workspace, h: dict[str, Any]) -> str:
     return f"{exposure} -> {outcome}"
 
 
-#: The first line of the first-round question: approving it locks the plan.
-LOCKS_FIRST = (
-    "Approving this locks the plan: the hypotheses, the methods, the columns adjusted for, the "
-    "rows and their split, and the decision rules. What stays open is which directions are tried "
-    "on the exploration rows, which you choose below. After the lock the plan changes only if you "
-    "reopen it or a departure is recorded."
-)
-
-
 def direction_words(ws: Workspace, explanation: str = "") -> str:
     """The question of the first round, short: the questions to try, the approaches, the rows and
     the main limits. Every other part of the plan is in the stage report."""
@@ -670,71 +642,67 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
     risks.record_missing(ws)
     hypotheses = hypotheses_of(ws)
     rows = exploration_rows(ws)
-    lines = [LOCKS_FIRST, "Questions and approaches to try on the exploration rows:"]
+    lang = ws.ctx.language
+    lines = [say("locks_first", lang), say("directions_head", lang)]
     for h in hypotheses[:_GATE_HYPOTHESES]:
         hid = h["id"]
-        family = (mapping(ws, "programs").get(hid) or {}).get("family", "no model yet")
+        family = (mapping(ws, "programs").get(hid) or {}).get("family") or say("no_model", lang)
         forks = len(plan_module.robustness_forks(ws, hid))
         lines.append(
-            f"- {hid}{' (primary)' if h['primary'] else ''}: {_exposure_outcome(ws, h)}; "
-            f"{family.replace('_', ' ')}, adjusting for {_columns_words(ws, hid)}"
-            + (f", with {forks} comparison design{'s' if forks != 1 else ''}" if forks else "")
+            say(
+                "direction_line",
+                lang,
+                hid=hid,
+                primary=say("primary", lang) if h["primary"] else "",
+                pair=_exposure_outcome(ws, h),
+                family=family.replace("_", " "),
+                columns=_columns_words(ws, hid),
+                forks=say("forks", lang, n=forks, s="s" if forks != 1 else "") if forks else "",
+            )
         )
     if len(hypotheses) > _GATE_HYPOTHESES:
-        lines.append(f"- and {len(hypotheses) - _GATE_HYPOTHESES} more questions")
+        lines.append(say("more_questions", lang, n=len(hypotheses) - _GATE_HYPOTHESES))
     lines.append(
-        "Rows: the exploration rows only"
-        + (f" ({rows} rows)" if rows else "")
-        + "; no confirmation row is read and nothing is confirmed in this round."
+        say("rows_exploration", lang, count=say("rows_count", lang, n=rows) if rows else "")
     )
     # a column the agent proposed and code left out comes first: the adjustment line above must not
     # read as a free choice of "nothing"
     held = sorted(workbench.gaps_of(ws), key=lambda g: g["kind"] != "proposed_column_refused")
     gaps = [workbench.gap_text(g) for g in held]
     if gaps:
-        lines.append("Main limits:")
-        # whole: a clipped text no longer matches its Vietnamese template
+        lines.append(say("main_limits", lang))
         lines += [f"- {g}" for g in gaps[:_GATE_LIMITS]]
         if len(gaps) > _GATE_LIMITS:
-            lines.append(f"- and {len(gaps) - _GATE_LIMITS} more in the stage report")
+            lines.append(say("more_in_report", lang, n=len(gaps) - _GATE_LIMITS))
     if reading := explanation.strip():
-        lines.append(f"Agent's reading: {_clip(reading, 1200)}")
+        lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
     return "\n".join(lines)
 
 
 def _prior_look_words(ws: Workspace) -> str:
+    lang = ws.ctx.language
     tried = round_of(ws).get("tried")
-    where = (
-        f"after {tried} directions tried on the exploration rows"
-        if tried
-        else "from the directions tried on the exploration rows"
-    )
-    return (
-        f"Chosen {where}. The test accounts for that choice: it runs only on confirmation rows "
-        "no try has touched."
-    )
+    where = say("after_tried", lang, n=tried) if tried else say("from_tried", lang)
+    return say("prior_look", lang, where=where)
 
 
 def _detect_words(ws: Workspace, hid: str) -> str:
+    lang = ws.ctx.language
     rule = mapping(ws, "decision_rules").get(hid)
     if rule is None:
-        return (
-            "no smallest effect that matters is set, so the result gives a direction only and "
-            f"no power is measured (type 'margin {hid}: <number>' to set it)"
-        )
+        return say("no_margin", lang, hid=hid)
     value = margin_said(ws, hid) or rule.get("sesoi")
     shown = plan_module._rule(ws, hid) or {}  # noqa: SLF001
     unit = f" ({shown['sesoi_unit']})" if shown.get("sesoi_unit") else ""
     # the two recorded values side by side, in the unit of the margin: the reader compares them
     detects = (
-        f"; smallest effect the design detects at power {shown['mde_power']:.0%}: "
-        f"{shown['mde']:g}{unit}"
+        say("detects", lang, power=f"{shown['mde_power']:.0%}", mde=f"{shown['mde']:g}", unit=unit)
         if "mde" in shown
-        else "; power is not measured"
+        else say("power_unmeasured", lang)
     )
     if value is None:
-        return f"smallest effect that matters is not set{detects}"
-    return f"smallest effect that matters {value}{unit}{detects}"
+        return say("margin_unset", lang, detects=detects)
+    return say("margin_set", lang, value=value, unit=unit, detects=detects)
 
 
 def confirm_words(ws: Workspace, explanation: str = "") -> str:
@@ -742,24 +710,27 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
     effect it can detect, each chosen finding as its own analysis with its method, and what the
     researcher decides. Gaps, decided lines and review points are in the stage report."""
     risks.record_missing(ws)
+    lang = ws.ctx.language
     lines = [_prior_look_words(ws)]
     for h in hypotheses_of(ws)[:_GATE_HYPOTHESES]:
         hid = h["id"]
         program = plan_module.main_program(ws, hid)
         lines += [
             f"{hid}: {_exposure_outcome(ws, h)}",
-            f"  Adjusted for: {_columns_words(ws, hid)}.",
-            f"  Level {diagnosis_alpha(ws, hid):.4g}; {_detect_words(ws, hid)}.",
+            say("adjusted_for", lang, columns=_columns_words(ws, hid)),
+            say(
+                "level_line",
+                lang,
+                alpha=f"{diagnosis_alpha(ws, hid):.4g}",
+                detect=_detect_words(ws, hid),
+            ),
             *chosen_lock_lines(ws, hid, program.model_dump(mode="json") if program else {}),
         ]
-    lines.append(f"Rows: {_split_words(ws)}.")
+    lines.append(say("rows_line", lang, rows=_split_words(ws)))
     if reading := explanation.strip():
-        lines.append(f"Agent's reading: {_clip(reading, 1200)}")
-    lines.append(
-        "You decide: lock this test, and type one sentence in your own words that says what it "
-        "can tell and what it cannot. Gaps and review points are in the stage report."
-    )
-    lines.append(LOCK_NOTE)
+        lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
+    lines.append(say("you_decide", lang))
+    lines.append(say("lock_note", lang))
     return "\n".join(lines)
 
 
@@ -916,7 +887,7 @@ def _scope_does(args: Any, held: str) -> dict[str, str]:
     lacks, else in the words of code."""
     said = {n.scope: n.does for n in getattr(args, "scope_notes", [])}
     return {
-        s: plain_words(said.get(s, ""), [held, *_SCOPE_DOES.values()]) or _SCOPE_DOES[s]
+        s: plain_words(said.get(s, ""), [held, *map(_scope_does_of, SCOPES)]) or _scope_does_of(s)
         for s in SCOPES
     }
 
@@ -926,8 +897,8 @@ def scope_options(args: Any) -> list[AskOption]:
     recommended. Typed words under other are an objection, so no option objects."""
     does = _scope_does(args, direction_words(current_workspace(), ""))
     pick = args.scope
-    rest = [(s, _SCOPE_LABELS[s], does[s]) for s in SCOPES if s != pick]
-    return options_of(_SCOPE_LABELS[pick], does[pick], rest, pick_key=pick)
+    rest = [(s, _scope_label(s), does[s]) for s in SCOPES if s != pick]
+    return options_of(_scope_label(pick), does[pick], rest, pick_key=pick)
 
 
 def scope_taken(args: Any, chosen: str) -> Any | None:
@@ -941,19 +912,19 @@ def lock_options(args: Any) -> list[AskOption]:
     objection too. The first round offers the scopes of the search, the second locks a test."""
     if exploring(current_workspace()):
         return scope_options(args)
+    lang = current_workspace().ctx.language
     # the objection comes first: it is what an unanswered question stands on, and it locks nothing
     # (a lock needs the teach-back sentence the researcher types with it)
     return [
         AskOption(
             id=OBJECT,
-            label="I object: the plan is not right yet",
-            description="Nothing is locked; choose Other and type what is wrong, and it stays "
-            "open until the agent has done it or declined it with a reason.",
+            label=say("option_object", lang),
+            description=say("option_object_does", lang),
         ),
         AskOption(
             id=APPROVE,
-            label="Lock the test",
-            description="Type your teach-back sentence with it; the plan and programs are pinned.",
+            label=say("option_lock", lang),
+            description=say("option_lock_does", lang),
         ),
     ]
 

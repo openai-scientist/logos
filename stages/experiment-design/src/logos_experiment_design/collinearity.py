@@ -18,7 +18,7 @@ from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace, add_signal
 from logos_tables.collinearity import VIF_CAP
 
-from logos_experiment_design import adjustment, covariates, releases
+from logos_experiment_design import adjustment, covariates, lines_words, releases
 from logos_experiment_design.workspace import limits_of, mapping, put, variables_of
 
 CHECK = "collinearity"
@@ -183,10 +183,15 @@ def without_copies(
         drop = max(flagged, key=lambda c: order.index(c) if c in order else -1)
         kept.remove(drop)
         ws.note_decided(
-            f"{hid}: {drop} is left out of the main set: it is exactly or almost a linear "
-            f"function of {exposure} and the other columns of the set (variance inflation factor "
-            f"{factors[drop]:.3g}, at the cap {VIF_CAP:g}), and it comes later in the data card "
-            "than the columns it copies. To reverse, leave out a column it copies instead."
+            lines_words.line(
+                "left_out_collinear",
+                ctx.language,
+                hid=hid,
+                column=drop,
+                exposure=exposure,
+                vif=f"{factors[drop]:.3g}",
+                cap=f"{VIF_CAP:g}",
+            )
         )
     return kept
 

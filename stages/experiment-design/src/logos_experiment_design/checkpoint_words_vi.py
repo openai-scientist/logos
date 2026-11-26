@@ -1,16 +1,14 @@
-"""The words of the checkpoint questions of this stage, in Vietnamese.
+"""The words of the checkpoint frames of this stage, in Vietnamese.
 
-Each entry is keyed by the English the checkpoint holds, so the gate shows the Vietnamese through
-``CATALOGS["vi"].text`` when no rewrite of the gate passes. Importing the module registers them."""
+Each entry is keyed by the English the checkpoint holds, so the frame shows the Vietnamese through
+``CATALOGS["vi"].text``. Importing the module registers them. They move to the per-action frames
+of the engine when that API exists."""
 
 from __future__ import annotations
-
-import re
 
 from logos_engine.i18n import add_words
 
 from logos_experiment_design.checkpoints import CHECKPOINTS
-from logos_experiment_design.tools.lock import LOCK_NOTE, TEACH_BACK_ASK
 
 
 def _checkpoint(key: str, **fields: str) -> dict[str, str]:
@@ -149,60 +147,4 @@ _WORDS: dict[str, str] = {
         risk="Nếu bạn không biết, đề xuất của agent quyết định so ai với ai.",
     ),
 }
-_LOCK = {
-    LOCK_NOTE: (
-        "Khóa là ghi lại kế hoạch trước mọi kết quả. Nó không làm kế hoạch đúng: một lỗi trong "
-        "kế hoạch sẽ nằm trong mọi kết quả."
-    ),
-    TEACH_BACK_ASK: (
-        "Trước khi đồng ý, hãy gõ một câu bằng lời của bạn nói thiết kế này cho biết được gì và "
-        "không cho biết được gì. Phép khóa ghi câu đó cùng kế hoạch."
-    ),
-    "You decide: lock this test, and type one sentence in your own words that says what it "
-    "can tell and what it cannot. Gaps and review points are in the stage report.": (
-        "Bạn quyết định: khóa phép kiểm này, và gõ một câu bằng lời của bạn nói nó cho biết được "
-        "gì và không cho biết được gì. Các khoảng trống và điểm cần xem lại nằm trong báo cáo "
-        "của bước này."
-    ),
-    "; power is not measured": "; lực kiểm định chưa được đo",
-    "smallest effect that matters ": "tác động nhỏ nhất đáng kể ",
-    "smallest effect that matters is not set": "tác động nhỏ nhất đáng kể chưa được đặt",
-    "; smallest effect the design detects at power ": (
-        "; tác động nhỏ nhất thiết kế phát hiện được với lực kiểm định "
-    ),
-    "no smallest effect that matters is set, so the result gives a direction only and no power "
-    "is measured": (
-        "chưa đặt tác động nhỏ nhất đáng kể, nên kết quả chỉ cho một chiều hướng và không đo "
-        "lực kiểm định"
-    ),
-    " The test accounts for that choice: it runs only on confirmation rows no try has touched.": (
-        " Phép kiểm tính đến lựa chọn đó: nó chỉ chạy trên các dòng xác nhận chưa lần thử nào "
-        "chạm tới."
-    ),
-    "Lock the test (recommended)": "Khóa phép kiểm (khuyến nghị)",
-    "Lock the test": "Khóa phép kiểm",
-    "Type your teach-back sentence with it; the plan and programs are pinned.": (
-        "Gõ câu nhắc lại của bạn cùng lúc; kế hoạch và các chương trình được ghim lại."
-    ),
-    "I object: the plan is not right yet": "Tôi phản đối: kế hoạch chưa đúng",
-    "Nothing is locked; choose Other and type what is wrong, and it stays open until the agent "
-    "has done it or declined it with a reason.": (
-        "Chưa khóa gì; hãy chọn Khác và gõ điều chưa đúng, nó còn mở cho đến khi agent làm xong "
-        "hoặc từ chối kèm lý do."
-    ),
-}
-add_words(
-    "vi",
-    phrases={**_WORDS, **_LOCK},
-    anchored=[
-        (
-            re.compile(r"^  Adjusted for: (.+)\.$", re.M),
-            lambda m: f"  Điều chỉnh theo: {'không cột nào' if m[1] == 'nothing' else m[1]}.",
-        ),
-        (
-            re.compile(r"^  Level (\S+); ", re.M),
-            lambda m: f"  Mức ý nghĩa {m[1]}; ",
-        ),
-        (re.compile(r"^Rows: (.+)\.$", re.M), lambda m: f"Dòng dữ liệu: {m[1]}."),
-    ],
-)
+add_words("vi", phrases=_WORDS)

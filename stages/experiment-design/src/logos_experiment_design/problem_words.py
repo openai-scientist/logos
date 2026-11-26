@@ -1,13 +1,14 @@
 """The texts of the checks that say what is wrong with an estimand, a protocol or a program, and the
 words that close a gap, each a template with a key (see ``workbench.gap_words``).
 
-Code writes a text with ``say(key, **parameters)``: the English is the template's first form filled
-with the parameters, the Vietnamese is its second, found again by the catalog wherever the text is
-shown. A parameter is a name, a number or a phrase that another template wrote."""
+Code writes a text with ``say(key, **parameters)``: the template of the run's language filled with
+the parameters. A parameter is a name, a number or a phrase that another template wrote."""
 
 from __future__ import annotations
 
 from logos_engine.i18n import add_templates, add_words
+
+from logos_experiment_design.workbench.gap_words import run_language
 
 #: key -> (English, Vietnamese); ``{name}`` marks a parameter, the same names in both forms.
 TEMPLATES: dict[str, tuple[str, str]] = {
@@ -352,10 +353,13 @@ _CODES = {
 }
 
 
-def say(key: str, **parameters: object) -> str:
-    """The English text of ``key`` with its ``parameters``."""
-    return TEMPLATES[key][0].format(**parameters)
+def say(key: str, language: str | None = None, **parameters: object) -> str:
+    """The text of ``key`` in ``language`` (the run's when none is given: ``vi``, else English)
+    with its ``parameters``."""
+    english, vietnamese = TEMPLATES[key]
+    return (vietnamese if (language or run_language()) == "vi" else english).format(**parameters)
 
 
-add_templates("vi", TEMPLATES.values())
+# the contract package writes the ground and reason words in English; only those are found again
+add_templates("vi", [v for k, v in TEMPLATES.items() if k.startswith("ground_")])
 add_words("vi", phrases=_CODES)

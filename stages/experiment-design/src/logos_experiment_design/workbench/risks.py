@@ -15,7 +15,6 @@ from logos_experiment_design.workbench.gap_words import say
 
 #: The workspace object the review of the plan is stored under.
 PLAN_OBJECT = "plan"
-LABEL = "Rủi ro reviewer nêu"
 
 
 def open_findings(ws: Workspace) -> list[dict[str, Any]]:
@@ -26,7 +25,10 @@ def open_findings(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def risk_lines(ws: Workspace) -> list[str]:
-    return [f"{LABEL}: {r['anchor']}: {r['failure_scenario']}" for r in open_findings(ws)]
+    return [
+        say("reviewer_risk", anchor=r["anchor"], scenario=r["failure_scenario"])
+        for r in open_findings(ws)
+    ]
 
 
 def record_gaps(ws: Workspace) -> None:
