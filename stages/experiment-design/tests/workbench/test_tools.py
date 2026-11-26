@@ -176,6 +176,79 @@ def test_an_agents_parts_alone_never_place_a_column_in_the_main_program(tmp_path
         ]
 
 
+@pytest.mark.parametrize(
+    ("word", "answers", "unbarred", "enters", "limit"),
+    [
+        # the researcher ruled it before the exposure and the agent cannot tell whether it changes
+        # the exposure: it enters on the agent's set and the plan states the part as a limit
+        ("before", {"it_changes_exposure": "cannot_tell"}, True, True, True),
+        (
+            "before",
+            {"it_changes_exposure": "cannot_tell", "fixed": "cannot_tell"},
+            True,
+            True,
+            True,
+        ),
+        # controls: a part that says the exposure changes it (a step) stays barred on an agent's
+        # word; the researcher's own order still places it; a column the exposure could have
+        # changed (recorded after it) is never in the main program
+        ("before", {"exposure_changes_it": "yes"}, False, True, False),
+        ("changed", {"it_changes_exposure": "cannot_tell"}, False, False, False),
+    ],
+)
+def test_a_column_ruled_before_the_exposure_enters_with_its_unsure_part_as_a_limit(
+    tmp_path, word, answers, unbarred, enters, limit
+):
+    from logos_contract.handoff_decisions import (
+        COVARIATE_ROLE,
+        RolePart,
+        RoleParts,
+        TimePart,
+        parts_words,
+        role_of,
+        role_subject,
+    )
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workspace import hypothesis_of, mapping
+
+    ctx, ws, columns = _open_country(tmp_path, word)
+    h1 = hypothesis_of(ws, "H1")
+    said = {
+        "exposure_changes_it": "no",
+        "outcome_changes_it": "no",
+        "it_changes_exposure": "yes",
+        "it_changes_outcome": "yes",
+        "fixed": "before",
+        **answers,
+    }
+    parts = RoleParts(
+        **{k: RolePart(answer=said[k], sentence="s") for k in list(said)[:4]},
+        fixed=TimePart(answer=said["fixed"], sentence="s"),
+    )
+    ledger.write(
+        ws,
+        kind=COVARIATE_ROLE,
+        subject=role_subject(h1["exposure"][0], h1["outcome"][0], "Country"),
+        value=role_of(parts),
+        by="agent",
+        reason=parts_words(parts),
+        parts=parts,
+    )
+    send = {"hypothesis_id": "H1", "covariates": columns, "reason": "Country is a common cause."}
+    result = world.call(ctx, ws, "set_adjustment", **send, order_parts={"Country": PARTS})
+    held = (mapping(ws, "programs").get("H1") or {}).get("covariates") or []
+    assert ("Country" in held) is enters
+    if word == "before":
+        assert (ledger.role_problem(ws, "H1", "Country") is None) is unbarred
+    from logos_experiment_design.plan import assemble
+
+    unsure = [g["field"] for g in assemble(ws).open_gaps if g["kind"] == "column_role_unsure"]
+    assert ("H1.Country" in unsure) is limit
+    if not enters and "error" not in result:
+        assert "Country" in result["not_in_main_program"]
+
+
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
     ctx, ws, _ = _built(tmp_path, chosen=("H1", "H2"))
     result = world.call(ctx, ws, "lock_plan")

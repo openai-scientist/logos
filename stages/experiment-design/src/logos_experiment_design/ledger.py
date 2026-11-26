@@ -36,6 +36,7 @@ from logos_contract.handoff_decisions import (
     Decision,
     RoleParts,
     code_added_subject,
+    grounded_time,
     in_force,
     role_subject,
     unmeasured_causes,
@@ -494,14 +495,46 @@ def role_problem(ws: Workspace, hid: str, column: str) -> str | None:
         return f"the researcher gave it the role {bad[0]}" if bad else None
     if contested(records(ws), exposure, outcome, column):
         return "its role is contested by a second reading or by the exploration rows"
+    ruled = ruled_before(ws, column)
     for role in roles:
         if role.parts is None:
             return "no agent stated its role in parts"
+        if ruled:
+            # its order is ruled: neither end changes a column fixed before the exposure, so a part
+            # left cannot tell does not make it a mediator or a collider (the plan states it as a
+            # limit, ``role_limits``); a part that says an end changes it contradicts the order
+            if changed := [k for k in ROLE_PARTS[:2] if getattr(role.parts, k).answer == "yes"]:
+                return f"its part {changed[0]} is yes, which makes it a step or a descendant"
+            continue
         if unsure := [k for k in ROLE_PARTS if getattr(role.parts, k).answer == "cannot_tell"]:
             return f"its part {unsure[0]} is cannot tell"
         if role.value not in ADMITTED_ROLES:
             return f"its parts make it a {str(role.value).replace('_', ' ')}"
     return None
+
+
+def ruled_before(ws: Workspace, column: str) -> bool:
+    """Whether the order of ``column`` before the exposure is ruled: the researcher said it, or a
+    reader can see its ground (``grounded_time``). An agent's order on its reason alone is not."""
+    found = grounded_time(records(ws), column)
+    return researcher_tier(ws, column) == "before" or (
+        found is not None and found.value == "before"
+    )
+
+
+def role_limits(ws: Workspace, hid: str, adjusted: Sequence[str]) -> dict[str, str]:
+    """Each column of ``adjusted`` that enters on an order ruled before the exposure while a part
+    of an agent's role for it is ``cannot_tell``, with those parts in words: the plan states them
+    as a limit, so the column is never taken as settled. A researcher's role names none."""
+    found = {}
+    for column in adjusted:
+        roles = [r for r in _roles(ws, hid, column) if r.by != "researcher" and r.parts]
+        unsure = dict.fromkeys(
+            k for r in roles for k in ROLE_PARTS if getattr(r.parts, k).answer == "cannot_tell"
+        )
+        if unsure and ruled_before(ws, column):
+            found[column] = ", ".join(k.replace("_", " ") for k in unsure)
+    return found
 
 
 def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:

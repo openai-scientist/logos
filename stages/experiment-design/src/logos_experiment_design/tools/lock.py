@@ -686,7 +686,10 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
         + (f" ({rows} rows)" if rows else "")
         + "; no confirmation row is read and nothing is confirmed in this round."
     )
-    gaps = [workbench.gap_text(g) for g in workbench.gaps_of(ws)]
+    # a column the agent proposed and code left out comes first: the adjustment line above must not
+    # read as a free choice of "nothing"
+    held = sorted(workbench.gaps_of(ws), key=lambda g: g["kind"] != "proposed_column_refused")
+    gaps = [workbench.gap_text(g) for g in held]
     if gaps:
         lines.append("Main limits:")
         # whole: a clipped text no longer matches its Vietnamese template
