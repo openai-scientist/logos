@@ -94,10 +94,11 @@ class ScopeNote(BaseModel):
 class LockArgs(BaseModel):
     explanation: str = Field(
         default="",
-        max_length=600,
-        description="Two or three plain sentences that read the design for the researcher, "
-        "with no digits. Shown in the lock question under the plan, as your "
-        "reading.",
+        max_length=1500,
+        description="Your reading of the design for the researcher, in the language of the run: "
+        "what it compares, what it adjusts for and why, which explanations it can tell apart "
+        "and which it cannot, and what limits it. Write a number only as {{ref}}. Shown in the "
+        "lock question under the plan, as your reading.",
     )
     scope: Literal["narrow", "wide", "free"] = Field(
         default="wide",
@@ -697,7 +698,7 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
         if len(gaps) > _GATE_LIMITS:
             lines.append(f"- and {len(gaps) - _GATE_LIMITS} more in the stage report")
     if reading := explanation.strip():
-        lines.append(f"Agent's reading: {_clip(reading, 240)}")
+        lines.append(f"Agent's reading: {_clip(reading, 1200)}")
     return "\n".join(lines)
 
 
@@ -723,14 +724,17 @@ def _detect_words(ws: Workspace, hid: str) -> str:
         )
     value = margin_said(ws, hid) or rule.get("sesoi")
     shown = plan_module._rule(ws, hid) or {}  # noqa: SLF001
+    unit = f" ({shown['sesoi_unit']})" if shown.get("sesoi_unit") else ""
+    # the two recorded values side by side, in the unit of the margin: the reader compares them
     detects = (
-        f"; it detects an effect of {shown['mde']:g} with power {shown['mde_power']:.0%}"
+        f"; smallest effect the design detects at power {shown['mde_power']:.0%}: "
+        f"{shown['mde']:g}{unit}"
         if "mde" in shown
         else "; power is not measured"
     )
     if value is None:
         return f"smallest effect that matters is not set{detects}"
-    return f"smallest effect that matters {value}{detects}"
+    return f"smallest effect that matters {value}{unit}{detects}"
 
 
 def confirm_words(ws: Workspace, explanation: str = "") -> str:
@@ -750,7 +754,7 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
         ]
     lines.append(f"Rows: {_split_words(ws)}.")
     if reading := explanation.strip():
-        lines.append(f"Agent's reading: {_clip(reading, 240)}")
+        lines.append(f"Agent's reading: {_clip(reading, 1200)}")
     lines.append(
         "You decide: lock this test, and type one sentence in your own words that says what it "
         "can tell and what it cannot. Gaps and review points are in the stage report."

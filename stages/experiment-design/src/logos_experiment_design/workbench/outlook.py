@@ -135,6 +135,8 @@ def premises_of(ws: Workspace, hid: str) -> dict[str, str]:
     from logos_experiment_design.tools.dag import order_is_open  # noqa: PLC0415
 
     found = {c: STANDING for c in ledger.standing_orders(ws, hid) if order_is_open(ws, hid, c)}
+    # a planned column whose order only the agent proposed is an open premise of the claim
+    found.update(dict.fromkeys(order._agent_ordered(ws, hid), OPEN))  # noqa: SLF001
     found.update({c: CONFIRMED for c in order.words_of(ws, hid)})
     for fork in order.timing_forks(ws, hid):
         for column in _moved_by(ws, hid, fork):

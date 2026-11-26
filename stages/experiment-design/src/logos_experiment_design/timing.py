@@ -801,6 +801,14 @@ def _read_line(
     A column code left out and the plan adjusts for now (the researcher placed it, or the agent
     chose it) is no longer left out, so the line stops naming it."""
     row = {key: value for key, value in line.items() if key not in ("hypotheses", "names")}
+    # the records of the researcher's answers own the timing: a line stored when the question was
+    # asked stops naming a column or an order they have placed since
+    if line["kind"] in KEPT_KINDS and ledger.researcher_tier(ws, line["column"]) is not None:
+        return None
+    if line["kind"] == "order":
+        first, _, second = line["column"].partition(" before ")
+        if timeline_of(ws).precedes(first, second):
+            return None
     if line["kind"] in KEPT_KINDS:
         return {**row, "decision": _kept_words(ws, hid, line["column"], forks)}
     if line["kind"] in LEFT_OUT_KINDS and line.get("names"):
@@ -871,16 +879,24 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
-    """The columns of the planned set whose order with the exposure is the agent's reason alone,
-    from the order in force of each (``ledger.standing_orders``)."""
+    """The columns of the planned set whose order with the exposure nobody confirmed: the agent's
+    reason for each is the one it recorded for the order, else the reason of its role in the set.
+    Read from the records on every call, so a column the researcher places leaves it."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
     timeline = timeline_of(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
-    return {
-        c: why
-        for c, why in ledger.standing_orders(ws, hid).items()
-        if held_in_plan(ws, hid, c)
-        and not any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure)
-    }
+    roles = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("roles") or {}
+    held = ledger.records(ws)
+    drawn = (mapping(ws, "dags").get(hid) or {}).get("adjustment_set") or []
+    found = {}
+    for c in dict.fromkeys([*planned_set(ws, hid), *drawn]):
+        if any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure):
+            continue
+        order = in_force(held, COLUMN_TIME, c)
+        said = order.reason if order is not None and order.by == "agent" else ""
+        found[c] = said or (roles.get(c) or {}).get("reason") or ""
+    return found
 
 
 def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:

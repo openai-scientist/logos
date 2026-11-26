@@ -53,6 +53,11 @@ class FamilyArgs(BaseModel):
         description="A family of the menu of this hypothesis (the object 'family_menu' lists each "
         "with its effect measure and its second path)."
     )
+    reason: str = Field(
+        "",
+        description="Why this family fits this outcome, exposure and question, in the run "
+        "language, as the researcher reads it in the plan.",
+    )
 
 
 def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
@@ -66,7 +71,7 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     # the columns the researcher placed before the exposure stay in the adjustment
     kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
     held = dict(ws.get(state.KEY) or {})
-    who = ledger.decider(ws, FAMILY, hid)
+    who = {**ledger.decider(ws, FAMILY, hid), "reason": args.reason.strip()}
     ws.put(
         state.KEY,
         {
@@ -99,8 +104,9 @@ def _gaps(ws: Any, hid: str) -> list[str]:
 
 
 ORDER_PARTS_HELP = (
-    "For each column in covariates whose order with the exposure nobody confirmed (the researcher "
-    "answered unknown, or was not asked): the column name and its role in parts, each with one "
+    "Optional, for a column in covariates whose order with the exposure nobody confirmed (the "
+    "researcher answered unknown, or was not asked): the column name and its role in parts, each "
+    "with one "
     "sentence from how the column is made or when it is recorded, and the ref it is known from or "
     "none when you assume it: can the exposure change it, can the outcome change it, can it "
     "change the exposure, can it change the outcome, and when is it fixed relative to the "
@@ -338,9 +344,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         for why in ledger.source_problems(ws, hypothesis, column, args.order_parts[column])
     ]:
         return refuse("; ".join(sources))
-    # the order the parts place before the exposure; a column they place elsewhere, or cannot
-    # place, gets no order of the agent's
-    orders = {c: r for c, r in stated.items() if args.order_parts[c].fixed.answer == "before"}
+    # a column nobody ordered enters on the agent's own reason for it: its parts when it gave
+    # them, else the reason of its role. The order is a premise the plan states, never confirmed
+    open_columns = {
+        c: stated.get(c) or args.roles[c].reason.strip()
+        for c in columns
+        if order_is_open(ws, hid, c) and (c in stated or c in args.roles)
+    }
+    orders = {
+        c: r
+        for c, r in open_columns.items()
+        if c not in args.order_parts or args.order_parts[c].fixed.answer != "after"
+    }
     if why := ledger.order_refusal(ws, orders):
         return refuse(
             f"{why}: the order in force stays, so the set cannot rest on your reason; leave the "

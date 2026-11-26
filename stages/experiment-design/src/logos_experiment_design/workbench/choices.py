@@ -156,7 +156,15 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 say("choice_fork", hid=hid, name=name, why=why),
             )
             continue
-        forks.append({"name": name, "change": chosen["change"], "program": row})
+        forks.append(
+            {
+                "name": name,
+                "change": chosen["change"],
+                "program": row,
+                **({"purpose": chosen["purpose"]} if chosen.get("purpose") else {}),
+                **({"reason": chosen["reason"]} if chosen.get("reason") else {}),
+            }
+        )
     entry: dict[str, Any] = {"forks": forks}
     if (chosen := control_choice(ws, hid)) is not None:
         made = _control_entry(chosen)

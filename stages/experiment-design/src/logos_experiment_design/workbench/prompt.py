@@ -93,14 +93,24 @@ design would allow: for each column that moves the estimate, state its role in p
 (order_parts of set_adjustment): can the exposure change it, can the outcome change it, can it
 change the exposure, can it change the outcome, when it is fixed; cannot_tell is an answer.
 Your parts are your reason for the order, and the order is the time they give. They are a proposal:
-the timing question shows your order to the researcher with your sentence, and a column whose
-order nobody confirmed enters the main program only once the researcher confirms it, or when it
-stands on a passage code checked. Which columns are open is your judgment too: each column whose
+the timing question shows your order to the researcher with your sentence. A column nobody ordered
+enters the main program on your reason, and the plan states it as an order nobody confirmed and
+holds a comparison without it; only a column the researcher or a record places after the exposure
+is refused. Your set is the main one: code's default stands only when you propose none, and the
+plan says it is code's. Which columns are open is your judgment too: each column whose
 parts tie it to both the exposure and the outcome, or that you cannot place, has the answer
 under each of its orders locked beside the main program, so a reader sees what your choice cost.
 When those answers agree, the claim holds under every order; when they disagree, the claim
 says so and the researcher's reply at the lock can settle it.
 A negative or a descriptive answer is a result.
+What earlier stages learned is yours to read, not to restate: "snapshot" holds the dataset stage's
+leads, findings, timeline, the origin of the data and the profile of each column; "hypotheses" the
+rivals each hypothesis must be told apart from; "evidence_cards", "research_ledger" and the
+brief what the literature and the researcher said. Use them to investigate, with try_adjustment
+and the objects, what the design must separate: a column the exposure changes (a step, which
+adjusting hides) from one that causes both ends (which leaving out biases); a column both ends
+cause (a collider, which adjusting opens); a column whose definition overlaps the outcome's.
+Say which of these you could tell, how, and what the data cannot settle.
 Tell the researcher what the design can show and what it cannot: who it speaks for, what it
 adjusts for and what stays unadjusted, what the first answer suggests and why it is only a hint.
 When the researcher is ready, call lock_plan with two or three plain sentences that read the

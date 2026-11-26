@@ -643,18 +643,44 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     entry = mapping(ws, "robustness").get(hid) or {}
     forks = {name: p for name, p in programs.fork_programs(ws, hid)}
     given = [
-        {"name": f["name"], "change": f["change"], "program": forks[f["name"]]}
+        {
+            "name": f["name"],
+            "change": f["change"],
+            "program": forks[f["name"]],
+            **({"purpose": f["purpose"]} if f.get("purpose") else {}),
+            **({"reason": f["reason"]} if f.get("reason") else {}),
+        }
         for f in entry.get("forks") or []
     ]
     groups: dict[str, list[dict[str, Any]]] = {}
     for fork in [*given, *code_forks(ws, hid)]:
         groups.setdefault(_computes(fork["program"]), []).append(fork)
+    main = (mapping(ws, "programs").get(hid) or {}).get("covariates") or []
     found = []
     for same in groups.values():
         kept = min(same, key=_weight)
         names = [f["name"] for f in same if f is not kept]
-        found.append({**kept, "also": names} if names else kept)
+        found.append(_with_purpose({**kept, "also": names} if names else kept, same, main))
     return found
+
+
+def _with_purpose(
+    fork: dict[str, Any], same: list[dict[str, Any]], main: list[str]
+) -> dict[str, Any]:
+    """``fork`` with what it is for (``adjustment.PURPOSES``) and who said: the purpose the agent
+    gave to any fork that computes the same, else code's: the two forks that only show how the
+    estimate moves are reported, any other adjustment set is a comparison, anything else a check
+    of an analysis choice."""
+    if said := next((f["purpose"] for f in same if f.get("purpose")), None):
+        return {**fork, "purpose": said, "purpose_by": "agent"}
+    names = {fork["name"], *fork.get("also", [])}
+    if names & {adjustment.NO_ADJUSTMENT, adjustment.WIDE_ADJUSTMENT}:
+        purpose = adjustment.REPORTED_ONLY
+    elif fork.get(adjustment.COMPARISON) or set(fork["program"].covariates) != set(main):
+        purpose = adjustment.ADJUSTMENT_COMPARISON
+    else:
+        purpose = adjustment.ROBUSTNESS_CHECK
+    return {**fork, "purpose": purpose, "purpose_by": "code"}
 
 
 def plan_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:

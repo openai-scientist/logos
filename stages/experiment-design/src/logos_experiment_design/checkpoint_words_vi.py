@@ -167,8 +167,9 @@ _LOCK = {
     "; power is not measured": "; lực kiểm định chưa được đo",
     "smallest effect that matters ": "tác động nhỏ nhất đáng kể ",
     "smallest effect that matters is not set": "tác động nhỏ nhất đáng kể chưa được đặt",
-    "; it detects an effect of ": "; phát hiện được tác động ",
-    " with power ": " với lực kiểm định ",
+    "; smallest effect the design detects at power ": (
+        "; tác động nhỏ nhất thiết kế phát hiện được với lực kiểm định "
+    ),
     "no smallest effect that matters is set, so the result gives a direction only and no power "
     "is measured": (
         "chưa đặt tác động nhỏ nhất đáng kể, nên kết quả chỉ cho một chiều hướng và không đo "

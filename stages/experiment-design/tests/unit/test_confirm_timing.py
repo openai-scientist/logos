@@ -377,7 +377,9 @@ def test_orders_the_researcher_wrote_as_records_are_read_by_the_premises_and_the
     with bound_workspace(ws):
         # positive control: with no record of the researcher the columns are open and unplaced
         assert {"Country", "WorkExp"} <= set(open_columns(ws, "H1"))
-        assert barred_reason(ws, "H1", "Age", "JobSat").startswith(NOT_PLACED)
+        # code's own default adds nothing unplaced; an agent's proposal on an open order stands
+        assert barred_reason(ws, "H1", "Age", "JobSat", agent=False).startswith(NOT_PLACED)
+        assert barred_reason(ws, "H1", "Age", "JobSat") is None
         for column, word in (("Country", "before"), ("WorkExp", "before"), ("Age", "after")):
             ledger.researcher_order(ws, column, word)
         assert {"Country", "WorkExp"} <= settled(ws, "H1")

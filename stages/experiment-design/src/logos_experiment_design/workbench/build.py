@@ -269,38 +269,19 @@ def _common_cause_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) 
         )
 
 
-def _proposal_limits(
-    ws: Workspace, h: dict[str, Any], adjusted: list[str], refused: dict[str, str]
-) -> None:
-    """The limits a proposed set leaves that the plan states, so no column is left out or taken in
-    silently: each column the set proposed that code refused, with the reason, and each column it
-    holds on an order ruled before the exposure while a part of its role is ``cannot_tell``."""
+def _proposal_limits(ws: Workspace, h: dict[str, Any], refused: dict[str, str]) -> None:
+    """The limit a proposed set leaves that the plan states, so no column is left out silently:
+    each column the set proposed that code refused, with the reason."""
     hid = h["id"]
-    for kind in ("proposed_column_refused", "column_role_unsure"):
-        for gap in state.stored_gaps(ws):
-            if gap["kind"] == kind and gap["field"].startswith(f"{hid}."):
-                state.drop_gaps(ws, kind, gap["field"])
-    exposure, outcome = h["exposure"][0], h["outcome"][0]
+    for gap in state.stored_gaps(ws):
+        if gap["kind"] == "proposed_column_refused" and gap["field"].startswith(f"{hid}."):
+            state.drop_gaps(ws, "proposed_column_refused", gap["field"])
     for column, why in refused.items():
         state.add_gap(
             ws,
             "proposed_column_refused",
             f"{hid}.{column}",
             say("proposed_column_refused", hid=hid, column=column, why=why),
-        )
-    for column, parts in ledger.role_limits(ws, hid, adjusted).items():
-        state.add_gap(
-            ws,
-            "column_role_unsure",
-            f"{hid}.{column}",
-            say(
-                "column_role_unsure",
-                hid=hid,
-                column=column,
-                exposure=exposure,
-                outcome=outcome,
-                parts=parts,
-            ),
         )
 
 
@@ -1208,7 +1189,7 @@ def build_hypothesis(
     program_covs = covs if option["adjusts_for_covariates"] else []
     _rival_limits(ws, h, program_covs)
     _common_cause_limits(ws, h, program_covs)
-    _proposal_limits(ws, h, program_covs, refused)
+    _proposal_limits(ws, h, refused)
     if h["claim_type"] == "causal":
         _dag(ctx, ws, h, covs)
     if covs and not option["adjusts_for_covariates"]:

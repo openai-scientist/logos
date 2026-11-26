@@ -4,6 +4,7 @@ import hashlib
 from typing import Any
 
 from logos_contract.handoff import AnalysisPlan
+from logos_contract.handoff_decisions import ADJUSTMENT_SET, EXPOSURE_FORM, FAMILY, in_force
 
 from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
@@ -349,9 +350,16 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
     forks = entry.get("forks") or []
     if forks:
         lines += _table(
-            ["Fork", "Change", "Family"],
+            ["Fork", "Purpose", "Decided by", "Change", "Reason", "Family"],
             [
-                [fork.get("name"), fork.get("change"), (fork.get("program") or {}).get("family")]
+                [
+                    fork.get("name"),
+                    fork.get("purpose"),
+                    fork.get("purpose_by"),
+                    fork.get("change"),
+                    fork.get("reason"),
+                    (fork.get("program") or {}).get("family"),
+                ]
                 for fork in forks
             ],
         )
@@ -592,6 +600,23 @@ def _finish(lines: list[str]) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _reasoned_lines(plan: AnalysisPlan, hid: str) -> list[str]:
+    """The design choices of ``hid`` as the records in force hold them, each with who decided and
+    the reason in that decider's own words: nothing here is written by code but the labels."""
+    found = []
+    for kind in (ADJUSTMENT_SET, FAMILY, EXPOSURE_FORM):
+        record = in_force(plan.decisions, kind, hid)
+        if record is None:
+            continue
+        value = record.value
+        shown = (", ".join(map(str, value)) or "none") if isinstance(value, list) else fmt(value)
+        found.append(
+            f"- Decision {kind}: {shown}. Decided by {record.by}"
+            f" ({record.status}). Reason: {fmt(record.reason)}"
+        )
+    return found
+
+
 def render_sap(plan: AnalysisPlan) -> str:
     out: list[str] = [
         "# Statistical analysis plan",
@@ -631,6 +656,7 @@ def render_sap(plan: AnalysisPlan) -> str:
             f"- Role: {fmt(item.get('role'))}",
             f"- Label: {fmt(item.get('label'))}. {fmt(item.get('label_reason'))} {LABEL_SCOPE}",
             *[f"- Label limit: {limit}." for limit in _label_limits(plan, hid)],
+            *_reasoned_lines(plan, hid),
             *_workbench_lines(item),
             *[
                 f"- Tail choice: {name} stays on its raw scale: {reason}."
