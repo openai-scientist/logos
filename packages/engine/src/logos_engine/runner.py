@@ -426,6 +426,9 @@ class Runner:
             )
             return default
         affected = [s.key for s in spec.steps[spec.index(chosen) : index + 1]]
+        if spec.rerun_stale_only:
+            # The steps between are checked by their manifests when the loop reaches them.
+            affected = list(dict.fromkeys([chosen, step.key]))
         store.archive(affected, record.attempt)
         store.update(loops={**record.loops, loop_key: used + 1}, attempt=record.attempt + 1)
         return chosen

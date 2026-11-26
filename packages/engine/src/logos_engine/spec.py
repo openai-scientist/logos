@@ -138,6 +138,10 @@ class EngineSpec:
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
+    # On a back edge, archive only the step sent back to and the step that sent back; each step
+    # between them reruns only when a file it read changed (its manifest no longer valid), and
+    # keeps its output otherwise. False archives every step between them.
+    rerun_stale_only: bool = False
     # Upload each declared output but the primary as soon as the step that wrote it is done, and
     # again when a rerun changes it; False uploads them once, when the run publishes.
     deliver_each_step: bool = False
