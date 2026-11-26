@@ -41,6 +41,16 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Type your teach-back sentence with it; the plan and programs are pinned.",
         "Gõ câu nhắc lại của bạn cùng lúc; kế hoạch và các chương trình được ghim lại.",
     ),
+    "option_exploratory": (
+        "Lock this plan as exploratory",
+        "Khóa kế hoạch này như một kế hoạch khám phá",
+    ),
+    "option_exploratory_does": (
+        "Every row is used and no result is a confirmatory claim; the confirmation rows stay "
+        "spent. You are asked to lock it next.",
+        "Mọi dòng đều được dùng và không kết quả nào là kết luận xác nhận; phần xác nhận vẫn "
+        "coi như đã dùng. Bạn sẽ được hỏi khóa ngay sau đó.",
+    ),
     "lock_note": (
         "Locking records the plan before any result. It does not make the plan correct: a flaw in "
         "the plan stays in every result.",

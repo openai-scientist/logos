@@ -39,6 +39,7 @@ from logos_experiment_design.workbench import choices, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     ALL_ROWS,
+    SPLIT_CHOICE,
     diagnosis_alpha,
     exploration_rows,
     exploring,
@@ -694,23 +695,43 @@ def _prior_look_words(ws: Workspace) -> str:
     return say("prior_look", lang, where=where)
 
 
+def _confirmation_part(ws: Workspace):
+    """The ledger's entry for the confirmation rows of this run's split, or None when the views
+    or the split's mask are not known or no earlier lock fixed them."""
+    mask = split_of(ws).get("mask_digest")
+    views = load_views(ws.ctx)
+    if views is None or not mask or no_split(ws):
+        return None
+    return next(
+        (
+            p
+            for p in views.partitions
+            if p.part == "confirmation"
+            and p.rows == mask
+            and p.snapshot_sha256 == views.snapshot_sha256
+        ),
+        None,
+    )
+
+
+def confirmation_spent(ws: Workspace) -> bool:
+    """Whether earlier runs opened the results held for the confirmation rows."""
+    found = _confirmation_part(ws)
+    return found is not None and found.state == "unsealed"
+
+
 def partition_lines(ws: Workspace) -> list[str]:
     """The state of the confirmation rows and the reserve, from the partition ledger of the
     project views, so the researcher meets it before they lock. It states facts only: whether to
     lock a plan the Platform refuses is theirs to decide. Empty when the views or the split's mask
     are not known."""
-    mask = split_of(ws).get("mask_digest")
-    views = load_views(ws.ctx)
-    if views is None or not mask or no_split(ws):
+    if load_views(ws.ctx) is None or not split_of(ws).get("mask_digest") or no_split(ws):
         return []
     lang = ws.ctx.language
-    ledger_rows = {
-        p.part: p
-        for p in views.partitions
-        if p.rows == mask and p.snapshot_sha256 == views.snapshot_sha256
-    }
-    confirmation = ledger_rows.get("confirmation")
-    if confirmation is None:
+    confirmation = _confirmation_part(ws)
+    if split_kind(ws) == ALL_ROWS:
+        lines = []  # the rows line already says there is no confirmation part
+    elif confirmation is None:
         lines = [say("partition_unseen", lang)]
     elif confirmation.state == "unsealed":
         lines = [
@@ -917,6 +938,10 @@ def record_objection(ctx: RunContext, _args: Any, text: str) -> dict[str, Any] |
 
 
 OBJECT = "object"
+EXPLORE_ALL = "exploratory_all"
+EXPLORE_ALL_WORDS = (
+    "The researcher chose to lock the plan as exploratory: the confirmation rows were spent."
+)
 OBJECT_WORDS = "The researcher objected to locking the plan and did not say why."
 
 
@@ -953,7 +978,7 @@ def lock_options(args: Any) -> list[AskOption]:
     lang = current_workspace().ctx.language
     # the objection comes first: it is what an unanswered question stands on, and it locks nothing
     # (a lock needs the teach-back sentence the researcher types with it)
-    return [
+    options = [
         AskOption(
             id=OBJECT,
             label=say("option_object", lang),
@@ -965,10 +990,32 @@ def lock_options(args: Any) -> list[AskOption]:
             description=say("option_lock_does", lang),
         ),
     ]
+    if confirmation_spent(current_workspace()) and split_kind(current_workspace()) != ALL_ROWS:
+        # the confirmation rows are spent: the researcher may lock the plan as exploratory
+        options.append(
+            AskOption(
+                id=EXPLORE_ALL,
+                label=say("option_exploratory", lang),
+                description=say("option_exploratory_does", lang),
+            )
+        )
+    return options
 
 
 def object_to_lock(_ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] | None:
     """The researcher's pick of ``object``: an open request, in their words when they typed any."""
+    if chosen == EXPLORE_ALL:
+        ws = current_workspace()
+        put(
+            ws,
+            SPLIT_CHOICE,
+            {"kind": ALL_ROWS, "reason": answer_text() or EXPLORE_ALL_WORDS},
+            Actor.user,
+        )
+        return {
+            "next": "the researcher chose to lock this plan as exploratory, with every row and no "
+            "confirmatory claim; call lock_plan again, which asks them to lock it"
+        }
     if chosen != OBJECT:
         return None
     ws, words = current_workspace(), answer_text() or OBJECT_WORDS

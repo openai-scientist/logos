@@ -335,9 +335,12 @@ async def _unseal(harness, run_id: str, gate: str) -> None:
     assert opened.status_code == 200, opened.text
 
 
-@pytest.mark.parametrize("unsealed", [False, True])  # False is the positive control
+@pytest.mark.parametrize(
+    ("unsealed", "chose_every_row"),
+    [(False, False), (True, False), (True, True)],  # the first is the positive control
+)
 async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken_on_fresh_ones(
-    env, unsealed
+    env, unsealed, chose_every_row
 ):
     harness, client, session, project, _, fakes = env
     fakes["experiment_design"].extra_artifacts.append(
@@ -347,11 +350,16 @@ async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken
     if unsealed:
         await _unseal(harness, first["id"], "ask_user-1")
     await _accept(harness, client, session, project, first, fakes, "execution")
+    if chose_every_row:  # the researcher locks the next plan as exploratory, with every row
+        fakes["experiment_design"].primary_content = json.dumps(EVERY_ROW_PLAN).encode()
 
-    second = await _sealed_run(env, expect=409 if unsealed else 200)
+    refused = unsealed and not chose_every_row
+    second = await _sealed_run(env, expect=409 if refused else 200)
 
     seals = await _seals(harness)
-    if unsealed:
+    if chose_every_row:
+        assert [s.confirmatory for s in seals] == [True, False]
+    elif unsealed:
         error = second.json()["error"]
         assert (second.status_code, error["code"], error["reason"]) == (
             409,
