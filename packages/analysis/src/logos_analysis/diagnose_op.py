@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from logos_tables.blind_review import OUTCOME_JOINT
 from logos_tables.relations import UNKNOWN_COLUMN, Rows, _part_rows
 from pydantic import BaseModel
@@ -58,7 +59,7 @@ class DiagnoseArgs(BaseModel):
     rows: Rows | None = None
     seed: int = 0
     outcomes: list[str] = []
-    min_cell: int = 5
+    min_cell: int = DEFAULT_MIN_CELL
 
 
 def _signed(x: float) -> dict[str, Any]:

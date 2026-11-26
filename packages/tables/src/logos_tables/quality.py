@@ -11,7 +11,6 @@ import pandas as pd
 from logos_tables.harmonise import normalise_text
 from logos_tables.units import unit_candidates
 
-_SIZE_KEYS = ("count", "n")
 _WHOLES = ("rows_checked", "n_rows")  # the rows the other counts of one check are counted among
 _SIDES = ("below", "above")  # the two sides of a range: together they are ``failing``
 _CHANCE_SHUFFLES = 20  # column shuffles that give the count of repeated rows by chance
@@ -169,32 +168,6 @@ def suppress_together(counts: Mapping[str, Any], min_cell: int) -> dict[str, Any
     if len(sides) == len(_SIDES) and None in (shown.get("failing"), *(shown[s] for s in sides)):
         shown.update(dict.fromkeys(sides))
     return shown
-
-
-def disclosure_violations(obj: Any, min_cell: int) -> list[str]:
-    """Paths of every integer under a key ``count`` or ``n`` between 1 and ``min_cell - 1``. Kept
-    in step with ``logos_engine.disclosure.small_cells``."""
-    paths: list[str] = []
-
-    def walk(node: Any, path: str) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                here = f"{path}.{key}" if path else str(key)
-                if (
-                    key in _SIZE_KEYS
-                    and isinstance(value, int)
-                    and not isinstance(value, bool)
-                    and 0 < value < min_cell
-                ):
-                    paths.append(here)
-                else:
-                    walk(value, here)
-        elif isinstance(node, list | tuple):
-            for i, value in enumerate(node):
-                walk(value, f"{path}[{i}]")
-
-    walk(obj, "")
-    return paths
 
 
 def text_variants(frame: pd.DataFrame) -> list[dict]:

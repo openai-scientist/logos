@@ -35,6 +35,7 @@ from logos_contract import (
     TokenUsage,
 )
 from logos_contract.artifacts import SIGNALS_FILE, STATED_LIMITS_FILE
+from logos_contract.disclosure import disclosure_problem
 
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -51,14 +52,13 @@ from .context import (
     StepError,
     UsageMeter,
 )
-from .disclosure import disclosure_problem
 from .harness.timing import emit_span
 from .i18n import REWRITING_ENGINES, presenter_for
 from .narrate import narrate
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
-from .spec import EngineSpec, GateSpec, Step, StepResult
+from .spec import MIN_CELL_FIELDS, EngineSpec, GateSpec, Step, StepResult
 from .store import RunStore, StepManifest, now, sha256, write_atomic
 
 logger = logging.getLogger("logos_engine.runner")
@@ -151,7 +151,7 @@ class Runner:
         #: When the run began to drive its steps; cleared once the stage start is spanned.
         self._began: float | None = None
         request = store.request
-        settings = spec.parse_settings(request.settings)
+        settings = spec.parse_settings(request.settings, request.min_cell)
         self.usage = usage if usage is not None else UsageMeter(store.record.usage)
         # The stage root: the smaller of the stage cap and the run's tokens for this stage run.
         # Tokens the stage already spent (a resume) count once, from the persisted usage.
@@ -811,11 +811,13 @@ class Runner:
         cache_key = f"{name}@{digest}@{int(primary)}"
         if cache_key in record.uploaded and not fresh:
             return record.uploaded[cache_key]
-        # A stage that reads the research table has a min_cell setting; counts in the others
-        # (a study's sample size in a literature record) are not rows of the table.
-        floor = getattr(self.ctx.settings, "min_cell", None)
+        # A stage that reads the research table keeps a floor in its settings; counts in the
+        # others (a study's sample size in a literature record) are not rows of the table.
+        floor = next(
+            (v for k in MIN_CELL_FIELDS if (v := getattr(self.ctx.settings, k, None))), None
+        )
         if floor and (blocked := disclosure_problem(data, media_type(name), floor)):
-            # S3: no artifact of a table-reading stage carries a count that picks out a few rows
+            # S3: no artifact of a table-reading stage carries a value that picks out a few rows
             raise StepError("DISCLOSURE_BLOCKED", f"{name} is not published: {blocked}")
         version = record.versions.get(schema_id, 0) + 1
         meta = ArtifactMeta(

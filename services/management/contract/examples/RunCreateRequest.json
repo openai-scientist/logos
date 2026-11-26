@@ -54,6 +54,7 @@
   "interaction_mode": "light",
   "iteration": 1,
   "language": "en",
+  "min_cell": 5,
   "models": {
     "review": {
       "api_key": "**********",

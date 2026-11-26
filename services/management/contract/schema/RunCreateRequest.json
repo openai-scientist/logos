@@ -1131,6 +1131,12 @@
       "title": "Language",
       "type": "string"
     },
+    "min_cell": {
+      "default": 5,
+      "minimum": 1,
+      "title": "Min Cell",
+      "type": "integer"
+    },
     "models": {
       "$ref": "#/$defs/Models"
     },

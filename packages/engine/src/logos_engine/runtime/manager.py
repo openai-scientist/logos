@@ -234,7 +234,7 @@ class RunManager:
         if request.stage_key not in self.spec.stage_keys:
             raise ApiError(422, STAGE_KEY_UNSUPPORTED, f"unknown stage_key {request.stage_key!r}")
         try:
-            parsed = self.spec.parse_settings(request.settings)
+            parsed = self.spec.parse_settings(request.settings, request.min_cell)
         except ValueError as exc:
             raise ApiError(422, INVALID_SETTINGS, str(exc)) from None
         # Keep the complete typed values: a resume reads them back, whatever the defaults become.

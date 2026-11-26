@@ -11,6 +11,8 @@ import sys
 
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
+from logos_contract.disclosure import small_cells
+from logos_contract.jobs import RefusalCause
 from logos_tables.firewall import (
     TABLE_WORDS,
     FirewallError,
@@ -55,7 +57,7 @@ def check(result: JobResult, request: JobRequest, names: TableNames | None = Non
         result = JobResult.model_validate(result.model_dump(mode="json", by_alias=True))
     except ValidationError as error:
         raise FirewallError("the result does not match the contract") from error
-    _check_strings(result)
+    _check_strings(result, request)
     if request.kind == "profile":
         _check_profile(result, request)
     elif request.kind == "bundle":
@@ -65,12 +67,33 @@ def check(result: JobResult, request: JobRequest, names: TableNames | None = Non
     return result
 
 
-def _check_strings(result: JobResult) -> None:
+def _check_strings(result: JobResult, request: JobRequest) -> None:
+    if result.cause is not None:
+        _check_cause(result.cause, result.status, request)
     if result.error is not None and not _ERROR.match(result.error):
         raise FirewallError("the error text is not '<ExceptionType> in <phase>'")
     if result.runner_version != __version__:
         raise FirewallError("the runner version is not this runner's version")
     _check_environment(result.environment)
+
+
+def _check_cause(cause: RefusalCause, status: str, request: JobRequest) -> None:
+    """A cause names a column of the request and the floor, never a level or a count; it belongs
+    to a job that computed nothing."""
+    if status != "not_computed":
+        raise FirewallError("only a job that computed nothing carries a cause")
+    ask = request.bundle
+    named = (
+        {
+            *ask.columns,
+            *ask.split.outcomes,
+            *([ask.split.unit_column] if ask.split.unit_column else []),
+        }
+        if ask is not None
+        else set()
+    )
+    if cause.column is not None and cause.column not in named:
+        raise FirewallError("a cause names a column the request did not")
 
 
 def _check_environment(environment: dict[str, str] | None) -> None:
@@ -102,8 +125,10 @@ def _check_profile(result: JobResult, request: JobRequest) -> None:
 def _check_values(v: Variable, min_cell: int) -> None:
     if v.values and (v.kind in ("identifier", "free_text") or "possible_pii" in v.flags):
         raise FirewallError(f"{v.name} lists values but holds free text, an id or personal data")
-    if any(x.count is not None and x.count < min_cell for x in v.values):
-        raise FirewallError(f"{v.name} lists a level with fewer rows than min_cell")
+    if small := small_cells([x.model_dump(mode="json") for x in v.values], min_cell):
+        raise FirewallError(
+            f"{v.name} lists a level with fewer rows than min_cell: {small[0].path}"
+        )
 
 
 def _check_bundle(result: JobResult, request: JobRequest) -> None:
@@ -134,7 +159,9 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
         raise FirewallError("a bundle that did not finish returns a number")
     if found.estimate is not None and found.estimate.n_used > found.n_rows:
         raise FirewallError("a bundle used more rows than it was given")
-    if found.estimate is not None and found.estimate.n_used < request.bundle.min_cell:
+    if found.estimate is not None and small_cells(
+        found.estimate.model_dump(mode="json"), request.bundle.min_cell
+    ):
         raise FirewallError("a bundle estimate rests on fewer rows than min_cell")
     if (found.estimate is None) != (found.support is None):
         raise FirewallError("a bundle estimate carries who vouches for its support, and only it")

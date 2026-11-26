@@ -383,7 +383,7 @@ UNUSABLE_CHECKS = ("not_converged", "separation")
 
 
 def _fail(node: dict[str, Any], text: str, reason: str | None = None) -> None:
-    node.update(ok=False, error=text, reason=reason)
+    node.update(ok=False, error=text, reason=reason, cause=None)
 
 
 def _record_estimate(node: dict[str, Any], estimate: dict[str, Any], p_value: float | None) -> None:
@@ -392,7 +392,7 @@ def _record_estimate(node: dict[str, Any], estimate: dict[str, Any], p_value: fl
     if p_raw is None or not all(isinstance(kept[k], int | float) for k in kept):
         _fail(node, "no usable estimate")
         return
-    node.update(ok=True, error=None, reason=None, estimate=kept, p_raw=float(p_raw))
+    node.update(ok=True, error=None, reason=None, cause=None, estimate=kept, p_raw=float(p_raw))
 
 
 def _seed(node_id: str) -> int:
@@ -447,9 +447,10 @@ def _job_failed(node: dict[str, Any], ran: dict[str, Any], scoring: bool = False
         named = f" (the file has no column {', '.join(lacking)})" if lacking else ""
         _fail(
             node,
-            f"not computed: {ran.get('reason')}{named}",
+            f"not computed: {ran.get('reason')}{named}{search.cause_facts(ran.get('cause'))}",
             f"{tree.NOT_COMPUTED}{ran.get('reason')}",
         )
+        node["cause"] = ran.get("cause")
     else:
         return False
     return True

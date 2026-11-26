@@ -2,6 +2,7 @@
 
 from typing import Self
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -10,7 +11,7 @@ class DatasetSettings(BaseModel):
     # the agent may record research leads (``record_leads``) for the stages after it, put a
     # question of its own to the researcher (ask_researcher) and write its own stage review account
     outcome_tasks: bool = True
-    min_cell: int = Field(5, ge=1)  # a category with fewer rows shows no count
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)  # a category with fewer rows shows no count
     high_missing: float = Field(0.5, gt=0, le=1)  # missing share above which a column is flagged
     # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
     # only when it says the same thing (numbers, column names, option ids), else the words of code

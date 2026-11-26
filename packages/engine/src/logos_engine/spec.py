@@ -49,6 +49,10 @@ CONTRACT_OUTPUT_SCHEMAS = frozenset(
 )
 
 
+#: The settings fields that hold the smallest number of rows a released value may rest on.
+MIN_CELL_FIELDS = ("min_cell", "exploration_min_cell")
+
+
 class SpecError(ValueError):
     """The engine declaration is inconsistent."""
 
@@ -258,13 +262,22 @@ class EngineSpec:
         parse_schema_id(schema_id)
         return schema_id.startswith(self.engine_key + ".") or schema_id in CONTRACT_OUTPUT_SCHEMAS
 
-    def parse_settings(self, values: Mapping[str, Any]) -> EngineBaseSettings:
-        """The typed settings of a run. Raises ValueError for an unknown key or a bad value."""
+    def parse_settings(
+        self, values: Mapping[str, Any], min_cell: int | None = None
+    ) -> EngineBaseSettings:
+        """The typed settings of a run. Raises ValueError for an unknown key or a bad value. The
+        run's ``min_cell`` replaces the value of every field a stage keeps for it, so no stage
+        applies another floor than the request's."""
         unknown = sorted(set(values) - set(self.settings_cls.model_fields))
         if unknown:
             raise ValueError(f"unknown settings: {', '.join(unknown)}")
+        held = dict(values)
+        if min_cell is not None:
+            held.update(
+                {k: min_cell for k in MIN_CELL_FIELDS if k in self.settings_cls.model_fields}
+            )
         try:
-            return self.settings_cls.model_validate(dict(values))
+            return self.settings_cls.model_validate(held)
         except ValidationError as exc:
             fields = ", ".join(".".join(str(p) for p in e["loc"]) for e in exc.errors())
             raise ValueError(f"invalid settings: {fields}") from None

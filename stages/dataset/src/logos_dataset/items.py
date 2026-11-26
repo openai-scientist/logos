@@ -11,10 +11,10 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from logos_contract.disclosure import small_cells
 from logos_contract.handoff import Fitness
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
-from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe, population, sample
@@ -623,8 +623,8 @@ def fitness_call(ws: Workspace) -> tuple[str, AcceptArgs] | None:
 
 def check_disclosure(ws: Workspace) -> CheckResult:
     min_cell = limits_of(ws).min_cell
-    found = disclosure_violations(build_snapshot(ws).model_dump(mode="json"), min_cell)
-    found += disclosure_violations(build_data_card(ws), min_cell)
+    found = small_cells(build_snapshot(ws).model_dump(mode="json"), min_cell)
+    found += small_cells(build_data_card(ws), min_cell)
     copied = sample.leaks(ws, json.dumps(build_data_card(ws), ensure_ascii=False, default=str))
     copied += sample.leaks(ws, build_data_card_markdown(ws))
     copied += sample.leaks(ws, json.dumps(build_snapshot(ws).model_dump(mode="json")))
@@ -633,7 +633,7 @@ def check_disclosure(ws: Workspace) -> CheckResult:
             False, f"{copied} rows shown to a model are copied into a published file"
         )
     if found:
-        return CheckResult(False, f"counts below {min_cell} appear at: {short_list(found)}")
+        return CheckResult(False, f"S3: {short_list([f.describe(min_cell) for f in found])}")
     return CheckResult(True)
 
 
