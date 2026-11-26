@@ -641,57 +641,76 @@ def fork_verdict(
     return verdict
 
 
-def _plan_fork(plan: AnalysisPlan, hid: str, experiment_id: str) -> Mapping[str, Any] | None:
-    forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    return next(
-        (f for f in forks if (f.get("program") or {}).get("experiment_id") == experiment_id), None
-    )
+#: What a fork is for, sealed in the plan at the lock (``purpose``): ``reported_only`` shows how the
+#: estimate moves and never bears on the claim; ``adjustment_comparison`` is another adjustment
+#: set, whose different answer costs a point; ``robustness_check`` varies an analysis choice, whose
+#: different answer raises ``not_robust``.
+FORK_REPORTED_ONLY = "reported_only"
+ADJUSTMENT_COMPARISON = "adjustment_comparison"
+ROBUSTNESS_CHECK = "robustness_check"
+PURPOSES = (FORK_REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK)
+
+
+def fork_purpose(fork: Mapping[str, Any], main_covariates: Sequence[str]) -> str:
+    """What ``fork`` is for: the purpose sealed with the plan. A plan sealed without one reads by
+    its shape: another adjustment set is a comparison, anything else a check of an analysis
+    choice."""
+    if fork.get("purpose") in PURPOSES:
+        return fork["purpose"]
+    covariates = set((fork.get("program") or {}).get("covariates") or [])
+    if fork.get(COMPARISON) or covariates != set(main_covariates):
+        return ADJUSTMENT_COMPARISON
+    return ROBUSTNESS_CHECK
+
+
+def fork_purposes(plan: AnalysisPlan, hid: str) -> list[tuple[Mapping[str, Any], str]]:
+    """The forks of ``hid`` in plan order, each with its purpose."""
+    main = (_hypotheses(plan).get(hid) or {}).get("program") or {}
+    return [
+        (f, fork_purpose(f, main.get("covariates") or []))
+        for f in (plan.robustness.get(hid) or {}).get("forks") or []
+    ]
 
 
 def _is_comparison(plan: AnalysisPlan, result: Mapping[str, Any]) -> bool:
-    """Whether a fork compares adjustment sets: a comparison fork code added, or any fork that
-    adjusts for another set of covariates than its main program. An answer that changes with the
-    adjustment set shows that the result depends on the adjustment, which ``adjustment_dependent``
-    reports; it is not a fragile analysis choice, so such a fork never raises ``not_robust``."""
-    fork = _plan_fork(plan, result["hypothesis_id"], result["experiment_id"])
-    if not fork:
-        return False
-    main = _hypotheses(plan)[result["hypothesis_id"]]["program"]
-    covariates = set((fork.get("program") or {}).get("covariates") or [])
-    return bool(fork.get(COMPARISON)) or covariates != set(main.get("covariates") or [])
+    """Whether a fork is read as an adjustment comparison or as a report (its sealed purpose is
+    not ``robustness_check``). An answer that changes with the adjustment set shows that the
+    result depends on the adjustment, which ``adjustment_dependent`` reports; it is not a fragile
+    analysis choice, so such a fork never raises ``not_robust``."""
+    return any(
+        f["program"]["experiment_id"] == result["experiment_id"] and purpose != ROBUSTNESS_CHECK
+        for f, purpose in fork_purposes(plan, result["hypothesis_id"])
+    )
+
+
+def _results_of(
+    plan: AnalysisPlan,
+    hid: str,
+    results: Mapping[str, Mapping[str, Any]],
+    purposes: tuple[str, ...],
+) -> list[tuple[str, Mapping[str, Any]]]:
+    return [
+        (f["name"], results[f["program"]["experiment_id"]])
+        for f, purpose in fork_purposes(plan, hid)
+        if purpose in purposes and f["program"]["experiment_id"] in results
+    ]
 
 
 def adjustment_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
-    """The comparison forks of ``hid`` that have a result, as (name, result) in plan order."""
-    forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    return [
-        (f["name"], results[f["program"]["experiment_id"]])
-        for f in forks
-        if f.get(COMPARISON) and f["program"]["experiment_id"] in results
-    ]
+    """The forks of ``hid`` that have a result and compare adjustment sets or only report, as
+    (name, result) in plan order; ``adjustment_dependent`` reads them."""
+    return _results_of(plan, hid, results, (FORK_REPORTED_ONLY, ADJUSTMENT_COMPARISON))
 
 
-#: The comparison fork that takes every covariate out (named by the experiment design stage). Its
-#: estimate differs from the planned one whenever the covariates confound, which is why they are in
-#: the plan, so it shows the confounding the planned set removes and never bears on the claim.
-NO_ADJUSTMENT_FORK = "no_adjustment"
-#: The comparison fork that adds every column of the dictionary that may adjust. It may hold a
-#: mediator or a collider, so it is reported and never costs a point.
-WIDE_ADJUSTMENT_FORK = "wide_adjustment"
-
-
-def _flip_comparisons(
+def _claim_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
-    """The comparison forks of ``hid`` that can cost a point for another answer: every comparison
-    fork with a result except ``no_adjustment`` and ``wide_adjustment``, whichever name the plan
-    kept for them."""
-    forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    reported = (NO_ADJUSTMENT_FORK, WIDE_ADJUSTMENT_FORK)
-    left_out = {f["name"] for f in forks if {*reported} & {f["name"], *(f.get("also") or [])}}
-    return [(n, r) for n, r in adjustment_comparisons(plan, hid, results) if n not in left_out]
+    """The forks of ``hid`` whose sealed purpose is ``adjustment_comparison`` and that have a
+    result: the only ones that can cost a point for another answer. A ``reported_only`` fork never
+    bears on the claim."""
+    return _results_of(plan, hid, results, (ADJUSTMENT_COMPARISON,))
 
 
 def depends_on_adjustment(
@@ -806,7 +825,7 @@ def _compared(
         return None
     found = [
         (name, result["estimate"], not _on_another_scale(plan, hypothesis, result))
-        for name, result in _flip_comparisons(plan, hid, results)
+        for name, result in _claim_comparisons(plan, hid, results)
         if result.get("estimate") is not None
     ]
     return hypothesis["program"], main["estimate"], found
@@ -1088,13 +1107,12 @@ def flags(
     ``negative_control`` is the control program's result; entries of another hypothesis are
     ignored. A flag never changes the verdict. ``not_robust`` is raised by a fork whose verdict
     places the effect elsewhere against the margin than the main verdict, not by a fork that only
-    names the same place with another word (``trivial`` against ``equivalent``). A comparison
-    fork (a set of covariates that code adds, or any fork with another set of covariates than its
-    main program) raises no ``not_robust``;
-    ``depends_on_adjustment`` reads it. A fork that was not
-    computed is no evidence either way, so it does not raise ``not_robust``. The permutation p
-    cannot be below the result's ``permutation_floor``; when that is not below alpha, the two p
-    values cannot be compared and ``permutation_disagrees`` is not raised."""
+    names the same place with another word (``trivial`` against ``equivalent``). Only a fork
+    sealed as a ``robustness_check`` raises it: a ``reported_only`` or ``adjustment_comparison``
+    fork raises no ``not_robust``, and ``depends_on_adjustment`` reads the comparison. A fork that
+    was not computed is no evidence either way, so it does not raise ``not_robust``. The
+    permutation p cannot be below the result's ``permutation_floor``; when that is not below
+    alpha, the two p values cannot be compared and ``permutation_disagrees`` is not raised."""
     raised: list[str] = []
     if any(
         f["hypothesis_id"] == hypothesis_id

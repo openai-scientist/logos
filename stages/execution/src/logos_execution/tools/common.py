@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from logos_contract.language import NAMES, detect_language
 from logos_engine.harness import Workspace, prose_numbers
 
 from logos_execution import programs, tree
@@ -33,6 +34,19 @@ def number_refusal(ws: Workspace, text: str) -> str | None:
     if checked.ok:
         return None
     return f"{checked.reason}; numbers come from code, so only a plan identifier such as H1 has one"
+
+
+def words_refusal(ws: Workspace, text: str) -> str | None:
+    """The reason the words an agent wrote for the researcher are refused: a number that is not a
+    plan identifier or a ``{{ref:...}}`` mark (S1), or words in another language than the run's
+    (nothing translates them)."""
+    if reason := number_refusal(ws, text):
+        return reason
+    language = ws.ctx.language
+    written = detect_language(text)
+    if language in NAMES and written is not None and written != language:
+        return f"write it in {NAMES[language]}, the researcher's language"
+    return None
 
 
 def sealed_refusal(ws: Workspace) -> str | None:

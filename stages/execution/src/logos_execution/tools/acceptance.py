@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from logos_execution import handoff, names
 from logos_execution.report_words import TEMPLATES, say
-from logos_execution.tools.common import refuse
+from logos_execution.tools.common import refuse, words_refusal
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
 KEY = "claim_acceptances"
@@ -103,6 +103,14 @@ RULES = (
 class AcceptArgs(BaseModel):
     hypothesis_id: str = Field(
         description="The hypothesis whose final claim the researcher accepts."
+    )
+    explanation: str = Field(
+        "",
+        max_length=500,
+        description="What you want the researcher to weigh before they write their sentence: "
+        "what the result rests on and what limits it, from your reading of the records. Write it "
+        "in the run language and in plain words. A number appears only as a {{ref:...}} mark; "
+        "code prints the numbers and the three states below it.",
     )
 
 
@@ -214,12 +222,15 @@ def _claim_words(ws: Workspace, hid: str) -> str:
 
 
 def _describe(args: AcceptArgs) -> str:
-    return _claim_words(current_workspace(), args.hypothesis_id)
+    words = _claim_words(current_workspace(), args.hypothesis_id)
+    return f"{args.explanation.strip()}\n\n{words}" if args.explanation.strip() else words
 
 
 def _precheck(args: AcceptArgs) -> str | None:
     found = violations(RULES, _Call(None, current_workspace(), args))
-    return "; ".join(problem for _, problem in found) if found else None
+    if found:
+        return "; ".join(problem for _, problem in found)
+    return words_refusal(current_workspace(), args.explanation) if args.explanation else None
 
 
 def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
@@ -272,7 +283,7 @@ def acceptance_tools() -> list[HarnessTool]:
                     "gap. The verdict, the assessment and every number stay as code computed "
                     "them.",
                     RULES,
-                    ['{"hypothesis_id": "H1"}'],
+                    ['{"hypothesis_id": "H1", "explanation": "..."}'],
                 ),
                 AcceptArgs,
                 _accept,

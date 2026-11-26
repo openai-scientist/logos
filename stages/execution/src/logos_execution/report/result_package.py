@@ -63,7 +63,12 @@ from logos_execution.report.figure_rows import (
     tree_figures,
 )
 from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
-from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
+from logos_execution.report.judge import (
+    ADJUSTMENT_FLIPS,
+    FORK_REPORTED_ONLY,
+    SCALES_DISAGREE,
+    fork_purposes,
+)
 from logos_execution.report.paper_facts import (
     comparison_rows,
     data_status,
@@ -2571,11 +2576,7 @@ def _forks_crossing_zero(
         if c["role"] != "robustness" or c["ci_low"] is None or c["ci_high"] is None:
             continue
         hid = str(c["analysis_id"]).removesuffix("-analysis")
-        left_out = {
-            f["name"]
-            for f in (plan.robustness.get(hid) or {}).get("forks") or []
-            if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
-        }
+        left_out = {f["name"] for f, why in fork_purposes(plan, hid) if why == FORK_REPORTED_ONLY}
         base = main.get(c["analysis_id"])
         if c["label"] in left_out or base is None:
             continue

@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from logos_execution import tree
 from logos_execution.report_words import say
-from logos_execution.tools.common import number_refusal, refuse
+from logos_execution.tools.common import refuse, words_refusal
 from logos_execution.workspace import hypothesis_of, limits_of, mapping, now, plan_of, put
 
 #: The tool puts the question itself and records only a researcher's reply, so the action passes
@@ -334,8 +334,10 @@ class ChooseArgs(BaseModel):
     reasons: str = Field(
         min_length=1,
         max_length=_REASONS_MAX,
-        description="Why these findings, or why none, in the run language and in plain words. "
-        "No digit: the researcher reads each finding's computed numbers beside it.",
+        description="Why these findings, or why none, in the run language and in plain words: "
+        "what each rests on, what the tree tried against it (a rival, a negative control, a "
+        "signal) and what it could not tell. A number appears only as a {{ref:...}} mark; the "
+        "researcher reads each finding's computed numbers beside it.",
     )
 
 
@@ -345,7 +347,7 @@ def _precheck(args: ChooseArgs) -> str | None:
         return "the findings to confirm are chosen already"
     if not tree.ended(ws):
         return "the experiment tree has not ended: grow it with grow_tree, then end it"
-    if reason := number_refusal(ws, args.reasons):
+    if reason := words_refusal(ws, args.reasons):
         return reason
     offered = [n["node_id"] for n in kept_nodes(ws)]
     if len(set(args.findings)) != len(args.findings):

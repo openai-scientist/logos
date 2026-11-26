@@ -144,9 +144,14 @@ _REST = """
   the object tree between calls, pick the stage, give your own directions for the explore stage,
   and end the tree when more nodes would not help. Code makes each node, counts every test and
   ranks a hypothesis's nodes by held-out prediction error; steer by the science, never toward a
-  larger effect or a smaller p. Once the tree has ended, call choose_findings exactly once with your
+  larger effect or a smaller p. Test what could undo the claim: a rival of the plan (the object
+  plan lists each hypothesis's rivals and why each was put forward), a negative control, a signal
+  in the tree that does not fit (two nodes that disagree, a sign that flips). The node cap is a
+  budget, not a target. Once the tree has ended, call choose_findings exactly once with your
   proposal of 0 to 2 findings and your reasons: the researcher approves it or changes it, and the
-  round ends only after that choice exists. Their reply is the choice, never your proposal.
+  round ends only after that choice exists. Their reply is the choice, never your proposal. You
+  write your reasons for the choice, and the explanation of accept_claim, in the run language
+  yourself, with a number only as a {{ref:...}} mark.
 
 When a tool refuses with a reason, act on that reason. When no tool of yours can repair an item,
 say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
