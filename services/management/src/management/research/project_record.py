@@ -21,7 +21,14 @@ from logos_contract import (
     EvidenceRecords,
 )
 from logos_contract import note_refusal as contract_note_refusal
-from logos_contract.artifacts import HypothesesArtifact, KeptAnswer, SettledPremise, carried_from
+from logos_contract.artifacts import (
+    PROJECT_VIEWS,
+    HypothesesArtifact,
+    KeptAnswer,
+    ProjectRequest,
+    SettledPremise,
+    carried_from,
+)
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
@@ -568,6 +575,94 @@ async def record_kept_answer(db, run: ResearchRun, stage: StageRun, kept: KeptAn
             observed_at=decision.decided_at,
             source="researcher",
             dedupe_key=f"kept:{decision.id}:{kept.topic}:{kept.column}"[:200],
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+def input_pins(stage: StageRun) -> list[dict[str, str]]:
+    """The artifacts a stage run was built on, as pins. The project views are not an object."""
+    given = ((stage.config_snapshot or {}).get("inputs") or {}).get("artifacts") or []
+    return [
+        {"artifact_id": a["artifact_id"], "schema_id": a["schema"], "sha256": a["sha256"].lower()}
+        for a in given
+        if isinstance(a, dict)
+        and a.get("schema") != PROJECT_VIEWS
+        and all(isinstance(a.get(k), str) for k in ("artifact_id", "schema", "sha256"))
+    ]
+
+
+async def record_object_pin(db, run: ResearchRun, stage: StageRun, artifact: RunArtifact) -> bool:
+    """The artifact a stage run published, pinned by its id and hash with the pins it was built
+    on. Returns True when a record was added; the same artifact again adds nothing."""
+    added = await _add(
+        db,
+        _record(
+            run,
+            "object",
+            {
+                "stage_key": stage.stage_key,
+                "schema_id": artifact.schema_id,
+                "artifact_id": str(artifact.id),
+                "sha256": artifact.sha256.lower(),
+                "pins": input_pins(stage),
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            observed_at=artifact.created_at,
+            dedupe_key=f"object:{artifact.id}",
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+async def record_request(db, run: ResearchRun, stage: StageRun, request: ProjectRequest) -> bool:
+    """A request a stage run raised, open, with the scope of the stage as its sender. Only
+    recorded: nothing is scheduled from it. The same request again adds nothing."""
+    body = request.model_dump(mode="json")
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+    added = await _add(
+        db,
+        _record(
+            run,
+            "request",
+            {
+                "stage_key": stage.stage_key,
+                "from_scope": stage.stage_key,
+                "to": request.to,
+                "request_kind": request.kind,
+                "reasons": request.reasons,
+                "evidence_refs": request.evidence_refs,
+                "request_state": "open",
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            source="model",
+            dedupe_key=f"request:{stage.id}:{digest}",
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+async def settle_request(db, run: ResearchRun, request: ProjectRecord, state: str) -> bool:
+    """A request in a new state (answered, declined, superseded): a record that replaces it."""
+    added = await _add(
+        db,
+        _record(
+            run,
+            "request",
+            {**request.payload, "request_state": state},
+            stage_run_id=request.stage_run_id,
+            snapshot_sha256=request.snapshot_sha256,
+            source=request.source,
+            supersedes=request.id,
+            dedupe_key=f"request:{request.id}:{state}",
         ),
     )
     if added:

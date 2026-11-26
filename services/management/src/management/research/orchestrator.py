@@ -39,8 +39,10 @@ from logos_contract.artifacts import (
     ANSWER_KEPT,
     BLIND_END_ACCEPTED_PARAM,
     PRIOR_CONFIRMATIONS_PARAM,
+    REQUEST_RAISED,
     InfoTier,
     KeptAnswer,
+    ProjectRequest,
     Signal,
     SignalKind,
     SignalRefs,
@@ -155,7 +157,9 @@ from management.research.project_record import (
     gate_question,
     record_decision,
     record_kept_answer,
+    record_object_pin,
     record_premises,
+    record_request,
     record_stage_tests,
 )
 from management.research.reviews import validate_gate_action
@@ -1074,6 +1078,11 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         stage_run.config_snapshot = stage_run.config_snapshot | {
             "published_artifact_id": str(artifact.id)
         }
+        try:  # the project record pins the artifact with what it was built on
+            async with db.begin_nested():
+                await record_object_pin(db, run, stage_run, artifact)
+        except Exception:
+            logger.exception("object pin of stage run %s failed", stage_run.id)
         if event.payload.get("selection"):  # the final set replaces what the gates offered
             stage_run.config_snapshot = stage_run.config_snapshot | {
                 "selection": event.payload["selection"]
@@ -1084,6 +1093,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
     elif event.type == "run.cancelled":
         transition(stage_run, "cancel")
         stage_run.phase = event.phase
+    elif event.type == f"{stage_run.engine_key}.{REQUEST_RAISED}":
+        try:  # a request to the researcher or another scope: recorded, never scheduled
+            async with db.begin_nested():
+                await record_request(
+                    db, run, stage_run, ProjectRequest.model_validate(event.payload)
+                )
+        except Exception:
+            logger.exception("request of stage run %s failed", stage_run.id)
     elif event.type == f"{stage_run.engine_key}.{ANSWER_KEPT}":
         try:  # the project record: what the researcher's answer settled, kept as it is given
             async with db.begin_nested():

@@ -13,10 +13,13 @@ from typing import Any
 from logos_contract.artifacts import (
     ANSWER_KEPT,
     PROJECT_VIEWS,
+    REQUEST_RAISED,
     EarlierAnswer,
     KeptAnswer,
+    ProjectRequest,
     ProjectViews,
 )
+from logos_contract.artifacts.project import RequestKind, RequestTarget
 from logos_contract.handoff_decisions import COLUMN_TIME, TIME_TIERS, Decision
 from pydantic import BaseModel, Field, ValidationError
 
@@ -24,7 +27,7 @@ from ..agent import Tool
 from ..context import RunContext
 from ..narrate import narrate
 
-PROJECT_TOOL_NAMES = ("project_brief", "project_records")
+PROJECT_TOOL_NAMES = ("project_brief", "project_records", "project_request")
 _SHORT = 8
 #: How the Platform ends a question it cut to keep it short.
 _CUT = "..."
@@ -45,6 +48,13 @@ class RecordsArgs(BaseModel):
         default=None, description="Only records made on this dataset snapshot."
     )
     offset: int = Field(default=0, ge=0, description="Records to skip, for the next page.")
+
+
+def current_views(ctx: RunContext) -> ProjectViews | None:
+    """The project as the Platform holds it now, so a stage reads what other scopes have recorded
+    since this run started; the frozen copy when the Platform cannot be reached. The tool result
+    is journaled, so a replay reads the same answer."""
+    return ctx.project_view_blocking() or load_views(ctx)
 
 
 def load_views(ctx: RunContext) -> ProjectViews | None:
@@ -128,8 +138,39 @@ def keep_answer(
     )
 
 
+def raise_request(ctx: RunContext, request: ProjectRequest) -> None:
+    """Tell the Platform that this stage asks the researcher or another scope for something. The
+    Platform records the request with this stage as its sender and schedules nothing from it."""
+    ctx.emit(
+        f"{ctx.engine_key}.{REQUEST_RAISED}",
+        request.model_dump(mode="json"),
+        narrate(
+            ctx,
+            "request_raised",
+            f"Asked {request.to}: {request.kind}",
+            to=request.to,
+            kind=request.kind,
+        ),
+        check=False,
+    )
+
+
+class RequestArgs(BaseModel):
+    to: RequestTarget = Field(description="The researcher or the scope that should act.")
+    kind: RequestKind = Field(description="question, reopen, revisit, change_design or other.")
+    reasons: list[str] = Field(min_length=1, description="Why you ask, in words.")
+    evidence_refs: list[str] = Field(
+        default_factory=list, description="Record or artifact ids the request rests on."
+    )
+
+
+def _request(ctx: RunContext, args: RequestArgs) -> dict[str, Any]:
+    raise_request(ctx, ProjectRequest(**args.model_dump()))
+    return {"recorded": True, "note": "the request is recorded; nothing runs because of it yet"}
+
+
 def _brief(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
-    views = load_views(ctx)
+    views = current_views(ctx)
     if views is None:
         return NO_VIEWS
     return {
@@ -137,12 +178,22 @@ def _brief(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
         "brief": views.brief,
         "items_cut": views.brief_cut,
         "gaps": views.gaps,
+        **(
+            {
+                "open_requests": [
+                    r.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+                    for r in views.requests
+                ]
+            }
+            if views.requests
+            else {}
+        ),
         **({"next": "project_records opens the cut items"} if views.brief_cut else {}),
     }
 
 
 def _records(ctx: RunContext, args: RecordsArgs) -> dict[str, Any]:
-    views = load_views(ctx)
+    views = current_views(ctx)
     if views is None:
         return NO_VIEWS
     found = [
@@ -165,7 +216,7 @@ def _records(ctx: RunContext, args: RecordsArgs) -> dict[str, Any]:
 
 
 def project_tools() -> list[Tool[Any]]:
-    """The two tools, for the harness to hand to every agent task."""
+    """The project tools, for the harness to hand to every agent task."""
     return [
         Tool(
             "project_brief",
@@ -183,6 +234,16 @@ def project_tools() -> list[Tool[Any]]:
             "again with it as the offset.",
             RecordsArgs,
             _records,
+            memo=False,
+        ),
+        Tool(
+            "project_request",
+            "Ask the researcher or another scope (dataset, hypothesis, experiment_design, "
+            "execution) for something: a question, to reopen or revisit their work, or to change "
+            "the design. Give your reasons and the record ids they rest on. It is recorded and "
+            "shown to the target; it does not start anything.",
+            RequestArgs,
+            _request,
             memo=False,
         ),
     ]

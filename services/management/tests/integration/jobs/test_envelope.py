@@ -12,7 +12,13 @@ from sqlalchemy import select
 from management.core.engine_settings import EngineSettings
 from management.infra.file_store import put_json
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
-from management.research.models import RunArtifact, RunEvent, StageDecision, StageRun
+from management.research.models import (
+    ProjectRecord,
+    RunArtifact,
+    RunEvent,
+    StageDecision,
+    StageRun,
+)
 from tests.helpers.identity import login
 from tests.helpers.projects import PROJECTS
 from tests.helpers.research import open_pipeline, open_pipeline_api
@@ -372,3 +378,41 @@ async def test_the_ledger_of_a_run_is_for_its_members_and_keeps_a_claim_sealed_u
     assert [i["id"] for i in sealed.json()["data"]["items"]] == ["l-fact"]
     # positive control: after a valid unseal the same line is listed
     assert [i["id"] for i in opened.json()["data"]["items"]] == ["l-claim", "l-fact"]
+
+
+async def test_the_live_project_view_holds_no_sealed_result_and_needs_the_service_key(envelope):
+    harness, db, run, stage = envelope
+    other = StageRun(
+        research_run_id=run.id, stage_key="hypothesis", engine_key="hypothesis", status="RUNNING"
+    )
+    db.add(other)
+    await db.flush()
+    # a request for the stage that reads, carrying a result number a careless writer stored
+    db.add(
+        ProjectRecord(
+            project_id=run.project_id,
+            run_id=run.id,
+            stage_run_id=other.id,
+            kind="request",
+            observed_at=datetime.now(UTC),
+            source="model",
+            payload={
+                "to": "execution",
+                "request_kind": "revisit",
+                "reasons": ["the outcome is a count"],
+                "request_state": "open",
+                "estimate": MARKER,
+                "p": MARKER,
+            },
+        )
+    )
+    await db.commit()
+    async with harness.client() as client:
+        await post(client, stage, entry("H1-main"))
+        live = await client.get(url(stage, "project-view"), headers=KEY)
+        anonymous = await client.get(url(stage, "project-view"))
+    assert anonymous.status_code == 401
+    assert live.status_code == 200, live.text
+    assert str(MARKER) not in live.text
+    # positive control: the request itself is shown to the scope it is addressed to
+    assert [r["reasons"] for r in live.json()["requests"]] == [["the outcome is a count"]]

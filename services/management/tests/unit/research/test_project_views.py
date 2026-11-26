@@ -1,6 +1,7 @@
 """The project views are pure: the same records give the same views, a view never shows an
 estimate, and a verdict word reaches a run only from another dataset snapshot."""
 
+import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from uuid import uuid4
 from logos_contract import NOTE_MAX_CHARS
 
 from management.research.project_record import note_refusal
-from management.research.project_views import build_views
+from management.research.project_views import build_views, lineage, open_requests
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)
 SNAP_A, SNAP_B = "a" * 64, "b" * 64
@@ -34,6 +35,7 @@ def record(offset=0, *, kind="test", run=None, snapshot=SNAP_A, rows=ROWS, paylo
         observed_at=when,
         recorded_at=when,
         source=more.pop("source", "code"),
+        supersedes=more.pop("supersedes", None),
         payload=payload if payload is not None else {},
         **more,
     )
@@ -60,6 +62,7 @@ def views_of(records, snapshot=SNAP_B, run_id="run-now", **more):
         brief_chars=more.pop("brief_chars", 6000),
         lesson_min_runs=more.pop("lesson_min_runs", 3),
         run_files=more.pop("run_files", None),
+        scope=more.pop("scope", None),
     )
 
 
@@ -160,3 +163,98 @@ def kept(word, *, run, snapshot=SNAP_A, offset=0, topic="outcome", column="outco
         snapshot=snapshot,
         payload=payload | {"text": "Choose the outcome column of your study."},
     )
+
+
+def digest(artifact):
+    return hashlib.sha256(artifact.encode()).hexdigest()
+
+
+def an_object(offset, artifact, stage_run, pins=(), schema="x/v1", sha=None, **more):
+    payload = {
+        "stage_key": more.pop("stage_key", "execution"),
+        "schema_id": schema,
+        "artifact_id": artifact,
+        "sha256": sha or digest(artifact),
+        "pins": [{"artifact_id": p, "schema_id": "x/v1", "sha256": digest(p)} for p in pins],
+    }
+    found = record(offset, kind="object", payload=payload, **more)
+    found.stage_run_id = stage_run
+    return found
+
+
+def a_request(offset, to="hypothesis", state="open", **payload):
+    body = {
+        "from_scope": "execution",
+        "to": to,
+        "request_kind": "revisit",
+        "reasons": ["the exposure is measured after the outcome"],
+        "evidence_refs": ["rec-1"],
+        "request_state": state,
+    }
+    return record(offset, kind="request", source="model", payload=body | payload)
+
+
+def test_the_live_view_shows_requests_and_pins_and_never_a_number_or_a_sealed_verdict():
+    # a careless writer stored the numbers of a result on a request, an object and a test
+    carelessly = {"estimate": MARKERS[0], "ci_low": MARKERS[1], "p": MARKERS[3]}
+    found = [
+        a_request(0, **carelessly),
+        an_object(1, "a1", uuid4()),
+        planted(SNAP_A),
+    ]
+    found[1].payload |= carelessly
+    assert shows_estimate(found[0].payload)  # positive control: the matcher sees the numbers
+
+    views = views_of(found, snapshot=SNAP_A, scope="hypothesis")
+
+    assert not shows_estimate(text_of(views))
+    # same snapshot as the viewer: the verdict of the planted test stays sealed
+    assert all(r.verdict is None and r.grade is None for r in views.records)
+    other = views_of(found, snapshot=SNAP_B)  # positive control: another snapshot shows it
+    assert next(r for r in other.records if r.kind == "test").verdict == "supported"
+    assert [r.request_kind for r in views.requests] == ["revisit"]
+    assert views.requests[0].reasons == ["the exposure is measured after the outcome"]
+    assert any(r.kind == "object" and r.artifact_id == "a1" for r in views.records)
+
+
+def test_a_scope_sees_only_the_open_requests_addressed_to_it():
+    first = a_request(0, to="hypothesis")
+    answered = a_request(1, to="hypothesis")
+    later = a_request(2, to="hypothesis", state="answered")
+    later.supersedes = answered.id
+    elsewhere = a_request(3, to="dataset")
+
+    shown = open_requests([first, answered, later, elsewhere], "hypothesis")
+
+    assert [r.id for r in shown] == [first.id]
+
+
+def test_a_finding_traces_back_through_its_pins_to_the_data_snapshot():
+    data, hypo, plan, result = uuid4(), uuid4(), uuid4(), uuid4()
+    chain = [
+        an_object(0, "d1", data, schema="dataset/v1", stage_key="dataset"),
+        an_object(1, "h1", hypo, pins=["d1"], stage_key="hypothesis"),
+        an_object(2, "p1", plan, pins=["h1", "d1"], stage_key="experiment_design"),
+        an_object(3, "r1", result, pins=["p1", "z9"], stage_key="execution"),
+    ]
+    finding = a_test(4)
+    finding.stage_run_id = result
+
+    found = lineage([*chain, finding], str(finding.id))
+
+    assert [s.artifact_id for s in found.steps] == ["r1", "p1", "h1", "d1"]
+    assert [s.stage_key for s in found.steps] == [
+        "execution",
+        "experiment_design",
+        "hypothesis",
+        "dataset",
+    ]
+    assert [p.artifact_id for p in found.unresolved] == ["z9"]  # a pin no stage published
+    assert found.snapshot_sha256 == SNAP_A
+    assert lineage(chain, "no-such-record") is None
+    # positive control: a pin whose hash differs from the published object does not resolve
+    changed = [*chain[:3], an_object(3, "r1", result, pins=["p1"], stage_key="execution")]
+    changed[2] = an_object(2, "p1", plan, pins=["h1"], sha="9" * 64, stage_key="experiment_design")
+    again = lineage([*changed, finding], str(finding.id))
+    assert [s.artifact_id for s in again.steps] == ["r1"]
+    assert [p.artifact_id for p in again.unresolved] == ["p1"]

@@ -22,6 +22,7 @@ from logos_contract import (
     UnsealRequest,
     UnsealResult,
 )
+from logos_contract.artifacts import ProjectViews
 from logos_contract.paths import (
     CALLBACK_ARTIFACTS,
     CALLBACK_DATASET_IMPORT,
@@ -29,6 +30,7 @@ from logos_contract.paths import (
     CALLBACK_EVENTS,
     CALLBACK_JOB,
     CALLBACK_JOBS,
+    CALLBACK_PROJECT_VIEW,
     CALLBACK_UNSEAL,
     SERVICE_KEY_HEADER,
 )
@@ -224,6 +226,16 @@ class PlatformClient:
                 detail if isinstance(detail, dict) else None,
             )
         return self._reject(path, response)
+
+    async def project_view(self) -> ProjectViews:
+        """The project's records as they stand now, as this stage may see them."""
+        response = await self._send("GET", self.base + CALLBACK_PROJECT_VIEW)
+        if response.status_code != 200:
+            raise self._reject(CALLBACK_PROJECT_VIEW, response)
+        try:
+            return ProjectViews.model_validate(response.json())
+        except ValueError as exc:
+            raise PlatformError("Platform project view is malformed") from exc
 
     async def post_envelope(self, entry: EnvelopeEntry) -> EnvelopeReceipt:
         """Put one program result into the Platform's envelope."""
