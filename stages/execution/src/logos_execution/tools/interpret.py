@@ -169,6 +169,16 @@ The parts of a reading:
 - would_change: what concrete observation would change the conclusion, and next_study: the next
   study, with the columns or data it needs.
 
+Investigate before you explain. When the records hold a deviating signal (a second computation
+that differs, an exploratory lead whose sign the confirmatory result does not share, a fork that
+moves the answer, a rival test that leaves an estimate, a limit of the table), name it, say what
+in the records speaks for each way it could have come about and what would settle it, and do not
+smooth it over. A rival the researcher put forward (put forward by the researcher) is discussed
+under its own name, whether or not the result favours it. Finish each hypothesis with a premortem:
+suppose the next study contradicts this reading, which assumption most likely broke it. A fork
+sealed as reported_only never bears on the claim; one sealed as adjustment_comparison or
+robustness_check does, as its record says.
+
 The task gives, for each hypothesis, its statement, its claim type (the claim the locked plan lets
 the text state), the verdict that code decided, the facts you may quote, each with its mark ready to
 paste, and the records you may cite. The claim_assessment is what code let the claim state: your
@@ -463,6 +473,18 @@ def records_of(
         for fork in own.get("forks") or []
         if isinstance(fork, dict)
     }
+    # what each fork is for, as sealed with the plan and said by whom
+    purposes = {
+        (fork.get("program") or {}).get("experiment_id"): (
+            fork.get("purpose"),
+            fork.get("purpose_by"),
+        )
+        for own in robustness.values()
+        if isinstance(own, dict)
+        for fork in own.get("forks") or []
+        if isinstance(fork, dict) and fork.get("purpose")
+    }
+    snapshot = snapshot_of(ws)
     found: dict[str, dict[str, dict[str, str]]] = {}
     for hypothesis, verdict in mains(ws):
         hid = hypothesis["id"]
@@ -474,9 +496,27 @@ def records_of(
                 text = f"the {slot.kind} program; adjusted for: {covariates}"
                 if change := changes.get(slot.entry_id):
                     text += f"; it changes the main program: {change}"
+                if purpose := purposes.get(slot.entry_id):
+                    text += f"; sealed purpose: {purpose[0]} (stated by {purpose[1] or 'the plan'})"
                 if said := verdicts.get(slot.entry_id):
                     text += f"; code's verdict: {said}"
                 own[slot.entry_id] = {"kind": kind, "text": text}
+        main_result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        if second := (main_result.get("second_path") or {}).get("status"):
+            own[f"{hid}.second_path"] = {
+                "kind": RESULT,
+                "text": f"the second independent computation of the main result: {second}",
+            }
+        for i, line in enumerate(snapshot.table_limits):
+            own[f"{hid}.data_limit{i}"] = {"kind": LIMIT, "text": f"a limit of the table: {line}"}
+        named = _columns(hypothesis)
+        for lead in snapshot.leads:
+            if lead.column in named or lead.target in named:
+                own[f"{hid}.lead.{lead.id}"] = {
+                    "kind": CARD,
+                    "text": f"an exploratory lead: {lead.column} relates to {lead.target} on the "
+                    f"exploration rows; {lead.why or 'no reason recorded'}",
+                }
         for i, note in enumerate(hypothesis.get("covariate_notes") or []):
             own[f"{hid}.decision{i}"] = {"kind": DECISION, "text": str(note)}
         decided = (robustness.get(hid) or {}).get("code_decided") or []
@@ -503,7 +543,8 @@ def records_of(
         if entry["hypothesis_id"] in found:
             found[entry["hypothesis_id"]][entry["id"]] = {
                 "kind": RIVAL,
-                "text": f"the rival {name_of(entry['rival'])}; its test: {finding(entry)}",
+                "text": f"the rival {name_of(entry['rival'])}, put forward by "
+                f"{entry['rival'].get('by') or 'the hypothesis stage'}; its test: {finding(entry)}",
             }
     for hid, cards in (studies or {}).items():
         if hid in found:

@@ -138,13 +138,19 @@ for a prediction claim improve the held-out fit; for any other claim keep the es
 adjustment set of the plan and write a better test of it: identification, stability across
 specifications, and the diagnostics of the parent such as convergence, failed folds, overlap and
 balance, not a lower held-out error), a direction (a modifier, a subgroup or another outcome) or a
-sensitivity variant (change one assumption). For a direction or a variant only analyze(frame) is
-required."""
+sensitivity variant (change one assumption). A direction may test a rival (the task gives its
+statement and columns: compute what the rival says the claim's pattern would be if it were true,
+for example the estimate with its columns held fixed or its own predicted relation), run a
+negative control (the exposure on a column it cannot affect: an association there says the design
+carries a bias), or follow a signal (read purpose). For a direction or a variant only
+analyze(frame) is required."""
 DIRECTION_PROSE = """\
 You choose directions to explore for the hypotheses of a research plan: a subgroup (the effect
 within one level or range of a column), a modifier (whether a column changes the effect) or an
 outcome (the same exposure on another outcome column). Choose each for a scientific reason from the
-plan and the column meanings. You have seen no result. A direction names the columns it reads, from
+plan and the column meanings. A rival explanation of a hypothesis that the task lists may be a
+direction of its own (kind rival, with its place in the rivals of the hypothesis), and so may a
+negative control. You have seen no result. A direction names the columns it reads, from
 the list the task gives. Answer by calling finish with directions."""
 
 
@@ -569,6 +575,10 @@ def _program_view(hypothesis: dict[str, Any]) -> dict[str, Any]:
         "covariates": program.get("covariates"),
         "family": program.get("family"),
         "population": program.get("population"),
+        "rivals": [
+            {"number": i, "statement": r.get("statement"), "columns": r.get("columns")}
+            for i, r in enumerate(hypothesis.get("rivals") or [], start=1)
+        ],
     }
 
 
@@ -635,7 +645,12 @@ def _task(
         "approach_number": number,
     }
     if direction is not None:
-        task["direction"] = {k: direction[k] for k in ("kind", "title", "columns")}
+        keys = ("kind", "title", "columns", "purpose", "would_change")
+        task["direction"] = {k: direction[k] for k in keys if k in direction}
+        if rival := rival_of(ws, hid, direction.get("rival")):
+            task["direction"]["rival"] = {
+                k: rival[k] for k in ("kind", "statement", "columns") if k in rival
+            }
         known = _columns_known(ws)
         task["columns"] = dict(list(known.items())[:_MAX_COLUMNS])
     if parent is not None:
@@ -1001,6 +1016,18 @@ def _open_directions(
         _announce(ctx, ws, node["node_id"])
 
 
+def rival_of(ws: Workspace, hid: str, number: int | None) -> dict[str, Any] | None:
+    """The ``number``-th (1 is the first) rival the plan names for ``hid``; None without one."""
+    rivals = (_hypothesis(ws, hid).get("rivals") or []) if number else []
+    return dict(rivals[number - 1]) if number and 0 < number <= len(rivals) else None
+
+
+def _rival_columns(ws: Workspace, hid: str, number: int | None) -> dict[str, str]:
+    known = _columns_known(ws)
+    named = (rival_of(ws, hid, number) or {}).get("columns") or []
+    return {c: known[c] for c in named if c in known}
+
+
 def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> str | None:
     """Open the directions the Engineer chose for the explore stage; the refusal, or None when they
     are stored. Each names a hypothesis of the plan and columns of the table, and the explore
@@ -1011,10 +1038,11 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
         return f"{NO_RUNNER_LIMIT}: a direction runs own code, so none is opened"
     if (found["stages"].get(EXPLORE) or {}).get("done"):
         return "the explore stage has finished: its directions are fixed"
-    if scope_of(ws) == "narrow":
+    narrow = scope_of(ws) == "narrow"
+    if narrow and (beyond := [d for d in given if d.kind != "rival"]):
         return (
-            "the researcher approved a narrow search: it follows their question only, so no "
-            "direction beyond the plan's own hypotheses is opened"
+            "the researcher approved a narrow search: it follows their question only, so only a "
+            f"direction that tests a rival of the plan is opened, not {beyond[0].title!r}"
         )
     have = sum(n["stage"] == EXPLORE for n in found["nodes"])
     if have + len(given) > cap:
@@ -1030,7 +1058,14 @@ def add_directions(ctx: RunContext, ws: Workspace, given: list[Direction]) -> st
     for item in given:
         if item.hypothesis_id not in hypotheses:
             return f"{item.hypothesis_id} is not a hypothesis of the plan"
-        if missing := [c for c in item.columns if c not in known]:
+        reachable = known
+        if item.kind == "rival":
+            if rival_of(ws, item.hypothesis_id, item.rival) is None:
+                return f"{item.hypothesis_id} has no rival number {item.rival} in the plan"
+            reachable = {**known, **_rival_columns(ws, item.hypothesis_id, item.rival)}
+        elif item.kind == "negative_control":
+            reachable = _columns_known(ws)  # the control is a column the plan does not name
+        if missing := [c for c in item.columns if c not in reachable]:
             return f"{', '.join(missing)} is not a column of the table"
         ordered.append((item.hypothesis_id, {**item.model_dump(), "template": None}))
     _open_directions(ctx, ws, ordered)
@@ -1048,9 +1083,9 @@ def _run_stage(ctx: RunContext, ws: Workspace, stage: str, most: int, repairs: l
     if (found["stages"].get(stage) or {}).get("done"):
         return True
     cap = getattr(limits_of(ws), f"tree_{stage}_max_nodes")
-    if stage == EXPLORE and scope_of(ws) == "narrow":
-        cap = 0  # the researcher's question only: no direction beyond it is followed
-    if stage == EXPLORE and not _no_runner(found):
+    # a narrow search proposes no direction of its own; the rivals of the plan the Engineer opens
+    # still run, within the same budget
+    if stage == EXPLORE and scope_of(ws) != "narrow" and not _no_runner(found):
         _propose(ctx, ws, cap)
     made = 0
     while True:

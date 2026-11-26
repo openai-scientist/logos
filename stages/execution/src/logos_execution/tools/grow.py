@@ -28,9 +28,16 @@ END = "end"
 
 class Direction(BaseModel):
     hypothesis_id: str
-    kind: Literal["subgroup", "modifier", "outcome"]
+    kind: Literal["subgroup", "modifier", "outcome", "rival", "negative_control", "signal"]
     title: str = Field(max_length=120)
     columns: list[str] = []
+    rival: int | None = Field(
+        None,
+        ge=1,
+        description="Kind rival only: the place (1 is the first) of the rival in the rivals of "
+        "this hypothesis in the object plan. The node tests what that rival says: the columns it "
+        "names held fixed or let in, or the pattern it predicts that the claim does not.",
+    )
     purpose: str = Field(
         "",
         max_length=300,
@@ -74,8 +81,13 @@ class GrowArgs(BaseModel):
         default_factory=list,
         description="Explore stage only: the directions you choose to follow, each for a "
         "scientific reason from the plan and the column meanings. Each names a hypothesis of the "
-        "plan and the columns it reads. Leave it empty to follow the directions code proposes. "
-        "The explore stage's node cap bounds all directions together.",
+        "plan and the columns it reads. A direction may test a rival (kind rival, the rival's "
+        "place in the object plan), run a negative control (kind negative_control: the exposure "
+        "on a column it cannot affect, so a result there means bias) or follow a signal you saw "
+        "in the tree (kind signal: two nodes that disagree, a sign that flips, a fit far from "
+        "the others; say which in purpose). A narrow search still tests a rival of the plan. "
+        "Leave it empty to follow the directions code proposes. The explore stage's node cap is "
+        "a budget for all directions together, not a number to reach.",
     )
     reason: str = Field(
         "",
