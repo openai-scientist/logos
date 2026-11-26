@@ -14,6 +14,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
+from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.actions import MAX_REFUSALS
@@ -68,6 +69,8 @@ Rules, all checked by code:
 {RULE}"""
 
 
+#: The objects whose values the agent's reason for its proposal may state (S1).
+_HELD = ("evidence_map", "cards", "appraisals", "protocol", "snapshot")
 #: The most characters of the agent's reason for its proposal, which the researcher reads.
 _REASON_CHARS = 400
 
@@ -118,30 +121,21 @@ def question(
     if (more := len(ranked) - _SHOWN) > 0:
         lines.append(f"- and {more} more, lower in the ranking")
     content = (
-        (f"Your last answer was refused: {refusal}. " if refusal else "")
-        + f"The review found {len(ranked)} gaps, those the table can answer first:\n"
+        (f"Refused: {refusal}\n" if refusal else "")
+        + f"Gaps ({len(ranked)}), the ones the table can answer first:\n"
         + "\n".join(lines)
         + f"\nTo choose, send up to {gaps.MAX_PICKS} ids, for example {gaps.example_ids(ranked)}"
         + (", or any of the gaps your question asks about." if asked else ".")
     )
     if proposal:
         ids, reason = proposal
-        content += f"\nI propose {', '.join(ids)}: {reason.strip()}"
+        content += f"\nProposed by the agent: {', '.join(ids)}\n{show_marks(reason.strip())}"
     if asked:
-        content += (
-            f"\nYour question asks about {len(asked)} of them: {', '.join(asked)}. Choose "
-            f'"{_ASKED.label}" to propose a hypothesis on each, so no part of the question is '
-            "left out without a reason."
-        )
+        content += f"\nGaps your question names ({len(asked)}): {', '.join(asked)}"
     if pairs := [f"{column} -> {ids[0]}" for column, ids in (own or {}).items() if ids]:
-        content += (
-            f"\nAn outcome you approved always has its own gap: {', '.join(pairs)}. A gap you "
-            "name that reads the same outcome takes its place."
-        )
+        content += f"\nGap of each outcome you approved: {', '.join(pairs)}"
     if found["left_out"]:
-        content += (
-            f"\n{len(found['left_out'])} more cells are left out: the table cannot answer them."
-        )
+        content += f"\nCells the table cannot answer, left out: {len(found['left_out'])}"
     approve = _PROPOSED.label if proposal else _ASKED.label if asked else _OPTIONS[1].label
     return render(CHECKPOINTS[SELECT_GAPS.name], content, approve=approve)
 
@@ -516,9 +510,14 @@ def _proposal_problem(ws: Workspace, ranked: list[dict[str, Any]], args: Propose
         return "give the reason for the proposal in a sentence or two; the researcher reads it"
     if len(reason) > _REASON_CHARS:
         return f"the reason is longer than {_REASON_CHARS} characters; say it shorter"
-    if re.search(r"\d", reason):
-        return "the reason holds a number; write it in words, as the researcher reads it"
-    return None
+    held = [json.dumps(ws.get(k), ensure_ascii=False, default=str) for k in _HELD]
+    found = agent_text_problems(
+        [reason],
+        [*held, *map(gaps.line, ranked)],
+        language=getattr(ws.ctx, "language", None),
+        cite_ids=citable_ids(ws),
+    )
+    return "; ".join(found) if found else None
 
 
 async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:

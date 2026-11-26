@@ -9,6 +9,7 @@ cards or the dictionary do not back."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
@@ -27,10 +28,10 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_dataset import Timeline
 from logos_contract.handoff_decisions import RoleParts, missing_parts
-from logos_contract.words import CLAIM_TYPE_WORDS, CONTRIBUTION_WORDS, DIRECTION_WORDS
+from logos_contract.words import CLAIM_TYPE_WORDS, DIRECTION_WORDS
 from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
-from logos_engine.ask_text import ASK_MAX_CHARS
+from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness import requests as asked
@@ -55,13 +56,11 @@ from logos_hypothesis.evidence.claim_support import (
     cited_effects,
     claim_of,
     judge_cited,
-    sentence,
     support_summary,
     supported_effects,
 )
 from logos_hypothesis.evidence.evidence_map import (
     cell_for_columns,
-    cell_sentence,
     contribution_type,
     not_read,
     prediction_is_shared,
@@ -113,6 +112,7 @@ def stated_by_student(h: dict[str, Any]) -> bool:
 def _written_by_code(h: dict[str, Any]) -> bool:
     """A hypothesis code writes and keeps: a check it fails is a known gap."""
     return researcher_claim(h) or h.get("origin") == DATA
+
 
 MIN_SET = 2
 #: The labels that come from the cards of the cell; the others come from the search.
@@ -283,7 +283,9 @@ class SupportArgs(BaseModel):
     reason: str = Field(
         min_length=10,
         description="Why, in one or two sentences, naming what in the cards makes the studies "
-        "strong or weak for this claim.",
+        "strong or weak for this claim. Say how many studies are of another population and how "
+        "sure the studies make us (the facts the tool returns); when you judge supported on "
+        "studies of another population or of very low certainty, say why that still holds.",
     )
     card_ids: list[str] = Field(
         min_length=1, description="The cards the judgement rests on, each a stored card."
@@ -303,9 +305,23 @@ class NotStudied(BaseModel):
     reason: str = Field(description="Why the review does not study it, in one short sentence.")
 
 
+#: The most characters of the agent's own words at the selection gate.
+EXPLANATION_MAX = 400
+
+
 class SelectArgs(BaseModel):
     ids: list[str]
     primary: str
+    explanation: str = Field(
+        default="",
+        description="What you propose and why, in your own words and in the researcher's "
+        f"language, in at most {EXPLANATION_MAX} characters: why this set and this primary, how "
+        "the earlier studies bear on each claim (their population and certainty included), what "
+        "you left out and what stays open. It is the first thing the researcher reads. Put no "
+        "number in it unless it is a value already in the workspace or sits in {{ref:name}}, "
+        "in a sentence with {{cite:id}} of a card or record of the run, or inside "
+        "{{knowledge:words}} for a fact from general knowledge.",
+    )
     dropped: list[Dropped] = Field(
         default_factory=list,
         description="Every proposed hypothesis you do not select, each with a short reason.",
@@ -562,10 +578,7 @@ def known_gaps(ws: Workspace) -> None:
     if not any(_written_by_code(h) for h in found):
         return
     updated = [
-        {**h, "known_gaps": hypothesis_problems(h, ws)}
-        if _written_by_code(h)
-        else h
-        for h in found
+        {**h, "known_gaps": hypothesis_problems(h, ws)} if _written_by_code(h) else h for h in found
     ]
     if updated != found:
         ws.put("hypotheses", updated, Actor.code)
@@ -941,9 +954,6 @@ def hypotheses_gaps(ws: Workspace) -> list[str]:
 #: The claims whose column risks were already sent back once, as ``pair_key:kind``. It is kept in
 #: the workspace because a guard sees no decision log.
 RISKS_SENT_BACK = "risks_sent_back"
-#: Requests whose hypothesis was refused for sharing a pair with an earlier one of the researcher:
-#: request id to that hypothesis, the label the new one would have had and the pair.
-SAME_PAIR = "same_pair_requests"
 
 
 def hypotheses_view(ws: Workspace | None, hypotheses: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1216,33 +1226,14 @@ def _draft(
         stored["difference"] = args.difference.model_dump(mode="json")
     elif same is not None:
         if user or same.get("origin") == "user" or researcher_claim(same):
-            if args.request_id:
-                # the researcher's second claim on one pair is a rival of the first, not a
-                # second hypothesis: the pair is remembered so add_rival can tell them so
-                ws.update(
-                    SAME_PAIR,
-                    lambda held: {
-                        **(held or {}),
-                        args.request_id: {
-                            "hypothesis": same["id"],
-                            "label": stored["id"],
-                            "pair": " + ".join(stored["variables"]["exposure"])
-                            + " -> "
-                            + " + ".join(stored["variables"]["outcome"]),
-                        },
-                    },
-                    Actor.code,
-                )
-                return {
-                    "error": f"{same['id']} already makes the claim on {stored['pair_key']}; a "
-                    "second claim on the same columns is a rival of it, not another hypothesis. "
-                    f"Call add_rival with hypothesis_id {same['id']}, request_id "
-                    f"{args.request_id}, the kind of rival, the researcher's words as typed and "
-                    "the observable it predicts"
-                }
+            # the claim of the researcher stays as it is; a second hypothesis on its columns is
+            # the agent's to state, with how the two differ, and a request stays open until then
             return {
-                "error": f"{same['id']} already makes the claim on {stored['pair_key']}; "
-                "propose another"
+                "error": f"{same['id']} already makes a claim on {stored['pair_key']}. A second "
+                "hypothesis on the same columns is allowed when it differs in direction, "
+                "mechanism, population or form: pass difference with from_id "
+                f"{same['id']}, the kind and the reason. A rival explanation of the same claim "
+                "goes in with add_rival"
             }
         # the agent proposes again on the same columns: a revision of its own claim, same id
         stored["id"] = same["id"]
@@ -1332,7 +1323,19 @@ def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
         },
         Actor.agent,
     )
-    return {"ok": True, "hypothesis_id": h["id"], "map_label": map_label(ws, h)}
+    facts = prior_support_facts(ws, h)
+    return {
+        "ok": True,
+        "hypothesis_id": h["id"],
+        "map_label": map_label(ws, h),
+        # the counted facts beside the label; the label follows your judgement alone
+        "facts": facts.model_dump(mode="json") if facts else None,
+        "cards": [
+            {k: a[k] for k in ("card_id", "design", "risk_of_bias", "population_match")}
+            for a in ws.get("appraisals") or []
+            if facts and a["card_id"] in facts.card_ids
+        ],
+    }
 
 
 # -- prior art ----------------------------------------------------------------------------------
@@ -1470,10 +1473,6 @@ def _set_problems(
 
 #: The most characters of the question the selection words may fill.
 _QUESTION_LIMIT = 1800
-#: The part of the gate's length the selection may take: the decision line and the pointer to the
-#: report take the rest.
-_SHOWN_LIMIT = ASK_MAX_CHARS - 200
-_PRIOR_ART_TITLE = 60
 #: The most characters of the failed checks of the student's claim that the question shows.
 _STUDENT_PROBLEMS = 300
 #: How many times a selection that reads none of an outcome of the question was sent back. It is
@@ -1490,136 +1489,60 @@ def _columns(h: dict[str, Any], side: str) -> str:
     return ", ".join(h["variables"][side]) or h[side]
 
 
-def _why(h: dict[str, Any], limit: int) -> str:
-    """The first sentence of the statement when it ends within ``limit`` characters, else empty:
-    a sentence is never cut in the middle, and a later sentence (a plan for the analysis) is never
-    shown."""
-    text = " ".join(str(h.get("statement") or "").split())
-    end = re.search(r"[.!?](?:\s|$)", text)
-    sentence = text[: end.end()].strip() if end else ""
-    return sentence if sentence and len(sentence) <= limit else ""
-
-
-def _prior_art_label(h: dict[str, Any]) -> str:
-    art = h.get("prior_art")
-    if art:
-        return f"a paper tests it ({_clip(str(art.get('title') or ''), _PRIOR_ART_TITLE)})"
-    kind = str(h.get("contribution_type") or "")
-    if kind == ContributionType.user_defined:
-        return "none chosen, this is your own claim"
-    return CONTRIBUTION_WORDS.get(kind, "not set")
-
-
-#: The basis said in a few words; a gap basis is not said, since the chosen gaps say it.
-BASIS_WORDS = {
-    HypothesisBasis.question: "named in the question",
-    HypothesisBasis.theory: "a stated theory",
-    HypothesisBasis.data: "the exploration rows of the table",
-}
-MAP_WORDS = {
-    MapLabel.supported_prior: "the earlier studies are judged to support it",
-    MapLabel.contested: "the earlier studies disagree, are judged not to support it, or fewer "
-    "than half point the way it expects",
-    MapLabel.no_prior: "none found",
-    MapLabel.unmapped: "none looked at for these columns",
-}
-#: The studies of a cell agree with the prediction or show a direction, and nobody judged them.
-UNJUDGED_WORDS = "earlier studies exist, and their support for it is not judged"
-
-
-def map_words(ws: Workspace, h: dict[str, Any]) -> str:
-    """The map label of ``h`` in plain words; an empty cell whose literature the search did not
-    read says so, since it shows no absence of prior studies."""
-    label = map_label(ws, h)
-    cell = _cell(ws, h["exposure"], h["outcome"])
-    if (
-        label is MapLabel.no_prior
-        and cell is not None
-        and (why := not_read(cell_for_columns(cell, h.get("variables"))))
-    ):
-        return f"none found, and the search cannot show that none exists: {why}"
-    return MAP_WORDS[label] if label is not None else UNJUDGED_WORDS
-
-
-#: What the selection says of the covariates: the design stage's code chooses them, whatever this
-#: stage's agent named, so the selection never reads an empty list as a fact about the analysis.
-COVARIATES_WORDS = "the next stage picks which columns to hold steady"
-
-
-_OWN_CLAIM = {
-    "stated": "This is the claim you stated",
-    "approved": "The review proposed this claim and you approved it",
-}
-
-
 def _how(h: dict[str, Any]) -> str:
     return "stated" if stated_by_student(h) else "approved"
 
 
-def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, brief: bool = False) -> str:
-    """One selected hypothesis from its stored fields, by code, with its rivals. The only model
-    words are the first sentence of its statement, when that sentence is short. ``brief`` keeps
-    the columns, the expected direction and the kind of claim only, for a question whose full
-    lines the gate could not show: the rest is in the report of the stage."""
+def _chosen_line(h: dict[str, Any], primary: bool) -> str:
+    """One selected hypothesis as labelled fields from its stored records: the columns, the
+    expected direction, the kind of claim, who decided it, the map label and what the cell
+    holds, the checks it fails, the exploration trace, the risks and its rivals. Code states no
+    claim about it; the agent's words come before these lines."""
     line = (
         f"- {h['id']}{' (primary)' if primary else ''}: {_columns(h, 'exposure')} -> "
         f"{_columns(h, 'outcome')}; expects "
         f"{DIRECTION_WORDS.get(h['prediction'], h['prediction'])}; "
-        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}"
+        f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'claim not set')}"
     )
-    if brief:
-        return line + (f". {_OWN_CLAIM[_how(h)]}" if researcher_claim(h) else ".")
-    line += f"; {COVARIATES_WORDS}"
-    if researcher_claim(h):
-        # the claim the researcher decided to test needs no "earlier work" line
-        line += f". {_OWN_CLAIM[_how(h)]}; it is always selected."
-        if h.get("statement_by") == "agent" and h.get("question_by") != "agent":
-            said = (h.get("draft_estimand") or {}).get("student_quote")
-            line += (
-                f' Your words: "{_clip(str(said), 160)}". Written as: '
-                f'"{_clip(h["statement"], 240)}".'
-            )
-        if problems := hypothesis_problems(h, current_workspace()):
-            line += (
-                f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
-                "Approving keeps it with these gaps."
-            )
-    else:
-        line += f"; earlier work: {_prior_art_label(h)}."
-    if h.get("origin") == DATA:
-        trace = h["exploration"]
-        line += (
-            f" From exploration data: a scan of all {trace['rows']} rows set aside for "
-            "exploration, complete or not, "
-            f"tested {trace['pairs_tested']} column pairs and placed this one at rank "
-            f"{trace['rank']}. It was chosen from the data, so only rows the scan did not read can "
-            "confirm it."
-        )
-        if problems := hypothesis_problems(h, current_workspace()):
-            line += (
-                f" It fails these checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}. "
-                "Approving keeps it with these gaps."
-            )
-    if support := h.get("evidence_support"):
-        line += f" Evidence: {sentence(support)}."
-    if basis := BASIS_WORDS.get(h.get("basis")):
-        line += f" Basis: {basis}."
-    line += f" Earlier studies: {map_words(current_workspace(), h)}."
-    if cell := _cell(current_workspace(), h["exposure"], h["outcome"]):
-        line += f" Earlier evidence: {cell_sentence(cell)}."
-        if cell.direction_unclear:
-            line += (
-                " Direction unclear: the good side proposed for the outcome column differs from "
-                "the one the studies call good, so the studies are not flipped to it."
-            )
-    for risk in h.get("risks") or []:
-        line += f" Risk: {risk}."
+    return line + (f"; researcher's claim: {_how(h)}" if researcher_claim(h) else "")
+
+
+def _detail_line(h: dict[str, Any]) -> str:
+    """The rest of what is recorded of one selected hypothesis, as labelled fields."""
     ws = current_workspace()
-    line += rivals.line(
+    fields = []
+    if researcher_claim(h) and (
+        h.get("statement_by") == "agent" and h.get("question_by") != "agent"
+    ):
+        said = (h.get("draft_estimand") or {}).get("student_quote")
+        fields.append(f'your words: "{_clip(str(said), 160)}"')
+        fields.append(f'written as: "{_clip(h["statement"], 240)}"')
+    if trace := h.get("exploration"):
+        fields.append(
+            f"exploration scan: rows {trace['rows']}, pairs tested {trace['pairs_tested']}, "
+            f"rank {trace['rank']}"
+        )
+    if problems := hypothesis_problems(h, ws):
+        fields.append(f"failed checks: {_clip('; '.join(problems), _STUDENT_PROBLEMS)}")
+    label = map_label(ws, h)
+    fields.append(f"map label: {label.value if label else 'not judged'}")
+    if cell := _cell(ws, h["exposure"], h["outcome"]):
+        cell = cell_for_columns(cell, h.get("variables"))
+        fields.append(
+            f"earlier studies: {cell.study_count}; certainty: {cell.certainty or 'none'}; "
+            f"directions: {', '.join(f'{k} {v}' for k, v in cell.directions.items()) or 'none'}"
+        )
+        if cell.direction_unclear:
+            fields.append("direction unclear: yes")
+        if label is MapLabel.no_prior and (
+            why := not_read(cell_for_columns(cell, h.get("variables")))
+        ):
+            fields.append(f"search coverage: {why}")
+    fields.extend(f"risk: {_clip(risk, 100)}" for risk in h.get("risks") or [])
+    line = f"- {h['id']}: " + "; ".join(fields)
+    return line + rivals.line(
         rivals.as_records_stand((ws.get(rivals.RIVALS) or {}).get(h["id"]), h, ledger.held(ws))
     )
-    why = _why(h, why_limit)
-    return f"{line} Why: {why}" if why else line
 
 
 def outcome_needs(ws: Workspace) -> list[dict[str, Any]]:
@@ -1725,8 +1648,7 @@ def describe_selection(args: SelectArgs) -> str:
     )
     left_out = [i for i in by_id if i not in ids]
     kept = [
-        f"- {a['id']}: kept, because every proposed pair stays unless you drop it. The agent "
-        f"would leave it out because: {_clip(a['reason'], 100)}"
+        f"- {a['id']}: kept; agent's reason to leave it out: {_clip(a['reason'], 100)}"
         for a in advice
     ]
     entries = _with_not_proposed(ws, [n.model_dump() for n in args.not_studied], ids)
@@ -1734,7 +1656,7 @@ def describe_selection(args: SelectArgs) -> str:
     one = len(outcome_needs(ws)) == 1
     note = (
         [
-            f"None of these reads {_whose(need, one, 'you chose')} ({_named(need)})."
+            f"Read by no selected hypothesis: {_whose(need, one, 'you chose')} ({_named(need)})"
             for need in mismatch
         ]
         if mismatch
@@ -1742,54 +1664,50 @@ def describe_selection(args: SelectArgs) -> str:
     )
     seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
     carried = earlier.carried_lines(ws)
-    text = ""
-    for limit, short in ((140, False), (80, False), (0, False), (0, True)):
-        chosen = [
-            _chosen_line(by_id[i], i == args.primary, limit, short)
-            if i in by_id
-            else f"- {i}: not a proposed hypothesis"
-            for i in ids
+    said = " ".join(args.explanation.split())
+    # the agent's words carry the reading; code lists the facts under static labels
+    chosen = [
+        _chosen_line(by_id[i], i == args.primary) if i in by_id else f"- {i}: not a hypothesis"
+        for i in ids
+    ]
+    details = [_detail_line(by_id[i]) for i in ids if i in by_id]
+    studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
+    listed = exposure_listing.question_lines(listing_of(ws, ids), 0)
+    scanned = exploration.question_lines(ws, ids)
+    shown, shown_studied = len(left_out), len(studied_rows)
+    while True:
+        rows = [
+            f"- {i}: {_columns(by_id[i], 'exposure')} -> {_columns(by_id[i], 'outcome')}; "
+            f"agent's reason: {_clip(reasons.get(i) or 'none given', 100)}"
+            for i in left_out[:shown]
         ]
-        studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
-        listed = exposure_listing.question_lines(listing_of(ws, ids), limit * 2)
-        scanned = exploration.question_lines(ws, ids)
-        shown, shown_studied = len(left_out), len(studied_rows)
-        while True:
-            rows = [
-                f"- {i}: {_columns(by_id[i], 'exposure')} -> {_columns(by_id[i], 'outcome')}. "
-                f"Left out because: {_clip(reasons.get(i) or 'no reason given', 100)}"
-                for i in left_out[:shown]
+        if more := len(left_out) - shown:
+            rows.append(f"- and {more} more left out, not shown here")
+        studied = studied_rows[:shown_studied]
+        if more := len(studied_rows) - shown_studied:
+            studied.append(f"- and {more} more not studied, not shown here")
+        text = "\n".join(
+            [
+                f"Selected ({len(ids)}), primary {args.primary}:",
+                *note,
+                *chosen,
+                *details,
+                *kept,
+                *seen,
+                *carried,
+                *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
+                *([studied_head, *studied] if studied_rows else []),
+                *listed,
+                *scanned,
             ]
-            if more := len(left_out) - shown:
-                rows.append(f"- and {more} more left out, not shown here")
-            studied = studied_rows[:shown_studied]
-            if more := len(studied_rows) - shown_studied:
-                studied.append(f"- and {more} more not studied, not shown here")
-            text = "\n".join(
-                [
-                    f"Selected ({len(ids)}), primary {args.primary}:",
-                    *note,
-                    *chosen,
-                    *kept,
-                    *seen,
-                    *carried,
-                    *([f"Left out ({len(left_out)}):", *rows] if left_out else []),
-                    *([studied_head, *studied] if studied_rows else []),
-                    *listed,
-                    *scanned,
-                ]
-            )
-            if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
-                break
-            if shown_studied >= shown:
-                shown_studied -= 1
-            else:
-                shown -= 1
-        # the gate shows the question up to its own length: a line of each selected hypothesis
-        # must fit there, so the full lines give way to brief ones before they are cut away
-        if len(text) <= _SHOWN_LIMIT:
+        )
+        if len(text) <= _QUESTION_LIMIT or shown == shown_studied == 0:
             break
-    return text
+        if shown_studied >= shown:
+            shown_studied -= 1
+        else:
+            shown -= 1
+    return f"{show_marks(said)}\n\n{text}" if said else text
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
@@ -1853,7 +1771,12 @@ def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     ids = [h["id"] for h in found]
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], ids)]
     primary = (student_ids(ws) or ids)[0]
-    return SELECT_SET_TOOL, SelectArgs(ids=ids, primary=primary, not_studied=not_studied)
+    return SELECT_SET_TOOL, SelectArgs(
+        ids=ids,
+        primary=primary,
+        not_studied=not_studied,
+        explanation=_recorded_explanation(ws),
+    )
 
 
 def selection_at_limit(ws: Workspace) -> tuple[str, SelectArgs] | None:
@@ -1868,7 +1791,10 @@ def selection_at_limit(ws: Workspace) -> tuple[str, SelectArgs] | None:
         return None
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], held["ids"])]
     return SELECT_SET_TOOL, SelectArgs(
-        ids=held["ids"], primary=held["primary"], not_studied=not_studied
+        ids=held["ids"],
+        primary=held["primary"],
+        not_studied=not_studied,
+        explanation=_recorded_explanation(ws),
     )
 
 
@@ -1893,6 +1819,42 @@ def requests_open(ws: Workspace) -> str | None:
     )
 
 
+#: The last explanation the agent wrote at the selection gate, with the hypotheses it was about.
+SELECTION_EXPLANATION = "selection_explanation"
+
+
+def _recorded_explanation(ws: Workspace) -> str:
+    """The agent's last explanation of the pool as it stands now; empty when it wrote none or the
+    pool has changed since."""
+    kept = ws.get(SELECTION_EXPLANATION) or {}
+    pool = [h["id"] for h in _hypotheses(ws)]
+    return str(kept.get("text") or "") if kept.get("pool") == pool else ""
+
+
+def _explanation_problems(ws: Workspace, said: str) -> str | None:
+    """Why the agent's words at the selection gate may not go out (S1: a number it writes is one
+    the workspace holds or sits in a ``{{ref}}``; the words are in the run's language and short
+    enough for the gate). Code does not weigh what the words conclude."""
+    if not said.strip():
+        return None
+    if len(said) > EXPLANATION_MAX:
+        return f"the explanation has {len(said)} characters; write at most {EXPLANATION_MAX}"
+    held = [
+        json.dumps(ws.get(name), ensure_ascii=False, default=str)
+        for name in (
+            "hypotheses", "evidence_map", "cards", "appraisals", "rivals", PRIOR_SUPPORT,
+            "snapshot", "protocol",
+        )
+    ]  # fmt: skip
+    found = agent_text_problems(
+        [said],
+        held,
+        language=getattr(ws.ctx, "language", None),
+        cite_ids={*citable_ids(ws), *ledger.readable_refs(ws)},
+    )
+    return "; ".join(found) if found else None
+
+
 def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     """A selection that ``check_selected_set`` would refuse is refused before the researcher is
     asked, with the words of that check: a person never approves what code already refuses. A
@@ -1903,6 +1865,13 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     ws = current_workspace()
     if refusal := requests_open(ws):
         return refusal
+    said = str(args.get("explanation") or "")
+    if refusal := _explanation_problems(ws, said):
+        return refusal
+    if said.strip():
+        # kept for a selection code puts to the researcher with no agent turn left
+        pool = [h["id"] for h in _hypotheses(ws)]
+        ws.put(SELECTION_EXPLANATION, {"text": said, "pool": pool}, Actor.agent)
     ids, dropped, _ = with_pairs(
         ws,
         with_student(ws, list(args.get("ids") or [])),
@@ -1941,12 +1910,10 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     return {"ok": True, "ids": ids, "primary": args.primary}
 
 
-SET_HANDED_LINE = (
-    "Hypothesis set the stage hands over, awaiting your approval: {ids}. Primary: {primary}."
-)
+SET_HANDED_LINE = "Hypothesis set handed over, not approved: {ids}; primary: {primary}."
 add_templates(
     "vi",
-    [(SET_HANDED_LINE, "Bộ giả thuyết chuyển đi, chờ bạn duyệt: {ids}. Chính: {primary}.")],
+    [(SET_HANDED_LINE, "Bộ giả thuyết chuyển đi, chưa duyệt: {ids}; chính: {primary}.")],
 )
 
 
@@ -2093,7 +2060,8 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "Say whether the earlier studies of a hypothesis's columns support it, with a reason that "
         "cites cards. Code gives the facts (study count, certainty, population match, direction "
         "of the studies, card ids) in the map; the judgement is yours. The map label "
-        "supported_prior is set only by a judgement of supported; without one it is never set.",
+        "supported_prior is set only by a judgement of supported; without one it is never set. "
+        "The result returns the counted facts and each card's appraisal beside the label.",
         SupportArgs,
         _judge_support,
         mutates=True,

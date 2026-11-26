@@ -10,7 +10,7 @@ never says it. The stage never says which rival is right."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,6 +43,11 @@ class RivalAnswer(BaseModel):
     card_ids: list[str] = Field(
         default_factory=list, description="Cards of the task the explanation rests on."
     )
+    grounds: list[str] = Field(
+        default_factory=list,
+        description="Ids of a finding or a lead of the object snapshot that the explanation "
+        "rests on, when one does.",
+    )
 
 
 class EntryAnswer(BaseModel):
@@ -63,6 +68,7 @@ class Entry:
     cards: frozenset[str]  # the stored cards of the task
     records: tuple[Decision, ...]  # the decision records held now
     exposure: tuple[str, ...]  # the exposure columns of the hypothesis the entry is for
+    grounds: frozenset[str] | None = None  # the finding and lead ids; None checks none
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,17 @@ def _column_problem(subject: Entry) -> str | None:
 def _card_problem(subject: Entry) -> str | None:
     bad = sorted({c for r in subject.answer.rivals for c in r.card_ids} - subject.cards)
     return f"{subject.answer.hypothesis_id}: {', '.join(bad)} is not a card" if bad else None
+
+
+def _ground_problem(subject: Entry) -> str | None:
+    if subject.grounds is None:
+        return None
+    bad = sorted({g for r in subject.answer.rivals for g in r.grounds} - subject.grounds)
+    return (
+        f"{subject.answer.hypothesis_id}: {', '.join(bad)} is no finding or lead of the snapshot"
+        if bad
+        else None
+    )
 
 
 def unmeasured(columns: list[str], card_ids: list[str]) -> bool:
@@ -171,6 +188,11 @@ ENTRY_RULES = (
         "Cite only card ids the task lists.",
     ),
     ToolRule(
+        "Every ground a rival cites is a finding or a lead of the snapshot.",
+        _ground_problem,
+        "Cite only finding or lead ids the snapshot lists.",
+    ),
+    ToolRule(
         "At most one rival of each entry names no column and no card: the explanation the table "
         "cannot measure, which code adds when the entry has none; every other rival names a "
         "column or a card.",
@@ -229,10 +251,19 @@ def entry_problems(
     cards: set[str],
     records: Sequence[Decision],
     exposure: Sequence[str],
+    grounds: Collection[str] | None = None,
 ) -> list[str]:
     """Every rule one entry breaks, in the words the model reads. ``records`` are the decision
-    records held now and ``exposure`` the exposure columns of the entry's hypothesis."""
-    subject = Entry(entry, frozenset(columns), frozenset(cards), tuple(records), tuple(exposure))
+    records held now and ``exposure`` the exposure columns of the entry's hypothesis; ``grounds``
+    are the ids a rival may cite besides cards, and None leaves them unchecked."""
+    subject = Entry(
+        entry,
+        frozenset(columns),
+        frozenset(cards),
+        tuple(records),
+        tuple(exposure),
+        None if grounds is None else frozenset(grounds),
+    )
     return [p for rule in ENTRY_RULES if (p := rule.check(subject))]
 
 

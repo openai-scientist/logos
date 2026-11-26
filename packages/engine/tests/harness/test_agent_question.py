@@ -60,12 +60,21 @@ def _args(question: str, evidence: list[str]) -> dict:
         ("Do the 700 rows all describe adults?", ["profile"], False),  # 700 is in no record
         ("Do the 649 rows all describe adults?", [], False),  # the record is not named
         ("Do the 649 rows all describe adults?", ["missing"], False),  # not an object
+        # a number of a source of the run, a made-up source, and a mark of general knowledge
+        ("Do the rows all describe adults? A study found 0.42 {{cite:card-7}}.", ["profile"], True),
+        (
+            "Do the rows all describe adults? A study found 0.42 {{cite:card-99}}.",
+            ["profile"],
+            False,
+        ),
+        ("Do the rows describe adults, {{knowledge:aged 18 or over}}?", ["profile"], True),
     ],
 )
 def test_a_number_the_agent_writes_must_be_in_a_record_it_names(question, evidence, asked):
     ctx = Researcher()
     ws = Workspace(ctx)  # type: ignore[arg-type]
     ws.put("profile", {"rows": 649}, Actor.code)
+    ws.put("cards", [{"card_id": "card-7"}], Actor.code)
     tool = question_tool(["toy_tool"], {ACTION.name: ACTION}, ACTION.name).tool
     with bound_workspace(ws):
         result = tool.run(ctx, tool.args(**_args(question, evidence)))

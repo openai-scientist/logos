@@ -532,3 +532,19 @@ def test_words_the_researcher_typed_are_followed_and_the_selection_is_not_refuse
     assert "None of these reads" not in _question(ws, ["H1", "H2"])
     assert _store(ws, ["H1", "H2"])["ok"]
     assert selection_gaps(ws) == []
+
+
+def test_the_agents_words_at_the_selection_gate_hold_no_number_the_workspace_lacks():
+    ws = _pay_workspace()
+    ids = ["H1", "H3"]
+    with bound_workspace(ws):
+
+        def guard(said: str) -> str | None:
+            return select_guard(_select_action(), {**_select_args(ids), "explanation": said})
+
+        assert guard("H1 and H3 read the two outcomes the question names.") is None  # control
+        assert guard("The effect is 0.4217 for H1.") is not None
+        assert guard("The effect is {{ref:analysis.h1}} for H1.") is None
+        assert guard("x" * 401) is not None
+    shown = _describe(ws, SelectArgs(**{**_select_args(ids), "explanation": "My own words."}))
+    assert shown.startswith("My own words.")

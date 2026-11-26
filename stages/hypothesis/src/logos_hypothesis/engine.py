@@ -165,7 +165,7 @@ READABLE = (
     "appraisals", "quote_support", "concept_match", "outcome_sides", "evidence_map", "brief",
     "rivals", "gap_candidates", "gap_anatomy", "selected_set", "entry", "student_claim",
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
-    "outcome_refusals", "same_pair_requests", "risks_sent_back", "research_ledger",
+    "outcome_refusals", "risks_sent_back", "research_ledger",
     "carried_answers", "covariate_roles_asked", "prior_support",
 )  # fmt: skip
 

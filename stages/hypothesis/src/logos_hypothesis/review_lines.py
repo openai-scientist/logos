@@ -76,7 +76,7 @@ def _source_lines(log: list[dict[str, Any]]) -> list[str]:
     cases = "; ".join(
         f"{s} ({n} queries: {a} asked, {u} not sent): {c}" for s, n, a, u, c in failed
     )
-    return [f"Sources that failed, so what they hold is missing: {cases}."]
+    return [f"Failed sources: {cases}."]
 
 
 _COVERAGE = re.compile(
@@ -117,10 +117,10 @@ add_words("vi", anchored=[(_COVERAGE, _coverage_vi)])
 #: The counts line of the search, as ``(English source, Vietnamese)``: the different records
 #: first, then what the sources returned and how many of those were repeats.
 _SEARCHED = (
-    "Searched {unique} different records ({identified} search results, {duplicates} duplicates) "
-    "(sources: {sources}; rounds: {rounds}); included {included}.",
-    "Đã tìm {unique} tài liệu khác nhau ({identified} kết quả tìm, {duplicates} trùng) "
-    "(số nguồn: {sources}; số vòng: {rounds}); đã đưa vào {included}.",
+    "Records: {unique} different; search results: {identified}; duplicates: {duplicates}; "
+    "sources: {sources}; rounds: {rounds}; included: {included}.",
+    "Tài liệu: {unique} khác nhau; kết quả tìm: {identified}; trùng: {duplicates}; "
+    "số nguồn: {sources}; số vòng: {rounds}; đã đưa vào: {included}.",
 )
 add_templates("vi", [_SEARCHED])
 
@@ -164,7 +164,7 @@ def review_lines(ws: Workspace) -> list[str]:
         shown = _author(record) + (f" ({detail})" if detail else "")
         by_status.setdefault(_status(card, counted, related), []).append(shown)
     if cards:
-        lines.append("Included papers; the country and the findings of each are in its card:")
+        lines.append("Included papers:")
     lines += [
         f"- {status} ({len(papers)}): {'; '.join(papers)}" for status, papers in by_status.items()
     ]

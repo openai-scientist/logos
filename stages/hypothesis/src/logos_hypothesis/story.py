@@ -10,7 +10,7 @@ from logos_contract.artifacts import StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_hypothesis import gaps
-from logos_hypothesis.evidence.models import GAP_WORDS, EvidenceMap, GapType
+from logos_hypothesis.evidence.models import GAP_WORDS, EvidenceMap, GapType, NotScreenedReason
 from logos_hypothesis.evidence.search import build_prisma, failed_sources
 from logos_hypothesis.names import ENGINE_KEY
 
@@ -24,6 +24,11 @@ _GAP_LIMITS = {
 }
 
 
+#: Why the screening left a found record out, in the words of the limit.
+_NOT_SCREENED = {
+    NotScreenedReason.round_cap: "the round cap",
+    NotScreenedReason.budget: "the token budget",
+}
 #: Why a card was read from its abstract although reading full text was on, in the words of the
 #: limit (the reasons of ``evidence.cards``).
 _UNREAD_WORDS = {
@@ -110,6 +115,15 @@ def build_story(ws: Workspace) -> StageStory:
             f"The source {name} failed for {count} queries, so the search saw less of the "
             "literature than it asked for.",
             "search_log",
+        )
+    # records the search found and the screening never reached: the literature is read in part
+    for reason, left in sorted(prisma.not_screened_by_reason.items()):
+        count = b.fact(f"prisma.not_screened.{reason.value}", left, PRISMA, unit="records")
+        b.limitation(
+            Validity.external,
+            f"{count} records the search found were never screened ({_NOT_SCREENED[reason]}), "
+            "so the literature was read in part.",
+            PRISMA,
         )
     scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]
     if scopes:

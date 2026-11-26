@@ -13,15 +13,13 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.handoff import RivalKind
-from logos_contract.handoff_dataset import Timeline
 from logos_engine import Tool, rival_records
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import ledger, snapshot_view
-from logos_hypothesis.evidence import rivals
-from logos_hypothesis.hypotheses import SAME_PAIR, _hypotheses
+from logos_hypothesis.hypotheses import _hypotheses
 
 ADD_RIVAL = ActionType(name="hypothesis.add_rival", group=ActionGroup.object_drafting)
 TOOL = "add_rival"
@@ -62,25 +60,6 @@ def _write(ws: Workspace, **fields: Any) -> Any:
     return ledger.in_force(ledger.held(ws), fields["kind"], fields["subject"])
 
 
-def _tell_same_pair(ctx: RunContext, ws: Workspace, args: RivalArgs) -> None:
-    """When the request asked for a hypothesis that was refused for sharing the pair of
-    ``args.hypothesis_id``, say in one decided line that it is kept as that hypothesis's rival,
-    and how the table tells the two apart (code's own word)."""
-    same = (ws.get(SAME_PAIR) or {}).get(args.request_id)
-    if not same or same["hypothesis"] != args.hypothesis_id:
-        return
-    h = next(h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id)
-    snapshot = ws.get("snapshot") or {}
-    rival = {"kind": args.kind, "columns": list(dict.fromkeys(args.columns)), "card_ids": []}
-    _, how = rivals.distinguish(
-        rival,
-        h,
-        Timeline.of_snapshot(snapshot),
-        snapshot_view.dictionary(snapshot),
-    )
-    ws.note_decided(rival_records.same_pair_line(same["label"], same["pair"], h["id"], how))
-
-
 def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
     ws = current_workspace()
     ids = [h["id"] for h in _hypotheses(ws)]
@@ -101,7 +80,6 @@ def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
     )
     if "error" in done:
         return {"error": done["error"]}
-    _tell_same_pair(ctx, ws, args)
     return {"ok": True, "hypothesis_id": args.hypothesis_id, **done}
 
 

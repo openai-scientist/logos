@@ -5,7 +5,8 @@ the ask's event, its stored question and the gate's record, so nothing is lost a
 straight to the decision."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
+from typing import Any
 
 from logos_contract.language import NAMES, detect_language, numbers
 
@@ -99,12 +100,42 @@ def capped(prompt: str, limit: int, pointer: str) -> str:
     return "\n".join(kept).rstrip() + f"\n\n{pointer}"
 
 
-def new_numbers(said: str, *held: str) -> list[str]:
-    """The numbers of ``said`` that no text of ``held`` has, outside a ``{{ref:...}}``, sorted.
-    A number the agent writes must be one the question or the workspace already holds (S1: the
-    agent produces no result)."""
+_CITE = re.compile(r"\{\{cite:([^}]*)\}\}")
+_KNOWLEDGE = re.compile(r"\{\{knowledge:([^}]*)\}\}")
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def cited_ids(said: str) -> list[str]:
+    """The ids of every ``{{cite:<id>}}`` of ``said``, in order."""
+    return [i.strip() for i in _CITE.findall(said)]
+
+
+def show_marks(said: str) -> str:
+    """``said`` as the researcher reads it: a ``{{cite:<id>}}`` as ``[source: <id>]`` and a
+    ``{{knowledge:<words>}}`` as a statement from general knowledge, not a result of the study."""
+    said = _CITE.sub(lambda m: f"[source: {m.group(1).strip()}]", said)
+    return _KNOWLEDGE.sub(lambda m: f"(general knowledge, not a result here: {m.group(1)})", said)
+
+
+def new_numbers(said: str, *held: str, cite_ids: Collection[str] = ()) -> list[str]:
+    """The numbers of ``said`` that no text of ``held`` has, sorted. A number the agent writes
+    is one the question or the workspace holds, or sits inside a ``{{ref:...}}`` (a value of the
+    study), or inside a ``{{knowledge:...}}`` (an assumption from general knowledge), or in a
+    sentence that carries a ``{{cite:<id>}}`` of ``cite_ids`` (a source of the run). S1: the
+    agent produces no research result."""
     allowed = set(numbers(*held))
-    return sorted(set(numbers(_REF.sub(" ", said))) - allowed)
+    said = _KNOWLEDGE.sub(" ", said)
+    kept = [s for s in _SENTENCE.split(said) if not set(cited_ids(s)) & set(cite_ids)]
+    return sorted(set(numbers(_REF.sub(" ", _CITE.sub(" ", "\n".join(kept))))) - allowed)
+
+
+def citable_ids(ws: Any) -> set[str]:
+    """The ids a ``{{cite}}`` may name in a run: the cards and the literature records the
+    workspace holds."""
+    found: set[str] = set()
+    for key, field in (("cards", "card_id"), ("records", "record_id")):
+        found |= {str(x[field]) for x in ws.get(key) or [] if isinstance(x, dict) and x.get(field)}
+    return found
 
 
 def agent_text_problems(
@@ -113,19 +144,24 @@ def agent_text_problems(
     *,
     shown: str = "",
     language: str | None = None,
+    cite_ids: Collection[str] = (),
 ) -> list[str]:
     """What is wrong with the words an agent wrote for the researcher; empty when they may go.
 
     The one gate of student-facing text the agent wrote: every number is one of ``held`` (the
-    workspace or the question's own data) or sits inside a ``{{ref:...}}``; the part the
-    researcher is shown (``shown``, the prompt before its background) fits a gate; and, when
-    ``language`` is given because nothing translates the words, they are written in it."""
+    workspace or the question's own data), sits inside a ``{{ref:...}}`` or a
+    ``{{knowledge:...}}``, or stands in a sentence with a ``{{cite:<id>}}`` whose id is in
+    ``cite_ids``; a cite of an id that is none of them is refused; the part the researcher is
+    shown (``shown``, the prompt before its background) fits a gate; and, when ``language`` is
+    given because nothing translates the words, they are written in it."""
     said = list(texts)
     found: list[str] = []
-    if added := new_numbers("\n".join(said), *held):
+    if unknown := sorted({i for s in said for i in cited_ids(s)} - set(cite_ids)):
+        found.append(f"{unknown} are no card or record of the run: cite only an id the run holds")
+    if added := new_numbers("\n".join(said), *held, cite_ids=cite_ids):
         found.append(
-            f"numbers {added} are not values of the study: say it in words, or point to a "
-            "value of the workspace instead of writing the number"
+            f"numbers {added} are not values of the study: say it in words, point to a "
+            "value of the workspace, cite a source of the run, or mark it as general knowledge"
         )
     room = ASK_MAX_CHARS - AGENT_TEXT_ROOM
     if len(shown) > room:
