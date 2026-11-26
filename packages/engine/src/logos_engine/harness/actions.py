@@ -16,7 +16,15 @@ from ..ask_text import split_background
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
 from ..narrate import narrate
 from ..quotes import QUOTED_ABOVE, quoted_once
-from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
+from .checkpoint import (
+    CONTENT_LIMIT,
+    NOTE_LIMIT,
+    Checkpoint,
+    in_language,
+    plain_note,
+    render,
+    words,
+)
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .permissions import effective_level, floor_note, owed_request
@@ -196,6 +204,10 @@ FRAMED_OPTIONS = [
 ]
 
 
+#: The question about an action with no checkpoint: asking, and showing what already ran.
+_ASK_FORMS = {"en": ("Allow {}?", "Review {}"), "vi": ("Cho phép {}?", "Xem lại {}")}
+
+
 def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
     """The action and its arguments in one line, so the researcher sees what they approve."""
     shown = {k: v for k, v in args.items() if k != "object_ref"}
@@ -260,7 +272,8 @@ class ActionPipeline:
         self._guards = list(guards)
         self._recheck = recheck
         self._journal = journal
-        self._checkpoints = checkpoints or {}
+        self._language = getattr(ctx, "language", "en")
+        self._checkpoints = in_language(checkpoints or {}, self._language)
         self._policy_chosen = policy_chosen
         self._reword = reword
         self._reworded: dict[str, str] = {}
@@ -675,9 +688,13 @@ class ActionPipeline:
             if notes:
                 content = f"{content}\n{notes}"
             approve = next((o.label for o in options if o.id == APPROVE), "Approve")
-            return render(checkpoint, content, reviewing=not asking, approve=approve)
-        shown = text or describe(action, args)
-        question = f"Allow {shown}?" if asking else f"Review {shown}"
+            return render(
+                checkpoint, content, reviewing=not asking, approve=approve, language=self._language
+            )
+        # an action with no checkpoint and no words of the agent shows its name, never its arguments
+        shown = text or action.name.partition(".")[2].replace("_", " ")
+        allow, review = _ASK_FORMS.get(self._language, _ASK_FORMS["en"])
+        question = allow.format(shown) if asking else review.format(shown)
         return f"{question}\n{notes}" if notes else question
 
     def _requests(self) -> str:

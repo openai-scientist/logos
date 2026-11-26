@@ -61,8 +61,9 @@ class Script:
         return self.replies[min(len(self.sent), len(self.replies)) - 1]
 
 
-def spec(run) -> EngineSpec:
+def spec(run, rewrites_gates: bool = False) -> EngineSpec:
     return EngineSpec(
+        rewrites_gates=rewrites_gates,
         engine_key="ask",
         version="1",
         steps=[Step("s0", "S0", Phase.drafting, run)],
@@ -296,7 +297,7 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
     for language, score, kept in (("vi", "12", True), ("vi", "21", False), ("en", "12", False)):
         script = Script(tool_reply(("finish", _vi(score))))
         runs = tmp_path / f"{language}-{score}"
-        async with EngineHarness(spec(vi_step), runs, client_factory=script) as h:
+        async with EngineHarness(spec(vi_step, True), runs, client_factory=script) as h:
             run_id = await h.create("light", language=language)
             gate = await next_gate(h, run_id)
             words = [gate["prompt"], gate["header"]]
@@ -321,6 +322,24 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             assert output(h)["option_id"] == "keep"  # bound to the id, not to the words
 
 
+async def test_a_stage_that_does_not_rewrite_makes_no_model_call_for_its_gate(tmp_path):
+    """The question of a stage that writes its own gates reaches the gate with its words and
+    option ids as they are, in a Vietnamese run, and no model call is made for it; the same stage
+    with the rewrite switched on does make the call (positive control)."""
+    for rewrites, calls in ((False, 0), (True, 1)):
+        script = Script(tool_reply(("finish", _vi("12"))))
+        async with EngineHarness(
+            spec(vi_step, rewrites), tmp_path / str(rewrites), client_factory=script
+        ) as h:
+            run_id = await h.create("light", language="vi")
+            gate = await next_gate(h, run_id)
+            assert len(script.sent) == calls
+            assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
+            assert ("Trong 346 dòng" in gate["prompt"]) is rewrites
+            await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
+            await finished(h, run_id)
+
+
 async def test_one_line_that_changes_a_number_keeps_the_source_and_the_others_are_shown(tmp_path):
     """S1 line by line: the option whose description turns 12 into 21 shows its source words, the
     question and the other option stay translated, and the header over the limit is cut."""
@@ -328,7 +347,7 @@ async def test_one_line_that_changes_a_number_keeps_the_source_and_the_others_ar
     reply["options"][0]["description"] = "21 dòng bị bỏ khỏi bảng."
     reply["header"] = "Các ô trống của điểm thi"
     script = Script(tool_reply(("finish", reply)))
-    async with EngineHarness(spec(vi_step), tmp_path, client_factory=script) as h:
+    async with EngineHarness(spec(vi_step, True), tmp_path, client_factory=script) as h:
         run_id = await h.create("light", language="vi")
         gate = await next_gate(h, run_id)
         drop, keep, _ = gate["options"]
@@ -411,7 +430,7 @@ async def test_a_framed_question_whose_rewrite_fails_still_has_its_frame_transla
     for language in ("vi", "en"):
         script = Routed({'"question"': rewrite, '"lines"': said})
         runs = tmp_path / language
-        async with EngineHarness(spec(framed_step), runs, client_factory=script) as h:
+        async with EngineHarness(spec(framed_step, True), runs, client_factory=script) as h:
             run_id = await h.create("light", language=language)
             gate = await next_gate(h, run_id)
             lines = gate["prompt"].split("\n")

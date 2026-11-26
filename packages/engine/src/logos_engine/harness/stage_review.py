@@ -14,7 +14,7 @@ from ..context import Answer, AskOption
 from ..narrate import narrate
 from . import requests
 from .actions import APPROVE, ASK_SUFFIX, DecisionEntry, InboxItem, InboxKind, Outcome
-from .checkpoint import Checkpoint
+from .checkpoint import Checkpoint, in_language
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
@@ -495,6 +495,7 @@ async def ask_stage_review(
     account: Callable[[str, int], Awaitable[str]] | None = None,
     limits: Callable[[Workspace], list[str]] | None = None,
 ) -> None:
+    checkpoints = in_language(checkpoints, getattr(ctx, "language", "en"))
     """``account`` (the run's ``outcome_tasks``) writes the agent's own account of the stage from
     the facts code gives it and the room the gate leaves it (``account_room``), in the run's
     language, or returns nothing; the question then opens with that account and code's limits

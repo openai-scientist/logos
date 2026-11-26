@@ -163,6 +163,8 @@ def checkpoint_words(checkpoints: Mapping[str, Checkpoint]) -> Callable[[str], s
 
     def words(action: str) -> str:
         found = checkpoints.get(action)
+        if found is not None and found.done_by:
+            return found.done_by
         said = re.split(r"[.:;]", found.decides, maxsplit=1)[0].strip() if found else ""
         return said[:1].lower() + said[1:]
 
