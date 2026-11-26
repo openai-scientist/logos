@@ -921,6 +921,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "no statement of what you had already seen of the data was recorded",
         "không ghi nhận lời nào về những gì bạn đã thấy của dữ liệu",
     ),
+    "r_prior_not_asked": (
+        "the question of what you had already seen of the data was not put to you, so nothing "
+        "is recorded",
+        "câu hỏi về những gì bạn đã thấy của dữ liệu chưa được đặt ra cho bạn, nên chưa có gì "
+        "được ghi lại",
+    ),
     "r_prior_step": (
         "- Before the plan was locked, {what}. Method: disclosure of prior knowledge, so a "
         "reader can judge whether the analysis followed what was already seen.",
@@ -944,6 +950,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Phần này có {used} dòng; kế hoạch bỏ một số dòng ra nên phân tích chính dùng {main} "
         "dòng. Không dòng nào được giữ lại, nên một phát hiện từ khám phá chỉ kiểm tra được "
         "trên các dòng đã mở.",
+    ),
+    "r_split_held": (
+        "- Before any result was seen, the rows were split{by_unit}: {explored} rows to explore "
+        "and {held} rows held back for confirmation. No planned result was computed, so no "
+        "planned analysis has read the {held} rows held back.",
+        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {explored} dòng để "
+        "khám phá và {held} dòng giữ lại để xác nhận. Chưa có kết quả đã lên kế hoạch nào được "
+        "tính, nên chưa phân tích đã lên kế hoạch nào đọc {held} dòng giữ lại này.",
     ),
     "r_split": (
         "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
@@ -988,6 +1002,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "phá trước khi đọc bất kỳ giá trị xác nhận nào. Mã tính mọi kết quả đã lên kế hoạch từ "
         "kế hoạch đã khóa trên mọi dòng; không kết quả nào là xác nhận.",
     ),
+    "r_road_no_confirmatory": (
+        "- No planned confirmatory result was computed in this run, so no result here was kept "
+        "sealed and opened by you; the numbers come from the search on the exploration rows.",
+        "- Lần chạy này không tính kết quả xác nhận đã lên kế hoạch nào, nên không kết quả nào ở "
+        "đây được giữ niêm phong rồi do bạn mở; các con số đến từ cuộc tìm kiếm trên các dòng "
+        "khám phá.",
+    ),
     "r_road_blind": (
         "- Code computed every planned result from the locked plan and kept it sealed until you "
         "opened it. Method: blind analysis, so no choice followed a number.",
@@ -1002,10 +1023,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chỉnh Holm, giữ khả năng dương tính giả của cả nhóm ở mức đã chọn.",
     ),
     "r_road_single": (
-        "- One hypothesis was tested, so no correction across a family was needed. Method: a "
-        "single planned test.",
-        "- Chỉ một giả thuyết được kiểm định nên không cần hiệu chỉnh trong cả nhóm. Phương "
-        "pháp: một phép kiểm định đã lên kế hoạch.",
+        "- One planned hypothesis was tested, so no correction across planned hypotheses was "
+        "needed. Method: a single planned test.",
+        "- Chỉ một giả thuyết đã lên kế hoạch được kiểm định nên không cần hiệu chỉnh giữa các "
+        "giả thuyết đã lên kế hoạch. Phương pháp: một phép kiểm định đã lên kế hoạch.",
     ),
     "r_road_differed": ("the verdict differed for {ids}", "phán quyết khác nhau ở {ids}"),
     "r_road_agreed": ("each verdict agreed", "mọi phán quyết đều khớp"),

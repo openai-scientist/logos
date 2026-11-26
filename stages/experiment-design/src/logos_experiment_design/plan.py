@@ -475,6 +475,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         **({"prior_effect_range": found} if (found := h.get("prior_effect_range")) else {}),
         # left out unless the student stated the claim, so every other plan keeps its hash
         **({"origin": h["origin"]} if h.get("origin") == "student" else {}),
+        # left out unless the researcher approved a claim the review proposed
+        **({"approved_by": "researcher"} if h.get("approved_by") == "researcher" else {}),
         "label": rule["label"] if rule else None,
         "label_reason": label_reason(ws, hid, rule),
         # a requirement on the outcome is never a filter; the plan states it as a limitation

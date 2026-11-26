@@ -18,7 +18,7 @@ from logos_engine.harness import Actor, HarnessTool, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import earlier, gap_choice, gaps, ledger
-from logos_hypothesis.hypotheses import STUDENT, _hypotheses, known_gaps
+from logos_hypothesis.hypotheses import _hypotheses, known_gaps, researcher_claim
 from logos_hypothesis.student_claim import KEY, ask_claim_again, student_hypothesis
 
 ASK_AGAIN = ActionType(name="hypothesis.ask_again", group=ActionGroup.read_compute)
@@ -35,8 +35,8 @@ def _replace_student(ws: Any) -> list[str]:
     """Put the student's hypothesis in line with the new answer: the new claim under the old id,
     or none when the researcher now states none. The ids of the hypotheses it changed."""
     claim = ws.get(KEY) or {}
-    old = [h for h in _hypotheses(ws) if h.get("origin") == STUDENT]
-    others = [h for h in _hypotheses(ws) if h.get("origin") != STUDENT]
+    old = [h for h in _hypotheses(ws) if researcher_claim(h)]
+    others = [h for h in _hypotheses(ws) if not researcher_claim(h)]
     if claim.get("status") != "stated":
         if old:
             ws.put("hypotheses", others, Actor.code)

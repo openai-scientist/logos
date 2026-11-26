@@ -225,6 +225,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         confounders=[c["name"] for c in h["confounders"]],
         constructs=[Construct(**c) for c in h["constructs"]],
         origin=h["origin"],
+        approved_by=h.get("approved_by"),
         new_reason=RESEARCHER_REASON if by_researcher else None,
         basis=h.get("basis"),
         map_label=map_label(ws, h),
@@ -728,6 +729,7 @@ def _entry(
         falsification=h["falsify"]["text"],
         contribution_type=h["contribution_type"],
         origin=Origin(h["origin"]),
+        approved_by=h.get("approved_by"),
         evidence_trail=h["evidence_trail"],
         prior_art_summary=prior_art_summary(
             _placed(ws, cards), appraisals, h["exposure"], h["outcome"]

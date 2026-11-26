@@ -435,6 +435,11 @@ class HypothesisEntry(ContractModel):
     falsification: str = ""
     contribution_type: ContributionType
     origin: Origin
+    #: Set when the researcher approved a claim the review proposed: the idea keeps its origin and
+    #: the approval is theirs. Left out when unset, so a set saved without it keeps its hash.
+    approved_by: Literal["researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     evidence_trail: list[dict[str, Any]] = Field(default_factory=list)
     #: What the prior work of the claim's cell looked like, counted by code from its cards and
     #: appraisals: ``studies``, ``population_differs`` (studies whose population is not the

@@ -1155,7 +1155,8 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         elif changed and stage_run.status == "COMPLETED":
             await request_consultation(db, app_state, run, "stage_outcome", stage_run=stage_run)
             if authority_for(run, "stage_outcome") == "researcher":
-                # The decision is the researcher's: say so now.
+                # The decision is the researcher's: say so now, with the findings still open.
+                review = await _latest_review_or_none(db, app_state, stage_run)
                 await emit_attention(
                     db,
                     run,
@@ -1163,7 +1164,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                     {
                         "kind": "stage_outcome",
                         "reason": "stage_completed",
-                        "text": "The stage is complete.",
+                        "text": _completed_text(_open_counts(review) if review else None),
                     },
                 )
         elif changed and stage_run.status == "FAILED":
@@ -2428,6 +2429,16 @@ def _open_counts(review) -> dict[str, int]:
         if finding.open:
             counts[f"{finding.severity}"] += 1
     return counts
+
+
+def _completed_text(open_counts: dict[str, int] | None) -> str:
+    """What the researcher reads when a stage completes: that it did, and how many blocking and
+    major findings of its review are still open, since a completed stage may hold some."""
+    text = "The stage is complete."
+    blocking, major = (open_counts or {}).get("blocking", 0), (open_counts or {}).get("major", 0)
+    if blocking or major:
+        text += f" It is complete with {blocking} blocking and {major} major findings still open."
+    return text
 
 
 async def _latest_review_or_none(db, app_state, stage_run):

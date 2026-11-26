@@ -92,9 +92,27 @@ STUDENT = "student"
 DATA = "data"
 #: The log of every read of the exploration rows, one entry per scan.
 EXPLORATION_SCANS = "exploration_scans"
+#: The origin of a claim the review proposed and the researcher then approved: the idea is the
+#: agent's, the approval is the researcher's and is kept in ``approved_by``.
+PROPOSED = "model"
 
-#: The origins of the hypotheses code writes and keeps: a check they fail is a known gap.
-_WRITTEN_BY_CODE = (STUDENT, DATA)
+
+def researcher_claim(h: dict[str, Any]) -> bool:
+    """Whether ``h`` is a claim the researcher decided to test: one they stated, or one the review
+    proposed and they approved. No step drops it."""
+    return h.get("origin") == STUDENT or (
+        h.get("origin") == PROPOSED and h.get("approved_by") == "researcher"
+    )
+
+
+def stated_by_student(h: dict[str, Any]) -> bool:
+    """Whether the idea of ``h`` is the student's own words, not a proposal they approved."""
+    return h.get("origin") == STUDENT
+
+
+def _written_by_code(h: dict[str, Any]) -> bool:
+    """A hypothesis code writes and keeps: a check it fails is a known gap."""
+    return researcher_claim(h) or h.get("origin") == DATA
 
 MIN_SET = 2
 #: The labels that come from the cards of the cell; the others come from the search.
@@ -481,8 +499,9 @@ def _pair(h: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 
 def student_ids(ws: Workspace) -> list[str]:
-    """The ids of the claims the student stated."""
-    return [h["id"] for h in _hypotheses(ws) if h.get("origin") == STUDENT]
+    """The ids of the claims the researcher decided to test: stated by them, or proposed by the
+    review and approved by them."""
+    return [h["id"] for h in _hypotheses(ws) if researcher_claim(h)]
 
 
 def unread_ids(ws: Workspace) -> list[str]:
@@ -491,7 +510,7 @@ def unread_ids(ws: Workspace) -> list[str]:
     return [
         h["id"]
         for h in _hypotheses(ws)
-        if h.get("origin") == STUDENT
+        if researcher_claim(h)
         and (h.get("variables") or {}).get("exposure")
         and not ledger.has_kind(ws, h["id"])
     ]
@@ -540,11 +559,11 @@ def known_gaps(ws: Workspace) -> None:
     it fails. Such a hypothesis is kept; the failed checks stay on its record, in the question and
     in the gaps of the stage."""
     found = _hypotheses(ws)
-    if not any(h.get("origin") in _WRITTEN_BY_CODE for h in found):
+    if not any(_written_by_code(h) for h in found):
         return
     updated = [
         {**h, "known_gaps": hypothesis_problems(h, ws)}
-        if h.get("origin") in _WRITTEN_BY_CODE
+        if _written_by_code(h)
         else h
         for h in found
     ]
@@ -614,13 +633,14 @@ def student_gaps(ws: Workspace) -> list[str]:
     if selected is None:
         return []
     words = {
-        STUDENT: "the claim you stated is kept although it fails this check",
+        "stated": "the claim you stated is kept although it fails this check",
+        "approved": "the claim you approved is kept although it fails this check",
         DATA: "the hypothesis from the exploration rows is kept although it fails this check",
     }
     return [
-        f"{h['id']}: {words[h['origin']]}: {problem}"
+        f"{h['id']}: {words[_how(h) if researcher_claim(h) else h['origin']]}: {problem}"
         for h in _hypotheses(ws)
-        if h.get("origin") in words and h["id"] in selected["ids"]
+        if _written_by_code(h) and h["id"] in selected["ids"]
         for problem in hypothesis_problems(h, ws)
     ]
 
@@ -858,7 +878,7 @@ def unanswered_gaps(ws: Workspace) -> list[str]:
 def _own_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     """What is wrong with one hypothesis on its own; none for one code wrote and keeps, whose
     failed checks are known gaps."""
-    if h.get("origin") in _WRITTEN_BY_CODE:
+    if _written_by_code(h):
         return []
     return [f"{h['id']}: {p}" for p in hypothesis_problems(h, ws)]
 
@@ -1195,7 +1215,7 @@ def _draft(
             }
         stored["difference"] = args.difference.model_dump(mode="json")
     elif same is not None:
-        if user or same.get("origin") in ("user", STUDENT):
+        if user or same.get("origin") == "user" or researcher_claim(same):
             if args.request_id:
                 # the researcher's second claim on one pair is a rival of the first, not a
                 # second hypothesis: the pair is remembered so add_rival can tell them so
@@ -1526,6 +1546,16 @@ def map_words(ws: Workspace, h: dict[str, Any]) -> str:
 COVARIATES_WORDS = "the next stage picks which columns to hold steady"
 
 
+_OWN_CLAIM = {
+    "stated": "This is the claim you stated",
+    "approved": "The review proposed this claim and you approved it",
+}
+
+
+def _how(h: dict[str, Any]) -> str:
+    return "stated" if stated_by_student(h) else "approved"
+
+
 def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, brief: bool = False) -> str:
     """One selected hypothesis from its stored fields, by code, with its rivals. The only model
     words are the first sentence of its statement, when that sentence is short. ``brief`` keeps
@@ -1538,12 +1568,12 @@ def _chosen_line(h: dict[str, Any], primary: bool, why_limit: int, brief: bool =
         f"{CLAIM_TYPE_WORDS.get(h.get('claim_type'), 'a claim')}"
     )
     if brief:
-        return line + (". This is the claim you stated." if h.get("origin") == STUDENT else ".")
+        return line + (f". {_OWN_CLAIM[_how(h)]}" if researcher_claim(h) else ".")
     line += f"; {COVARIATES_WORDS}"
-    if h.get("origin") == STUDENT:
-        # the claim the student stated needs no "earlier work" line: it says it is theirs
-        line += ". This is the claim you stated; it is always selected."
-        if h.get("statement_by") == "agent":
+    if researcher_claim(h):
+        # the claim the researcher decided to test needs no "earlier work" line
+        line += f". {_OWN_CLAIM[_how(h)]}; it is always selected."
+        if h.get("statement_by") == "agent" and h.get("question_by") != "agent":
             said = (h.get("draft_estimand") or {}).get("student_quote")
             line += (
                 f' Your words: "{_clip(str(said), 160)}". Written as: '
@@ -2042,8 +2072,9 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
     select = Tool(
         SELECT_SET_TOOL,
         "Select the hypotheses to hand to experiment design and name the primary one. The claim "
-        "the student stated (origin student) is always selected by code and counts as one "
-        "hypothesis; it is never dropped. How many hypotheses to keep is yours to propose and "
+        "the student stated (origin student), or the one the review proposed and they approved, "
+        "is always selected by code and counts as one hypothesis; it is never dropped. How many "
+        "hypotheses to keep is yours to propose and "
         "the researcher's to approve; code adds none to reach a count. Every proposed "
         "hypothesis you do not select goes in dropped with a short reason. Code lists every "
         "testable target with no hypothesis as not studied; use not_studied only to give your "

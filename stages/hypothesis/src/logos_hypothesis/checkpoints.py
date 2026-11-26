@@ -61,7 +61,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="State the claim you want tested, or skip and let the review propose the claims.",
         why="A claim you fix before the review is a confirmatory test. The review adds the claims "
         "it finds in the literature beside yours.",
-        if_approved="Your claim joins the review as the first hypothesis, in your name. No step "
+        if_approved="Your claim, or the claim the review proposes and you approve, joins the "
+        "review as the first hypothesis. It is marked as yours only when you stated it. No step "
         "removes it.",
         risk="A column that is a key, is measured after the outcome or repeats the outcome makes "
         "a weak claim. The checks show this, and the claim stays until you choose otherwise.",
@@ -152,8 +153,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         decides="Choose which hypotheses go on to experiment design, and which one is primary.",
         why="Only the chosen hypotheses are designed and tested. The primary one carries the "
         "main claim of the study.",
-        if_approved="The set is handed to the next stage. A claim you stated is always in it, "
-        "even when it fails a check that the question shows.",
+        if_approved="The set is handed to the next stage. A claim you stated or approved is "
+        "always in it, even when it fails a check that the question shows.",
         risk="A choice made because a result looks promising, or one that is too wide, weakens "
         "what the study can claim.",
         header="Hypotheses",

@@ -36,10 +36,12 @@ from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
+    PROPOSED,
     STUDENT,
     _column_risks,
     _hypotheses,
     known_gaps,
+    researcher_claim,
     student_ids,
     unread_ids,
 )
@@ -68,10 +70,10 @@ RECORD_TOOL = "record_student_claim"
 DECIDED_HEAD = "Already decided at the data step, so not asked again"
 DECIDED_EDIT = "Type a value for any of them to replace it."
 #: The ask that proposes the claim in the student's words, and what each answer does.
-PROPOSED_HEAD = "The hypothesis you want to test:"
-PROPOSED_TAIL = "Is that what you mean?"
+PROPOSED_HEAD = "The hypothesis the review proposes from what you said:"
+PROPOSED_TAIL = "Do you want to test it?"
 _YES_LABEL = "Yes, that is it"
-_YES_DOES = "Your hypothesis is recorded in your name; the review takes it first."
+_YES_DOES = "You approve this hypothesis; the review takes it first."
 _DIRECTION_LABELS = {
     "> 0": "Higher instead",
     "< 0": "Lower instead",
@@ -85,10 +87,10 @@ add_words(
     phrases={
         DECIDED_HEAD: "Đã quyết ở bước dữ liệu, nên không hỏi lại",
         DECIDED_EDIT: "Gõ giá trị khác cho phần nào để thay phần đó.",
-        PROPOSED_HEAD: "Giả thuyết em muốn kiểm tra:",
-        PROPOSED_TAIL: "Đúng ý em?",
+        PROPOSED_HEAD: "Giả thuyết mà bước rà soát đề xuất từ điều em nói:",
+        PROPOSED_TAIL: "Em có muốn kiểm tra giả thuyết này không?",
         f"{_YES_LABEL}{RECOMMENDED_MARK}": "Đúng vậy (khuyến nghị)",
-        _YES_DOES: "Ghi giả thuyết này đứng tên bạn; bước rà soát lấy nó làm giả thuyết đầu tiên.",
+        _YES_DOES: "Bạn chấp thuận giả thuyết này; bước rà soát lấy nó làm giả thuyết đầu tiên.",
         _DIRECTION_LABELS["> 0"]: "Ngược lại (cao hơn)",
         _DIRECTION_LABELS["< 0"]: "Ngược lại (thấp hơn)",
         _DIRECTION_LABELS["!= 0"]: "Chỉ hỏi có khác biệt",
@@ -211,7 +213,11 @@ def claim_refusal(claim: dict[str, Any], dictionary: dict[str, dict[str, Any]]) 
 def claim_word(claim: dict[str, Any]) -> str:
     """The stated claim as the word the project keeps: its six parts, so a later run can use it."""
     parts = (*QUESTION_PARTS, "outcome", "exposure", "direction")
-    return json.dumps({k: claim[k] for k in parts}, sort_keys=True, ensure_ascii=False)
+    # who proposed it stays with it, so a later run does not take it for the student's own words
+    kept = {k: claim[k] for k in ("proposed_by", "question_by") if claim.get(k)}
+    return json.dumps(
+        {**{k: claim[k] for k in parts}, **kept}, sort_keys=True, ensure_ascii=False
+    )
 
 
 def claim_words(claim: dict[str, Any]) -> str:
@@ -387,9 +393,11 @@ def _proposed_take(
     dictionary: dict[str, dict[str, Any]],
     decided: dict[str, str],
     draft: ClaimDraft,
+    typed: bool = False,
 ) -> str | None:
     """Store the claim the student confirmed, with the direction they chose; the reason when it is
-    refused. Typed words are not handled here: the caller drafts again from them."""
+    refused. Typed words are not handled here: the caller drafts again from them, and ``typed``
+    says the draft is of their own words."""
     direction = draft.direction
     if (key := chosen_key(answer.option_id)) is not None:
         if key not in DIRECTION_WORDS:
@@ -405,8 +413,17 @@ def _proposed_take(
     }
     prefilled = {p for p in RECORDED_PARTS if p in decided and decided[p] == claim[p]}
     if (refusal := claim_refusal(claim, dictionary)) is None:
-        ws.put(KEY, {"status": "stated", **claim}, Actor.user)
-        earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
+        # the review proposed it and the student approved it: the idea is not their own words
+        proposed = (
+            {}
+            if typed
+            else {
+                "proposed_by": "agent",
+                "question_by": "researcher" if decided.get("question") else "agent",
+            }
+        )
+        ws.put(KEY, {"status": "stated", **claim, **proposed}, Actor.user)
+        earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word({**claim, **proposed}))
         record_parts(ws, claim, prefilled)
     return refusal
 
@@ -509,6 +526,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
         ws.put(KEY, {"status": "skipped", "reason": "the researcher is away"}, Actor.code)
         return
     refusal = ""
+    typed = False
     decided = decided_of(snapshot, dictionary)
     draft = proposed_claim(ctx, dictionary, decided)
     for _ in range(MAX_REFUSALS + 1):
@@ -523,9 +541,11 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
                 return
             if answer.option_id == OTHER_OPTION.id:
                 # their own hypothesis, typed: it is proposed again from their words
-                draft = proposed_claim(ctx, dictionary, {}, answer.text)
+                draft, typed = proposed_claim(ctx, dictionary, {}, answer.text), True
                 continue
-            if (refusal := _proposed_take(ctx, ws, answer, dictionary, decided, draft)) is None:
+            if (
+                refusal := _proposed_take(ctx, ws, answer, dictionary, decided, draft, typed)
+            ) is None:
                 return
             continue
         asked = question(dictionary, refusal, decided=decided)
@@ -541,6 +561,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
     snapshot = ws.get("snapshot")
     dictionary = dictionary_rows(snapshot) if snapshot is not None else {}
     refusal = ""
+    typed = False
     decided = decided_of(snapshot, dictionary)
     draft = await proposed_claim_async(ctx, dictionary, decided)
     for _ in range(MAX_REFUSALS + 1):
@@ -559,9 +580,11 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
                 ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
                 return
             if answer.option_id == OTHER_OPTION.id:
-                draft = await proposed_claim_async(ctx, dictionary, {}, answer.text)
+                draft, typed = await proposed_claim_async(ctx, dictionary, {}, answer.text), True
                 continue
-            if (refusal := _proposed_take(ctx, ws, answer, dictionary, decided, draft)) is None:
+            if (
+                refusal := _proposed_take(ctx, ws, answer, dictionary, decided, draft, typed)
+            ) is None:
                 return
             continue
         asked = question(dictionary, refusal, before, decided)
@@ -610,11 +633,20 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
     protocol = Protocol.model_validate(raw) if raw else None
     exposure_key, outcome_key = _cell_keys(ws, protocol, exposure, outcome) or (exposure, outcome)
     cards = _cell_cards(ws, (exposure_key, outcome_key))
+    proposed = claim.get("proposed_by") == "agent"
+    who = "Stated by the student"
+    if proposed:
+        who = "Proposed by the review and approved by the student"
     stored: dict[str, Any] = {
         "id": f"H{len(_hypotheses(ws)) + 1}",
-        "origin": STUDENT,
+        "origin": PROPOSED if proposed else STUDENT,
+        **(
+            {"approved_by": "researcher", "question_by": claim.get("question_by")}
+            if proposed
+            else {}
+        ),
         "statement": (
-            f"Stated by the student: exposure {exposure}, outcome {outcome}; expects "
+            f"{who}: exposure {exposure}, outcome {outcome}; expects "
             f"{DIRECTION_WORDS[direction]}."
         ),
         "claim_type": claim_type,
@@ -756,7 +788,7 @@ def _statement(ctx: RunContext, args: StatementArgs) -> dict[str, Any]:
     if not (ws.get("limits") or {}).get("outcome_tasks"):
         return {"error": "the statement of the student's claim is written by code in this run"}
     found = [h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id]
-    if not found or found[0].get("origin") != STUDENT:
+    if not found or not researcher_claim(found[0]):
         return {"error": f"{args.hypothesis_id} is not the student's claim"}
     h = found[0]
     if args.direction != h["prediction"]:
