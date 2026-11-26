@@ -725,6 +725,8 @@ def _detect_words(ws: Workspace, hid: str) -> str:
         if "mde" in shown
         else "; power is not measured"
     )
+    if value is None:
+        return f"smallest effect that matters is not set{detects}"
     return f"smallest effect that matters {value}{detects}"
 
 
@@ -932,17 +934,19 @@ def lock_options(args: Any) -> list[AskOption]:
     objection too. The first round offers the scopes of the search, the second locks a test."""
     if exploring(current_workspace()):
         return scope_options(args)
+    # the objection comes first: it is what an unanswered question stands on, and it locks nothing
+    # (a lock needs the teach-back sentence the researcher types with it)
     return [
-        AskOption(
-            id=APPROVE,
-            label="Lock the test (recommended)",
-            description="Type your teach-back sentence with it; the plan and programs are pinned.",
-        ),
         AskOption(
             id=OBJECT,
             label="I object: the plan is not right yet",
             description="Nothing is locked; choose Other and type what is wrong, and it stays "
             "open until the agent has done it or declined it with a reason.",
+        ),
+        AskOption(
+            id=APPROVE,
+            label="Lock the test",
+            description="Type your teach-back sentence with it; the plan and programs are pinned.",
         ),
     ]
 

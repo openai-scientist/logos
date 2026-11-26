@@ -4,6 +4,7 @@ every number it prints is a number of the bundle."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
@@ -551,6 +552,74 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _limit_lines(bundle: EvidenceBundle, plan: AnalysisPlan, lang: str = "en") -> list[str]:
+    """What the plan and the grade record as limits of each main result, said as they were
+    recorded: the timing left unconfirmed, the empty adjustment set with its reason, a missing
+    smallest effect that matters, the power and exploratory reason, the dag's limits, the rows a
+    complete-case rule leaves out, and the notes of the grade (the data's own limits). A part with
+    nothing recorded prints nothing."""
+    mains = {v["hypothesis_id"] for v in bundle.verdicts}
+    lines: list[str] = []
+    for h in plan.hypotheses:
+        hid = h["id"]
+        if hid not in mains:
+            continue
+        entry = plan.robustness.get(hid) or {}
+        found: list[str] = []
+        if entry.get("timing_unconfirmed"):
+            found.append(
+                f"timing not confirmed for {fmt(entry['timing_unconfirmed'])}: the order of "
+                "these columns with the exposure is the plan's default, not the researcher's"
+            )
+        if entry.get("timing_cannot_tell"):
+            found.append(
+                f"the researcher could not place {fmt(list(entry['timing_cannot_tell']))} in time"
+            )
+        program = h.get("program") or {}
+        if not program.get("covariates"):
+            why = "; ".join(h.get("covariate_notes") or []) or "the plan records no reason"
+            found.append(f"the adjustment set is empty: {why}")
+        rule = h.get("decision_rule") or {}
+        if rule.get("sesoi") is None:
+            found.append("no smallest effect that matters was set before the lock")
+        if h.get("label") == "exploratory" and h.get("label_reason"):
+            found.append(f"labelled exploratory: {h['label_reason']}")
+        found += [
+            str(limit.get("text") or limit)
+            for limit in (h.get("dag") or {}).get("limitations") or []
+        ]
+        if str(program.get("missing_data") or "complete_case") == "complete_case":
+            found.append(say("left_out_complete_case", lang))
+        found += (bundle.grade.get(hid) or {}).get("notes") or []
+        found = list(dict.fromkeys(found))
+        if found:
+            lines += [f"### {hid}", ""] + [f"- {text}" for text in found] + [""]
+    return [say("r_limits", lang), "", *lines] if lines else []
+
+
+def _attempted_sensitivity(bundle: EvidenceBundle, lang: str) -> str:
+    """The sensitivity checks the search tried on the exploration rows and how they ended, so a
+    check that failed or computed nothing is stated and never missing; empty when none was tried."""
+    tree = bundle.research_tree
+    nodes = [
+        n
+        for n in (tree.nodes if tree is not None else [])
+        if n.stage == "robust" or n.kind == "robustness"
+    ]
+    if not nodes:
+        return ""
+    failed = [n for n in nodes if n.status == "buggy"]
+    reasons = Counter(n.reason_code or n.error or "unknown" for n in failed)
+    return say(
+        "r_robust_attempted",
+        lang,
+        n=fmt(len(nodes)),
+        failed=fmt(len(failed)),
+        reasons="; ".join(f"{why} x{count}" for why, count in sorted(reasons.items())) or "-",
+        empty=fmt(sum(1 for n in nodes if n.status != "buggy" and n.estimate is None)),
+    )
+
+
 def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
     lines = [say("r_robustness", lang), ""]
     entries = bundle.robustness
@@ -571,6 +640,8 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
         )
     else:
         lines.append("No robustness forks or replications ran.")
+    if attempted := _attempted_sensitivity(bundle, lang):
+        lines += ["", attempted]
     lines.append("")
     for e in (e for e in entries if e.get("kind") == "negative_control"):
         if e.get("estimate") is None:
@@ -995,6 +1066,30 @@ def _split_step(
     return say(key, lang, by_unit=by_unit, used=fmt(used), kept=fmt(kept), main=fmt(main_rows))
 
 
+#: The correction names a plan can record, as printed, with the error rate each controls.
+_CORRECTIONS = {
+    "holm": ("Holm", "r_road_fwer"),
+    "bonferroni": ("Bonferroni", "r_road_fwer"),
+    "bh": ("Benjamini-Hochberg", "r_road_fdr"),
+    "fdr_bh": ("Benjamini-Hochberg", "r_road_fdr"),
+    "benjamini-hochberg": ("Benjamini-Hochberg", "r_road_fdr"),
+}
+
+
+def _family_line(plan: AnalysisPlan, family: int, lang: str) -> str:
+    """The step line of the correction across a family: the correction the plan records, and the
+    error rate it controls when it is one code knows (else the name only)."""
+    recorded = str(plan.family_structure.get("secondary_correction") or "not recorded")
+    name, kind = _CORRECTIONS.get(recorded.lower(), (recorded, ""))
+    return say(
+        "r_road_family",
+        lang,
+        family=fmt(family),
+        correction=name,
+        property=say(kind, lang) if kind else "",
+    )
+
+
 def _road_lines(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1026,7 +1121,7 @@ def _road_lines(
     if not computed:
         pass  # no planned hypothesis was tested, so no line on the correction across a family
     elif family > 1:
-        lines.append(say("r_road_family", lang, family=fmt(family)))
+        lines.append(_family_line(plan, family, lang))
     else:
         lines.append(say("r_road_single", lang))
     if checked := _validations(bundle):
@@ -1314,6 +1409,7 @@ def results_md(
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
     out += _no_reading_lines(bundle.interpretation)
     out += _robustness_lines(bundle, language)
+    out += _limit_lines(bundle, plan, language)
     out += [say("r_deviations", language), ""]
     out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or [
         say("r_none_recorded", language)

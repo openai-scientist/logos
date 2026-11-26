@@ -418,6 +418,9 @@ class TypedReading(NamedTuple):
     found: dict[str, tuple[str, str]]
     opened: dict[str, str]
     unread: str
+    #: the order of a column that is on no listed line, as the researcher confirmed it: theirs
+    #: too, with the words that state it
+    other: dict[str, tuple[str, str]] = {}
 
 
 def read_typed_reply(
@@ -463,14 +466,22 @@ def read_typed(ctx: RunContext, ws: Workspace, listed: list[Ranked], text: str) 
     orders = {item.column for item in open_orders(ws)}
     found: dict[str, tuple[str, str]] = {}
     opened: dict[str, str] = {}
+    on_lines: set[str] = set()
     for item in listed:
         name = _order_pair(ws, item)[1] if item.column in orders else item.column
+        on_lines.add(name)
         if (s := said.get(name)) is not None:
             found[item.column] = (BEFORE if s.value == "before" else AFTER, s.quote)
         elif name in cannot:
             opened[item.column] = cannot[name]
-    if found or opened:
-        return TypedReading(found, opened, "")
+    # every other line they confirmed is theirs as well: the echo showed it to them
+    other = {
+        name: (BEFORE if s.value == "before" else AFTER, s.quote)
+        for name, s in said.items()
+        if name not in on_lines and s.value in ("before", "after")
+    }
+    if found or opened or other:
+        return TypedReading(found, opened, "", other)
     if not reading:
         why = "the reading found no order of a listed column in it"
     elif not confirmed:
@@ -560,8 +571,12 @@ def _ask(
             text = answer.text.strip()
             typed = read_typed(ctx, ws, listed, text)
             read = typed.found
-            if read or typed.opened:
-                held = {**read, **{c: (UNKNOWN, q) for c, q in typed.opened.items()}}
+            if read or typed.opened or typed.other:
+                held = {
+                    **typed.other,
+                    **read,
+                    **{c: (UNKNOWN, q) for c, q in typed.opened.items()},
+                }
                 ws.put(TYPED, {**(ws.get(TYPED) or {}), **held}, Actor.code)
             words = {c: read[c][0] if c in read else UNKNOWN for c in names}
             declined = answer.option_id == DECLINE
@@ -1021,6 +1036,18 @@ def _record(
             ledger.researcher_order(
                 ws, item.column, words.get(item.column, ""), reason=reason, refs=refs
             )
+    # a confirmed line for a column that was not on the question is the researcher's order too
+    for column, (word, quote) in (ws.get(TYPED) or {}).items():
+        current = researcher_answer(ledger.records(ws), COLUMN_TIME, column)
+        if (
+            column in asked
+            or column in order_names
+            or word not in (BEFORE, AFTER)
+            or (current is not None and current.value == ledger.TIER_OF_WORD.get(word, word))
+        ):
+            continue
+        reason = f'read from the researcher\'s typed reply, which says "{quote}"'
+        ledger.researcher_order(ws, column, word, reason=reason)
     # A diagram written before the answer still says the order is not shown.
     for hid in dict.fromkeys(h for item in orders for h in item.hypotheses):
         dag, hypothesis = mapping(ws, "dags").get(hid), hypothesis_of(ws, hid)

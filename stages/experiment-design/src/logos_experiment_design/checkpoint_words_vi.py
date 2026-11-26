@@ -40,8 +40,9 @@ _WORDS: dict[str, str] = {
         if_approved="Kế hoạch ghi câu trả lời của bạn cho từng cột. Cột mà yếu tố nghiên cứu có "
         "thể đã làm thay đổi bị loại khỏi bộ điều chỉnh; cột có trước được đưa vào.",
         risk="Nếu bạn không biết, code giữ mặc định, thêm một thiết kế so sánh cho cột đó và "
-        "kế hoạch nêu rằng thời điểm chưa được xác nhận. Không kết luận nào bị hạn chế vì điều "
-        "đó.",
+        "kế hoạch nêu rằng thời điểm chưa được xác nhận. Một cột liên quan đến yếu tố nghiên cứu "
+        "mà chưa ai xếp thứ tự giữ kết luận ở mức liên quan nhiều nhất, và so sánh thêm có thể "
+        "hạ mức hỗ trợ của kết quả.",
     ),
     **_checkpoint(
         "experiment_design.record_prior_knowledge",
@@ -165,6 +166,7 @@ _LOCK = {
     ),
     "; power is not measured": "; lực kiểm định chưa được đo",
     "smallest effect that matters ": "tác động nhỏ nhất đáng kể ",
+    "smallest effect that matters is not set": "tác động nhỏ nhất đáng kể chưa được đặt",
     "; it detects an effect of ": "; phát hiện được tác động ",
     " with power ": " với lực kiểm định ",
     "no smallest effect that matters is set, so the result gives a direction only and no power "

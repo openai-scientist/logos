@@ -74,8 +74,18 @@ def _short(value: Any) -> str:
 
 
 def _cut(text: str) -> str:
+    """The text kept to whole sentences within the limit; the first sentence stays whole even when
+    it alone is longer, so no sentence is ever cut."""
     line = " ".join(str(text).split())
-    return line if len(line) <= _LINE_MAX else line[: _LINE_MAX - 3].rsplit(" ", 1)[0] + "..."
+    if len(line) <= _LINE_MAX:
+        return line
+    kept = ""
+    for sentence in re.split(r"(?<=[.!?])\s+", line):
+        joined = f"{kept} {sentence}".strip()
+        if kept and len(joined) > _LINE_MAX:
+            break
+        kept = joined
+    return kept
 
 
 def node_line(i: int, node: dict[str, Any], lang: str) -> str:
@@ -93,7 +103,35 @@ def _fit_line(ws: Workspace, best: dict[str, Any], lang: str) -> str:
     key = best["rule"]
     if key == tree.HELD_OUT_FIT and hypothesis.get("claim_type") != "prediction":
         key = "lowest_error"
-    return say(f"choose_best_{key}", lang, hid=best["hypothesis_id"], node=best["node_id"])
+    text = say(f"choose_best_{key}", lang, hid=best["hypothesis_id"], node=best["node_id"])
+    if key == tree.NO_FIT:
+        text += " " + _fit_gap(ws, best["hypothesis_id"], lang)
+    return text
+
+
+def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
+    """Why the nodes of ``hid`` have no held-out fit, counted from their reasons: those the runner
+    did not compute, those whose code failed, and those that computed an estimate without a fit
+    (a registry baseline has none by design)."""
+    from logos_execution.explore import NO_RUNNER_REASON, SANDBOX_BUSY  # noqa: PLC0415
+
+    nodes = [n for n in tree.resolved(ws) if n["hypothesis_id"] == hid]
+    failed = [n for n in nodes if n["status"] == tree.BUGGY]
+    by_runner = [
+        n
+        for n in failed
+        if n["reason_code"] in (NO_RUNNER_REASON, SANDBOX_BUSY)
+        or str(n.get("error") or "").startswith("not computed")
+    ]
+    return say(
+        "choose_fit_gap",
+        lang,
+        total=len(nodes),
+        runner=len(by_runner),
+        code=len(failed) - len(by_runner),
+        computed=sum(1 for n in nodes if n["status"] not in (tree.BUGGY, tree.OPEN)),
+        baseline=sum(1 for n in nodes if n["reason_code"] == "baseline"),
+    )
 
 
 def _text(

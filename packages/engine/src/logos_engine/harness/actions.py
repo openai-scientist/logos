@@ -399,7 +399,8 @@ class ActionPipeline:
                 answer = await self._ctx.ask_async(
                     question,
                     shown,
-                    APPROVE,
+                    # a call that brings its own options puts first the one it stands on
+                    shown[0].id if options else APPROVE,
                     self._why_asked(action),
                     counted=False,
                     **({"header": header} if header else {}),
