@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.blind import FLAG
@@ -43,7 +44,6 @@ from logos_tables.tiers import (
     refused_before_unseal,
 )
 
-DEFAULT_MIN_CELL = 5
 # ``screening`` and ``cross_rules`` name levels too, each at least ``min_cell`` rows; the other
 # operations not listed need no label
 _LEVEL_OPS = (

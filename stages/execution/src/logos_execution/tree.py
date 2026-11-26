@@ -217,6 +217,7 @@ def new_node(found: dict[str, Any], **fields: Any) -> dict[str, Any]:
         "ok": False,
         "error": None,
         "reason": None,
+        "cause": None,
         "estimate": None,
         "p_raw": None,
         "diagnostics": {},
@@ -463,6 +464,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                 "p_bh": adjusted.get(node["node_id"]),
                 "diagnostics": node["diagnostics"],
                 "error": node["error"],
+                "cause": node.get("cause"),
                 "line": "",
             }
         )

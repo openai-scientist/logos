@@ -17,13 +17,13 @@ from typing import Any
 import pandas as pd
 import pytest
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ModelRole
+from logos_contract.disclosure import small_cells
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import UsageMeter, model_client
 from logos_engine.testing import EngineHarness
 from logos_tables.checks import DataCheck, run_check
 from logos_tables.harmonise import normalise_text
 from logos_tables.masks import as_missing
-from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep, apply_recipe, frame_hash
 from logos_tables.split import mask_digest, split_labels
 
@@ -321,7 +321,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
 
         # Disclosure: no small count in any published JSON.
         for name, body in files.items():
-            assert disclosure_violations(body, settings.min_cell) == [], name
+            assert small_cells(body, settings.min_cell) == [], name
 
         # Split: decided by code from the published counts.
         split = snapshot.split

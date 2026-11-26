@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 
 DATASET_DATA_CARD = "dataset.data_card/v1"
 DATASET_BRIEF = "dataset.brief/v2"
@@ -203,7 +204,9 @@ class DataCard(_Open):
     unit_source: AttributeSource | None = None
     n_rows: int = Field(ge=0)
     n_columns: int = Field(ge=1)
-    min_cell: int = Field(default=5, ge=1)  # categories with fewer rows show no count
+    min_cell: int = Field(
+        default=DEFAULT_MIN_CELL, ge=1
+    )  # categories with fewer rows show no count
     source: DataSource
     variables: list[Variable] = Field(min_length=1)
     access: list[AccessRecord] = Field(default_factory=list)

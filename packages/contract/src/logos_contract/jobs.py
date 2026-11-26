@@ -16,6 +16,7 @@ from .artifacts.dataset import (
     Variable,
 )
 from .base import ContractModel
+from .disclosure import DEFAULT_MIN_CELL
 from .envelope import EnvelopeReceipt
 
 #: What a bundle job is for. ``explore`` runs ``analyze`` on the exploration rows; ``search``
@@ -85,6 +86,8 @@ __all__ = [
     "ProfileOptions",
     "ProfileResult",
     "Recomputed",
+    "RefusalCause",
+    "RefusalRule",
     "TableAsk",
     "TableCall",
     "TableOp",
@@ -97,7 +100,7 @@ class JobLimits(ContractModel):
 
 
 class ProfileOptions(ContractModel):
-    min_cell: int = Field(5, ge=1)
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
     high_missing: float = Field(0.5, gt=0, le=1)
     max_levels: int = Field(30, ge=2)
     text_codes_max: int = Field(5, ge=0)
@@ -242,7 +245,7 @@ class BundleAsk(ContractModel):
     commit_sha256: str | None = None
     # The smallest number of rows a level of the exposure, or an estimate's own support, may have
     # for the result to leave the runner.
-    min_cell: int = Field(5, ge=1)
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
 
     @model_validator(mode="after")
     def _purpose_has_its_inputs(self) -> "BundleAsk":
@@ -458,6 +461,38 @@ class BundleResult(ContractModel):
     support: Literal["stated_by_code"] | None = None
 
 
+#: The rule a runner applied when it computed nothing. ``small_exposure_level``: a level of the
+#: exposure has fewer than ``min_cell`` rows. ``small_estimate_support``: the estimate rests on
+#: fewer than ``min_cell`` rows. ``free_code_at_strict_disclosure``: free code cannot round what it
+#: returns. ``code_not_committed``: the code is not the one a commit names. ``column_absent``: the
+#: file lacks a column the request named. ``split_differs``: the file's split is not the run's.
+#: ``no_rows_in_part``: the part holds no row. ``sandbox_refused``: the sandbox did not run the
+#: code. ``code_result_unusable``: the code's result is not a result.
+RefusalRule = Literal[
+    "small_exposure_level",
+    "small_estimate_support",
+    "free_code_at_strict_disclosure",
+    "code_not_committed",
+    "column_absent",
+    "split_differs",
+    "no_rows_in_part",
+    "sandbox_refused",
+    "code_result_unusable",
+]
+
+
+class RefusalCause(ContractModel):
+    """Why a job computed nothing, as facts the agent can act on. ``column`` is a column the
+    request named; ``level`` a level of it. ``count`` is set only when it is not itself a small
+    cell, so a refusal for too few rows carries ``min_cell`` and no count."""
+
+    rule: RefusalRule
+    column: str | None = Field(default=None, max_length=128)
+    level: str | None = Field(default=None, max_length=64)
+    count: int | None = Field(default=None, ge=0)
+    min_cell: int | None = Field(default=None, ge=1)
+
+
 class JobResult(ContractModel):
     status: JobStatus
     error: str | None = None  # exception type and phase only, e.g. "ValueError in prepare"
@@ -467,6 +502,7 @@ class JobResult(ContractModel):
     table: list[dict[str, Any]] | None = None  # "table": one answer per call, in order
     bundle: BundleResult | None = None  # "bundle"
     not_computed: NotComputed | None = None  # why a "not_computed" job computed nothing
+    cause: RefusalCause | None = None  # the rule, column and level behind ``not_computed``
     # With ``missing_variable``: the names the request asked for that the file lacks. They are the
     # request's own names, never a name or a value read from the file.
     missing_columns: list[str] | None = Field(default=None, max_length=64)

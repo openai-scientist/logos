@@ -386,6 +386,12 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "CommitRecord": {"node_id": "node-1", "code_sha256": "0" * 64},
         "BundleError": {"type": "KeyError", "line": 2, "phase": "analyze"},
+        "RefusalCause": {
+            "rule": "small_exposure_level",
+            "column": "pregnancies",
+            "level": "17",
+            "min_cell": 5,
+        },
         "BundleResult": {
             "n_rows": 36,
             "error": {"type": "KeyError", "line": 2, "phase": "analyze"},

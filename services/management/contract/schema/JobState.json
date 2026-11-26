@@ -669,6 +669,17 @@
           ],
           "default": null
         },
+        "cause": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefusalCause"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "confirm_failure": {
           "anyOf": [
             {
@@ -919,6 +930,83 @@
         "summary"
       ],
       "title": "Recomputed",
+      "type": "object"
+    },
+    "RefusalCause": {
+      "description": "Why a job computed nothing, as facts the agent can act on. ``column`` is a column the\nrequest named; ``level`` a level of it. ``count`` is set only when it is not itself a small\ncell, so a refusal for too few rows carries ``min_cell`` and no count.",
+      "properties": {
+        "column": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Level"
+        },
+        "min_cell": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Cell"
+        },
+        "rule": {
+          "enum": [
+            "small_exposure_level",
+            "small_estimate_support",
+            "free_code_at_strict_disclosure",
+            "code_not_committed",
+            "column_absent",
+            "split_differs",
+            "no_rows_in_part",
+            "sandbox_refused",
+            "code_result_unusable"
+          ],
+          "title": "Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule"
+      ],
+      "title": "RefusalCause",
       "type": "object"
     },
     "Split": {

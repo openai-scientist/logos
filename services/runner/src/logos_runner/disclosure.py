@@ -8,7 +8,9 @@ levels, not rows: ``round_levels`` says how it shows.
 
 A ``table`` job's answers lose the earliest and latest year at both levels; at ``strict`` every
 count is rounded to 10 and every share to two decimals. The statistics of a column follow the
-same rules as a summary. A count between 1 and ``min_cell - 1`` still shows at ``standard``."""
+same rules as a summary. The level is a release policy the researcher sets; it comes after the S3
+rule (``logos_contract.disclosure``), which the firewall applies first, so no level shows a count
+that rule refuses."""
 
 from __future__ import annotations
 

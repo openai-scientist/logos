@@ -223,13 +223,19 @@ def smallest_level(path, sha256) -> int:
     return int(frame.loc[labels == EXPLORATION, "group"].value_counts().min())
 
 
+def smallest_name(path, sha256) -> str:
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
+    return str(frame.loc[labels == EXPLORATION, "group"].astype(str).value_counts().idxmin())
+
+
 # (exposure, min_cell relative to the smallest exposure level, n_used) -> the job's not_computed
 DISCLOSURE = [
-    pytest.param("group", 1, None, "disclosure", id="exposure_level_below_min_cell"),
+    pytest.param("group", 1, None, "small_exposure_level", id="exposure_level_below_min_cell"),
     pytest.param("group", 0, None, None, id="every_level_at_min_cell"),
     # the file's numbers arrive as text: a measured exposure still has no levels to count
     pytest.param("age", None, None, None, id="measured_exposure_read_as_text"),
-    pytest.param(None, None, 4, "disclosure", id="own_support_below_min_cell"),
+    pytest.param(None, None, 4, "small_estimate_support", id="own_support_below_min_cell"),
     pytest.param(None, None, 5, None, id="own_support_at_min_cell"),
 ]
 
@@ -245,9 +251,14 @@ def test_a_bundle_whose_exposure_level_or_own_support_is_small_is_withheld(
     estimate = {**ESTIMATE, "n_used": n_used}
     request = ask_for(path, sha256, exposure=exposure, min_cell=min_cell)
     found = bundle(request, path, Recording({"estimate": estimate}))
-    assert found.not_computed == expected
+    assert found.not_computed == ("disclosure" if expected else None)
+    assert (found.cause.rule if found.cause else None) == expected
     if expected is None:
         assert found.status == "done" and found.bundle.support == "stated_by_code"
         check(found, request)
     else:
         assert found.status == "not_computed" and found.bundle is None
+        check(found, request)  # the cause leaves the runner: the firewall lets it through
+        assert found.cause.min_cell == min_cell and found.cause.count is None
+        if expected == "small_exposure_level":
+            assert (found.cause.column, found.cause.level) == ("group", smallest_name(path, sha256))

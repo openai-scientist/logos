@@ -1,5 +1,6 @@
 """Run settings of the experiment design engine. The Platform sends them with each run."""
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from pydantic import BaseModel, Field
 
 
@@ -39,7 +40,7 @@ class ExperimentDesignSettings(BaseModel):
     )  # 1st-to-99th percentile range over the interquartile range above which a plan records a
     # choice about the tails; a normal variable gives 3.45, a lognormal of sigma 1 about 7
     max_levels: int = Field(30, ge=2)  # levels of a categorical column a release shows
-    min_cell: int = Field(5, ge=1)  # a count below it is never released
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)  # a count below it is never released
     covariate_alpha: float = Field(
         0.05, gt=0, lt=1
     )  # a column related to the exposure (p value below this) is a known cause in the checks

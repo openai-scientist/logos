@@ -2,6 +2,7 @@
   "job_id": "j1",
   "result": {
     "bundle": null,
+    "cause": null,
     "confirm_failure": null,
     "environment": null,
     "error": null,

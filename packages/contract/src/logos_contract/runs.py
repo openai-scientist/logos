@@ -13,6 +13,7 @@ from .base import (
     is_compatible,
     parse_schema_id,
 )
+from .disclosure import DEFAULT_MIN_CELL
 from .language import DEFAULT_LANGUAGE, Language
 from .review import Finding, GateSelection, PipelineFeedback, ResearchProfile
 from .tree import ChosenFinding
@@ -248,6 +249,9 @@ class RunCreateRequest(ContractModel):
     token_budget: int = Field(gt=0)
     callback_url: str
     settings: dict[str, Any] = Field(default_factory=dict)
+    #: The one smallest number of rows a released count or a statistic may rest on. The engine
+    #: applies it to every stage that reads the table, whatever the stage settings hold.
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
     #: Absent: the engine derives the permission levels from ``interaction_mode``.
     permission_policy: PermissionPolicy | None = None
     #: The language the researcher reads and writes (the project's ``general.language``). What the

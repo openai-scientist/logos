@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from pydantic import BaseModel, Field
 
 LITERATURE_SOURCES = ("openalex", "crossref", "semantic_scholar", "arxiv")
@@ -157,7 +158,7 @@ class HypothesisSettings(BaseModel):
     #: Complete rows a test of the scan needs; a test with fewer is skipped and counted.
     exploration_min_rows: int = Field(30, ge=3)
     #: Rows each arm of a two-valued exposure needs.
-    exploration_min_cell: int = Field(5, ge=1)
+    exploration_min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
     #: How long a runner may take to answer the scan.
     exploration_job_timeout_seconds: int = Field(600, ge=1)
 
