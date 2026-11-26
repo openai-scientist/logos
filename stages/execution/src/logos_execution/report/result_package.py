@@ -34,6 +34,7 @@ from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpreta
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_contract.handoff_finding import answer_words, next_step_words
+from logos_engine.ask_text import show_marks
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
@@ -1365,7 +1366,7 @@ def resolve_marks(
 
     def walk(node: Any) -> Any:
         if isinstance(node, str):
-            return _MARK.sub(fill, node)
+            return _MARK.sub(fill, show_marks(node))
         if isinstance(node, list):
             return [walk(x) for x in node]
         if isinstance(node, dict):

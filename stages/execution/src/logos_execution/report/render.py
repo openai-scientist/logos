@@ -9,6 +9,7 @@ from typing import Any
 
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
+from logos_engine.ask_text import show_marks
 
 from logos_execution.data.missingness import SHIFTED_WHO
 from logos_execution.data.screen import order_words
@@ -1066,27 +1067,24 @@ def _split_step(
     return say(key, lang, by_unit=by_unit, used=fmt(used), kept=fmt(kept), main=fmt(main_rows))
 
 
-#: The correction names a plan can record, as printed, with the error rate each controls.
+#: The correction names a plan can record, as printed.
 _CORRECTIONS = {
-    "holm": ("Holm", "r_road_fwer"),
-    "bonferroni": ("Bonferroni", "r_road_fwer"),
-    "bh": ("Benjamini-Hochberg", "r_road_fdr"),
-    "fdr_bh": ("Benjamini-Hochberg", "r_road_fdr"),
-    "benjamini-hochberg": ("Benjamini-Hochberg", "r_road_fdr"),
+    "holm": "Holm",
+    "bonferroni": "Bonferroni",
+    "bh": "Benjamini-Hochberg",
+    "fdr_bh": "Benjamini-Hochberg",
+    "benjamini-hochberg": "Benjamini-Hochberg",
 }
 
 
 def _family_line(plan: AnalysisPlan, family: int, lang: str) -> str:
-    """The step line of the correction across a family: the correction the plan records, and the
-    error rate it controls when it is one code knows (else the name only)."""
+    """The step line of the correction across a family: the correction the plan records."""
     recorded = str(plan.family_structure.get("secondary_correction") or "not recorded")
-    name, kind = _CORRECTIONS.get(recorded.lower(), (recorded, ""))
     return say(
         "r_road_family",
         lang,
         family=fmt(family),
-        correction=name,
-        property=say(kind, lang) if kind else "",
+        correction=_CORRECTIONS.get(recorded.lower(), recorded),
     )
 
 
@@ -1268,7 +1266,8 @@ _INTERPRETATION_NOTE = (
 
 
 def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
-    """``text`` with each mark replaced by its value and unit; a mark with no value stays."""
+    """``text`` with each mark replaced by its value and unit; a mark with no value stays. A
+    source or general-knowledge mark the agent wrote reads as the researcher sees it elsewhere."""
 
     def value(match: re.Match[str]) -> str:
         fact = facts.get(match.group(1))
@@ -1277,7 +1276,7 @@ def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
         unit = str(fact.get("unit") or "")
         return f"{fmt(fact.get('value'))}{f' {unit}' if unit else ''}"
 
-    return _MARK.sub(value, text)
+    return _MARK.sub(value, show_marks(text))
 
 
 def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> list[str]:
