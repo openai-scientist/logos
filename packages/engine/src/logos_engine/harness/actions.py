@@ -395,7 +395,6 @@ class ActionPipeline:
                     options=_OPTIONS,
                 )
             asking = _pipeline_asking.set(True)
-            outer_ref = current_answer_ref.get()
             try:
                 header = self._header(action)
                 shown = list(options or (self._framed_options(action) if header else _OPTIONS))
@@ -431,7 +430,6 @@ class ActionPipeline:
                 )
             finally:
                 _pipeline_asking.reset(asking)
-                current_answer_ref.set(outer_ref)  # the answer is passed to ``_run``, not kept
             if answer.option_id != APPROVE or answer.by != "researcher":
                 if options and not answer.text.strip():
                     # a pick of the call's own options speaks in its label

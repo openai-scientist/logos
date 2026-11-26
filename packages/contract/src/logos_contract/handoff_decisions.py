@@ -559,15 +559,13 @@ class Decision(ContractModel):
     #: confirmed, a code default an agent took); None when ``by`` is also the proposer.
     proposed_by: DecisionBy | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The explicit researcher answer that stands behind the record: an answer id, or
-    #: ``quote:<ref>`` for their words verbatim. A researcher's or confirmed record always has one.
+    #: ``quote:<ref>`` for their words verbatim. A new researcher record is written with one
+    #: (the write path refuses it otherwise); a record stored before the field existed has none
+    #: and still loads.
     answer_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _honest(self) -> Self:
-        if (self.by == "researcher" or self.status == "confirmed") and not (
-            self.answer_ref and self.answer_ref.strip()
-        ):
-            raise ValueError("a researcher's or confirmed decision names the answer it rests on")
         if (self.status == "overruled") != (self.overruled_by is not None):
             raise ValueError("an overruled decision names the decision that replaced it")
         if self.status == "confirmed" and self.by != "researcher":

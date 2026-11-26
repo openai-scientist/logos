@@ -46,7 +46,6 @@ from logos_contract import (
 from logos_contract.activity import ContentPayload
 from pydantic import BaseModel, Field, SecretStr
 
-from .answering import noted
 from .ask_text import (
     ASK_MAX_CHARS,
     IN_REPORT,
@@ -1033,22 +1032,20 @@ class RunContext:
         cite_ids: Collection[str] = (),
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
-        return noted(
-            self._blocking(
-                self.ask_async(
-                    question,
-                    options,
-                    recommended,
-                    why,
-                    counted=counted,
-                    sealed=sealed,
-                    header=header,
-                    action=action,
-                    yours=yours,
-                    held=held,
-                    as_written=as_written,
-                    cite_ids=cite_ids,
-                )
+        return self._blocking(
+            self.ask_async(
+                question,
+                options,
+                recommended,
+                why,
+                counted=counted,
+                sealed=sealed,
+                header=header,
+                action=action,
+                yours=yours,
+                held=held,
+                as_written=as_written,
+                cite_ids=cite_ids,
             )
         )
 
@@ -1082,12 +1079,7 @@ class RunContext:
             cite_ids=cite_ids,
         )
 
-    async def ask_async(self, *args: Any, **kwargs: Any) -> Answer:
-        """``_ask_async``, and the researcher's answer stays the answer the code that follows in
-        this step rests on (``logos_engine.answering``)."""
-        return noted(await self._ask_async(*args, **kwargs))
-
-    async def _ask_async(
+    async def ask_async(
         self,
         question: str,
         options: list[AskOption],

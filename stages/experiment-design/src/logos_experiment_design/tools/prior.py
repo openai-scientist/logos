@@ -11,6 +11,7 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -100,13 +101,16 @@ def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
         return refuse(str(exc))
     if answer.by != "researcher":
         return _store(ws, "not_recorded", "", "no researcher answered the question", Actor.code)
-    if answer.option_id == ACCEPT:
-        return _store(ws, "none_seen", "", "", Actor.user)
-    text = answer.text.strip()
-    if answer.option_id == DECLINE or not text:
-        reason = "the researcher chose not to say" if answer.option_id == DECLINE else "empty reply"
-        return _store(ws, "not_recorded", "", reason, Actor.user)
-    return _store(ws, "recorded", text, "", Actor.user)
+    with under_answer(answer.ref(KEY)):
+        if answer.option_id == ACCEPT:
+            return _store(ws, "none_seen", "", "", Actor.user)
+        text = answer.text.strip()
+        if answer.option_id == DECLINE or not text:
+            reason = (
+                "the researcher chose not to say" if answer.option_id == DECLINE else "empty reply"
+            )
+            return _store(ws, "not_recorded", "", reason, Actor.user)
+        return _store(ws, "recorded", text, "", Actor.user)
 
 
 def prior_tools() -> list[HarnessTool]:

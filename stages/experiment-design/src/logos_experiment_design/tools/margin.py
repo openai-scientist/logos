@@ -9,6 +9,7 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import MARGIN
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import (
@@ -315,7 +316,8 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     if applied:
         assert typed is not None
         said = f"{answer.option_id}: {picked[1]}" if picked else answer.text.strip()
-        _write(ws, hid, typed, said)
+        with under_answer(answer.ref(f"margin:{hid}")):
+            _write(ws, hid, typed, said)
         ledger.settle_objection(ws, MARGIN, hid)
         _rebuild(ctx, ws, hid)
     elif held is not None:
@@ -339,7 +341,8 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
                 "the question stays open, so call ask_margin again",
             )
         if answer.by == "researcher":
-            _write(ws, hid, None, "")
+            with under_answer(answer.ref(f"margin:{hid}")):
+                _write(ws, hid, None, "")
         return accepted(
             hypothesis_id=hid,
             stated=False,

@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from logos_engine.answering import noted
 from logos_engine.context import Answer, RunContext
 from logos_engine.harness import (
     Actor,
@@ -64,10 +63,8 @@ def ask_researcher(
     With the setting off the question is asked as it was before the frame existed: the options
     carry no description and, when ``suggestion_last`` is set, the suggestion stands last."""
     if getattr(ctx.settings, "question_checks", True):
-        return noted(
-            ask_question(
-                ctx, Question(key, build, kept_by_the_tool, feeds=feeds, counted=counted)
-            )
+        return ask_question(
+            ctx, Question(key, build, kept_by_the_tool, feeds=feeds, counted=counted)
         )
     ask = build(current_workspace())
     if ask is None:
@@ -75,9 +72,7 @@ def ask_researcher(
     options = [o.model_copy(update={"description": ""}) for o in ask.options]
     if suggestion_last:
         options.sort(key=lambda o: o.id == ask.recommended)
-    return noted(
-        ctx.ask(ask.text, options, ask.recommended, ask.why, counted=counted, sealed=ask.sealed)
-    )
+    return ctx.ask(ask.text, options, ask.recommended, ask.why, counted=counted, sealed=ask.sealed)
 
 
 def decide_or_ask(
@@ -98,4 +93,4 @@ def decide_or_ask(
     # the lock question lists what the agent decided, only in a run that decides
     current_workspace().put("light_decided", True, Actor.code)
     question = Question(key, build, kept_by_the_tool, feeds=feeds)
-    return noted(ctx._blocking(ask_or_decide(ctx, question, why=why, fact=fact)))
+    return ctx._blocking(ask_or_decide(ctx, question, why=why, fact=fact))

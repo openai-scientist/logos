@@ -4,6 +4,7 @@ sentence. Every other part the plan lacks is a gap it states."""
 
 import pytest
 from logos_contract.actions import CATALOGUE, ActionGroup
+from logos_engine.answering import under_answer
 from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design.plan import assemble
@@ -55,13 +56,20 @@ def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_aft
         held = mapping(ws, "programs")["H1"]["covariates"]
         assert held and lock_refusal(ws) is None  # positive control: nothing said yet
         ledger.write(
-            ws, kind="column_time", subject=held[0], value="after", by="researcher", reason="said"
+            ws,
+            kind="column_time",
+            subject=held[0],
+            value="after",
+            by="researcher",
+            reason="said",
+            answer_ref="quote:said",
         )
         assert held[0] in (lock_refusal(ws) or "")
         # their own answer, to keep adjusting for it with their reason, lets it stay
         for hid in mapping(ws, "programs"):
             reason = "it is a baseline value"
-            ledger.answer_mediated(ws, hid, held[0], ledger.KEPT_ADJUSTING, reason)
+            with under_answer("gate:mediated"):
+                ledger.answer_mediated(ws, hid, held[0], ledger.KEPT_ADJUSTING, reason)
         assert lock_refusal(ws) is None
 
 
@@ -145,6 +153,7 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
             value=1.0,
             by="researcher",
             reason="1 point on the scale",
+            answer_ref="quote:said",
         )
         build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
         rule = mapping(ws, "decision_rules")["H1"]
@@ -332,5 +341,6 @@ def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbi
             value=sorted(held),
             by="researcher",
             reason="the main set approved with the plan",
+            answer_ref="quote:said",
         )
         assert described.differences(ws, "H1") == ([], [])

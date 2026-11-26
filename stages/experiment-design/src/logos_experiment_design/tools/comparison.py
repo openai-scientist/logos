@@ -24,6 +24,7 @@ from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff_decisions import EXPOSURE_FORM
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import (
@@ -239,17 +240,18 @@ def _record(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
         asked.append(h["id"])
         contrast, why = _read_comparison(ws, variable, said.option_id, said.text.strip())
         known = said.option_id != UNKNOWN and bool(said.text.strip() or contrast)
-        ledger.write(
-            ws,
-            kind=EXPOSURE_FORM,
-            subject=h["id"],
-            value={"variable": variable, "contrast": contrast, "unread": [why] if why else []}
-            if known
-            else None,
-            by="researcher",
-            reason=(said.text.strip() or said.label) if known else "not known",
-            evidence_refs=[f"said:{EXPOSURE_FORM}:{h['id']}", *ledger.pair_ref(h)],
-        )
+        with under_answer(said.ref(f"{EXPOSURE_FORM}:{h['id']}")):
+            ledger.write(
+                ws,
+                kind=EXPOSURE_FORM,
+                subject=h["id"],
+                value={"variable": variable, "contrast": contrast, "unread": [why] if why else []}
+                if known
+                else None,
+                by="researcher",
+                reason=(said.text.strip() or said.label) if known else "not known",
+                evidence_refs=[f"said:{EXPOSURE_FORM}:{h['id']}", *ledger.pair_ref(h)],
+            )
         ledger.settle_objection(ws, EXPOSURE_FORM, h["id"])
     reapply_replies(ws)
     # code builds the designs from the reply: each one is built again

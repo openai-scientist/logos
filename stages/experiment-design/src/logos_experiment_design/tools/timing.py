@@ -32,6 +32,7 @@ from logos_contract.artifacts import EarlierAnswer, carried_from, carried_ref
 from logos_contract.handoff_decisions import COLUMN_TIME, in_force
 from logos_contract.words import TIER_WORDS
 from logos_engine import AskOption, Tool, statements
+from logos_engine.answering import current_answer_ref
 from logos_engine.context import RunContext
 from logos_engine.decisions import of_workspace, researcher_answer
 from logos_engine.harness import (
@@ -501,6 +502,7 @@ def _ask(
     listed: list[Ranked],
     carried: dict[str, EarlierAnswer] | None = None,
     repeat: dict[str, EarlierAnswer] | None = None,
+    answers: list[str] | None = None,
 ) -> tuple[str, dict[str, str], str, str, set[str]]:
     """Who answered, the word of every listed column, what the researcher typed, the reason of a
     refusal that still stands, and the columns the researcher themselves said they cannot tell
@@ -550,6 +552,8 @@ def _ask(
             sealed=True,
         )
         answer = ask_researcher(ctx, key, lambda _, ask=ask: ask, ("timing",))
+        if answers is not None and answer.by == "researcher":
+            answers.append(answer.ref(key))
         if answer.by != "researcher":
             return answer.by, {}, "", "", set()
         if answer.option_id == REPEAT and repeat:
@@ -769,6 +773,22 @@ def _record(
     *,
     only_carried: bool = False,
 ) -> dict[str, Any]:
+    """``_settle`` with no researcher answer running until the researcher gives one, and none
+    left running when it ends."""
+    token = current_answer_ref.set("")
+    try:
+        return _settle(ctx, args, ws, only_carried=only_carried)
+    finally:
+        current_answer_ref.reset(token)
+
+
+def _settle(
+    ctx: RunContext,
+    args: TimingArgs | None,
+    ws: Workspace | None = None,
+    *,
+    only_carried: bool = False,
+) -> dict[str, Any]:
     """Settle the timing question: from the researcher's earlier answers when they answer it whole
     on this file, else by asking. ``only_carried`` never asks: without such answers it changes
     nothing."""
@@ -855,10 +875,11 @@ def _record(
         batches.append((items, {i.column: repeats[i.column] for i in items}))
     by, words, text, refusal, unsure = ("researcher" if carried else "agent"), {}, "", "", set()
     by_column: dict[str, str] = {}
+    given: list[str] = []
     try:
         for index, (items, repeat) in enumerate(batches):
             who, said_words, said_text, why_not, said_unsure = _ask(
-                ctx, ws, items, carried if index == 0 else None, repeat
+                ctx, ws, items, carried if index == 0 else None, repeat, given
             )
             if index == 0:
                 by, text, refusal = who, said_text, why_not
@@ -877,6 +898,8 @@ def _record(
                         )
     except QuestionRefused as exc:
         return refuse(str(exc))
+    # what follows records their answer as theirs, and only while that answer is the one given
+    current_answer_ref.set(given[0] if given else "")
     # a carried column the researcher answered again in this question takes the new word
     carried = {c: a for c, a in carried.items() if c not in words}
     answered_now = "researcher" in by_column.values()

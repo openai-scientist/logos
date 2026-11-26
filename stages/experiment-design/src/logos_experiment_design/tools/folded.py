@@ -11,6 +11,7 @@ import re
 
 from logos_contract.handoff_decisions import MARGIN
 from logos_engine import typed_words
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.stage_review import AGENT_CHANGES
@@ -140,6 +141,11 @@ def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
     researcher reads at the next screen. A sentence that says they looked at the data, with no
     ``prior_look`` line in the note, is read as ``prior_look: yes`` and echoed with the line that
     changes it; recording stays the researcher's, who can correct it."""
+    with under_answer("quote:lock_note"):
+        return _apply(ctx, ws, text)
+
+
+def _apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
     _prose_prior_look(ws, text)
     for typed in (raw.strip() for raw in text.splitlines()):
         line = typed_words.canonical_line(typed)

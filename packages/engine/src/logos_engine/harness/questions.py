@@ -51,7 +51,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from ..answering import noted, under_answer
+from ..answering import under_answer
 from ..context import OTHER_OPTION, Answer, AskOption, OptionFact
 from ..redact import scrub
 from .contract import Workspace, current_unit
@@ -562,7 +562,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     no work step) the question passes the same checks and goes straight to the run's gate."""
     queue = current_questions()
     if queue is not None:
-        return noted(ctx._blocking(queue.ask_for(question)))
+        return ctx._blocking(queue.ask_for(question))
     from .loop import current_workspace
 
     ws = current_workspace()
@@ -583,7 +583,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
     )
     with under_answer(answer.ref(f"question:{question.key}")):
         question.on_answer(ws, answer)
-    return noted(answer)
+    return answer
 
 
 def owed(ctx: Any) -> bool:

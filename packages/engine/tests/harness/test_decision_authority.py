@@ -6,22 +6,14 @@ from typing import Any
 
 import pytest
 from logos_contract.base import InteractionMode
-from logos_contract.handoff_decisions import COVARIATE_ROLE
+from logos_contract.handoff_decisions import COVARIATE_ROLE, Decision
 
 from logos_engine import decisions
-from logos_engine.answering import ResearcherAnswerRequired, current_answer_ref, under_answer
+from logos_engine.answering import ResearcherAnswerRequired, under_answer
 from logos_engine.context import Answer, AskOption
 from logos_engine.harness import Actor, Ask, Question, Workspace, ask_or_decide, bound_workspace
 
 from .toy_engine import ToyCtx
-
-
-@pytest.fixture(autouse=True)
-def _no_answer_running():
-    """A question answered by an earlier test in this thread leaves no answer behind."""
-    token = current_answer_ref.set("")
-    yield
-    current_answer_ref.reset(token)
 
 
 def _write(by: str, **extra: Any):
@@ -98,3 +90,39 @@ async def test_a_question_not_owed_is_decided_by_code_and_not_in_the_researchers
         taken = await ask_or_decide(ctx, question, why="a default")
     assert (taken.by, taken.option_id, taken.ref()) == ("code", "keep", "")
     assert [a.by for a in seen] == ["code"] and ws.get("choice") == {"by": "code"}
+
+
+def test_a_researcher_record_stored_without_an_answer_still_loads():
+    stored = {
+        "id": "covariate_role:a->b:c#1", "kind": COVARIATE_ROLE, "subject": "a->b:c",
+        "value": "common_cause", "by": "researcher", "status": "confirmed", "stage": "toy",
+        "at": "2026-11-19",
+    }  # fmt: skip
+    loaded = Decision.model_validate(stored)
+    assert (loaded.by, loaded.answer_ref) == ("researcher", None)
+    assert "answer_ref" not in loaded.model_dump(mode="json")
+
+
+async def test_an_answer_does_not_outlive_the_question_it_settled():
+    ctx = ToyCtx([])
+    ws = Workspace(ctx)
+    options = (
+        AskOption(id="keep", label="Keep it", description="Leave it as it is."),
+        AskOption(id="drop", label="Drop it", description="Take it out."),
+    )
+
+    class Gate(ToyCtx):
+        async def ask_async(self, question, options, recommended, why, **_):
+            return Answer(option_id="keep", label="Keep it", text="", by="researcher", gate_id="g1")
+
+    gate = Gate([])
+    with bound_workspace(ws):
+        taken = await gate.ask_async("Keep it?", list(options), "keep", "why")
+        assert taken.by == "researcher"
+        with pytest.raises(ResearcherAnswerRequired):
+            ws.put("lock", {"a": 1}, Actor.user)  # the question is over: nothing runs in their name
+        with under_answer(taken.ref("pick")):
+            ws.put("lock", {"a": 1}, Actor.user)  # control: inside the scope of that answer
+        with pytest.raises(ResearcherAnswerRequired):
+            ws.put("lock", {"a": 2}, Actor.user)  # and the scope ends with it
+    assert ws.get("lock") == {"a": 1}

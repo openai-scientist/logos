@@ -9,7 +9,6 @@ record rests on."""
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
 
 #: The id of the researcher answer that lets the running code go on; empty when none did.
 current_answer_ref: ContextVar[str] = ContextVar("answer_ref", default="")
@@ -17,15 +16,6 @@ current_answer_ref: ContextVar[str] = ContextVar("answer_ref", default="")
 
 class ResearcherAnswerRequired(ValueError):
     """A write in the researcher's name made outside any explicit researcher answer."""
-
-
-def noted(answer: Any) -> Any:
-    """``answer``, kept as the answer the code running in this thread rests on when the
-    researcher gave it: a caller that gets an answer from another thread or loop calls it, so the
-    writes it makes next are in their name."""
-    if getattr(answer, "by", None) == "researcher":
-        current_answer_ref.set(answer.ref("ask"))
-    return answer
 
 
 @contextmanager

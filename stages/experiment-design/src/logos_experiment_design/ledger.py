@@ -721,6 +721,8 @@ def researcher_order(
         by="researcher",
         reason=reason or "the researcher's answer on when the column was recorded",
         evidence_refs=refs,
+        # an earlier answer used again cites itself; a new one is the answer running now
+        **({"answer_ref": refs[0]} if refs else {}),
     )
 
 

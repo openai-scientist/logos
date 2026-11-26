@@ -79,7 +79,8 @@ def test_the_agents_set_is_the_main_set_and_only_what_it_chose_becomes_the_resea
         entry = assemble(ws).robustness["H1"]
         assert "Country" in entry["timing_agent_order"]
         assert entry["timing_agent_order"]["Country"]
-    ledger.approve_adjustments(ws)
+    with under_answer("gate:lock"):  # the lock is the researcher's approval
+        ledger.approve_adjustments(ws)
     held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
     assert (held.by, held.status) == (
         ("researcher", "confirmed") if agent_set else ("code", "proposed")
