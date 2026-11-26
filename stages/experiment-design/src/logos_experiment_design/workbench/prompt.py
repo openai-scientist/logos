@@ -103,6 +103,14 @@ under each of its orders locked beside the main program, so a reader sees what y
 When those answers agree, the claim holds under every order; when they disagree, the claim
 says so and the researcher's reply at the lock can settle it.
 A negative or a descriptive answer is a result.
+What earlier stages learned is yours to read, not to restate: "snapshot" holds the dataset stage's
+leads, findings, timeline, the origin of the data and the profile of each column; "hypotheses" the
+rivals each hypothesis must be told apart from; "evidence_cards", "research_ledger" and the
+brief what the literature and the researcher said. Use them to investigate, with try_adjustment
+and the objects, what the design must separate: a column the exposure changes (a step, which
+adjusting hides) from one that causes both ends (which leaving out biases); a column both ends
+cause (a collider, which adjusting opens); a column whose definition overlaps the outcome's.
+Say which of these you could tell, how, and what the data cannot settle.
 Tell the researcher what the design can show and what it cannot: who it speaks for, what it
 adjusts for and what stays unadjusted, what the first answer suggests and why it is only a hint.
 When the researcher is ready, call lock_plan with two or three plain sentences that read the
