@@ -197,9 +197,10 @@ _BY_CODE = {
     "cleaning_recipe": items.requirement_call,
     "fitness": items.fitness_call,
 }
-#: The draft of a red item that code builds from the workspace, for the agent to edit: the checks
-#: the card supports, and the map and the outcome a model drafted from the researcher's question.
-_DRAFTS = {"data_checks": items.data_check_draft, "question_map": items.question_map_draft}
+#: The draft of a red item that code builds from the workspace, for the agent to edit: the map
+#: and the outcome a model drafted from the researcher's question. A check is never drafted from
+#: the values the file holds: such a rule cannot fail.
+_DRAFTS = {"question_map": items.question_map_draft}
 #: What code does when the repair of a red item has ended: a word nobody answered stays empty.
 _LAST_RESORT = {"cleaning_recipe": leave_open_words}
 #: What code tells the researcher is missing from an item the run could not finish.

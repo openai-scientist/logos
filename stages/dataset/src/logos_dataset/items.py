@@ -11,7 +11,6 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import Fitness
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
@@ -19,7 +18,6 @@ from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe, population, sample
-from logos_dataset.card import listed_levels
 from logos_dataset.case import earlier_outcome_of
 from logos_dataset.data.pair_fitness import NON_PROBABILITY
 from logos_dataset.data.recipe import recipe_refusal
@@ -563,44 +561,6 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     if outcome and (ws.get("leakage") or {}).get("outcome") != outcome:
         problems.append("leakage flags are not computed for the outcome: call define_outcome")
     return _red([p for p in problems if p])
-
-
-def data_check_draft(ws: Workspace) -> str:
-    """One draft check, as JSON, for each question column that no stated check covers and whose
-    levels the card lists in full: the levels as the file spells them, so the rule marked file
-    holds. A numeric column gets no draft: a range built from the values the file holds cannot
-    fail, so it tests nothing. The agent writes the bounds it knows the quantity can take, and the
-    check then shows which rows break them."""
-    stored = ws.get("data_checks") or {}
-    entries = [e for e in stored.get("checks", []) if e.get("origin") != CODE_ORIGIN]
-    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
-    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
-    numeric = numeric_columns(ws)
-    lines = []
-    for column in question_columns(ws):
-        found = variables.get(column)
-        if column in covered or found is None:
-            continue
-        draft = _draft_check(found, column in numeric)
-        if draft is not None:
-            lines.append(json.dumps(draft, ensure_ascii=False))
-    return "\n".join(lines)
-
-
-def _draft_check(found: dict[str, Any], numeric: bool) -> dict[str, Any] | None:
-    name = found["name"]
-    if numeric or found.get("measure") in NUMERIC_MEASURES:
-        return None
-    held = [x for x in found.get("values") or [] if not x.get("missing")]
-    levels = listed_levels(found)
-    if levels and len(levels) == len(held):
-        return {
-            "kind": "levels",
-            "columns": [name],
-            "params": {"allowed": levels},
-            "source_mark": "file",
-        }
-    return None
 
 
 def _attribute_problems(ws: Workspace) -> list[str]:

@@ -16,11 +16,13 @@ of another part of the split: every answer passes the output firewall as an aggr
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any, Literal
 
 from logos_contract import TableRecipe
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
+from logos_engine.ask_text import agent_text_problems
 from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe
@@ -265,6 +267,11 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     kinds = _kinds(ws)
     if why_not := _refusal(ws, args, kinds):
         return refuse(why_not)
+    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
+    if found := agent_text_problems(
+        [t for n in args.leads for t in (n.why, n.uncertainty)], held, language=ctx.language
+    ):
+        return refuse("; ".join(found))
     if not args.leads:
         put(ws, LEADS, [])
         return accepted(recorded=0)
@@ -330,16 +337,12 @@ def review_lines(ws: Workspace) -> list[str]:
     )
     if not found:
         return []
-    lines = ["Leads the agent found on the exploration rows:"]
-    for lead in found[:_SHOWN_LEADS]:
-        lines.append(
-            f"- {lead['column']} with {lead['target']}: {lead['why']} Uncertain: "
-            f"{lead['uncertainty']} (p {lead['p_value']:.3g}, noise bar {lead['noise_bar']:.3g}, "
-            f"n {lead['n']})"
-        )
-    if len(found) > _SHOWN_LEADS:
-        lines.append(f"- {len(found) - _SHOWN_LEADS} more leads are in the snapshot.")
-    return lines
+    # fields only: the words are the agent's, in the run's language, and the rest is data
+    return [
+        f"- {lead['column']} ~ {lead['target']} | {lead['why']} | {lead['uncertainty']} | "
+        f"p={lead['p_value']:.3g} noise_bar={lead['noise_bar']:.3g} n={lead['n']}"
+        for lead in found[:_SHOWN_LEADS]
+    ]
 
 
 def lead_tools() -> list[HarnessTool]:

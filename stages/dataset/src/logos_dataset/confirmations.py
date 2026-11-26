@@ -16,6 +16,7 @@ one column at a time. An answer is theirs: the tier in force becomes their confi
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -672,7 +673,7 @@ def _floor_answer(answer: Any, earlier: list[str]) -> dict[str, Any] | None:
     return None
 
 
-def ask_floor(ctx: Any, ws: Workspace) -> None:
+def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
     """Ask once, for each outcome with 0s that may be missing values, whether to keep them or read
     them as missing: reuse the answer an earlier run gave on the same file, else ask. A researcher
     who is away, an answer an agent gave in an auto run and a reply that picks neither confirm
@@ -685,14 +686,15 @@ def ask_floor(ctx: Any, ws: Workspace) -> None:
         key = f"{outcome_floor.KIND}:{column}"
         if key in asked:
             continue
-        question, options = _floor_question(item), _floor_options()
+        # the agent's own words when it asked; code's template only for a question nobody asked
+        question, options = said or _floor_question(item), _floor_options()
         prior = _prior(ctx, ws).get(key)
         kept = None if prior is None else _floor_answer_of(prior["answer"], earlier)
         reused = kept is not None
         at = prior["at"] if reused else datetime.now(UTC).date().isoformat()
         if not reused:
             away = policy_for(ctx.request).presence is Presence.away
-            answer = None if away else _put_floor(ctx, question, options)
+            answer = None if away else _put_floor(ctx, question, options, agent_words(ws, said))
             kept = _floor_answer(answer, earlier)
             if kept is None and (answer is None or answer.by == "researcher"):
                 why = "the researcher is away" if answer is None else "the answer chose neither"
@@ -713,7 +715,17 @@ def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any
     return None
 
 
-def _put_floor(ctx: Any, question: str, options: list[AskOption]) -> Any:
+def agent_words(ws: Workspace, said: str, block: str = "") -> dict[str, Any]:
+    """The arguments of ``ctx.ask`` for a question the agent wrote: it goes to the gate as written,
+    and every number in it must be a value of the workspace or of ``block``, the facts code adds
+    after the agent's words (S1). Nothing for a question code wrote."""
+    if not said:
+        return {}
+    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
+    return {"held": [*held, block], "as_written": True}
+
+
+def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[str, Any]) -> Any:
     return ctx.ask(
         question,
         options,
@@ -721,6 +733,7 @@ def _put_floor(ctx: Any, question: str, options: list[AskOption]) -> Any:
         _FLOOR_WHY,
         header=FLOOR_HEADER,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+        **words,
     )
 
 
@@ -774,15 +787,20 @@ def _time_line(item: dict[str, Any]) -> str:
     return f'- {item["column"]}{end}: "{quote}" ({item["locator"]}){second}'
 
 
-def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
-    """The card: what the stage read, what the answer changes, then the tiers in groups. Every
-    time is said relative to the exposure, which it names."""
-    reference = f"the time of {exposure}" if exposure else "the time of the exposure"
-    groups = [
+def _time_groups(items: list[dict[str, Any]]) -> list[str]:
+    """The tiers in groups, each column with the passage it rests on: the facts of the card."""
+    return [
         f"{label}:\n" + "\n".join(_time_line(i) for i in members)
         for tier, label in _TIME_GROUPS.items()
         if (members := [i for i in items if i["tier"] == tier])
     ]
+
+
+def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
+    """The card: what the stage read, what the answer changes, then the tiers in groups. Every
+    time is said relative to the exposure, which it names."""
+    reference = f"the time of {exposure}" if exposure else "the time of the exposure"
+    groups = _time_groups(items)
     example = f"{items[0]['column']}: after"
     several = len(items) > 1  # "each column below" only when the card lists more than one
     closing = (
@@ -967,7 +985,7 @@ def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
     return [{"kind": TIME_KIND, "column": c, "answer": {"tier": w}} for c, w in given.items()]
 
 
-def ask_timing(ctx: Any, ws: Workspace) -> None:
+def ask_timing(ctx: Any, ws: Workspace, said: str = "") -> None:
     """Settle when each column was recorded, after the stage dated the columns: reuse the times
     the researcher gave on this same file in an earlier run, then put the grouped card once for
     the columns left, and write the answer as the researcher's records, kept with the file's
@@ -996,7 +1014,7 @@ def ask_timing(ctx: Any, ws: Workspace) -> None:
     if left and owed(ctx):
         decided, left = _decide_times(ws, left)
     if left and policy_for(ctx.request).presence is not Presence.away:
-        _ask_times(ctx, ws, left, now, items)
+        _ask_times(ctx, ws, left, now, items, said)
     else:
         left = []
     # written after the answer: a run that stops before puts the same card again and gets the
@@ -1069,6 +1087,7 @@ def _ask_times(
     items: list[dict[str, Any]],
     now: str,
     known: list[dict[str, Any]],
+    said: str = "",
 ) -> None:
     """Ask the outcome's order against the exposure first and alone (three answers, the most
     ``ctx.ask`` takes), then put the grouped card for the other columns when one holds a proposal
@@ -1081,11 +1100,17 @@ def _ask_times(
     cards = []
     if owed_item is not None and exposure:
         options = _owed_options()
-        question = _owed_question(owed_item, exposure)
+        # the agent's own words, with the facts of the card after them, when it asked
+        question = (
+            f"{said}\n\n{_time_line(owed_item)}" if said else _owed_question(owed_item, exposure)
+        )
         cards.append((question, options, options[-1], [owed_item], _OWED_WHY))
     if rest and _proposed_any(rest):
         options = _time_options()
-        cards.append((_time_question(rest, exposure), options, options[-1], rest, _TIME_WHY))
+        asked = f"{said}\n\n" + "\n\n".join(_time_groups(rest)) if said else None
+        cards.append(
+            (asked or _time_question(rest, exposure), options, options[-1], rest, _TIME_WHY)
+        )
     answers = [
         ctx.ask(
             question,
@@ -1094,8 +1119,9 @@ def _ask_times(
             why,
             header=TIME_HEADER,
             counted=False,  # code asks it, not the agent, so it spends none of the agent's asks
+            **agent_words(ws, said, "\n".join(_time_line(i) for i in members)),
         )
-        for question, options, _, _, why in cards
+        for question, options, _, members, why in cards
     ]
     for (question, options, fallback, members, _), answer in zip(cards, answers, strict=True):
         _write_time_answer(ctx, ws, question, options, fallback, members, answer, now, known)
