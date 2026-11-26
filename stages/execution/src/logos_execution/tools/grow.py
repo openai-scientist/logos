@@ -170,7 +170,13 @@ def _grow(ctx: RunContext, args: GrowArgs) -> dict[str, Any]:
     _keep_inquiries(ws)
     resolved = tree.resolved(ws)
     made = [
-        {"node_id": n["node_id"], "kind": n["kind"], "status": n["status"]}
+        {
+            "node_id": n["node_id"],
+            "kind": n["kind"],
+            "status": n["status"],
+            "reason": n["reason_code"],
+            "error": n["error"],
+        }
         for n in resolved[before:]
     ]
     ended = tree.ended(ws)

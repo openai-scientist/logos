@@ -37,13 +37,17 @@ GOOD, BUGGY, DROPPED, OPEN, CHOSEN = "good", "buggy", "dropped", "open", "chosen
 #: model code wrote when no model answered.
 REGISTRY, CODE, TEMPLATE = "registry", "code", "template"
 NO_CODE = "the model gave no code"
+#: The reason code of a node the runner did not compute for a cause that is no fault of its code
+#: (a disclosure or split boundary, too few rows, an unavailable sandbox ...): the cause follows.
+NOT_COMPUTED = "not_computed:"
 Z95 = 1.959963984540054
 
 _WORDS = {
     "en": {
         "header": "Tried {tried} directions, {tests} tests; kept {good}; dropped {dropped}; "
-        "{buggy} failed; {open} still open. Estimates come from the exploration rows only and "
-        "are exploratory, adjusted for {tests} tests (Benjamini-Hochberg).",
+        "{buggy} failed; {not_computed} not computed; {open} still open. Estimates come from the "
+        "exploration rows only and are exploratory, adjusted for {tests} tests "
+        "(Benjamini-Hochberg).",
         "rows_all": "all rows",
         "rows_part": "exploration rows",
         "registry": "the planned analysis (baseline)",
@@ -53,6 +57,8 @@ _WORDS = {
         "estimate": "estimate {v} (95% interval {lo} to {hi}, {n} rows)",
         "p": "adjusted p {p}",
         "failed": "failed: {error}",
+        "not_computed": "not computed ({why}): the runner did not compute it, so this is not an "
+        "error of the code and the same code is not repaired",
         "idea": "idea not run (the node cap was reached)",
         "outranked": "higher held-out error than {by}",
         "no_fit": "no held-out fit was computed for it",
@@ -75,7 +81,8 @@ _WORDS = {
     },
     "vi": {
         "header": "Đã thử {tried} hướng, {tests} phép kiểm định; giữ {good}; bỏ {dropped}; "
-        "{buggy} lỗi; {open} còn mở. Ước lượng chỉ tính trên hàng khám phá, mang tính thăm dò, "
+        "{buggy} lỗi; {not_computed} chưa tính được; {open} còn mở. Ước lượng chỉ tính trên hàng "
+        "khám phá, mang tính thăm dò, "
         "đã hiệu chỉnh cho {tests} phép kiểm định (Benjamini-Hochberg).",
         "rows_all": "toàn bộ hàng",
         "rows_part": "hàng khám phá",
@@ -86,6 +93,8 @@ _WORDS = {
         "estimate": "ước lượng {v} (khoảng 95% từ {lo} đến {hi}, {n} hàng)",
         "p": "p hiệu chỉnh {p}",
         "failed": "lỗi: {error}",
+        "not_computed": "chưa tính được ({why}): bộ chạy không tính nó, nên đây không phải lỗi của "
+        "mã và không sửa lại cùng mã đó",
         "idea": "ý tưởng chưa chạy (đã hết số nút cho phép)",
         "outranked": "sai số trên hàng giữ lại cao hơn {by}",
         "no_fit": "chưa tính được độ khớp trên hàng giữ lại cho nút này",
@@ -121,6 +130,7 @@ add_sentences(
             "execution.node.robustness": "Sensitivity check for {hid}: {how}",
             "execution.node.ran": "it ran",
             "execution.node.failed": "it did not run ({error})",
+            "execution.node.not_computed": "not computed ({error}); not an error of the code",
             "execution.node.open": "not run, the cap on tries was reached",
             "execution.node.fit_better": "it fits the held-out rows better than the earlier tries",
             "execution.node.fit_worse": "it fits the held-out rows worse than the best earlier try",
@@ -135,6 +145,7 @@ add_sentences(
             "execution.node.robustness": "Kiểm tra độ nhạy cho {hid}: {how}",
             "execution.node.ran": "chạy được",
             "execution.node.failed": "chưa chạy được ({error})",
+            "execution.node.not_computed": "chưa tính được ({error}); không phải lỗi của mã",
             "execution.node.open": "chưa chạy vì đã hết số lần thử cho phép",
             "execution.node.fit_better": "độ khớp trên hàng giữ lại tốt hơn các bản trước",
             "execution.node.fit_worse": "độ khớp trên hàng giữ lại kém hơn bản tốt nhất trước đó",
@@ -408,7 +419,9 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
         if not node["ran"]:
             status, reason = OPEN, "cap_reached"
         elif not node["ok"]:
-            if node["reason"] is None:
+            if str(node["reason"]).startswith(NOT_COMPUTED):
+                status = DROPPED
+            elif node["reason"] is None:
                 fixed = _fixed_by(found, node)
                 reason = f"fixed_by:{fixed}" if fixed else "not_fixed"
         else:
@@ -479,6 +492,9 @@ def line_of(
     head = f"{public['hypothesis_id'] or '-'} · {how}"
     if public["status"] == OPEN:
         return f"{head}: {w['idea']}"
+    if str(public["reason_code"]).startswith(NOT_COMPUTED):
+        why = public["reason_code"][len(NOT_COMPUTED) :]
+        return f"{head}: {w['not_computed'].format(why=why)}"
     if public["status"] == BUGGY:
         return f"{head}: {w['failed'].format(error=public['error'] or NO_CODE)}"
     estimate = public["estimate"] or {}
@@ -552,6 +568,8 @@ def narration_of(public: dict[str, Any], node: dict[str, Any], found: dict[str, 
     status, reason = public["status"], public["reason_code"] or ""
     if status == OPEN:
         tail = ["open"]
+    elif reason.startswith(NOT_COMPUTED):
+        tail = ["not_computed"]
     elif status == BUGGY:
         tail = ["failed"]
     else:
@@ -578,8 +596,10 @@ def narration_of(public: dict[str, Any], node: dict[str, Any], found: dict[str, 
 
 
 def counts_of(nodes: list[dict[str, Any]]) -> dict[str, int]:
+    unrun = sum(str(n["reason_code"]).startswith(NOT_COMPUTED) for n in nodes)
     by = {s: sum(n["status"] == s for n in nodes) for s in (GOOD, BUGGY, DROPPED, OPEN, CHOSEN)}
-    return {"tried": len(nodes) - by[OPEN], **by}
+    by[DROPPED] -= unrun  # a node the runner did not compute is counted apart, not as dropped
+    return {"tried": len(nodes) - by[OPEN], **by, "not_computed": unrun}
 
 
 def research_tree(ws: Workspace) -> dict[str, Any]:
@@ -735,6 +755,7 @@ def header_of(tree: dict[str, Any], language: str) -> str:
         good=c["good"] + c["chosen"],
         dropped=c["dropped"],
         buggy=c["buggy"],
+        not_computed=c.get("not_computed", 0),
         open=c["open"],
     )
 

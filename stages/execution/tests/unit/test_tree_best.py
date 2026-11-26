@@ -2,7 +2,7 @@
 
 import pytest
 
-from logos_execution import tree
+from logos_execution import explore, tree
 from logos_execution.workspace import limits_of, put
 from tests.support import world
 
@@ -161,3 +161,33 @@ def test_a_planned_analysis_whose_folds_all_failed_is_never_an_anchor(w, planned
     put(ws, tree.KEY, found)
     chosen = tree.best_of(found, "H1", limits_of(ws))
     assert (chosen or {}).get("node_id") == anchor
+
+
+@pytest.mark.parametrize(
+    ("ran", "counted", "offered"),
+    [
+        # the runner refused the result for a boundary: not a bug of the code, never repaired
+        ({"status": "not_computed", "reason": "disclosure"}, "not_computed", False),
+        # control: the code itself raised, so it is buggy and offered for repair
+        ({"status": "error", "error": {"type": "KeyError", "phase": "run"}}, "buggy", True),
+    ],
+)
+def test_a_node_the_runner_did_not_compute_is_not_a_buggy_node(w, ran, counted, offered):
+    ctx, ws = world.prepared(w)
+    found = {"nodes": [], "stages": {}, "rows": {}, "language": "en", "chosen": [], "limits": []}
+    node = tree.new_node(
+        found,
+        stage=tree.INITIAL,
+        kind=tree.DRAFT,
+        hypothesis_id="H1",
+        approach=tree.CODE,
+        ran=True,
+        ok=False,
+        code="print(1)",
+    )
+    explore._job_failed(node, ran)
+    found["nodes"].append(node)
+    put(ws, tree.KEY, found)
+    stored = tree.research_tree(ws)
+    assert {k: v for k, v in stored["counts"].items() if v and k != "tried"} == {counted: 1}
+    assert (node["node_id"] in explore.repairable(ws, tree.INITIAL)) is offered
