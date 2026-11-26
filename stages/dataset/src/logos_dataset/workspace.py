@@ -10,10 +10,12 @@ is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
 from logos_contract.handoff_dataset import Finding
+from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS, with_background
 from logos_engine.harness import Actor, Workspace
 from logos_tables.quality import names_small, suppress_counts, suppress_together
 from logos_tables.screening.model import NOT_ROWS
@@ -482,6 +484,24 @@ def declared_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
     found = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]]
     chosen = outcome_column(ws)
     return [c for c in dict.fromkeys([*found, chosen]) if c in present]
+
+
+def agent_question(said: str, block: str) -> str:
+    """The question the agent wrote with the facts code holds after it: both are shown when they
+    fit the gate, else the facts go after the background line, which the record keeps whole."""
+    room = ASK_MAX_CHARS - AGENT_TEXT_ROOM
+    joined = f"{said}\n\n{block}"
+    return joined if len(joined) <= room else with_background(said, block)
+
+
+def agent_words(ws: Workspace, said: str, block: str = "") -> dict[str, Any]:
+    """The arguments of ``ctx.ask`` for a question the agent wrote: it goes to the gate as written,
+    and every number in it must be a value of the workspace or of ``block``, the facts code adds
+    after the agent's words (S1). Nothing for a question code wrote."""
+    if not said:
+        return {}
+    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
+    return {"held": [*held, block], "as_written": True}
 
 
 def short_list(names: list[str], shown: int = 6) -> str:

@@ -30,10 +30,6 @@ CONFIRM_FLOOR = ActionType(name="dataset.confirm_floor", group=ActionGroup.read_
 CONFIRM_PROVENANCE = ActionType(name="dataset.confirm_provenance", group=ActionGroup.read_compute)
 
 
-class NoArgs(BaseModel):
-    """The call takes no argument: code builds the question from the workspace."""
-
-
 def _mapped(ws: Workspace) -> str | None:
     exposure, outcome = time_reading.anchors(ws)
     if exposure and outcome:
@@ -144,10 +140,13 @@ def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
-def _provenance(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+def _provenance(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     ws = current_workspace()
+    said = _words(ctx, ws, args)
+    if isinstance(said, dict):
+        return said
     provenance_words.read_documents(ctx, ws)
-    ask_provenance(ctx, ws)
+    ask_provenance(ctx, ws, said)
     return accepted(recorded=ws.get("provenance") is not None)
 
 
@@ -207,8 +206,12 @@ def confirm_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 "confirm_provenance",
-                describe(_PROVENANCE_SUMMARY, (), ["confirm_provenance()"]),
-                NoArgs,
+                describe(
+                    _PROVENANCE_SUMMARY,
+                    (),
+                    ['confirm_provenance(question="<your question, in the run\'s language>")'],
+                ),
+                AskArgs,
                 _provenance,
                 mutates=True,
             ),

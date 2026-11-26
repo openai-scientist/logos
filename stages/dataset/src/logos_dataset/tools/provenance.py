@@ -46,7 +46,15 @@ from logos_dataset.record import (
 from logos_dataset.tools.common import on
 from logos_dataset.tools.data_source import DATA_SOURCE, typed_words
 from logos_dataset.tools.dictionary import attributes_question, confirm_attributes
-from logos_dataset.workspace import PRIMARY, dictionary_of, put, short_list, sources_of
+from logos_dataset.workspace import (
+    PRIMARY,
+    agent_question,
+    agent_words,
+    dictionary_of,
+    put,
+    short_list,
+    sources_of,
+)
 
 SET_PROVENANCE = ActionType(
     name="dataset.set_provenance", group=ActionGroup.content_judgment, floor=Level.must_ask
@@ -434,7 +442,7 @@ def _unshown(ws: Any) -> bool:
     return bool(read.get("parts")) and not read.get("shown")
 
 
-def ask_provenance(ctx: Any, ws: Any) -> None:
+def ask_provenance(ctx: Any, ws: Any, said: str = "") -> None:
     """Ask where the data came from in the first pass, by code, when the agent did not: the same
     question set_provenance puts, with the same prefill, asked once and uncounted. Only the
     researcher's approval of it as shown records it; a researcher who is away and an agent's
@@ -456,7 +464,7 @@ def ask_provenance(ctx: Any, ws: Any) -> None:
         return
     if policy_for(ctx.request).presence is Presence.away:
         return
-    question, options, answer = _present(ctx, ws)
+    question, options, answer = _present(ctx, ws, said)
     put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": stamp}, Actor.code)
     for _ in range(READ_ROUNDS):
         said = (answer.text or "").strip()
@@ -509,14 +517,15 @@ def _decide(ws: Any) -> None:
         )
 
 
-def _present(ctx: Any, ws: Any) -> tuple[str, list[AskOption], Any]:
+def _present(ctx: Any, ws: Any, said: str = "") -> tuple[str, list[AskOption], Any]:
     """Put the question with the parts as they stand now; the question, its options and the
-    answer."""
+    answer. ``said`` is the agent's own question: the parts follow it as the facts they approve."""
     read = ws.get(PROPOSED)
     if read:
         put(ws, PROPOSED, {**read, "shown": True}, Actor.code)
     with bound_workspace(ws):
-        question = _describe(ProvenanceArgs())
+        parts = _describe(ProvenanceArgs())
+    question = agent_question(said, parts) if said else parts
     options = [
         AskOption(
             id=PROVENANCE_ACCEPT,
@@ -537,6 +546,7 @@ def _present(ctx: Any, ws: Any) -> tuple[str, list[AskOption], Any]:
         "only you know where the data came from; a model must not guess it",
         header="Where the data came from",
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+        **agent_words(ws, said, parts),
     )
     return question, options, answer
 

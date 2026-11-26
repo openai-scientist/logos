@@ -16,9 +16,7 @@ one column at a time. An answer is theirs: the tier in force becomes their confi
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -30,8 +28,6 @@ from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
 from logos_engine.context import AskOption
 from logos_engine.harness import Actor, Workspace, owed
-from logos_engine.harness.checkpoint import FRAME_LABELS
-from logos_engine.harness.checkpoint import frame as frame_of
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 from logos_engine.i18n import add_words
@@ -40,6 +36,8 @@ from logos_dataset import derived, ledger, orders, outcome_floor, screen, time_r
 from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
 from logos_dataset.workspace import (
     PRIMARY,
+    agent_question,
+    agent_words,
     dictionary_of,
     limits_of,
     put,
@@ -544,38 +542,10 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
 # -- the 0s of an outcome ----------------------------------------------------------------------
 
 
-#: The lines of the zeros question, each with the words the researcher reads in Vietnamese when no
-#: rewrite of the question passes. ``{column}``, ``{counted}`` and ``{earlier}`` are the item's.
-_FLOOR_LINES = (
-    (
-        "Is the 0 in {column} a real lowest score, or a value nobody measured?",
-        "số 0 ở cột {column} là điểm thấp nhất thật, hay là giá trị chưa ai đo?",
-    ),
-    (
-        "{column} is 0 on {counted} where {earlier}, measured earlier, is above 0; the other rows "
-        "stay sealed and are not read until the lock. The table keeps every value either way, "
-        "because an outcome keeps its values.",
-        "{column} bằng 0 ở {counted}, trong khi {earlier}, đo trước đó, lớn hơn 0; các dòng còn "
-        "lại được niêm phong và không được đọc cho tới khi khóa. Bảng giữ nguyên mọi giá trị "
-        "trong cả hai cách đọc, vì một kết quả đo luôn giữ giá trị của nó.",
-    ),
-    (
-        "Keep them as real scores unless you know a person with a 0 left before the last measure.",
-        "Hãy giữ chúng là điểm thật, trừ khi bạn biết người có số 0 đã rời đi trước lần đo cuối.",
-    ),
-    (
-        "If you read them as missing, the main analysis leaves those rows out, a second analysis "
-        "reads them back in, and the claim says so.",
-        "Nếu bạn đọc chúng là giá trị thiếu, phân tích chính bỏ các dòng đó ra, một phân tích "
-        "thứ hai đọc chúng trở lại, và kết luận sẽ nói rõ điều này.",
-    ),
-    (
-        "A 0 may be a real lowest score, or a value nobody measured (a person who left before the "
-        "last measure). Code cannot tell which; you can.",
-        "Số 0 có thể là điểm thấp nhất thật, hoặc là giá trị chưa ai đo (người đã rời đi trước "
-        "lần đo cuối). Máy không phân biệt được; chỉ bạn biết.",
-    ),
-)
+#: The question of the zeros when the agent did not write one: a fixed question under a static
+#: label, then the facts as fields. It states nothing the facts do not.
+_FLOOR_ASK = "Are these 0s real lowest scores, or values nobody measured?"
+_FLOOR_ASK_VI = "Các số 0 này là điểm thấp nhất thật, hay là giá trị chưa ai đo?"
 _FLOOR_OPTIONS_VI = {
     "Keep: they are real scores (recommended)": "Giữ: đó là điểm thật (khuyến nghị)",
     "The 0s count as the lowest score and nothing more is asked.": (
@@ -600,48 +570,19 @@ _FLOOR_WHY_VI = (
 )
 
 
-def _floor_pattern(template: str, label: str) -> re.Pattern[str]:
-    """The line ``label: template`` as written, with each placeholder as a group to read."""
-    text = re.escape(f"{label}: {template}")
-    for name in ("column", "counted", "earlier"):
-        text = text.replace(re.escape("{" + name + "}"), f"(?P<{name}>.+?)")
-    return re.compile(f"^{text}$", re.M)
-
-
-def _floor_said(vi: str, label: str) -> Callable[[re.Match[str]], str]:
-    def said(m: re.Match[str]) -> str:
-        found = m.groupdict()
-        if "counted" in found:
-            rows = re.fullmatch(r"(\d+) of (\d+) rows of the exploration part", found["counted"])
-            found["counted"] = (
-                f"{rows[1]} trên {rows[2]} dòng của phần khám phá"
-                if rows
-                else "một số dòng của phần khám phá"
-            )
-        if "earlier" in found:
-            found["earlier"] = found["earlier"].replace(" and ", " và ")
-        return f"{label}: {vi.format(**found)}"
-
-    return said
+def _floor_facts(item: dict[str, Any]) -> str:
+    """The facts of the zeros as fields: the column, the rows that are 0 and the columns of its own
+    measurement that are above 0 on them."""
+    return f"{item['column']} = 0 | {outcome_floor.counted(item)} | {', '.join(item['earlier'])}"
 
 
 def _floor_question(item: dict[str, Any]) -> str:
-    found = {
-        "column": item["column"],
-        "counted": outcome_floor.counted(item),
-        "earlier": " and ".join(item["earlier"]),
-    }
-    lines = (english.format(**found) for english, _ in _FLOOR_LINES)
-    return frame_of(*lines)
+    return f"{_FLOOR_ASK}\n\n{_floor_facts(item)}"
 
 
 add_words(
     "vi",
-    phrases={**_FLOOR_OPTIONS_VI, _FLOOR_WHY: _FLOOR_WHY_VI},
-    anchored=[
-        (_floor_pattern(english, label), _floor_said(vi, label))
-        for (english, vi), label in zip(_FLOOR_LINES, FRAME_LABELS, strict=True)
-    ],
+    phrases={**_FLOOR_OPTIONS_VI, _FLOOR_WHY: _FLOOR_WHY_VI, _FLOOR_ASK: _FLOOR_ASK_VI},
     headers={FLOOR_HEADER: "Số 0"},
 )
 
@@ -687,14 +628,18 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
         if key in asked:
             continue
         # the agent's own words when it asked; code's template only for a question nobody asked
-        question, options = said or _floor_question(item), _floor_options()
+        facts = _floor_facts(item)
+        question = agent_question(said, facts) if said else _floor_question(item)
+        options = _floor_options()
         prior = _prior(ctx, ws).get(key)
         kept = None if prior is None else _floor_answer_of(prior["answer"], earlier)
         reused = kept is not None
         at = prior["at"] if reused else datetime.now(UTC).date().isoformat()
         if not reused:
             away = policy_for(ctx.request).presence is Presence.away
-            answer = None if away else _put_floor(ctx, question, options, agent_words(ws, said))
+            answer = (
+                None if away else _put_floor(ctx, question, options, agent_words(ws, said, facts))
+            )
             kept = _floor_answer(answer, earlier)
             if kept is None and (answer is None or answer.by == "researcher"):
                 why = "the researcher is away" if answer is None else "the answer chose neither"
@@ -713,16 +658,6 @@ def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any
     if status in (outcome_floor.KEEP, outcome_floor.EXCLUDE):
         return {"status": status, "earlier": earlier}
     return None
-
-
-def agent_words(ws: Workspace, said: str, block: str = "") -> dict[str, Any]:
-    """The arguments of ``ctx.ask`` for a question the agent wrote: it goes to the gate as written,
-    and every number in it must be a value of the workspace or of ``block``, the facts code adds
-    after the agent's words (S1). Nothing for a question code wrote."""
-    if not said:
-        return {}
-    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in ws.names()]
-    return {"held": [*held, block], "as_written": True}
 
 
 def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[str, Any]) -> Any:
@@ -797,30 +732,15 @@ def _time_groups(items: list[dict[str, Any]]) -> list[str]:
 
 
 def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
-    """The card: what the stage read, what the answer changes, then the tiers in groups. Every
-    time is said relative to the exposure, which it names."""
-    reference = f"the time of {exposure}" if exposure else "the time of the exposure"
-    groups = _time_groups(items)
+    """The card when the agent wrote no question: the tiers in groups with the passages they rest
+    on, and how to type an answer. It states no fact beyond the groups."""
+    reference = exposure or "the exposure"
     example = f"{items[0]['column']}: after"
-    several = len(items) > 1  # "each column below" only when the card lists more than one
-    closing = (
-        "Accept them all, or choose to type the answer and write only the columns to change"
-        if _proposed_any(items)
-        else "Choose an answer, or choose to type it and write only the columns to change"
-    )
     return (
-        f"When was {'each column' if several else 'the column'} recorded, "
-        f"relative to {reference}? The stage read the documentation of your data and proposes a "
-        f"time for {'each column' if several else 'the column'} below, with the passage "
-        "it rests on; where a passage dates a column, a second reading of it checked the time. "
-        "Nothing is confirmed until you say so.\n"
-        "What your answer changes: a column you place before or after the exposure is not asked "
-        "again in the design stage, the plan adjusts only for columns recorded before the "
-        "exposure, and the paper can state when each column was known.\n\n"
-        + "\n\n".join(groups)
-        + f'\n\n{closing}, one "column: before, concurrent, after or unknown" per line or after a '
-        f'";" (for example "{example}"); every column you do not name is '
-        f"{'accepted as shown' if _proposed_any(items) else 'left as it is'}."
+        f"When was each column recorded, relative to {reference}?\n\n"
+        + "\n\n".join(_time_groups(items))
+        + f'\n\n"column: before, concurrent, after or unknown", one per line or after a ";" '
+        f'(for example "{example}").'
     )
 
 
@@ -1102,12 +1022,14 @@ def _ask_times(
         options = _owed_options()
         # the agent's own words, with the facts of the card after them, when it asked
         question = (
-            f"{said}\n\n{_time_line(owed_item)}" if said else _owed_question(owed_item, exposure)
+            agent_question(said, _time_line(owed_item))
+            if said
+            else _owed_question(owed_item, exposure)
         )
         cards.append((question, options, options[-1], [owed_item], _OWED_WHY))
     if rest and _proposed_any(rest):
         options = _time_options()
-        asked = f"{said}\n\n" + "\n\n".join(_time_groups(rest)) if said else None
+        asked = agent_question(said, "\n\n".join(_time_groups(rest))) if said else None
         cards.append(
             (asked or _time_question(rest, exposure), options, options[-1], rest, _TIME_WHY)
         )

@@ -44,7 +44,9 @@ def test_the_agents_own_question_goes_to_the_gate_as_written_and_a_made_up_numbe
 
     ctx, ws, cards = _ready(tmp_path, away=False)
     got = call(ctx, ws, "confirm_floor", question=said)
-    assert cards == ([said] if asked else [])
+    # the agent's words first, then the facts as fields
+    assert [c.split("\n\n")[0] for c in cards] == ([said] if asked else [])
+    assert all("= 0 |" in c for c in cards)
     assert ("error" in got) == (not asked)
 
 

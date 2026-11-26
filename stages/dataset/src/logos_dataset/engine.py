@@ -65,7 +65,6 @@ from logos_dataset import (
     method_notes,
     names,
     orders,
-    plain,
     progress,
     propose,
     story,
@@ -252,8 +251,11 @@ def _meaning_task(ws: Workspace) -> str:
         "cells by group when a value is read as missing (treat_as_missing, nothing is "
         "changed), the association, the balance of the groups, the repetition between "
         "columns, and the association of two columns given a third. State what you assume "
-        "from knowledge as an assumption, with the mark model; a statement of a meaning or a "
-        "unit that no document makes is yours, not the documentation's. Record each structure "
+        "from knowledge as an assumption, with the mark model, or cite the source you rely on "
+        "(a passage you read, a paper you found); a statement of a meaning or a unit that no "
+        "document makes is yours, not the documentation's. When you ask the researcher "
+        "(confirm_timing, confirm_floor, confirm_provenance), write the question yourself from "
+        "what you found. Record each structure "
         "you find with record_leads: code computes the numbers on the exploration rows, you "
         "write why it matters and what is uncertain. A lead never changes the question. "
         "Recording no lead is a valid result when the data show none. The records of the "
@@ -479,7 +481,6 @@ CALLS = (
     describe.CALL,
     describe.DATASET_CALL,
     propose.CALL,
-    plain.CALL,
     consequences.CALL,
     mapping.CALL,
     provenance_words.CALL,
@@ -515,7 +516,6 @@ def harness_spec() -> HarnessSpec:
         # the limits the researcher accepts at that question are in the card: it opens first
         review_reads=(names.DATA_CARD_MARKDOWN_FILE,),
         stage_review_limits=_table_limits,
-        reword_question=plain.reword,
         calls=CALLS,
         budgets=BUDGETS,
         on_stage_accepted=accepted_at_the_end,
