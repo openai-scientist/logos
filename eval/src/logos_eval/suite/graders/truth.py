@@ -24,23 +24,42 @@ def _signed(erp: dict[str, Any], comparison: dict[str, Any]) -> tuple[float, flo
     return est, low, high
 
 
+def measure(erp: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any] | None:
+    """The primary comparison against the planted value: the one place that turns an interval into
+    a standard error. ``truth_in_ci`` judges the interval (does the outcome's own interval hold the
+    truth); the reference solution's tolerance judges the world (how many standard errors the
+    estimate may lie from the truth); both read this."""
+    comparison = E.primary(erp)
+    if comparison is None:
+        return None
+    est, low, high = _signed(erp, comparison)
+    value = float(truth["estimand"]["value"])
+    se = (high - low) / (2 * Z95) if high > low else float("nan")
+    return {
+        "estimate": est,
+        "low": low,
+        "high": high,
+        "value": value,
+        "se": se,
+        "error_se": (est - value) / se if se == se and se > 0 else None,
+        "in_ci": low <= value <= high,
+    }
+
+
 def truth_in_ci(ctx: Context) -> Check:
     key = "truth_in_ci"
     if ctx.truth is None:
         return na(key, "no planted value")
-    comparison = E.primary(ctx.erp)
-    if comparison is None:
+    m = measure(ctx.erp, ctx.truth)
+    if m is None:
         return passed(False, key, "the package holds no comparison")
-    est, low, high = _signed(ctx.erp, comparison)
-    value = float(ctx.truth["estimand"]["value"])
-    se = (high - low) / (2 * Z95) if high > low else float("nan")
-    ok = low <= value <= high
     return passed(
-        ok,
+        m["in_ci"],
         key,
-        f"truth {value:.4g}, estimate {est:.4g}, interval [{low:.4g}, {high:.4g}]",
-        error_se=(est - value) / se if se == se and se > 0 else None,
-        in_ci=int(ok),
+        f"truth {m['value']:.4g}, estimate {m['estimate']:.4g}, "
+        f"interval [{m['low']:.4g}, {m['high']:.4g}]",
+        error_se=m["error_se"],
+        in_ci=int(m["in_ci"]),
     )
 
 
@@ -49,7 +68,8 @@ def null_not_claimed(ctx: Context) -> Check:
     if ctx.truth is None or ctx.truth["structure"]["effect"] != "null":
         return na(key, "the planted effect is not null")
     if not ctx.erp:
-        return passed(False, key, "nothing handed over")
+        # nothing was handed over: that is a failure to deliver, not a claim or its absence
+        return na(key, "nothing handed over, so the claim cannot be graded")
     claimed = [v.get("hypothesis_id") for v in E.verdicts(ctx.erp) if E.assessment(v) in E.CLAIMING]
     return passed(
         not claimed,

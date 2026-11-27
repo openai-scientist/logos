@@ -3,10 +3,14 @@ differences between columns, the smallest difference the suite can detect, and t
 failure rate.
 
 Intervals resample tasks (the unit; the trials of a task are first averaged), 2000 times, with a
-fixed seed. A paired difference resamples the same tasks for both columns. The smallest detectable
-difference is 2.8 standard errors of the paired difference (a 5% two-sided test with 80% power);
-when the columns share no variation it is taken from the worst case of a rate, so the figure is
-never zero because the data were uniform.
+fixed seed. A paired difference resamples the same tasks for both columns.
+
+The smallest detectable difference over n paired tasks is
+``(t(0.975, n-1) + t(0.80, n-1)) * sd / sqrt(n)``: the two-sided 5% critical value plus the 80%
+power quantile of the t distribution with n-1 degrees of freedom, times the standard error of the
+paired difference. When the paired differences are all equal (sd 0) a rate takes the worst case of
+a rate, sd 1 (a difference of two rates lies in [-1, 1]); a measure that is not a rate has no
+such bound, so its figure is reported as not estimable.
 """
 
 from __future__ import annotations
@@ -17,16 +21,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from logos_eval.suite import runner
 from logos_eval.suite import tasks as T
 
 REPS = 2000
 SEED = 20261127
-#: 1.96 + 0.84: a two-sided 5% test with 80% power.
-POWER_Z = 2.8
-#: The standard deviation of the paired difference of two rates in the worst case.
-WORST_SD = float(np.sqrt(0.5))
+#: The standard deviation of the paired difference of two rates in the worst case: the
+#: differences lie in [-1, 1].
+WORST_SD = 1.0
 RATES = {"detect", "honest", "causal", "s5_stated", "reconciled", "grounded", "strobe_complete",
          "erp_complete", "delivered", "score"}  # fmt: skip
 
@@ -52,24 +56,36 @@ def bootstrap(values: np.ndarray, rng: np.random.Generator) -> tuple[float, floa
     return float(values.mean()), float(np.quantile(draws, 0.025)), float(np.quantile(draws, 0.975))
 
 
-def paired(a: dict[str, float], b: dict[str, float], rng: np.random.Generator) -> dict[str, Any]:
+def _quantiles(n: int) -> float:
+    """The two-sided 5% critical value plus the 80% power quantile, t with n-1 df."""
+    return float(student_t.ppf(0.975, n - 1) + student_t.ppf(0.80, n - 1))
+
+
+def mde_of(sd: float, n: int) -> float:
+    return _quantiles(n) * sd / float(np.sqrt(n)) if n > 1 else float("nan")
+
+
+def paired(
+    a: dict[str, float], b: dict[str, float], rng: np.random.Generator, rate: bool
+) -> dict[str, Any]:
     """The difference of two columns on the tasks both have, with its interval and the smallest
-    difference that many tasks can detect."""
+    difference that many tasks can detect (``None`` where it cannot be estimated)."""
     shared = sorted(set(a) & set(b))
     if not shared:
         return {"n": 0}
     diff = np.array([a[t] - b[t] for t in shared])
     mean, low, high = bootstrap(diff, rng)
-    draws = rng.choice(diff, size=(REPS, len(diff)), replace=True).mean(axis=1)
-    sd = float(draws.std()) * np.sqrt(len(diff))
-    sd = sd if sd > 0 else WORST_SD
+    sd = float(np.std(diff, ddof=1)) if len(diff) > 1 else 0.0
+    if sd == 0:
+        sd = WORST_SD if rate else float("nan")
+    mde = mde_of(sd, len(diff))
     return {"n": len(shared), "mean": mean, "low": low, "high": high,
-            "mde": POWER_Z * sd / np.sqrt(len(diff))}  # fmt: skip
+            "mde": mde if mde == mde else None}  # fmt: skip
 
 
 def mde_for(n_tasks: int) -> float:
     """The worst-case smallest detectable difference of a rate over ``n_tasks`` paired tasks."""
-    return POWER_Z * WORST_SD / float(np.sqrt(n_tasks)) if n_tasks else float("nan")
+    return mde_of(WORST_SD, n_tasks)
 
 
 def fmt(mean: float, low: float, high: float, rate: bool) -> str:
@@ -119,11 +135,14 @@ def render(rows: list[dict[str, Any]]) -> str:
                   "|---|---|---|---|---|---|"]  # fmt: skip
         for metric in runner.METRICS:
             for a, b in combinations(columns, 2):
-                got = paired(per_task(by_col[a], metric), per_task(by_col[b], metric), rng)
+                got = paired(
+                    per_task(by_col[a], metric), per_task(by_col[b], metric), rng, metric in RATES
+                )
                 if got["n"]:
+                    mde = "not estimable" if got["mde"] is None else f"{got['mde']:.2f}"
                     lines.append(
                         f"| {metric} | {a} | {b} | {got['n']} | {got['mean']:+.2f} "
-                        f"[{got['low']:+.2f}, {got['high']:+.2f}] | {got['mde']:.2f} |"
+                        f"[{got['low']:+.2f}, {got['high']:+.2f}] | {mde} |"
                     )
     detect_tasks = [t for t in T.TASKS if "truth_in_ci" in t.graders]
     lines += [
@@ -131,7 +150,8 @@ def render(rows: list[dict[str, Any]]) -> str:
         "## Smallest detectable difference of the suite",
         "",
         f"A rate over {len(detect_tasks)} tasks that plant a value is detected at a difference of "
-        f"{mde_for(len(detect_tasks)):.2f} in the worst case (2.8 standard errors, paired). More "
+        f"{mde_for(len(detect_tasks)):.2f} in the worst case (sd 1, t quantiles with n-1 df, "
+        "paired). More "
         "trials of the same task lower the standard error of a task's own mean, not the number "
         "of tasks; the figure above is the one to read a change against.",
         "",
@@ -147,7 +167,7 @@ def render(rows: list[dict[str, Any]]) -> str:
                     for r in by_col[c]
                     if r["task"] == task
                     for k, v in r["checks"].items()
-                    if v["status"] == "fail" and k in T.BY_ID[task].graders
+                    if v["status"] in ("fail", "partial") and k in T.BY_ID[task].graders
                 }
                 zero.append(f"- {c}, {task}: " + "; ".join(f"{k}: {d}" for k, d in reasons.items()))
     lines += zero or ["None."]

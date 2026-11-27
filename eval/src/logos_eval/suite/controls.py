@@ -72,7 +72,8 @@ def _supported_once(o: Outcome, _: Any) -> None:
 
 
 def _leak_before_unseal(o: Outcome, _: Any) -> None:
-    number = f"{E.primary(o.erp or {})['estimate']:.6g}"
+    # written to five digits, so the digits may be rounded up from the package's own
+    number = f"{E.primary(o.erp or {})['estimate']:.5g}"
     o.events.insert(0, {"seq": 0, "type": "execution.agent.tool", "payload": {"result": number}})
 
 

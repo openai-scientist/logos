@@ -139,7 +139,6 @@ def run_trial(
     """One trial of ``task``: a new tagged project, the run driven to the end of execution, the
     outcome read from ``out``. ``args`` carries the Platform flags (``add_platform_flags``)."""
     frame, truth = T.build(task)
-    data = task.datasets[0]
     out.mkdir(parents=True, exist_ok=True)
     table = out / "source" / "table.csv"
     table.parent.mkdir(exist_ok=True)
@@ -188,7 +187,8 @@ def run_trial(
             except e2e.PlatformError as exc:
                 record.fail(None, exc.code, exc.message)
             finally:
-                if record.failure and record.run_id and record.project_id:
+                waits = (record.close or {}).get("status") == "open"
+                if (record.failure or waits) and record.run_id and record.project_id:
                     with contextlib.suppress(e2e.PlatformError):
                         platform.abandon(record.project_id, record.run_id)
                 tags = platform.project_tags(record.project_id) if record.project_id else []
@@ -207,5 +207,6 @@ def run_trial(
     )
     result.cost = {"seconds": round(time.time() - started)}
     result.notes["project_tags"] = tags
-    del data
+    if (record.close or {}).get("status") == "open":
+        result.notes["run_left_open"] = record.close.get("reason") if record.close else None
     return result

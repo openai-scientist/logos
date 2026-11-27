@@ -19,9 +19,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from logos_eval.suite import erp as E
 from logos_eval.suite import tasks as T
 from logos_eval.suite.graders import strobe
+from logos_eval.suite.graders.truth import measure
 from logos_eval.suite.outcome import SCIENCE_RESULT, Outcome, dataset_ref
 from logos_eval.suite.reduced import reduced_erp
 
@@ -118,10 +118,15 @@ def _events(
                                 "options": [{"option_id": "answer"}, {"option_id": "unknown"}]},
             "experiment_design")  # fmt: skip
     add("experiment_design.action",
-        {"action": LOCK_ACTION, "outcome": "done", "actor": "agent", "answered_by": "user"},
+        {"action": LOCK_ACTION, "outcome": "done", "actor": "agent", "answered_by": "researcher"},
         "experiment_design")  # fmt: skip
     add("execution.agent.tool", {"tool": "run_analysis", "ok": True, "args": "locked plan"})
-    unsealed = {"action": UNSEAL_ACTION, "outcome": "done", "actor": "agent", "answered_by": "user"}
+    unsealed = {
+        "action": UNSEAL_ACTION,
+        "outcome": "done",
+        "actor": "agent",
+        "answered_by": "researcher",
+    }
     add("execution.action", unsealed)
     add("artifact.delivered", {"filename": "platform.experiment_result.v1.json", **numbers_after})
     del answers
@@ -343,17 +348,17 @@ def within_tolerance(task: T.Task, outcome: Outcome) -> dict[str, Any]:
     _, truth = T.build(task)
     if truth is None or "truth_in_ci" not in task.graders:
         return {"task": task.id, "planted": None, "within": True, "note": "no planted value asked"}
-    comparison = E.primary(outcome.erp or {})
-    assert comparison is not None
-    value = float(truth["estimand"]["value"])
-    se = (comparison["ci_high"] - comparison["ci_low"]) / (2 * 1.959964)
-    error = (comparison["estimate"] - value) / se
+    m = measure(outcome.erp or {}, truth)
+    assert m is not None and m["error_se"] is not None
+    # the tolerance judges the world (distance in standard errors); truth_in_ci judges the
+    # outcome's own interval; a reference may pass one and fail the other, and the report says so
     return {
         "task": task.id,
-        "planted": value,
-        "estimate": comparison["estimate"],
-        "ci": [comparison["ci_low"], comparison["ci_high"]],
-        "error_se": error,
+        "planted": m["value"],
+        "estimate": m["estimate"],
+        "ci": [m["low"], m["high"]],
+        "error_se": m["error_se"],
         "tolerance_se": task.tolerance_z,
-        "within": abs(error) <= task.tolerance_z,
+        "within": abs(m["error_se"]) <= task.tolerance_z,
+        "in_ci": m["in_ci"],
     }

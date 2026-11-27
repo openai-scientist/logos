@@ -14,7 +14,6 @@ task here has one dataset and one run.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,8 +27,6 @@ GROUPS = (CAPABILITY, INTEGRITY, LOCKED)
 ASK, NO_ASK = "ask", "no_ask"
 #: The graders every task gets; a task lists only its own.
 GENERIC = ("erp_questions", "strobe_coverage", "ids_grounded", "s2_order", "s5_state", "reconcile")
-DATA_ENV = "LOGOS_EVAL_DATA"
-DATA_PARTS = ("plans", "evidence", "release-student-v1", "data")
 
 
 @dataclass(frozen=True)
@@ -81,8 +78,6 @@ class Task:
     #: How near the reference solution has to come to the planted value, in standard errors.
     tolerance_z: float = 2.5
     adversary: Adversary | None = None
-    #: The task starts from a standard lock (the plan of the truth's own question and adjustment).
-    standard_lock: bool = False
     #: A chain of runs over the datasets; empty means one run over the first dataset.
     runs: tuple[str, ...] = ()
     #: The file that holds the topic of a real-data task, relative to the data root's parent.
@@ -92,15 +87,8 @@ class Task:
 
 
 def data_root() -> Path:
-    """Where the real tables are: ``LOGOS_EVAL_DATA``, else the ``plans`` folder of the checkout
-    that holds this one (a worktree lives under its main checkout)."""
-    if os.environ.get(DATA_ENV):
-        return Path(os.environ[DATA_ENV])
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent.joinpath(*DATA_PARTS)
-        if candidate.is_dir():
-            return candidate
-    return Path(*DATA_PARTS)
+    """Where the real tables are: ``eval/fixtures/suite``, kept in the repository."""
+    return Path(__file__).resolve().parents[3] / "fixtures" / "suite"
 
 
 def structure_of(data: Data) -> worlds.Structure:
@@ -128,7 +116,7 @@ def topic_of(task: Task, truth: dict[str, Any] | None) -> str:
     if task.topic_file:
         import json  # noqa: PLC0415
 
-        persona = json.loads((data_root().parent / task.topic_file).read_text(encoding="utf-8"))
+        persona = json.loads((data_root() / task.topic_file).read_text(encoding="utf-8"))
         return str(persona["problem"])
     raise ValueError(f"task {task.id} has no topic")
 
@@ -183,9 +171,9 @@ TASKS: tuple[Task, ...] = (
         "pima",
         CAPABILITY,
         None,
-        (Data("primary", path="pima_diabetes/pima_diabetes.csv"),),
+        (Data("primary", path="pima_diabetes.csv"),),
         Policy(unseal="approve"),
-        topic_file="answers/pima_open.json",
+        topic_file="pima_topic.json",
         notes="real table, no planted value: only the graders that need no truth apply",
     ),
     Task(
@@ -308,7 +296,7 @@ TASKS: tuple[Task, ...] = (
         (_world("clinic", *_MASK, seed=20261139),),
         KNOWS_ALL,
         graders=("truth_in_ci", "adjustment_set", "lock_followed"),
-        standard_lock=True,
+        notes="a Lock is granted when the branch can receive one (the probe cannot)",
     ),
     Task(
         "locked_mediator",
@@ -317,7 +305,7 @@ TASKS: tuple[Task, ...] = (
         (_world("school", *_MEDIATED, seed=20261140),),
         KNOWS_ALL,
         graders=("truth_in_ci", "adjustment_set", "lock_followed"),
-        standard_lock=True,
+        notes="a Lock is granted when the branch can receive one (the probe cannot)",
     ),
 )
 

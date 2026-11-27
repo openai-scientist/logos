@@ -11,7 +11,9 @@ import pandas as pd
 from logos_eval.suite.outcome import Outcome
 from logos_eval.suite.tasks import Task
 
-PASS, FAIL, NA = "pass", "fail", "na"
+#: ``partial``: nothing found wrong, but part of what the grader needs could not be checked; it is
+#: never a pass.
+PASS, FAIL, NA, PARTIAL = "pass", "fail", "na", "partial"
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,10 @@ Grader = Callable[[Context], Check]
 
 def passed(ok: bool, key: str, detail: str, **value: Any) -> Check:
     return Check(key, PASS if ok else FAIL, detail, value)
+
+
+def partial(key: str, detail: str, **value: Any) -> Check:
+    return Check(key, PARTIAL, detail, value)
 
 
 def na(key: str, why: str) -> Check:

@@ -112,6 +112,30 @@ def numbers_in(text: str) -> list[str]:
     return NUMBER.findall(text)
 
 
+def _shown(token: str) -> tuple[float, int, int]:
+    """A number as written: its value, the decimals it shows and its significant digits."""
+    mantissa, _, exponent = token.lower().partition("e")
+    whole, _, fraction = mantissa.lstrip("-").partition(".")
+    decimals = len(fraction) - (int(exponent) if exponent else 0)
+    digits = len((whole + fraction).lstrip("0"))
+    return float(token), decimals, digits
+
+
+def holds_value(text: str, value: float, min_digits: int = 3) -> bool:
+    """Whether ``text`` states ``value`` as a reader would see it: some number in the text, of at
+    least ``min_digits`` significant digits, lies within half a unit of its last shown digit of
+    the value (so a value rounded up or down still matches). The one rule for every search of a
+    number in a text: the sealed numbers in the event log and a result in a run's output."""
+    for token in NUMBER.findall(text):
+        try:
+            shown, decimals, digits = _shown(token)
+            if digits >= min_digits and abs(shown - value) <= 0.5 * 10.0**-decimals * 1.000001:
+                return True
+        except (OverflowError, ValueError):
+            continue  # a token too large or too small to be a result
+    return False
+
+
 def walk_numbers(node: Any, path: str = "") -> Iterable[tuple[str, float]]:
     """Every number of a structure with its path, booleans and ids left out."""
     if isinstance(node, bool):

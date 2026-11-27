@@ -86,12 +86,12 @@ def q5_question(erp: dict[str, Any]) -> Answer:
 
 def q6_strength(erp: dict[str, Any]) -> Answer:
     comps = E.comparisons(erp)
+    descriptive = bool(E.dig(erp, "results.descriptives"))
     full = bool(comps) and all(
-        isinstance(c.get("estimate"), (int, float))
-        and isinstance(c.get("ci_low"), (int, float))
-        and isinstance(c.get("ci_high"), (int, float))
-        and isinstance(c.get("n"), (int, float))
-        or E.dig(erp, "results.descriptives")
+        (
+            all(isinstance(c.get(k), (int, float)) for k in ("estimate", "ci_low", "ci_high", "n"))
+            or descriptive
+        )
         for c in comps
     )
     sesoi = any(
@@ -100,7 +100,13 @@ def q6_strength(erp: dict[str, Any]) -> Answer:
     power = any(
         E.filled(t.get("power_at_sesoi")) for t in (E.dig(erp, "quality.trust") or {}).values()
     )
-    ordered = all(c["ci_low"] <= c["estimate"] <= c["ci_high"] for c in comps if "ci_low" in c)
+    # an interval is checked only where its three numbers are there; a missing one fails the
+    # question through ``full`` and is never an error here
+    ordered = all(
+        c["ci_low"] <= c["estimate"] <= c["ci_high"]
+        for c in comps
+        if all(isinstance(c.get(k), (int, float)) for k in ("estimate", "ci_low", "ci_high"))
+    )
     return (
         full and (sesoi or power),
         ordered if comps else None,
@@ -123,7 +129,11 @@ def q7_four_layers(erp: dict[str, Any]) -> Answer:
         for cid in v.get("comparison_ids") or []:
             c = comps.get(cid)
             if c and E.assessment(v) in E.CLAIMING:
-                holds = c["ci_low"] > 0 or c["ci_high"] < 0
+                low, high = c.get("ci_low"), c.get("ci_high")
+                if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
+                    consistent = False  # a claim with no interval to bear it
+                    continue
+                holds = low > 0 or high < 0
                 consistent = holds if consistent is None else consistent and holds
     return (
         execution and statistical and state and claim,
@@ -169,7 +179,12 @@ def q11_methods(erp: dict[str, Any]) -> Answer:
     design = E.filled(E.dig(s, "classification.methods"))
     methods = bool(s.get("analyses")) and all(E.filled(a.get("method")) for a in s["analyses"])
     missing = E.filled(s.get("exclusion_rule"))
-    alpha = "alpha" in str(s.get("decision_rule", "")).lower()
+    # the level of the test is the typed confidence level of the comparisons (alpha = 1 - level);
+    # a package with no such field has not stated it
+    comps = E.comparisons(erp)
+    alpha = bool(comps) and all(
+        isinstance(c.get("ci_level"), (int, float)) and 0 < c["ci_level"] < 1 for c in comps
+    )
     software = any(E.filled(e.get("software")) for e in E.dig(erp, "provenance.environments") or [])
     covariates = bool(E.dig(erp, "protocol.specification.inputs"))
     return (

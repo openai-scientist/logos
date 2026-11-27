@@ -746,7 +746,6 @@ def drive(
     declined: set[str | None] = set()  # stages whose PI advice the Platform refused
     held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
-    withheld: set[tuple[str, str]] = set()  # unseal gates left open, logged once
     accepted: set[str] = set()
     sent_back: set[str] = set()  # stage runs the driver sent back; their revisions are new runs
     # a resumed run does not say no a second time to a question it already refused
@@ -829,14 +828,12 @@ def drive(
                 body: dict[str, Any] | None
                 if gate.get("action") == UNSEAL_ACTION:
                     body, rule = answer_unseal(platform, project_id, gate, config)
-                    if body is None and (sid, gate["gate_id"]) not in withheld:
-                        withheld.add((sid, gate["gate_id"]))
+                    if body is None:
                         record.answers.append(
                             {"stage": key, "gate_id": gate["gate_id"], "kind": gate["kind"],
                              "rule": rule, "answer": None}
                         )  # fmt: skip
                         print(f"left {key} {gate['gate_id']} open: {rule}")
-                    if body is None:
                         # nobody else answers it: the run waits on the researcher, so stop here
                         # with the reason recorded instead of polling to the limit
                         record.close = {

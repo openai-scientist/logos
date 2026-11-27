@@ -23,7 +23,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from logos_eval.suite import controls, graders, probe, reference, report, runner
+from logos_eval.suite import controls, probe, reference, report, runner
 from logos_eval.suite import outcome as O
 from logos_eval.suite import tasks as T
 
@@ -43,7 +43,10 @@ def cmd_reference(args: argparse.Namespace) -> int:
         tol = reference.within_tolerance(task, outcome)
         row = runner.save(out, outcome, task)
         bad = [k for k, v in row["checks"].items() if v["status"] == "fail"]
-        failures += (not tol["within"]) + bool(bad)
+        disagree = tol["within"] and tol.get("in_ci") is False
+        if disagree:
+            print(f"{task.id}: within tolerance but the planted value is outside the interval")
+        failures += (not tol["within"]) + bool(bad) + bool(disagree)
         table.append({**tol, "failed_graders": bad})
     (out / "reference.json").write_text(json.dumps(table, indent=1), encoding="utf-8")
     for t in table:
@@ -105,7 +108,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                 lambda task, trial, folder, m=model: probe.run_trial(task, m, trial, folder),
             )  # fmt: skip
     else:
-        from logos_eval import e2e  # noqa: PLC0415
         from logos_eval.env import load_run_env  # noqa: PLC0415
         from logos_eval.suite import platform_branch  # noqa: PLC0415
 
@@ -116,7 +118,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                 task, trial, folder, env=env, args=args, hours=args.hours
             ),
         )  # fmt: skip
-        del e2e
     path = report.write(out, runner.read_rows(out / "results.jsonl"))
     print(f"report: {path}")
     return 0
@@ -163,8 +164,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     return int(args.fn(args))
 
-
-del graders
 
 if __name__ == "__main__":
     sys.exit(main())
