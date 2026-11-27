@@ -25,7 +25,7 @@ from logos_writing.steps import data_report, intake
 from logos_writing.steps import evidence as evidence_step
 from pydantic import ValidationError
 
-from logos_eval.e2e_checks import load_saved
+from logos_eval.e2e import OBJECTS_DIR, schema_filename
 
 PASS, WARN, FAIL = "pass", "warn", "fail"
 UNKNOWN_LITERAL = "not established"
@@ -235,11 +235,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cards", type=Path, help="a hypothesis.evidence/v1 json file")
     parser.add_argument("--online", action="store_true", help="look the cards up for real")
     args = parser.parse_args(argv)
-    saved = load_saved(args.out)
-    raw = saved.objects.get(PLATFORM_EXPERIMENT_RESULT)
-    if raw is None:
+    package = args.out / OBJECTS_DIR / schema_filename(PLATFORM_EXPERIMENT_RESULT)
+    if not package.is_file():
         print(f"no experiment result package under {args.out}")
         return 2
+    raw = json.loads(package.read_text(encoding="utf-8"))
     cards = None
     if args.cards:
         cards = EvidenceArtifact.model_validate_json(args.cards.read_text(encoding="utf-8"))

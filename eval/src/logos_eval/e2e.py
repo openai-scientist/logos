@@ -1,5 +1,5 @@
 """Drive one real research run through the Platform's HTTP API, from an uploaded table to the end
-of the execution stage, and write a proof of it.
+of the execution stage, and save the outcome of it.
 
     task e2e:run -- --file data.csv --out runs/e2e [--url http://127.0.0.1:8080/api/v1]
 
@@ -9,6 +9,11 @@ type it when asked), sets the stage and review models of ``deploy/.env`` on the 
 project, uploads the table and starts a ``dataset_first`` run. A scripted researcher answers every
 open gate, and the driver accepts each completed stage. Keys travel to the Platform only; nothing
 here prints or writes them. Only the hand-off objects and the events are saved, never a data row.
+
+This module is the Platform branch's adapter: the outcome it saves is the experiment result
+package, read by the graders of ``logos_eval.suite``. The one gate it answers on a researcher's
+behalf beyond the scripted defaults is the unseal, and only in a project the driver itself created
+with the eval tag (see ``answer_unseal``).
 """
 
 from __future__ import annotations
@@ -31,11 +36,16 @@ from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS
 
-from logos_eval import e2e_checks as checks
-from logos_eval import e2e_recompute as recompute
-from logos_eval import e2e_replication as replication
 from logos_eval.env import EnvError, RunEnv, load_run_env
 
+STAGES = ("dataset", "hypothesis", "experiment_design", "execution", "writing")
+RUN_FILE = "run.json"
+EVENTS_FILE = "events.jsonl"
+OBJECTS_DIR = "objects"
+#: The tag that marks a project as one the eval created, and the action of the unseal gate.
+EVAL_TAG = "logos-eval"
+UNSEAL_ACTION = "execution.unseal"
+UNSEAL_APPROVE = "approve"
 DEFAULT_URL = "http://127.0.0.1:8080/api/v1"
 DEFAULT_LOG_CONTAINER = "logos-dev-management-1"
 DEFAULT_ORIGIN = "http://localhost:3000"
@@ -44,7 +54,7 @@ DEFAULT_PROBLEM = (
     "How do work setting and pay relate to the job satisfaction of professional developers?"
 )
 INTENT = {"kind": "explain", "text": "Understand what relates to the outcome in this table"}
-LAST_STAGE = checks.STAGES[-1]
+LAST_STAGE = STAGES[-1]
 #: A PI consultation that waits for the researcher to take its advice.
 AWAITING_RESEARCHER = "awaiting_researcher"
 PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
@@ -96,6 +106,24 @@ DISSENT = {
 }
 #: The replies of the lock question that place columns: the word, a colon and the columns.
 ORDER_REPLIES = {"order_before": "before", "order_after": "changed"}
+
+
+def schema_filename(schema_id: str) -> str:
+    return schema_id.replace("/", ".") + ".json"
+
+
+def git_head() -> str | None:
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
 
 
 def order_reply(options: list[str], timing: dict[str, str]) -> str | None:
@@ -224,8 +252,15 @@ class Platform:
     def set_engine_settings(self, engine: str, overrides: dict[str, Any]) -> None:
         self.call("PUT", f"/admin/engines/{engine}/settings", json={"overrides": overrides})
 
-    def create_project(self, name: str) -> str:
-        return self.data("POST", "/projects", json={"name": name})["id"]
+    def create_project(self, name: str, tags: Sequence[str] = ()) -> str:
+        body: dict[str, Any] = {"name": name}
+        if tags:
+            body["tags"] = list(tags)
+        return self.data("POST", "/projects", json=body)["id"]
+
+    def project_tags(self, project_id: str) -> list[str]:
+        """The tags the Platform holds for the project now, read fresh."""
+        return list(self.data("GET", f"/projects/{project_id}").get("tags") or [])
 
     def upload(self, project_id: str, name: str, path: Path) -> str:
         """The new dataset version's id."""
@@ -466,6 +501,26 @@ def decide(
     return {"action": "answer", "option_id": recommended}, "recommended option"
 
 
+def answer_unseal(
+    platform: Platform, project_id: str, gate: dict[str, Any], config: Config
+) -> tuple[dict[str, Any] | None, str]:
+    """The simulated researcher's answer to the unseal gate and the rule, or ``None`` and why the
+    gate stays open. It answers only when the Platform, asked now, reports the eval tag on the
+    project, and only through the researcher's own gate route, so the engine reads the answer as
+    the researcher's. Never an automatic approval: the answer is the task's scripted policy."""
+    tags = platform.project_tags(project_id)
+    if EVAL_TAG not in tags:
+        return None, f"unseal left open: project {project_id} lacks the {EVAL_TAG} tag ({tags})"
+    if config.unseal is None:
+        return None, "unseal left open: the task's researcher policy has no answer for it"
+    if config.unseal not in {o["option_id"] for o in gate.get("options") or []}:
+        return None, f"unseal left open: the gate offers no option {config.unseal!r}"
+    return (
+        {"action": "answer", "option_id": config.unseal},
+        f"unseal: the scripted researcher answers {config.unseal} in a {EVAL_TAG} project",
+    )
+
+
 def offered_ids(selection: dict[str, Any]) -> dict[str, list[str]]:
     """Every id a gate offers, under the key the accept route expects: a researcher who drops
     nothing."""
@@ -494,6 +549,13 @@ class Config:
     mode: str = "light"
     #: The pipeline of the run: the one that ends at execution when the proof ends there.
     pipeline: str = FULL_PIPELINE
+    #: The tags of the project the driver creates. The eval's own runs carry ``EVAL_TAG``.
+    tags: tuple[str, ...] = ()
+    #: The option the simulated researcher picks at the unseal gate; ``None``: it never answers
+    #: that gate. It is used only in a project the Platform reports with ``EVAL_TAG``.
+    unseal: str | None = None
+    #: Answers a gate in place of ``decide``: ``(gate, stage_key) -> (body, rule)``.
+    answerer: Callable[[dict[str, Any], str], tuple[dict[str, Any], str]] | None = None
 
 
 @dataclass
@@ -531,14 +593,14 @@ def save_objects(platform: Platform, record: Record, stage: dict[str, Any], out:
             schema not in newest or (item["version"] or 0) >= (newest[schema]["version"] or 0)
         ):
             newest[schema] = item
-    target = out / checks.OBJECTS_DIR
+    target = out / OBJECTS_DIR
     target.mkdir(parents=True, exist_ok=True)
     for schema, item in newest.items():
         body = platform.download(record.project_id, record.run_id, item["id"])
         if hashlib.sha256(body).hexdigest() != item["sha256"]:
             raise PlatformError(0, "ARTIFACT_HASH", f"{schema} does not match its listed sha256")
         json.loads(body)  # a hand-off object is JSON
-        (target / checks.schema_filename(schema)).write_bytes(body)
+        (target / schema_filename(schema)).write_bytes(body)
     # what the researcher reads: the reports a stage published, by name, newest version; they
     # hold computed results and words, never a data row
     reports: dict[str, dict[str, Any]] = {}
@@ -566,9 +628,9 @@ def write_run_files(record: Record, out: Path) -> None:
         "close": record.close,
         "handoff_missing": record.handoff_missing,
     }
-    (out / checks.RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
+    (out / RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
-    (out / checks.EVENTS_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    (out / EVENTS_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
 def append_events(out: Path, events: Sequence[dict[str, Any]]) -> None:
@@ -578,7 +640,7 @@ def append_events(out: Path, events: Sequence[dict[str, Any]]) -> None:
         return
     out.mkdir(parents=True, exist_ok=True)
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in events)
-    with (out / checks.EVENTS_FILE).open("a", encoding="utf-8") as handle:
+    with (out / EVENTS_FILE).open("a", encoding="utf-8") as handle:
         handle.write("".join(f"{line}\n" for line in lines))
 
 
@@ -684,6 +746,7 @@ def drive(
     declined: set[str | None] = set()  # stages whose PI advice the Platform refused
     held: dict[str, float] = {}
     answered: set[tuple[str, str]] = set()  # a gate id is unique only within its stage
+    withheld: set[tuple[str, str]] = set()  # unseal gates left open, logged once
     accepted: set[str] = set()
     sent_back: set[str] = set()  # stage runs the driver sent back; their revisions are new runs
     # a resumed run does not say no a second time to a question it already refused
@@ -763,22 +826,36 @@ def drive(
             sid, key = stage["stage_run_id"], stage["stage_key"]
             gate = stage.get("open_gate")
             if gate and (sid, gate["gate_id"]) not in answered:
-                body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
-                if gate.get("digest"):  # the answer is bound to the gate the researcher read
-                    body = {**body, "gate_digest": gate["digest"]}
-                platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
-                answered.add((sid, gate["gate_id"]))
-                record.answers.append(
-                    {
-                        "stage": key,
-                        "gate_id": gate["gate_id"],
-                        "kind": gate["kind"],
-                        "prompt": (gate.get("prompt") or "")[:300],
-                        "rule": rule,
-                        "answer": body,
-                    }
-                )
-                print(f"answered {key} {gate['gate_id']}: {rule}")
+                body: dict[str, Any] | None
+                if gate.get("action") == UNSEAL_ACTION:
+                    body, rule = answer_unseal(platform, project_id, gate, config)
+                    if body is None and (sid, gate["gate_id"]) not in withheld:
+                        withheld.add((sid, gate["gate_id"]))
+                        record.answers.append(
+                            {"stage": key, "gate_id": gate["gate_id"], "kind": gate["kind"],
+                             "rule": rule, "answer": None}
+                        )  # fmt: skip
+                        print(f"left {key} {gate['gate_id']} open: {rule}")
+                elif config.answerer is not None:
+                    body, rule = config.answerer(gate, key)
+                else:
+                    body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
+                if body is not None:
+                    if gate.get("digest"):  # the answer is bound to the gate the researcher read
+                        body = {**body, "gate_digest": gate["digest"]}
+                    platform.answer_gate(project_id, run_id, sid, gate["gate_id"], body)
+                    answered.add((sid, gate["gate_id"]))
+                    record.answers.append(
+                        {
+                            "stage": key,
+                            "gate_id": gate["gate_id"],
+                            "kind": gate["kind"],
+                            "prompt": (gate.get("prompt") or "")[:300],
+                            "rule": rule,
+                            "answer": body,
+                        }
+                    )
+                    print(f"answered {key} {gate['gate_id']}: {rule}")
             if sid in sent_back:
                 continue
             if stage["status"] == "ACCEPTED" and sid not in accepted:  # the PI's advice accepted it
@@ -949,9 +1026,9 @@ def start(
 ) -> None:
     """Start a run: in a new project, or with ``project_id`` in an existing one, so the run reads
     what the earlier runs of that project recorded."""
-    record.commit = checks.git_head()
+    record.commit = git_head()
     platform.set_models(env)
-    record.project_id = project_id or platform.create_project(f"E2E run {tag}")
+    record.project_id = project_id or platform.create_project(f"E2E run {tag}", config.tags)
     version_id = platform.upload(record.project_id, f"e2e-{csv_path.stem}-{tag}", csv_path)
     validation_id = None
     if validation_path is not None:
@@ -978,7 +1055,7 @@ def resume(platform: Platform, record: Record, env: RunEnv, target: str) -> None
     """Take up an existing run, given as ``project_id:run_id``: start its failed stage again, so a
     defect in a late stage does not pay for the stages before it again, or drive it on when no
     stage failed."""
-    record.commit = checks.git_head()
+    record.commit = git_head()
     platform.set_models(env)
     record.project_id, record.run_id = target.split(":", 1)
     listed = platform.stages(record.project_id, record.run_id)  # oldest first
@@ -1060,13 +1137,19 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=[],
         metavar=("ENGINE", "JSON"),
         help="settings of one engine the Platform sends with each run, as a JSON object, for "
-        'example: experiment_design \'{"power_reps": 100}\'; they stay set on the Platform',
+        "example: experiment_design '{\"power_reps\": 100}'; they stay set on the Platform",
     )
     parser.add_argument(
         "--last-stage",
-        choices=checks.STAGES,
-        default=checks.STAGES[-1],
-        help="the last stage the proof requires to be accepted; later stages are only listed",
+        choices=STAGES,
+        default=STAGES[-1],
+        help="the last stage that has to be accepted; later stages are only listed",
+    )
+    parser.add_argument(
+        "--eval-project",
+        action="store_true",
+        help=f"create the project with the {EVAL_TAG} tag and let the scripted researcher approve "
+        "the unseal; without it the unseal gate stays open",
     )
     return parser.parse_args(argv)
 
@@ -1101,6 +1184,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         margins=dict(item.split("=", 1) for item in args.margin) or None,
         mode=args.mode,
         pipeline=RESEARCH_PIPELINE if args.last_stage == "execution" else FULL_PIPELINE,
+        tags=(EVAL_TAG,) if args.eval_project else (),
+        unseal=UNSEAL_APPROVE if args.eval_project else None,
     )
     record = Record()
     tag = time.strftime("%Y%m%d-%H%M%S")
@@ -1133,27 +1218,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         record.fail(None, "INTERRUPTED", "the driver was stopped")
     finally:
         write_run_files(record, args.out)
-    proof = checks.build_proof(args.out, args.file, last_stage=args.last_stage)
-    if args.validation_file is not None:
-        replication.extend_proof(proof, args.out, args.validation_file)
-    checks.write_proof(args.out, proof)
-    second = ["--validation-file", str(args.validation_file)] if args.validation_file else []
-    recompute.main(
-        [
-            "--out",
-            str(args.out),
-            "--csv",
-            str(args.file),
-            "--last-stage",
-            args.last_stage,
-            *second,
-        ]
+    from logos_eval.suite import graders, outcome  # noqa: PLC0415 - the suite imports this module
+
+    result = outcome.from_saved_run(args.out, [args.file], task_id="adhoc", branch="platform")
+    (args.out / "outcome.json").write_text(
+        json.dumps(result.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    proof = json.loads((args.out / checks.PROOF_JSON).read_text(encoding="utf-8"))
-    for check in proof["checks"]:
-        print(f"{check['status']:9} {check['title']}: {check['reason']}")
-    print(f"proof: {args.out / checks.PROOF_MD}")
-    return checks.exit_code(proof)
+    for check in graders.grade(result, task=None):
+        print(f"{check.status:9} {check.key}: {check.detail}")
+    print(f"outcome: {args.out / 'outcome.json'} ({result.kind})")
+    return 0 if result.kind == outcome.SCIENCE_RESULT else 1
 
 
 if __name__ == "__main__":

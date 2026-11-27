@@ -806,10 +806,10 @@ def test_a_run_without_a_validation_file_sends_no_validation_field(tmp_path: Pat
 def test_the_commit_of_the_checkout_is_saved_in_run_json_when_the_run_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(e2e.checks, "git_head", lambda: "a" * 40)
+    monkeypatch.setattr(e2e, "git_head", lambda: "a" * 40)
     record, out = run_flow(FakePlatform(), tmp_path)
     assert record.commit == "a" * 40
-    assert json.loads((out / e2e.checks.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40
+    assert json.loads((out / e2e.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40
 
 
 @pytest.mark.parametrize(("pi_seconds", "waits"), [(1000.0, True), (0.0, False)])
@@ -839,3 +839,24 @@ def test_a_run_in_an_existing_project_creates_no_project_and_uploads_into_it(
     other = FakePlatform()
     e2e.start(signed_in(other), e2e.Record(), env(), csv_path, e2e.Config(), "tag")
     assert ("POST", "/projects") in other.calls
+
+
+@pytest.mark.parametrize(
+    ("tags", "answers"),
+    [
+        ([e2e.EVAL_TAG], True),
+        ([], False),
+        (["other"], False),
+    ],
+)
+def test_the_unseal_gate_is_answered_only_in_a_project_the_platform_reports_as_eval(
+    tags: list[str], answers: bool
+) -> None:
+    class Tagged:
+        def project_tags(self, project_id: str) -> list[str]:
+            return tags
+
+    gate = {"options": [{"option_id": e2e.UNSEAL_APPROVE}, {"option_id": "not_now"}]}
+    config = e2e.Config(unseal=e2e.UNSEAL_APPROVE)
+    body, _ = e2e.answer_unseal(Tagged(), "p1", gate, config)  # type: ignore[arg-type]
+    assert body == ({"action": "answer", "option_id": e2e.UNSEAL_APPROVE} if answers else None)
