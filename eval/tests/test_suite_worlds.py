@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from pandas.api.types import is_numeric_dtype
 
-from logos_eval.outcome_bench import world
+from logos_eval.suite import worlds as world
 
 
 def _slope(frame, truth, covariates):

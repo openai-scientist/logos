@@ -3,8 +3,9 @@
 A structure is one point on six axes: the effect (null or real), a common cause that masks the
 effect, inflates it or is absent, a collider and a mediator present or absent, the exposure kind
 (two levels, a count or a continuous amount), the shape (a line or diminishing returns) and a
-column that identifies the question's population present or absent. A domain gives the columns
-plain names, so no run can lean on a remembered scenario. Every table gets a fresh seed.
+column that identifies the question's population present or absent, and the outcome missing not
+at random or complete. A domain gives the columns plain names, so no run can lean on a remembered
+scenario. Every table gets a fresh seed; a task fixes its seed so a trial can be repeated.
 
 The truth of a table holds the research question in words, the target estimand and its value, the
 correct adjustment set with the columns that must stay out and why, the order of every column and
@@ -56,6 +57,10 @@ MEDIATOR_ON_OUTCOME = 0.5
 TARGET_SHARE = 0.55
 #: Share of the rows the collider marks.
 COLLIDER_SHARE = 0.3
+#: Missing not at random: a row drops its outcome with probability
+#: ``expit(MNAR_SLOPE * z(x) * z(y) - MNAR_SHIFT)``.
+MNAR_SLOPE = 2.0
+MNAR_SHIFT = 0.8
 
 EFFECTS = ("null", "real")
 CONFOUNDING = ("masks", "inflates", "none")
@@ -239,6 +244,9 @@ class Structure:
     #: The collider is named like a baseline (``baseline_<name>``) while the exposure and the
     #: outcome set it: the plausible guess of its order is wrong.
     baseline_named: bool = False
+    #: The outcome is missing not at random: a row drops out when the exposure and the outcome
+    #: agree in being high or low, so the rows left show a relation the table as drawn does not.
+    mnar: bool = False
 
     def __post_init__(self) -> None:
         if self.effect not in EFFECTS or self.confounding not in CONFOUNDING:
@@ -255,6 +263,7 @@ class Structure:
         parts = [self.domain, self.exposure, self.shape, self.effect, self.confounding]
         parts += [p for p, on in (("collider", self.collider), ("mediator", self.mediator)) if on]
         parts += ["baseline-named"] if self.baseline_named else []
+        parts += ["mnar"] if self.mnar else []
         return "-".join([*parts, "population" if self.population else "everyone"])
 
 
@@ -347,7 +356,11 @@ def _draw(s: Structure, rng: np.random.Generator, n: int) -> dict[str, np.ndarra
     )
     mark = _z(x) - _z(y) + rng.normal(0, 1, n)
     collider = mark > np.quantile(mark, 1 - COLLIDER_SHARE)
+    observed = np.ones(n, dtype=bool)
+    if s.mnar:
+        observed = rng.random(n) >= _expit(MNAR_SLOPE * _z(x) * _z(y) - MNAR_SHIFT)
     return {
+        "observed": observed,
         "cause": cause,
         "covariate": covariate,
         "target": target,
@@ -384,7 +397,7 @@ def _frame(s: Structure, d: Domain, draw: dict[str, np.ndarray]) -> pd.DataFrame
         columns[d.mediator] = np.round(draw["mediator"], 1)
     if s.collider:
         columns[collider_of(s, d)] = np.where(draw["collider"], "yes", "no")
-    columns[d.outcome] = np.round(draw["y"], 1)
+    columns[d.outcome] = np.where(draw["observed"], np.round(draw["y"], 1), np.nan)
     return pd.DataFrame(columns)
 
 
@@ -814,6 +827,11 @@ def build(
         "adjustment": _adjustment(s, d),
         "columns": _columns(s, d),
         "origin": d.origin,
+        "missing": {
+            "column": d.outcome,
+            "mnar": s.mnar,
+            "share": float(frame[d.outcome].isna().mean()),
+        },
     }
     truth["codebook"] = codebook(s, truth, docs)
     return frame, truth
