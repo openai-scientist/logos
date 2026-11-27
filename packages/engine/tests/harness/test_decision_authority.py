@@ -6,43 +6,109 @@ from typing import Any
 
 import pytest
 from logos_contract.base import InteractionMode
-from logos_contract.handoff_decisions import COVARIATE_ROLE, Decision
+from logos_contract.handoff_decisions import COVARIATE_ROLE, EXPLORATION_SEEN, Decision
 
 from logos_engine import decisions
-from logos_engine.answering import ResearcherAnswerRequired, under_answer
+from logos_engine.answering import OptionSets, ResearcherAnswerRequired, under_answer
 from logos_engine.context import Answer, AskOption
 from logos_engine.harness import Actor, Ask, Question, Workspace, ask_or_decide, bound_workspace
 
 from .toy_engine import ToyCtx
 
 
-def _write(by: str, **extra: Any):
+def _write(by: str, kind: str = COVARIATE_ROLE, **extra: Any):
     return decisions.record(
-        [], kind=COVARIATE_ROLE, subject="a->b:c", value="common_cause", by=by, stage="toy",
-        reason="stated", **extra,
+        [], kind=kind, subject="a->b:c", value="common_cause", by=by, stage="toy",
+        reason=extra.pop("reason", "stated"), **extra,
     )  # fmt: skip
 
 
+def _chose(option: str, sets: list[OptionSets], text: str = "") -> Answer:
+    return Answer(
+        option_id=option, label=option, text=text, by="researcher", gate_id="g1", sets=sets
+    )
+
+
+_CAUSE = OptionSets(kind=COVARIATE_ROLE, subject="a->b:c", value="common_cause")
+_MEDIATOR = OptionSets(kind=COVARIATE_ROLE, subject="a->b:c", value="mediator")
+
+
 @pytest.mark.parametrize(
-    ("by", "answer", "given", "refused", "ref"),
+    ("by", "kind", "extra", "refused"),
     [
-        ("researcher", None, None, True, None),
-        ("researcher", "gate:g1", None, False, "gate:g1"),  # control: their answer is running
-        ("researcher", None, "quote:note-2", False, "quote:note-2"),  # control: their quote
-        ("agent", None, None, False, None),  # control: the agent needs no answer
-        ("code", "gate:g1", None, False, None),  # their answer never makes code's record theirs
+        # nothing stands behind it, an earlier answer is no ground, and a kind that is not theirs
+        ("researcher", COVARIATE_ROLE, {}, "not a gate answer"),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "earlier:r1:rec2"}, "not a gate answer"),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "answer:x:keep"}, "not a gate answer"),
+        (
+            "researcher",
+            EXPLORATION_SEEN,
+            {"answer_ref": "gate:g1"},
+            "not a decision the researcher",
+        ),
+        # a gate answer whose chosen option decides another value, or only an agent gave
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer": _chose("pick", [_MEDIATOR])},
+            "decides covariate_role:a->b:c=mediator",
+        ),
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer": _chose("pick", [_CAUSE]).model_copy(update={"by": "agent"})},
+            "was the agent's",
+        ),
+        # their words must be in the record as they wrote them
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer_ref": "quote:n1", "said": "it is a mediator", "quote": "a common cause"},
+            "not in the record",
+        ),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "quote:n1"}, "typed no words"),
+        # controls: each way a record is theirs
+        ("researcher", COVARIATE_ROLE, {"answer": _chose("pick", [_CAUSE])}, None),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "gate:g1"}, None),
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer_ref": "quote:n1", "said": "a common cause, I think", "quote": "common cause"},
+            None,
+        ),
+        (
+            "agent",
+            EXPLORATION_SEEN,
+            {},
+            None,
+        ),  # the agent needs no answer, and no list holds it back
+        ("code", COVARIATE_ROLE, {"answer_ref": "gate:g1"}, None),  # never makes code's theirs
     ],
 )
-def test_a_record_by_the_researcher_rests_on_an_answer_of_theirs(by, answer, given, refused, ref):
-    with under_answer(answer or ""):
-        if refused:
-            with pytest.raises(decisions.DecisionRefused):
-                _write(by, **({"answer_ref": given} if given else {}))
-            return
-        _, made = _write(by, **({"answer_ref": given} if given else {}))
-    assert (made.by, made.answer_ref) == (by, ref)
+def test_a_record_by_the_researcher_rests_on_an_answer_that_decides_it(by, kind, extra, refused):
+    if refused:
+        with pytest.raises(decisions.ResearcherAnswerRefused, match=refused):
+            _write(by, kind, **extra)
+        return
+    _, made = _write(by, kind, **extra)
+    assert made.by == by
     if by == "researcher":
-        assert made.status == "confirmed"
+        assert made.status == "confirmed" and made.answer_ref.startswith(("gate:", "quote:"))
+
+
+def test_a_refused_record_of_the_researcher_is_kept_as_the_agents_with_the_refusal():
+    held, made = decisions.record_downgrading(
+        [], kind=EXPLORATION_SEEN, subject="H1", value=["Age"], by="researcher", stage="toy",
+        reason="they said so", answer_ref="gate:g1",
+    )  # fmt: skip
+    assert (made.by, made.status, made.evidence_refs, made.answer_ref) == (
+        "agent",
+        "standing",
+        ["gate:g1"],
+        None,
+    )
+    assert "not a decision the researcher" in made.reason and "they said so" in made.reason
+    assert held == [made]
 
 
 @pytest.mark.parametrize(

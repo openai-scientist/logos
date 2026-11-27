@@ -44,7 +44,7 @@ def answered(by: str, text: str = ""):
     """The words the pipeline gives a tool when the one who approved it has answered."""
     who, said = _answered_by.set(by), _answer_text.set(text)
     try:
-        with under_answer("answer:test" if by == "researcher" else ""):
+        with under_answer("gate:test" if by == "researcher" else ""):
             yield
     finally:
         _answered_by.reset(who)

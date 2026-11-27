@@ -416,7 +416,7 @@ def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_expo
             by="researcher",
             reason="Country drives both",
             stage="hypothesis",
-            answer_ref="quote:said",
+            answer_ref="gate:said",
         )
         ledger.imply_orders(ws)
         implied = in_force(ledger.records(ws), COLUMN_TIME, "Country")
@@ -472,7 +472,7 @@ def test_a_tier_the_researcher_confirmed_in_an_earlier_stage_is_not_asked_again(
             by="researcher",
             reason=f"what the researcher said in the {stage} stage",
             stage=stage,
-            answer_ref="quote:said",
+            answer_ref="gate:said",
             evidence_refs=["said:said:8806eccac99c"],  # the shape stored in run2a
         )
     held = ledger.records(ws)
@@ -544,7 +544,7 @@ def test_the_timing_gap_names_only_the_columns_nobody_placed(at_timing, placed_b
                 reason="what the researcher said in the hypothesis stage",
                 stage="hypothesis",
                 evidence_refs=["said:said:8806eccac99c"],
-                answer_ref="quote:said",
+                answer_ref="gate:said",
             )
     open_ = [item.column for item in ranked_columns(ws)]
     _note_open_timing(ws)

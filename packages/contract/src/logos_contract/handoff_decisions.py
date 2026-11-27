@@ -28,6 +28,9 @@ from logos_contract.base import ContractModel
 
 __all__ = [
     "ADJUSTMENT_SET",
+    "ANY_VALUE",
+    "RESEARCHER_DECISIONS",
+    "RESEARCHER_OBJECTS",
     "ANSWER_SELECTED",
     "ASSIGNMENT",
     "ASSIGNMENTS",
@@ -211,6 +214,77 @@ EXPLORATION_SEEN = "exploration_seen"
 #: A confirmed finding of a stage's review that names no record, written by code with what was
 #: done about it: ``{"severity", "issue", "target", "outcome"}``; the subject is its challenge id.
 REVIEW_FINDING = "review_finding"
+
+#: The decisions the researcher may own, by kind, each with why it is theirs. A record
+#: ``by="researcher"`` of any other kind is not written as theirs: the agent or code records it and
+#: cites the researcher's answer in ``evidence_refs``. ``goal``: what the research asks. ``plan``:
+#: what the Lock approves. ``claim``: the final claim and the acceptance of a stage's result (the
+#: table's verdict is code's until they accept it).
+#: ``premise``: a premise of a claim that only their word grounds. ``data``: what the table holds
+#: and means, which only they may change. ``statement``: a fact about themselves or their own
+#: words, which no one else can give. What the code or the agent derives (the rows a seen result
+#: touched, a finding of a review) is never on the list.
+RESEARCHER_DECISIONS: dict[str, str] = {
+    "claim_part": "goal",
+    "question_kind": "goal",
+    "hypothesis_aim": "goal",
+    "direction": "goal",
+    "mechanism": "goal",
+    "margin": "goal",
+    "gap": "goal",
+    "rival": "goal",
+    "adjustment_set": "plan",
+    "rows_kept": "plan",
+    "exposure_form": "plan",
+    "family": "plan",
+    "claim": "claim",
+    "answer_selected": "claim",
+    "next_step": "claim",
+    "fitness": "claim",
+    "column_time": "premise",
+    "covariate_role": "premise",
+    "unmeasured_cause": "premise",
+    "assignment": "premise",
+    "column_meaning": "data",
+    "column_unit": "data",
+    "column_type": "data",
+    "column_measure": "data",
+    "column_role": "data",
+    "question_column": "data",
+    "sensitive": "data",
+    "origin_part": "statement",
+    "prior_look": "statement",
+    "student_forecast": "statement",
+}
+#: The workspace objects only the researcher may write (``Actor.user``), by name, with why; any
+#: other object is written by the agent or code with the researcher's answer in its evidence.
+RESEARCHER_OBJECTS: dict[str, str] = {
+    "lock": "plan",
+    "floor_choices": "plan",
+    "finding_choice": "plan",
+    "claim_acceptances": "claim",
+    "student_claim": "goal",
+    "selected_set": "goal",
+    "selected_gaps": "goal",
+    "hypotheses": "goal",
+    "dictionary": "data",
+    "cross_rules": "data",
+    "source_attributes": "data",
+    "question_map": "data",
+    "population_answer": "data",
+    "survey_design": "data",
+    "anomalies": "data",
+    "confirmations": "data",
+    "fitness": "data",
+    "provenance": "statement",
+    "prior_knowledge": "statement",
+    "student_forecasts": "statement",
+    "researcher_notes": "statement",
+    "timing": "premise",
+}
+#: The value (or subject) of an option's ``sets`` entry that stands for whatever the shown
+#: deliverable holds there: a plan a lock approves, the roles a researcher confirms as they stand.
+ANY_VALUE = "*"
 
 #: The values of a ``covariate_role``. ``cannot_tell``: the parts stated leave the role open.
 #: ``contested``: two independent readings of the parts give two roles (``Decision.readings``), or

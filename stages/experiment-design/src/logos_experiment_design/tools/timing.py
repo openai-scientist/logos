@@ -227,6 +227,22 @@ def _proposal_line(ws: Workspace, name: str, proposed: dict[str, tuple[str, str]
     return f' The design agent proposes {word}: "{why}"; only your answer confirms it.'
 
 
+def _given_at(ctx: RunContext, earlier: EarlierAnswer | None) -> dict[str, str]:
+    """The answer an order settled in an earlier run was given at: the gate or the words of the
+    record the Platform holds, so the order rests on that answer and not on this run's."""
+    premise = next(
+        (
+            p
+            for p in settled_orders(ctx)
+            if earlier is not None and p.record_id == earlier.record_id
+        ),
+        None,
+    )
+    if premise is None:
+        return {}
+    return {"answer_ref": premise.record.answer_ref or "", "said": premise.record.reason}
+
+
 def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:
     """The exposure and the outcome that the line ``item`` asks about."""
     hypothesis = hypothesis_of(ws, item.hypotheses[0]) or {}
@@ -940,6 +956,7 @@ def _settle(
                     _order_pair(ws, item)[1],
                     AFTER,
                     refs=[carried_ref(ref.run_id, ref.record_id)] if ref is not None else [],
+                    **_given_at(ctx, ref),
                 )
                 continue
             why = (
@@ -1061,7 +1078,12 @@ def _settle(
                 else ""
             )
             ledger.researcher_order(
-                ws, item.column, words.get(item.column, ""), reason=reason, refs=refs
+                ws,
+                item.column,
+                words.get(item.column, ""),
+                reason=reason,
+                refs=refs,
+                **_given_at(ctx, answer if refs else None),
             )
     # a confirmed line for a column that was not on the question is the researcher's order too
     for column, (word, quote) in (ws.get(TYPED) or {}).items():

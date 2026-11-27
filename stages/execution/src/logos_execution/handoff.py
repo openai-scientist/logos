@@ -25,7 +25,7 @@ from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_forc
 from logos_contract.handoff_finding import FindingReview, ResearchFinding
 from logos_contract.tree import ResearchTree
 from logos_engine import research_ledger
-from logos_engine.decisions import DecisionRefused, of_workspace, record
+from logos_engine.decisions import DecisionRefused, of_workspace, record_downgrading
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
@@ -346,7 +346,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         )
     # the plan's records, with the challenges of this stage's review and their answers once the
     # review attached them (``decisions.attach_review``)
-    records = bundle_records(of_workspace(ws, plan.decisions), bundle)
+    records = bundle_records(ws, of_workspace(ws, plan.decisions), bundle)
     case = (ws.ctx.params or {}).get("case") or {}
     findings = build_findings(
         with_declared_prior(plan, records).model_dump(mode="json"),
@@ -358,7 +358,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         question=(case.get("problem") or {}).get("text") or None,
     )
     verdicts, step = settled_steps(bundle.verdicts, findings, plan.hypotheses)
-    records = step_records(records, findings)
+    records = step_records(ws, records, findings)
     return bundle.model_copy(
         update={
             "decisions": records,
@@ -409,11 +409,14 @@ def settled_steps(
     return found, NextStepKind(primary["next_step"]) if primary else None
 
 
-def step_records(records: list[Decision], findings: Sequence[ResearchFinding]) -> list[Decision]:
+def step_records(
+    ws: Workspace, records: list[Decision], findings: Sequence[ResearchFinding]
+) -> list[Decision]:
     """``records`` with code's ``NEXT_STEP`` record of each finding that has a step to settle."""
     for finding in findings:
         if finding.settles is not None and finding.next_step:
             records = _write(
+                ws,
                 records,
                 kind=NEXT_STEP,
                 subject=finding.hypothesis_id,
@@ -425,10 +428,13 @@ def step_records(records: list[Decision], findings: Sequence[ResearchFinding]) -
     return records
 
 
-def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list[Decision]:
+def bundle_records(
+    ws: Workspace, upstream: Sequence[Decision], bundle: EvidenceBundle
+) -> list[Decision]:
     """The plan's records, then the stage's own: the claim code read from the locked rule for
     each main hypothesis, then the researcher's acceptance of a claim. A write the record in
-    force refuses leaves that record as it is. The next step is the finding's (``step_records``)."""
+    force refuses leaves that record as it is, and the stage review lists why. The next step is
+    the finding's (``step_records``)."""
     records = list(upstream)
     writes = []
     for verdict in bundle.verdicts:
@@ -439,12 +445,13 @@ def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list
         rule = f"the locked rule {assessment.get('rule_id')}: {assessment.get('reason')}"
         writes.append(dict(kind=CLAIM, subject=hid, value=assessment["value"], reason=rule))
     for kind in writes:
-        records = _write(records, by="code", derived=True, **kind)
+        records = _write(ws, records, by="code", derived=True, **kind)
     for accepted in bundle.claim_acceptances:
         if not accepted.accepted:
             continue
         claim = in_force(records, CLAIM, accepted.hypothesis_id)
         records = _write(
+            ws,
             records,
             kind=CLAIM,
             subject=accepted.hypothesis_id,
@@ -453,7 +460,10 @@ def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list
             reason=accepted.teach_back,
             # their sentence, stored when they accepted, is the answer the record rests on
             **(
-                {"answer_ref": f"quote:teach_back:{accepted.hypothesis_id}"}
+                {
+                    "answer_ref": f"quote:teach_back:{accepted.hypothesis_id}",
+                    "said": accepted.teach_back,
+                }
                 if accepted.by == "user"
                 else {}
             ),
@@ -461,10 +471,14 @@ def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list
     return records
 
 
-def _write(records: list[Decision], **fields: Any) -> list[Decision]:
+def _write(ws: Workspace, records: list[Decision], **fields: Any) -> list[Decision]:
+    """``records`` with one record. A researcher's no answer of theirs allows is written as the
+    agent's with the refusal in its reason; a write the record in force refuses is listed by the
+    stage review."""
     try:
-        return record(records, stage=names.ENGINE_KEY, **fields)[0]
-    except DecisionRefused:
+        return record_downgrading(records, stage=names.ENGINE_KEY, **fields)[0]
+    except DecisionRefused as why:
+        ws.note_decided(f"Not recorded: {fields['kind']} of {fields['subject']}: {why}")
         return records
 
 

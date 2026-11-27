@@ -534,6 +534,8 @@ def _wrapped(
                             label=next((o.label for o in offered if o.id == picked), ""),
                             text="",
                             by="researcher",
+                            # the gate they picked at, so a record under this call cites it
+                            gate_id=getattr(ctx, "last_gate_id", ""),
                         ),
                     )
         finally:
@@ -575,20 +577,32 @@ def _wrapped(
             spoke = mine[-1].typed.strip() if mine[-1].answered_by == "researcher" else ""
             said = _answer_text.set(spoke)
             try:
-                with under_answer(f"answer:{mine[-1].action}:{mine[-1].args_digest}:{chosen}"):
+                gate = getattr(ctx, "last_gate_id", "")
+                with under_answer(
+                    f"gate:{gate}"
+                    if gate
+                    else f"answer:{mine[-1].action}:{mine[-1].args_digest}:{chosen}"
+                ):
                     told = await asyncio.to_thread(ht.on_option, ctx, args, chosen) or {}
             finally:
                 _answer_text.reset(said)
         elif mine and mine[-1].answered_by == "researcher" and (typed := mine[-1].typed.strip()):
-            with under_answer(f"answer:{mine[-1].action}:{mine[-1].args_digest}:words"):
-                if ht.on_words is not None:
-                    # the researcher's own words may name a record by its id
-                    told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
-                    # what the stage already applied from the words is not read again
-                    typed = str(told.pop(WORDS_LEFT, typed)).strip()
-                if statements is not None and typed:
-                    # what the words state of the study becomes the researcher's on their yes
-                    told = {**told, **await asyncio.to_thread(_take_words, ctx, statements, typed)}
+            said = _answer_text.set(typed)
+            try:
+                with under_answer(f"quote:{mine[-1].action}:{mine[-1].args_digest}"):
+                    if ht.on_words is not None:
+                        # the researcher's own words may name a record by its id
+                        told = await asyncio.to_thread(ht.on_words, ctx, args, typed) or {}
+                        # what the stage already applied from the words is not read again
+                        typed = str(told.pop(WORDS_LEFT, typed)).strip()
+                    if statements is not None and typed:
+                        # what the words state of the study becomes the researcher's on their yes
+                        told = {
+                            **told,
+                            **await asyncio.to_thread(_take_words, ctx, statements, typed),
+                        }
+            finally:
+                _answer_text.reset(said)
         return {**told, "error": reason, "outcome": outcome.value, "reason": reason}
 
     shown = ht.schema(ws) if ht.schema is not None and ws is not None else ht.tool.parameters

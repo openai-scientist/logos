@@ -287,7 +287,7 @@ def asks(ws: Workspace, question: str) -> None:
 def as_researcher() -> Iterator[None]:
     """Run the calls inside as an action the researcher approved after seeing it."""
     token = _answered_by.set("researcher")
-    with under_answer("answer:test"):
+    with under_answer("gate:test"):
         try:
             yield
         finally:

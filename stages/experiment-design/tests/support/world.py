@@ -362,7 +362,9 @@ class StubCtx:
         by, option_id, text, *rest = self.reply
         label = next((o.label for o in options if o.id == option_id), "other")
         params = rest[0] if rest else {}
-        return Answer(option_id=option_id, label=label, text=text, by=by, params=params)  # type: ignore[arg-type]
+        return Answer(
+            option_id=option_id, label=label, text=text, by=by, params=params, gate_id="g-test"
+        )  # type: ignore[arg-type]
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         self.assumed.append((question, options, default, reason))
@@ -733,7 +735,7 @@ def lock(ctx: StubCtx, ws: Workspace, said: str = TEACH_BACK, by: str = "researc
     # the gate passes on only the words a researcher typed
     who, typed = _answered_by.set(by), _answer_text.set(said if by == "researcher" else "")
     try:
-        with under_answer("answer:test" if by == "researcher" else ""):
+        with under_answer("gate:test" if by == "researcher" else ""):
             return call(ctx, ws, "lock_plan")
     finally:
         _answered_by.reset(who)

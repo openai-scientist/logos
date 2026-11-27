@@ -194,6 +194,8 @@ class Reading:
     #: Columns the researcher says they cannot place, each with their words: shown, never
     #: recorded, and no part to ask about.
     open: tuple[tuple[str, str], ...] = ()
+    #: The words of the researcher this reading is of, as they typed them.
+    said: str = ""
 
     def __bool__(self) -> bool:
         return bool(self.statements or self.unplaced or self.open or self.requests)
@@ -370,7 +372,7 @@ def read(ctx: Any, text: str, frame: Frame) -> Reading:
         )
     except Exception:  # noqa: BLE001 - words nobody could read stay the researcher's request
         logger.warning("the researcher's words could not be read", exc_info=True)
-        return Reading(requests=(words,))
+        return Reading(requests=(words,), said=words)
     return _checked(result.output.items if result.output else [], words, frame)
 
 
@@ -515,6 +517,7 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
         requests=tuple(dict.fromkeys(requests + loose)),
         dropped=dropped,
         open=tuple((c, q) for c, q in open_.items() if (COLUMN_TIME, c) not in statements),
+        said=text,
     )
 
 
@@ -610,6 +613,7 @@ def _merged(held: Reading, new: Reading) -> Reading:
         requests=tuple(dict.fromkeys([*held.requests, *new.requests])),
         dropped=held.dropped + new.dropped,
         open=tuple((c, q) for c, q in left.items() if (COLUMN_TIME, c) not in kept),
+        said="\n".join(x for x in (held.said, new.said) if x),
     )
 
 
@@ -654,13 +658,17 @@ def confirm(
     return (), shown
 
 
-def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: str) -> list[str]:
+def record(
+    ws: Workspace, statements: Sequence[Statement], frame: Frame, key: str, said: str
+) -> tuple[list[str], list[str]]:
     """Write each confirmed statement as the researcher's record, confirmed, with their quote as
-    the reason and the question that confirmed it as the evidence; the lines written."""
-    written = []
+    the reason and the question that confirmed it as the evidence; ``said`` is their words, which
+    the quote must be in. The lines written, and for each statement not written the line and why
+    (a record they may not make, or one that may not overrule the record in force)."""
+    written, refused = [], []
     for s in statements:
         try:
-            note(
+            made = note(
                 ws,
                 frame.upstream(ws),
                 stage=frame.stage,
@@ -671,12 +679,18 @@ def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: st
                 reason=s.quote,
                 evidence_refs=[f"said:{key}"],
                 answer_ref=f"quote:{key}",
+                said=said,
+                quote=s.quote,
             )
         except DecisionRefused as exc:
             logger.info("a confirmed statement was not written: %s", exc)
+            refused.append(f"{s.line}: {exc}")
             continue
-        written.append(s.line)
-    return written
+        if made.by == "researcher":
+            written.append(s.line)
+        else:
+            refused.append(f"{s.line}: {made.reason}")
+    return written, refused
 
 
 def _left(ws: Workspace, frame: Frame, reading: Reading) -> Reading:
@@ -705,12 +719,14 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         of_workspace(ws, frame.upstream(ws)),
     )
     shown = _left(ws, frame, shown)
-    written = record(ws, confirmed, frame, key) if confirmed else []
+    written, refused = record(ws, confirmed, frame, key, shown.said) if confirmed else ([], [])
     if written and frame.recorded is not None:
         frame.recorded(ctx, ws, confirmed)
     told: dict[str, Any] = {}
     if written:
         told["recorded_as_researcher"] = written
+    if refused:
+        told["not_recorded_as_researcher"] = refused
     if shown.statements and not confirmed:
         told["not_confirmed"] = [s.line for s in shown.statements]
     if shown.unplaced:

@@ -20,7 +20,7 @@ from .harness import Workspace, requests
 KINDS = tuple(k.value for k in RivalKind)
 
 #: ``write(kind=, subject=, value=, by=, reason=, evidence_refs=)`` returns the record in force
-#: afterwards (anything with an ``id``), or None when the writer refused it.
+#: afterwards (anything with an ``id`` and a ``by``), or None when the writer refused it.
 Write = Callable[..., Any]
 
 
@@ -76,7 +76,11 @@ def add(
             }
         # the statement is found word for word in their request: their own quote stands for it
         by, refs = "researcher", [f"request:{request['id']}"]
-        quoted = {"answer_ref": f"quote:request:{request['id']}"}
+        quoted = {
+            "answer_ref": f"quote:request:{request['id']}",
+            "said": request["quote"],
+            "quote": words,
+        }
     predicts = " ".join(observable.split())
     found = write(
         kind=RIVAL,
@@ -97,4 +101,7 @@ def add(
     if found is None:
         return {"error": "the record of this rival was refused: a stronger record of it stands"}
     closed = bool(request_id) and requests.close(ws, request_id, entry)
-    return {"record": found.id, "by": by, "request_closed": closed}
+    told: dict[str, Any] = {"record": found.id, "by": found.by, "request_closed": closed}
+    if found.by != by:
+        told["not_recorded_as_researcher"] = found.reason
+    return told

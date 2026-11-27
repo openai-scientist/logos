@@ -47,6 +47,7 @@ from logos_contract.activity import ContentPayload
 from logos_contract.artifacts import ProjectViews
 from pydantic import BaseModel, Field, SecretStr
 
+from .answering import OptionSets
 from .ask_text import (
     ASK_MAX_CHARS,
     IN_REPORT,
@@ -343,6 +344,9 @@ class AskOption(BaseModel):
     facts: list[OptionFact] = Field(default_factory=list)  # computed by code, never by a model
     source_refs: list[str] = Field(default_factory=list)
     strategy: str = ""  # how the option was built, when options come from different strategies
+    #: What choosing this option decides in the researcher's name; read by ``decisions.record``
+    #: and never sent with the question. Empty when it decides nothing only they may own.
+    sets: list[OptionSets] = Field(default_factory=list, exclude=True)
 
 
 class Answer(BaseModel):
@@ -355,6 +359,8 @@ class Answer(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     #: The id of the gate the researcher answered; empty for an answer no gate carried.
     gate_id: str = ""
+    #: What the option they chose decides (``AskOption.sets``); empty for their own words.
+    sets: list[OptionSets] = Field(default_factory=list)
 
     def ref(self, scope: str = "") -> str:
         """The id a decision cites as standing on this answer: the gate it answered, else
@@ -1295,6 +1301,7 @@ class RunContext:
             by="researcher" if given.actor == "user" else "agent",
             params=dict(given.params),
             gate_id=self.last_gate_id,
+            sets=next((o.sets for o in options if o.id == option_id), []),
         )
 
     def _typing(self, option: AskOption) -> AskOption:

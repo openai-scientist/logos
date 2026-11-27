@@ -157,7 +157,7 @@ def _researcher(cards, option=confirmations.TIME_ACCEPT, typed=""):
     def ask(question, options, recommended, why, **_):
         assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
-        return Answer(option_id=option, label=option, text=typed, by="researcher")
+        return Answer(option_id=option, label=option, text=typed, by="researcher", gate_id="g-test")
 
     return ask
 
@@ -174,7 +174,7 @@ def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
         assert 2 <= len(options) <= 3
         cards.append([o.id for o in options])
         option = next(answers)
-        return Answer(option_id=option, label=option, text="", by="researcher")
+        return Answer(option_id=option, label=option, text="", by="researcher", gate_id="g-test")
 
     ctx.ask = ask
     confirmations.ask_timing(ctx, ws)
@@ -186,7 +186,8 @@ def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
 
 
 @pytest.mark.parametrize(
-    ("explicit", "researchers"), [(False, 0), (True, 2)]  # True: the positive control
+    ("explicit", "researchers"),
+    [(False, 0), (True, 2)],  # True: the positive control
 )
 def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_researcher(
     state, explicit, researchers
@@ -201,7 +202,7 @@ def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_re
 
     def ask(question, options, recommended, why, **_):
         option = next(chosen) if explicit else recommended
-        return Answer(option_id=option, label=option, text="", by="researcher")
+        return Answer(option_id=option, label=option, text="", by="researcher", gate_id="g-test")
 
     ctx.ask = ask
     confirmations.ask_timing(ctx, ws)
@@ -282,4 +283,7 @@ def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path,
 
     assert (cards == []) is same_file
     record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "JobSat")
-    assert (record.by == "researcher") is same_file
+    # a reused answer names no gate and no words of theirs, so it is kept as the agent's record
+    # that cites the earlier answer; with another file nothing was reused
+    assert record.by != "researcher"
+    assert any(r.startswith("earlier:") for r in record.evidence_refs) is same_file

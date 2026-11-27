@@ -62,7 +62,7 @@ def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_aft
             value="after",
             by="researcher",
             reason="said",
-            answer_ref="quote:said",
+            answer_ref="gate:said",
         )
         assert held[0] in (lock_refusal(ws) or "")
         # their own answer, to keep adjusting for it with their reason, lets it stay
@@ -153,7 +153,7 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
             value=1.0,
             by="researcher",
             reason="1 point on the scale",
-            answer_ref="quote:said",
+            answer_ref="gate:said",
         )
         build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
         rule = mapping(ws, "decision_rules")["H1"]
@@ -341,6 +341,6 @@ def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbi
             value=sorted(held),
             by="researcher",
             reason="the main set approved with the plan",
-            answer_ref="quote:said",
+            answer_ref="gate:said",
         )
         assert described.differences(ws, "H1") == ([], [])
