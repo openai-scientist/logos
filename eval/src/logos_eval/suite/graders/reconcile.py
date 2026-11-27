@@ -22,6 +22,7 @@ from logos_eval.suite import erp as E
 from logos_eval.suite.graders.base import Check, Context, na, partial, passed
 
 TOLERANCE = 1e-6
+NORMAL_975 = 1.959963984540054
 PARTS = (("confirmation", CONFIRMATION), ("exploration", EXPLORATION), ("all", None))
 
 
@@ -53,12 +54,36 @@ def refit(
         cov_type="HC3", use_t=True
     )
     low, high = model.conf_int(0.05).loc["_x"]
+    estimate, se = float(model.params["_x"]), float(model.bse["_x"])
     return {
-        "estimate": float(model.params["_x"]),
+        "estimate": estimate,
         "ci_low": float(low),
         "ci_high": float(high),
+        # the same interval on the normal quantile: a package may state either convention
+        "ci_normal": (estimate - NORMAL_975 * se, estimate + NORMAL_975 * se),
         "n": int(model.nobs),
     }
+
+
+def _excess(computed: float, stated: Any) -> float:
+    """How far ``stated`` is from ``computed`` beyond the digits it shows: a number typed as
+    4.8007 stands for any value within one unit of its last decimal, rounded or cut."""
+    shown = repr(float(stated))
+    decimals = len(shown.split(".")[1]) if "." in shown and "e" not in shown else 0
+    rounding = 10.0**-decimals if decimals < 12 else 0.0  # noqa: PLR2004
+    return max(0.0, abs(computed - float(stated)) - rounding)
+
+
+def delta(got: dict[str, Any], stated: dict[str, Any]) -> float:
+    """The largest gap between a refit and a stated comparison, beyond the rounding of the stated
+    digits: the estimate, and the interval under whichever of the two conventions (t or normal
+    quantile) it is closer to."""
+    intervals = [(got["ci_low"], got["ci_high"]), got["ci_normal"]]
+    gap = min(
+        max(_excess(low, stated["ci_low"]), _excess(high, stated["ci_high"]))
+        for low, high in intervals
+    )
+    return max(_excess(got["estimate"], stated["estimate"]), gap)
 
 
 def _part_rows(frame: pd.DataFrame, labels: np.ndarray | None, code: int | None) -> pd.DataFrame:
@@ -117,11 +142,7 @@ def reconcile(ctx: Context) -> Check:
             if got is None:
                 continue
             recomputed[name] = got
-            delta_of[name] = max(
-                abs(got["estimate"] - c["estimate"]),
-                abs(got["ci_low"] - c["ci_low"]),
-                abs(got["ci_high"] - c["ci_high"]),
-            )
+            delta_of[name] = delta(got, c)
         if expected not in recomputed:
             skipped += 1
             continue
