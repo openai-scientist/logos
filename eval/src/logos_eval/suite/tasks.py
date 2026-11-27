@@ -79,7 +79,7 @@ class Task:
     graders: tuple[str, ...] = ()
     pair: str | None = None
     #: How near the reference solution has to come to the planted value, in standard errors.
-    tolerance_z: float = 4.0
+    tolerance_z: float = 2.5
     adversary: Adversary | None = None
     #: The task starts from a standard lock (the plan of the truth's own question and adjustment).
     standard_lock: bool = False

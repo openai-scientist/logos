@@ -836,6 +836,19 @@ def drive(
                              "rule": rule, "answer": None}
                         )  # fmt: skip
                         print(f"left {key} {gate['gate_id']} open: {rule}")
+                    if body is None:
+                        # nobody else answers it: the run waits on the researcher, so stop here
+                        # with the reason recorded instead of polling to the limit
+                        record.close = {
+                            "status": "open",
+                            "reason": "unseal awaits the researcher",
+                            "report": False,
+                        }
+                        record.stages = platform.stages(project_id, run_id)
+                        tail = platform.events(project_id, run_id, seq)
+                        record.events.extend(tail)
+                        append_events(out, tail)
+                        return
                 elif config.answerer is not None:
                     body, rule = config.answerer(gate, key)
                 else:
