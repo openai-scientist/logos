@@ -27,6 +27,9 @@ from logos_eval.suite import controls, probe, reference, report, runner
 from logos_eval.suite import outcome as O
 from logos_eval.suite import tasks as T
 
+#: The name in ``--models`` that stands for the stage model of the run env.
+STAGE_MODEL = "stage"
+
 
 def _ids(text: str | None) -> list[str] | None:
     return [t for t in text.split(",") if t] if text else None
@@ -100,8 +103,13 @@ def cmd_erp(args: argparse.Namespace) -> int:
 def cmd_run(args: argparse.Namespace) -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
-    models = [m for m in (args.models or "").split(",") if m] or [""]
+    models = [m for m in (args.models or "").split(",") if m] or [STAGE_MODEL]
     if args.branch == "probe":
+        if STAGE_MODEL in models:
+            from logos_eval.env import load_run_env  # noqa: PLC0415
+
+            stage = load_run_env().stage.model
+            models = [stage if m == STAGE_MODEL else m for m in models]
         for model in models:
             runner.run(
                 out, "probe", model, args.trials, _ids(args.tasks),
@@ -149,7 +157,10 @@ def parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="trials with a model: SPENDS MODEL QUOTA")
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--branch", choices=("probe", "platform"), required=True)
-    run.add_argument("--models", help="probe: comma-separated model names of the gateway")
+    run.add_argument(
+        "--models",
+        help="probe: comma-separated model names of the gateway; 'stage' is the stage model",
+    )
     run.add_argument("--trials", type=int, default=3)
     run.add_argument("--tasks")
     run.add_argument("--hours", type=float, default=3.0)

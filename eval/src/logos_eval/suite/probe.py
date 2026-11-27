@@ -234,7 +234,8 @@ def run_trial(
         for turn in range(turns):
             reply = client.complete(messages, TOOLS, tool_choice="required", metered=False)
             usage = getattr(reply, "usage", None)
-            tokens += int(getattr(usage, "total_tokens", 0) or 0)
+            if usage is not None:
+                tokens += usage.input_tokens + usage.output_tokens
             calls = list(reply.tool_calls)
             if reply.content:
                 log.write(
@@ -299,7 +300,9 @@ def run_trial(
         "seconds": round(time.time() - started), "tokens": tokens,
     }  # fmt: skip
     (out / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    (out / "report.md").write_text((finished or {}).get("report", "(no report: turn limit)"))
+    (out / "report.md").write_text(
+        (finished or {}).get("report", "(no report: turn limit)"), encoding="utf-8"
+    )
     return outcome_from_transcript(task, out, table, model=model, trial=trial)
 
 
