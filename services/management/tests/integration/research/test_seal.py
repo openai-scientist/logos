@@ -17,7 +17,7 @@ from logos_contract.base import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     REVIEW_FINDINGS,
 )
-from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, Lock
 from logos_contract.jobs import JobResult
 from sqlalchemy import select
 
@@ -239,6 +239,20 @@ async def test_the_seal_holds_the_hashes_of_the_plan_the_index_the_card_and_the_
     }
 
 
+@pytest.mark.parametrize(
+    ("row_mode", "sealed"), [("confirm", True), ("explore", False)]
+)  # confirm is the positive control
+async def test_an_exploration_round_is_accepted_without_a_seal_and_a_confirming_plan_with_one(
+    env, row_mode, sealed
+):
+    harness, _, _, _, _, fakes = env
+    plan = json.dumps({"row_mode": row_mode}).encode()
+    fakes["experiment_design"].extra_artifacts.append((HANDOFF_SCHEMAS[AnalysisPlan], plan))
+    await _sealed_run(env)
+
+    assert len(await _seals(harness)) == int(sealed)
+
+
 LOCK = Lock(
     id="lock-1",
     version=1,
@@ -367,7 +381,9 @@ async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken
         await _unseal(harness, first["id"], "ask_user-1")
     await _accept(harness, client, session, project, first, fakes, "execution")
     if chose_every_row:  # the researcher locks the next plan as exploratory, with every row
-        fakes["experiment_design"].primary_content = json.dumps(EVERY_ROW_PLAN).encode()
+        fakes["experiment_design"].extra_artifacts.append(
+            (HANDOFF_SCHEMAS[AnalysisPlan], json.dumps(EVERY_ROW_PLAN).encode())
+        )
     later = env
     if (content := LATER_FILES[later_file]) is not None:
         uploaded = await upload_dataset(
@@ -742,7 +758,9 @@ async def test_a_plan_that_chose_every_row_is_accepted_only_if_no_confirmation_r
     env, call, open_seal, dataset_job
 ):
     harness, client, session, project, version, fakes = env
-    fakes["experiment_design"].primary_content = json.dumps(EVERY_ROW_PLAN).encode()
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[AnalysisPlan], json.dumps(EVERY_ROW_PLAN).encode())
+    )
     body = {
         "domains": ["education"],
         "intent": {"kind": "test", "text": "Check whether the school explains exam scores"},
