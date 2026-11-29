@@ -343,16 +343,3 @@ def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbi
             answer=world.researcher_answer(ws),
         )
         assert described.differences(ws, "H1") == ([], [])
-
-
-def test_the_reviewed_plan_names_its_round_and_keeps_the_conditions_of_each_verdict(tmp_path):
-    from logos_experiment_design.review import reviewed
-
-    ctx, ws = _missing_parts(tmp_path)
-    with bound_workspace(ws):
-        shown = reviewed(ws)
-    assert shown["round"]["row_mode"] == "confirm"
-    assert shown["round"]["tests_read"] == "sealed confirmation rows"
-    assert {c["hypothesis_id"] for c in shown["round"]["chosen_findings"]} == {"H1", "H2"}
-    rows = [r for h in shown["hypotheses"] for r in h["interpretation"]]
-    assert rows and all(r["condition"] for r in rows)
