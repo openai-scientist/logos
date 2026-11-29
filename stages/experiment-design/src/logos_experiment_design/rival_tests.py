@@ -17,6 +17,7 @@ from logos_contract.handoff_decisions import Decision, held_rivals
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
+from logos_experiment_design.workbench import state
 from logos_experiment_design.workspace import hypothesis_of
 
 #: The workspace object of the rivals the agent judged the table cannot tell from the hypothesis:
@@ -68,8 +69,9 @@ def test_of(
     them apart; None when the plan holds neither."""
     key = key_of(rival.get("statement", ""))
     for fork in forks:
-        made = fork.get("rival") or {}
-        if made and key_of(made.get("statement", "")) == key:
+        for made in fork.get("rivals") or [fork.get("rival") or {}]:
+            if not made or key_of(made.get("statement", "")) != key:
+                continue
             return {
                 "fork": fork["name"],
                 "experiment_id": fork["program"].experiment_id,
@@ -81,3 +83,25 @@ def test_of(
     if (said := said_untested.get(key)) is not None:
         return {"none": said["reason"]}
     return None
+
+
+def has_test(ws: Workspace, hid: str, statement: str) -> bool:
+    """Whether the agent made a design for the rival or said why none can tell it."""
+    key = key_of(statement)
+    if key in untested(ws, hid):
+        return True
+    return any(
+        key_of((chosen.get("rival") or {}).get("statement", "")) == key
+        for chosen in ((ws.get(state.FORKS) or {}).get(hid) or {}).values()
+    )
+
+
+def gap_closed(ws: Workspace, gap: dict[str, Any]) -> bool:
+    """Whether a gap of a rival (field ``<hid>.rival<n>``, the n-th rival the hypothesis stage
+    named) is closed because that rival has a test or a reason."""
+    hid, _, number = str(gap["field"]).partition(".rival")
+    h = hypothesis_of(ws, hid)
+    rivals = ((h or {}).get("inquiry") or {}).get("rivals") or []
+    if not number.isdigit() or not 0 < int(number) <= len(rivals):
+        return False
+    return has_test(ws, hid, str(rivals[int(number) - 1].get("statement", "")))

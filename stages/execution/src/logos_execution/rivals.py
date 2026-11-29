@@ -26,6 +26,7 @@ from logos_execution.workspace import mapping, plan_of, put
 
 KEY = "rival_tests"
 DESIGNED, EVALUE, NOT_TESTABLE, GAP = "designed", "evalue", "not_testable", "gap"
+COMPUTED_ONCE = "a test after the unseal runs one computation; no second path checks it"
 
 
 def _rival_test(
@@ -39,13 +40,15 @@ def _rival_test(
         "rival": rival,
     }
     told = rival.get("test") or {}
+    unmeasured = rival.get("kind") == "confounder" and not rival.get("columns")
     if "fork" in told:
         results = mapping(ws, "results")
-        planned = (results.get(programs.main_program(plan_of(ws), hid).experiment_id) or {}).get(
-            "estimate"
-        )
+        main = programs.main_program(plan_of(ws), hid).experiment_id
+        planned = (results.get(main) or {}).get("estimate")
+        if planned is None:
+            return {**entry, "test": GAP, "reason": "the main program has no estimate to compare"}
         result = results.get(told["experiment_id"])
-        if result is None or planned is None:
+        if result is None:
             return {**entry, "test": GAP, "reason": "the locked test has no result to read"}
         return {
             **entry,
@@ -55,11 +58,23 @@ def _rival_test(
             "predicts": told["predicts"],
             "planned": planned,
             "result": {k: result[k] for k in ("estimate", "not_computed") if k in result},
+            # a fork has the second path only when it ran one; otherwise it is computed once
+            **(
+                {"second_path": result["second_path"]["status"]}
+                if result.get("second_path")
+                else {"computed_once": COMPUTED_ONCE}
+            ),
         }
+    found = mapping(ws, "evalues").get(hid) if unmeasured else None
     if "none" in told:
-        return {**entry, "test": NOT_TESTABLE, "reason": told["none"]}
-    if rival.get("kind") == "confounder" and not rival.get("columns"):
-        found = mapping(ws, "evalues").get(hid)
+        # the agent's reason stands, and the E-value of an unmeasured cause stays beside it
+        return {
+            **entry,
+            "test": NOT_TESTABLE,
+            "reason": told["none"],
+            **({"evalue": found} if found and "gap" not in found else {}),
+        }
+    if unmeasured:
         if not found:
             return {**entry, "test": GAP, "reason": "the main result has no E-value"}
         if "gap" in found:

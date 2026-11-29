@@ -56,6 +56,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: giả thuyết đối thủ '{statement}' không nêu cột nào của bảng, nên thiết kế không "
         "điều chỉnh theo nó được và bảng không phân biệt nó với giả thuyết",
     ),
+    "rival_not_tested": (
+        "{hid}: the hypothesis stage found that the table can tell the rival '{statement}' from "
+        "the hypothesis, and the plan holds no design that does, nor a reason that none can; "
+        "set_fork makes one",
+        "{hid}: giai đoạn giả thuyết thấy bảng phân biệt được giả thuyết đối thủ '{statement}' "
+        "với giả thuyết, mà kế hoạch chưa có thiết kế nào làm việc đó, cũng chưa có lý do rằng "
+        "không thể; set_fork tạo thiết kế đó",
+    ),
     "rival_column_barred": (
         "{hid}: {column} would adjust for the rival '{statement}' but code bars it: {why}",
         "{hid}: {column} sẽ điều chỉnh theo giả thuyết đối thủ '{statement}' nhưng code chặn "
@@ -286,6 +294,7 @@ KIND_LABELS = {
     "family_replaced": "họ mô hình bị thay",
     "comparison_not_set": "chưa đặt phép so sánh",
     "rival_without_column": "giả thuyết đối thủ không có cột",
+    "rival_not_tested": "giả thuyết đối thủ chưa có kiểm định",
     "rival_column_barred": "cột của giả thuyết đối thủ bị chặn",
     "rival_not_adjusted": "giả thuyết đối thủ chưa điều chỉnh",
     "common_cause_left_out": "nguyên nhân chung bị để ngoài bộ điều chỉnh",

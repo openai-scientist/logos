@@ -37,6 +37,11 @@ NEEDS_EVENT = frozenset({"logistic_regression"})
 REVIEW_FINDING_OPEN = "review_finding_open"
 NO_EXPLORATION_ROWS = "no_exploration_rows"
 FAMILY_NOT_CHOSEN = "family_not_chosen"
+#: A rival that names no column of the table; closed once the agent made a design for it or said
+#: why none can tell it from the hypothesis.
+RIVAL_WITHOUT_COLUMN = "rival_without_column"
+#: A rival the hypothesis stage found distinguishable that the plan holds no test or reason for.
+RIVAL_NOT_TESTED = "rival_not_tested"
 #: Code built a family that adjusts in place of the pick, which the timing rule would refuse.
 FAMILY_REPLACED = "family_replaced"
 #: The researcher was not asked which columns came before the exposure.
@@ -79,6 +84,7 @@ def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
     researcher was asked, because the plan then holds their reply, or that they gave none; a part
     the agent can make leaves it while what it made holds (``choices.DONE_WHEN``), and comes back
     when a rebuild makes it stale."""
+    from logos_experiment_design import rival_tests  # noqa: PLC0415
     from logos_experiment_design.workbench.choices import DONE_WHEN  # noqa: PLC0415
 
     return [
@@ -86,6 +92,10 @@ def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
         for gap in ws.get(GAPS) or []
         if (gap["kind"] not in ASKED_SINCE or ws.get(ASKED_SINCE[gap["kind"]]) is None)
         and not (gap["kind"] in DONE_WHEN and DONE_WHEN[gap["kind"]](ws))
+        and not (
+            gap["kind"] in (RIVAL_WITHOUT_COLUMN, RIVAL_NOT_TESTED)
+            and rival_tests.gap_closed(ws, gap)
+        )
     ]
 
 

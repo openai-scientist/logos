@@ -54,9 +54,10 @@ def finding(entry: Mapping[str, Any]) -> str:
     design the plan locked for the rival, with what each explanation predicted it would show."""
     test = entry["test"]
     if test == "not_testable":
+        kept = " The E-value of the main estimate stands beside it." if entry.get("evalue") else ""
         return (
             "the design stage judged that the table cannot tell it from the hypothesis: "
-            f"{entry['reason']}."
+            f"{entry['reason']}.{kept}"
         )
     if test == "gap":
         return f"not computed: {entry['reason']}."
@@ -76,5 +77,11 @@ def finding(entry: Mapping[str, Any]) -> str:
         f"the design '{entry['fork']}', locked with the plan to tell it from the hypothesis, gives "
         f"{_with_interval(estimate)}, against {_with_interval(planned)} in the plan: "
         f"{_movement(estimate, planned)}. The hypothesis predicted: {predicts['hypothesis']} The "
-        f"rival predicted: {predicts['rival']} It changes no verdict."
+        f"rival predicted: {predicts['rival']} "
+        + (
+            f"Computed once ({entry['computed_once']}); "
+            if entry.get("computed_once")
+            else f"Second computation: {entry['second_path']}; "
+        )
+        + "it changes no verdict."
     )

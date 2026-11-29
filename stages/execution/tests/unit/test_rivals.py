@@ -42,7 +42,7 @@ def _plan(rival):
             {"kind": "mediator", "statement": "acts through z", "test": DESIGNED},
             {"H1-main": {"estimate": ESTIMATE}, "H1-fork-1": FORK},
             "designed",
-            {"fork", "experiment_id", "predicts", "planned", "result"},
+            {"fork", "experiment_id", "predicts", "planned", "result", "computed_once"},
         ),
         (
             {"kind": "mediator", "statement": "acts through z", "test": DESIGNED},
@@ -56,10 +56,30 @@ def _plan(rival):
             "not_testable",
             {"reason"},
         ),
+        (
+            {"kind": "mediator", "statement": "acts through z", "test": DESIGNED},
+            {"H1-fork-1": FORK},
+            "gap",
+            {"reason"},
+        ),
+        (
+            {"kind": "confounder", "statement": "unmeasured", "test": {"none": "no column of it"}},
+            {},
+            "not_testable",
+            {"reason", "evalue"},
+        ),
         ({"kind": "selection", "statement": "one site", "columns": ["s"]}, {}, "gap", {"reason"}),
         ({"kind": "confounder", "statement": "unmeasured"}, {}, "evalue", {"evalue"}),
     ],
-    ids=["designed", "locked test without a result", "reason", "no test", "unmeasured cause"],
+    ids=[
+        "designed",
+        "locked test without a result",
+        "no main estimate",
+        "reason and E-value",
+        "reason",
+        "no test",
+        "unmeasured cause",
+    ],
 )
 def test_each_rival_reads_what_the_plan_locked_for_it(rival, results, test, keys):
     held = Held(_plan(rival), results=results, evalues={"H1": EVALUE})
@@ -70,3 +90,13 @@ def test_each_rival_reads_what_the_plan_locked_for_it(rival, results, test, keys
     if test == "designed":
         assert entry["result"] == FORK and entry["planned"] == ESTIMATE
         assert entry["predicts"] == PREDICTS
+
+
+def test_a_missing_main_estimate_and_a_missing_locked_result_are_told_apart():
+    rival = {"kind": "mediator", "statement": "acts through z", "test": DESIGNED}
+    reasons = []
+    for results in ({"H1-main": {"estimate": ESTIMATE}}, {"H1-fork-1": FORK}):
+        held = Held(_plan(rival), results=results)
+        run_rival_tests(held)
+        reasons.append(held.objects[KEY][0]["reason"])
+    assert reasons[0] != reasons[1]

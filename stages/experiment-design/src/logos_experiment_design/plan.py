@@ -668,11 +668,16 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
         kept = min(same, key=_weight)
         names = [f["name"] for f in same if f is not kept]
         merged = {**kept, "also": names} if names else kept
-        # the rival a fork answers and the reason the agent gave stay when code's own fork of the
-        # same computation is the one kept
-        for part in ("rival", "reason"):
-            if part not in merged and (said := next((f[part] for f in same if f.get(part)), None)):
-                merged = {**merged, part: said}
+        # the reason the agent gave stays when code's own fork of the same computation is the one
+        # kept
+        if "reason" not in merged and (
+            said := next((f["reason"] for f in same if f.get("reason")), None)
+        ):
+            merged = {**merged, "reason": said}
+        # every rival that one computation answers stays, each with its own predictions;
+        # ``rival`` is the first of them
+        if told := [f["rival"] for f in same if f.get("rival")]:
+            merged = {**merged, "rival": told[0], "rivals": told}
         found.append(_with_purpose(merged, same, main))
     return found
 

@@ -323,8 +323,17 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         }
     _put(ws, state.FORKS, hid, held or None)
     choices.apply_robustness(ws, hid)
+    changed = (
+        {
+            "purpose_set_by_code": f"you gave {args.purpose}; a design that tells a rival from the "
+            f"hypothesis is sealed as {adjustment.RIVAL_TEST}"
+        }
+        if not args.remove and args.rival and args.purpose not in (None, adjustment.RIVAL_TEST)
+        else {}
+    )
     return accepted(
         hypothesis_id=hid,
+        **changed,
         forks=[f["name"] for f in (mapping(ws, "robustness").get(hid) or {}).get("forks") or []],
         gaps=_gaps(ws, hid),
         note="the execution stage runs it beside the design of the plan; it never changes the "
