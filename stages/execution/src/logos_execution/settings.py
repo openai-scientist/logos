@@ -47,6 +47,15 @@ class ExecutionSettings(BaseModel):
     # the longest a tree job waits in the queue behind other researchers' jobs while a runner is
     # online; the job's own wait starts when a runner claims it
     search_queue_seconds: int = Field(1800, ge=1)
+    # The second computation of an approach committed to the confirmation rows: another agent
+    # rewrites the analysis from the locked specification alone. Its turns and tokens, and the
+    # relative gap within which the two estimates and their intervals count as the same number.
+    second_agent_max_turns: int = Field(16, ge=1)
+    second_agent_max_tokens: int = Field(120_000, ge=1)
+    # the least the stage budget must hold to start it; with less, the first computation stands
+    # as computed once
+    second_agent_min_tokens: int = Field(20_000, ge=1)
+    second_agent_tolerance: float = Field(1e-3, gt=0, lt=1)
     search_max_overlap_outside: float = Field(0.10, ge=0, le=1)  # held-out exposure odds outside
     search_max_smd: float = Field(0.25, ge=0)  # weighted covariate imbalance
     # a loss within this share of the best counts as a tie, which the earliest approach wins

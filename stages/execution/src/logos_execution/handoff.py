@@ -97,7 +97,14 @@ def package_of(ws: Workspace) -> dict[str, Any]:
         # the approaches the search ran, each from a run result, with the code of each so a third
         # party can run it; the committed one's confirm run is computed once
         code = {n["node_id"]: n["code"] for n in search.nodes_of(ws)}
-        package["search"] = [{**row, "code": code[row["node_id"]]} for row in tried]
+        package["search"] = [
+            {
+                **row,
+                "code": code[row["node_id"]],
+                **({"second_code": s} if (s := search.second_code(ws, row["node_id"])) else {}),
+            }
+            for row in tried
+        ]
     return package
 
 

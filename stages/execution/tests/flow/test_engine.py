@@ -13,12 +13,21 @@ from typing import Any
 
 import pytest
 from logos_contract.artifacts.evidence import EvidenceRecords
+from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, result_sha256
 from logos_contract.handoff import EvidenceBundle
 from logos_contract.handoff_decisions import CLAIM, COLUMN_TIME
+from logos_contract.jobs import (
+    BundleDiagnostics,
+    BundleEstimate,
+    BundleResult,
+    JobRequest,
+    JobResult,
+)
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.testing import EngineHarness
+from logos_engine.testing.fake_platform import TIME_FORMAT
 
-from logos_execution import names
+from logos_execution import names, rewrite, search
 from logos_execution.engine import build_spec
 from logos_execution.tools.interpret import KINDS
 from logos_execution.tools.interpret import SYSTEM_PROMPT as INTERPRETER
@@ -191,10 +200,13 @@ async def drive(
     policy: dict[str, Any] | None = None,
     answer: str = "approve",
     asked: list[str] | None = None,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Answer every question the run asks with ``answer`` until it ends; ``asked`` collects the
     prompts."""
-    run = await h.create("light", inputs=create_inputs(h, made), permission_policy=policy or POLICY)
+    inputs = create_inputs(h, made)
+    inputs["params"] = params or inputs["params"]
+    run = await h.create("light", inputs=inputs, permission_policy=policy or POLICY)
     for _ in range(900):
         state = await h.state(run)
         if state["phase"] in ("published", "failed", "cancelled"):
@@ -592,3 +604,188 @@ async def test_a_plan_that_does_not_match_its_lock_posts_nothing_and_ends_with_t
         bundle = EvidenceBundle.model_validate(json.loads(body))
         assert bundle.verdicts == [] and bundle.confirmatory_results == []
         assert bundle.ended_blind is True and bundle.next_step == "revise_plan"
+
+
+# -- the second computation of an approach written in free code ----------------------------------
+
+#: The estimate each analysis code gives, on the exploration rows and on the confirmation rows.
+CODE_VALUES = {"CODE_A": 0.41, "CODE_B": 0.41, "CODE_C": 0.55, "CODE_D": 0.41}
+SECOND = rewrite.SYSTEM_PROMPT[:40]
+
+
+class TwoAgents(ScriptedModel):
+    """The Engineer's script as ever; the second agent follows ``second``, and its tools and
+    messages are kept."""
+
+    def __init__(self, script, second):
+        super().__init__(script)
+        self.second = second
+        self.second_tools: list[set[str]] = []
+        self.second_seen: list[str] = []
+
+    def complete(self, messages, tools, **more):
+        if not messages[0]["content"].startswith(SECOND):
+            return super().complete(messages, tools, **more)
+        self.second_tools.append({t["function"]["name"] for t in tools})
+        self.second_seen.append(json.dumps(messages))
+        position = sum(1 for m in messages if m["role"] == "assistant")
+        calls = self.second[position] if position < len(self.second) else turn(("finish", {}))
+        built = [
+            ToolCall(f"second-{position}-{i}", n, json.dumps(a)) for i, (n, a) in enumerate(calls)
+        ]
+        return Reply(tool_calls=tuple(built), usage=Usage(10, 5))
+
+
+def runner(h: EngineHarness):
+    """The runner and the Platform's hold of a confirm result: an exploration run gives the
+    estimate of the code, a confirm run puts its result into the envelope under the commit that
+    names its code and gives the job a receipt."""
+
+    def answer(job: JobRequest) -> JobResult:
+        ask = job.bundle
+        # an exploration run gives 0.07 for every code, so what it shows is not the sealed number
+        value = 0.07 if ask.purpose == "explore" else CODE_VALUES[ask.code.split()[0]]
+        estimate = BundleEstimate(
+            value=value,
+            ci_low=value - 0.1,
+            ci_high=value + 0.1,
+            ci90_low=value - 0.08,
+            ci90_high=value + 0.08,
+            n_used=300,
+        )
+        if ask.purpose == "search":
+            found = BundleResult(
+                n_rows=600,
+                diagnostics=BundleDiagnostics(
+                    outcome_cv_loss=1.0, converged=True, fold_failures=0, folds=5
+                ),
+            )
+            return JobResult(status="done", runner_version="t", bundle=found)
+        if ask.purpose == "explore":
+            found = BundleResult(n_rows=600, estimate=estimate, support="stated_by_code")
+            return JobResult(status="done", runner_version="t", bundle=found)
+        digest = hashlib.sha256(ask.code.encode()).hexdigest()
+        commit = next(
+            e
+            for e in h.platform.envelope.values()
+            if e.kind == "commit"
+            and e.result["code_sha256"] == digest
+            and f"confirm:{e.entry_id}" not in h.platform.envelope
+        )
+        sealed = JobResult(
+            status="done",
+            runner_version="t",
+            bundle=BundleResult(n_rows=300, estimate=estimate, support="stated_by_code"),
+        ).model_dump(mode="json", by_alias=True)
+        entry_id = f"confirm:{commit.entry_id}"
+        received = h.platform.clock().strftime(TIME_FORMAT)
+        h.platform.envelope[entry_id] = EnvelopeEntry(
+            lock_id=commit.lock_id,
+            spec_hash=commit.spec_hash,
+            entry_id=entry_id,
+            kind="confirmatory",
+            job_id="confirm",
+            finished_at=received,
+            result=sealed,
+            result_sha256=result_sha256(sealed),
+        )
+        h.platform.receipts[entry_id] = received
+        receipt = EnvelopeReceipt(entry_id=entry_id, received_at=received)
+        return JobResult(status="done", runner_version="t", receipt=receipt)
+
+    return answer
+
+
+def _first_agent(code: str) -> list:
+    return [
+        turn(("analyze", {"hypothesis_id": "H1", "code": code, "note": "a plain fit"})),
+        turn(("run_locked", {"target": "H1-N1"})),
+        turn(("request_unseal", {})),
+        turn(("finish", {"reason": "done"})),
+    ]
+
+
+def _second_agent(code: str | None) -> list:
+    tried = turn(("try_code", {"code": code or "CODE_D"}))
+    if code is None:
+        return [tried, turn(("finish", {"reason": "cannot", "note": "the code never ran"}))]
+    return [
+        tried,
+        turn(("commit_code", {"code": code})),
+        turn(("finish", {"reason": "committed", "note": "the direct reading"})),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("second_code", "computation", "cause", "mode"),
+    [
+        # two codes that give the same number agree
+        ("CODE_B", "agreed", None, ""),
+        # a second code that gives another number: the two computations differ
+        ("CODE_C", "computations_differ", None, ""),
+        # the second agent committed nothing: the result stays computed once, with the cause
+        # (the control of the first row: the same run without a second result)
+        (None, "computed_once", "second_agent_failed", ""),
+        # the Platform refuses the second commit: computed once, with the Platform's code
+        ("CODE_B", "computed_once", "second_agent_failed: the Platform refused", "cap"),
+        # the second code is the first one: it is not independent, so it is computed once
+        ("CODE_A", "computed_once", "same code as the first computation", "same"),
+    ],
+)
+async def test_a_free_code_result_is_compared_with_an_independent_rewrite_after_the_unseal(
+    tmp_path, second_code, computation, cause, mode
+):
+    script = _second_agent(second_code)
+    if mode == "cap":
+        script[-1] = turn(("finish", {"reason": "cannot", "note": "the commit was refused"}))
+    model = TwoAgents(_first_agent("CODE_A"), script)
+    h, model, made = await start(tmp_path, model)
+    h.platform.job_handler = runner(h)
+    if mode == "cap":
+        post = h.platform._envelope
+
+        def capped(request):
+            if json.loads(request.content)["entry_id"].endswith("-S5"):
+                return h.platform._refuse("COMMIT_CAP", "The lock holds the most commits.")
+            return post(request)
+
+        h.platform._envelope = capped
+    async with h:
+        state = await drive(h, made, params={"dataset": {"dataset_version_id": "dsv-1"}})
+        assert state["phase"] == "published", state
+        (kept,) = _saved(tmp_path / "runs", "search")[-1:]
+        assert kept["commits"], kept
+        (commit,) = kept["commits"]
+        found, record = search.second_computation_of(commit)
+        assert found == computation, commit
+        if cause is None:
+            assert record["method"] == "independent_agent_same_model"
+            assert {f["status"] for f in record["fields"]} == (
+                {"match"} if computation == "agreed" else {"match", "mismatch"}
+            )
+        else:
+            assert record["status"] == "unproven" and record["reason"].startswith(cause)
+            assert mode != "cap" or "COMMIT_CAP" in record["reason"]
+        if second_code is not None and mode != "cap":
+            # both sealed results were named at the unseal, the second agent's with the first's
+            released = {e.entry_id for e in h.platform.unseal_log[0].entries}
+            assert {"confirm:commit:H1-N1", "confirm:commit:H1-N1-S5"} <= released
+        # S2: the second agent was offered its own two tools and no other, and nothing it was
+        # shown holds the first code, its hash or a sealed number
+        assert model.second_tools and all(
+            t == {"try_code", "commit_code", "finish"} for t in model.second_tools
+        )
+        first = hashlib.sha256(b"CODE_A").hexdigest()
+        sealed = {
+            repr(e.result["bundle"]["estimate"]["value"])
+            for e in h.platform.envelope.values()
+            if e.entry_id.startswith("confirm:")
+        }
+        shown = "\n".join(model.second_seen)
+        if mode != "same":  # the second agent wrote the first code's text itself
+            assert "CODE_A" not in shown and first not in shown
+        assert not [n for n in sealed if _holds_number(shown, n)], sealed
+        # the controls of those checks: the Engineer's own messages do hold what it wrote, and
+        # the second agent was shown the exploration estimate its tool returned
+        assert "CODE_A" in "\n".join(model.seen)
+        assert _holds_number(shown, "0.07")

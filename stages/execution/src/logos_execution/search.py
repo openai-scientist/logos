@@ -6,8 +6,10 @@ released at the unseal.
 
 What stays fixed: every locked program is still computed on the confirmation rows by the prelude,
 and its verdict, grade and claim are the ones the plan locked. An approach changes none of them. Its
-confirmatory result is one computation by code no second path refits, so it is kept as "computed
-once" next to the locked result and never raises a claim.
+confirmatory result stands next to the locked result and never raises a claim. No registry path
+refits free code: another agent of the same model rewrites it from the locked specification
+(``rewrite.py``), and the two sealed results are compared after the unseal, so the approach is
+"agreed", "computations differ" or "computed once" with its cause.
 
 Every number here comes from a runner result: the harness's held-out diagnostics of each approach,
 its estimate on the exploration rows and, after the unseal, the estimate of the confirm run. The
@@ -33,6 +35,7 @@ from logos_engine.narrate import narrate
 
 from logos_execution.data import tables
 from logos_execution.names import ENGINE_KEY
+from logos_execution.second_path import DIFFERS, EQUAL, compare_estimates, unproven
 from logos_execution.settings import ExecutionSettings
 from logos_execution.workspace import (
     hypothesis_of,
@@ -68,9 +71,30 @@ CHOSEN = "chosen"
 SCORED, ERROR, NOT_COMPUTED = "scored", "error", "not_computed"
 BUSY = "not_run_sandbox_busy"
 TOO_FEW = "too_few_rows"
-#: What a free-code approach is: one computation, no independent second path.
-COMPUTED_ONCE = "computed once: the approach's code has no independent second computation"
+#: The S5 state of an approach committed to the confirmation rows: a second agent of the same
+#: model rewrote it from the locked specification, and the two released estimates agree, differ, or
+#: the second one gave none (computed once, with its cause).
+AGREED, COMPUTATIONS_DIFFER, COMPUTED_ONCE = "agreed", "computations_differ", "computed_once"
+AWAITING = "awaiting_unseal"
 _BUSY_CODE = "sandbox_unavailable"
+#: What the code of an analysis must define, for the Engineer and for the independent rewrite.
+CODE_CONTRACT = (
+    "Python that defines fit_outcome(train) -> model and predict_outcome(model, test) -> one "
+    "number per row of test; with an exposure in the main program also fit_exposure(train) -> "
+    "model and predict_exposure(model, test) -> the probability of exposure (or the expected "
+    "value of a continuous exposure) for each row of test; an exposure of two text levels is read "
+    'as 1 for the level that sorts last (case-folded) and 0 for the other, so "no" < "yes" '
+    "makes yes the exposed level. It also defines analyze(frame) -> dict "
+    "with the keys value, ci_low, ci_high, ci90_low, ci90_high, p_value and n_used: the estimate "
+    "of the effect of the exposure on the outcome that the committed code gives on the "
+    "confirmation rows. The frame holds the outcome, the exposure and the covariates of the main "
+    "program, nothing else, with the dataset's own values (no transform of the plan is applied). "
+    "The sandbox offers these modules and no others: numpy, pandas, scipy, statsmodels (with "
+    "patsy and formulaic), scikit-learn (import sklearn), pyarrow and the standard library. A "
+    "module outside this list fails the import (torch, tensorflow, xgboost, lightgbm, pygam, "
+    "matplotlib and seaborn are absent): write the method with the modules above. There is no "
+    "network and no other file."
+)
 
 
 class Refused(Exception):
@@ -514,16 +538,26 @@ def explore_estimate(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, 
     found = state(ws)
     node = next(n for n in found["nodes"] if n["node_id"] == node_id)
     hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
-    settings = limits_of(ws)
-    request = _request(
-        ctx,
-        ws,
-        hypothesis["program"],
-        node["code"],
-        "explore",
-        tuple(node.get("extra_columns") or ()),
+    ran = explore_run(
+        ctx, ws, hypothesis["program"], node["code"], tuple(node.get("extra_columns") or ())
     )
-    ran = classify_estimate(
+    node["exploration"] = ran
+    _save(ws, found)
+    return ran
+
+
+def explore_run(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    code: str,
+    extra_columns: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Run ``code`` on the exploration rows for the main ``program``: the runner's estimate there,
+    or its error, as ``classify_estimate`` states it. Nothing is kept."""
+    settings = limits_of(ws)
+    request = _request(ctx, ws, program, code, "explore", extra_columns)
+    return classify_estimate(
         ctx.run_job_blocking(
             request,
             timeout_seconds=job_wait(settings),
@@ -531,35 +565,36 @@ def explore_estimate(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, 
             queued_timeout_seconds=settings.search_queue_seconds,
         )
     )
-    node["exploration"] = ran
-    _save(ws, found)
-    return ran
 
 
-def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
-    """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
-    its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
+def post_commit(ctx: RunContext, ws: Workspace, node_id: str, code_sha256: str) -> tuple[str, Any]:
+    """Post the commit entry of ``node_id`` (its id and the hash of its code, no number) and give
+    its entry id and receipt. ``Refused`` when the Platform refuses it."""
     lock = lock_of(ws)
-    entry_id = COMMIT_PREFIX + node["node_id"]
-    record = CommitRecord(node_id=node["node_id"], code_sha256=node["code_sha256"]).model_dump(
-        mode="json"
-    )
+    entry_id = COMMIT_PREFIX + node_id
+    record = CommitRecord(node_id=node_id, code_sha256=code_sha256).model_dump(mode="json")
     posted = EnvelopeEntry(
         lock_id=lock.id,
         spec_hash=lock.spec_hash,
         entry_id=entry_id,
         kind="commit",
-        job_id=f"search-{node['node_id']}",
+        job_id=f"search-{node_id}",
         finished_at=now(),
         result=record,
         result_sha256=result_sha256(record),
     )
     try:
-        receipt = ctx.envelope_post_blocking(posted)
+        return entry_id, ctx.envelope_post_blocking(posted)
     except EnvelopeRefused as refused:
         raise Refused(
             f"the Platform refused the commit ({refused.code}): {refused.message}"
         ) from None
+
+
+def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
+    """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
+    its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
+    entry_id, receipt = post_commit(ctx, ws, node["node_id"], node["code_sha256"])
     found = state(ws)
     commit = {
         "node_id": node["node_id"],
@@ -581,8 +616,23 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     commit = next(c for c in found["commits"] if c["node_id"] == node_id)
     node = node_of(ws, node_id)
     hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
-    extra = tuple(node.get("extra_columns") or ())
-    request = _request(ctx, ws, hypothesis["program"], node["code"], "confirm", extra)
+    commit["confirm"] = run_confirm(
+        ctx, ws, hypothesis["program"], node["code"], tuple(node.get("extra_columns") or ())
+    )
+    _save(ws, found)
+    return commit
+
+
+def run_confirm(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    code: str,
+    extra_columns: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Run the committed ``code`` once on the confirmation rows: its status (``held`` with the
+    entry id of the sealed result, ``pending`` or ``failed``) and a closed failure word."""
+    request = _request(ctx, ws, program, code, "confirm", extra_columns)
     settings = limits_of(ws)
     try:
         result = ctx.run_job_blocking(
@@ -591,24 +641,16 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
             queued_timeout_seconds=settings.search_queue_seconds,
         )
     except EnvelopeRefused as refused:
-        commit["confirm"] = {"status": "failed", "failure": f"refused: {refused.code}"}
-        _save(ws, found)
-        return commit
+        return {"status": "failed", "failure": f"refused: {refused.code}"}
     if result.receipt is not None:
-        commit["confirm"] = {
+        return {
             "status": "failed" if result.confirm_failure else "held",
             "failure": result.confirm_failure,
             "entry_id": result.receipt.entry_id,
         }
-    elif result.status == "failed_technical" and (result.error or "").endswith("in poll"):
-        commit["confirm"] = {"status": "pending", "failure": "no answer in time"}
-    else:
-        commit["confirm"] = {
-            "status": "failed",
-            "failure": result.not_computed or result.status,
-        }
-    _save(ws, found)
-    return commit
+    if result.status == "failed_technical" and (result.error or "").endswith("in poll"):
+        return {"status": "pending", "failure": "no answer in time"}
+    return {"status": "failed", "failure": result.not_computed or result.status}
 
 
 def chosen_code(plan: Any) -> list[dict[str, Any]]:
@@ -696,9 +738,12 @@ def _chosen_failed(ws: Workspace, node: dict[str, Any], why: str) -> None:
 
 def confirm_entry_ids(ws: Workspace) -> list[str]:
     """The confirm results the envelope holds for this run's commits: the unseal names them."""
-    return sorted(
-        c["confirm"]["entry_id"] for c in state(ws)["commits"] if c["confirm"].get("entry_id")
-    )
+    confirms = [
+        confirm
+        for c in state(ws)["commits"]
+        for confirm in (c["confirm"], (c.get("second") or {}).get("confirm") or {})
+    ]
+    return sorted(c["entry_id"] for c in confirms if c.get("entry_id"))
 
 
 def is_search_entry(entry_id: str) -> bool:
@@ -710,15 +755,19 @@ def keep_released(ws: Workspace, entries: list[Any]) -> None:
     """Keep what the unseal released for each confirm: the estimate of the one computation, or the
     reason it has none. The result is read as a job result and only its estimate and error stay."""
     found = state(ws)
-    wanted = {c["confirm"].get("entry_id"): c for c in found["commits"]}
+    wanted = {}
+    for c in found["commits"]:
+        wanted[c["confirm"].get("entry_id")] = c["confirm"]
+        if (c.get("second") or {}).get("confirm"):
+            wanted[c["second"]["confirm"].get("entry_id")] = c["second"]["confirm"]
     for entry in entries:
-        commit = wanted.get(entry.entry_id)
-        if commit is None:
+        confirm = wanted.get(entry.entry_id)
+        if confirm is None:
             continue
         try:
             result = JobResult.model_validate(entry.result)
         except ValueError:
-            commit["confirm"]["released"] = {"reason": "the released result is not a job result"}
+            confirm["released"] = {"reason": "the released result is not a job result"}
             continue
         bundle = result.bundle
         released: dict[str, Any] = {"status": result.status}
@@ -733,7 +782,20 @@ def keep_released(ws: Workspace, entries: list[Any]) -> None:
                 or result.error
                 or result.status
             )
-        commit["confirm"]["released"] = released
+        confirm["released"] = released
+    tolerance = limits_of(ws).second_agent_tolerance
+    for commit in found["commits"]:
+        second = commit.get("second")
+        if second is not None and commit["confirm"]["status"] == "held":
+            second["second_path"] = (
+                unproven(second["cause"])
+                if second.get("cause")
+                else compare_estimates(
+                    (commit["confirm"].get("released") or {}).get("estimate"),
+                    ((second.get("confirm") or {}).get("released") or {}).get("estimate"),
+                    tolerance,
+                )
+            )
     _save(ws, found)
 
 
@@ -774,9 +836,34 @@ def multiverse(ws: Workspace) -> list[dict[str, Any]]:
         }
         if commit is not None:
             row["confirm"] = commit["confirm"]
-            row["confirm_computation"] = COMPUTED_ONCE
+            if commit["confirm"]["status"] == "held":
+                row["computation"], row["second_path"] = second_computation_of(commit)
         rows.append(row)
     return rows
+
+
+def second_computation_of(commit: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """The S5 state of a committed approach whose confirm run held a result, and its
+    ``second_path`` record. ``agreed`` and ``computations_differ`` need the second agent's sealed
+    result released, so before the unseal a second result that is held reads ``awaiting_unseal``
+    and has no record; a second computation that gave nothing is ``computed_once`` with its
+    cause."""
+    second = commit.get("second")
+    if second is None:
+        return COMPUTED_ONCE, unproven("second_agent_not_run: no second computation was started")
+    found = second.get("second_path")
+    if found is None:
+        if second.get("cause"):
+            return COMPUTED_ONCE, unproven(second["cause"])
+        return AWAITING, None
+    state_of = {EQUAL: AGREED, DIFFERS: COMPUTATIONS_DIFFER}.get(found["status"], COMPUTED_ONCE)
+    return state_of, found
+
+
+def second_code(ws: Workspace, node_id: str) -> str | None:
+    """The code the second agent committed for the approach ``node_id``, for the package."""
+    commit = next((c for c in state(ws)["commits"] if c["node_id"] == node_id), None)
+    return ((commit or {}).get("second") or {}).get("code")
 
 
 def gaps(ws: Workspace) -> list[str]:
@@ -804,6 +891,22 @@ def gaps(ws: Workspace) -> list[str]:
                 + ")"
             )
     return out
+
+
+def _s5_words(computation: str, found: dict[str, Any] | None) -> str:
+    """The package's sentence for the S5 state: what the second computation is and what it gave."""
+    how = "another agent of the same model rewrote the analysis from the locked specification"
+    reason = (found or {}).get("reason")
+    if computation == AGREED:
+        return (
+            f"agreed: {how}, and its estimate and intervals match "
+            "(independent code, not an independent line of thought)"
+        )
+    if computation == COMPUTATIONS_DIFFER:
+        return f"computations differ: {how}, and {reason}"
+    if computation == AWAITING:
+        return "second computation committed; its result is sealed until the unseal"
+    return f"computed once: {reason or 'the second computation is not released'}"
 
 
 def _fmt(value: Any) -> str:
@@ -847,7 +950,8 @@ def added_analyses(ws: Workspace, clock: datetime) -> list[dict[str, Any]]:
                 said += (
                     f"; committed, then run once on the confirmation rows: estimate "
                     f"{_fmt(estimate['value'])} (95% interval {_fmt(estimate['ci_low'])} to "
-                    f"{_fmt(estimate['ci_high'])}, {estimate['n_used']} rows); {COMPUTED_ONCE}"
+                    f"{_fmt(estimate['ci_high'])}, {estimate['n_used']} rows); "
+                    + _s5_words(row["computation"], row["second_path"])
                 )
             else:
                 why = (

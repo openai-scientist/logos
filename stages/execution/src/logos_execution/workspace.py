@@ -151,6 +151,48 @@ AGENT_VIEWS = {
     "search": _search_shown,
 }
 
+#: What the independent rewrite of an analysis reads of the locked plan: the claim and its estimand,
+#: the direction and metric the decision rule reads, and these fields of the main program. Nothing
+#: of a first analysis (its code, its notes, its estimate) and no result is in it.
+_SPEC_PROGRAM = (
+    "outcome",
+    "exposure",
+    "reference_level",
+    "event_level",
+    "covariates",
+    "population",
+    "transforms",
+    "drop_rows",
+    "complete_on",
+    "family",
+    "method",
+    "metric",
+)
+_SPEC_COLUMN = ("column", "label", "type", "measure", "missing_values", "values")
+
+
+def specification_of(ws: Workspace, hid: str) -> dict[str, Any]:
+    """The one view of the second agent of the confirmatory computation of ``hid``: the locked
+    analysis as specified and the dictionary of the dataset (the columns, never a row or a
+    count)."""
+    hypothesis = hypothesis_of(plan_of(ws), hid)
+    if hypothesis is None:
+        raise KeyError(hid)
+    program = hypothesis.get("program") or {}
+    rule = hypothesis.get("decision_rule") or {}
+    return {
+        "hypothesis_id": hid,
+        "statement": hypothesis.get("statement"),
+        "claim_type": hypothesis.get("claim_type"),
+        "estimand": hypothesis.get("estimand") or {},
+        "direction": rule.get("direction"),
+        "metric": rule.get("metric"),
+        "program": {k: program[k] for k in _SPEC_PROGRAM if program.get(k) not in (None, [], "")},
+        "dictionary": [
+            {k: row[k] for k in _SPEC_COLUMN if k in row} for row in snapshot_of(ws).dictionary
+        ],
+    }
+
 
 def now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
