@@ -53,11 +53,13 @@ from logos_experiment_design.tools.dag import (
 from logos_experiment_design.tools.diagnosis import (
     PROGRESS,
     RELATIONS_TEXT,
+    TWIN_SCOPE,
     _diagnose_one,
     _needed,
     _release_all,
     _rows_to_draw,
     settle_label,
+    twin_fidelity,
     twin_size,
 )
 from logos_experiment_design.tools.estimands import (
@@ -664,7 +666,8 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
             "releases": [release["id"]],
             "n": n,
             "seed": seed,
-            "fidelity": {},
+            "fidelity": twin_fidelity(program, frame, answer),
+            "scope": TWIN_SCOPE,
             "relations": RELATIONS_TEXT,
         },
         "notes": ["the light diagnosis holds the twin and the golden output, and no power"],

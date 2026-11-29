@@ -208,6 +208,9 @@ def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform
     held = [g for g in state.stored_gaps(ws) if g["field"] == "H1"]
     assert "diagnosis_not_done" not in {g["kind"] for g in held}
     assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None
+    twin = ws.get("diagnosis")["H1"]["twin"]  # the light twin states its fidelity and its reach
+    assert twin["fidelity"]
+    assert twin["scope"]["checks"] and twin["scope"]["cannot_check"]
 
 
 def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_path):
