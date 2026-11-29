@@ -59,7 +59,13 @@ def built(ws, **over: Any) -> ExperimentResultPackage:
     found = {"plan": plan, "lock": lock, "snapshot": snapshot, "bundle": bundle, "record": record}
     found.update(over)
     package = result_package(
-        found["plan"], found["lock"], found["snapshot"], found["bundle"], found["record"]
+        found["plan"],
+        found["lock"],
+        found["snapshot"],
+        found["bundle"],
+        found["record"],
+        hypothesis_set=found.get("hypothesis_set"),
+        literature=found.get("literature"),
     )
     assert package is not None
     return package
@@ -888,3 +894,154 @@ def test_a_chosen_finding_never_lifts_an_exploratory_plan_to_a_confirmatory_anal
     assert classes("confirmatory", True)[0] == {"confirmatory"}
     # the plan said exploratory: the package says so too, and no hypothesis is primary
     assert classes("exploratory", True) == ({"exploratory"}, {"secondary"})
+
+
+def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A hypothesis set and a literature base for the first hypothesis of the plan: one study of its
+    pair (and one effect of another pair), a rival, a gap and a prior judgement."""
+    h = plan.hypotheses[0]
+    exposure, outcome, *_ = f"{h['claim_key']}|".split("|")
+    effect = {
+        "exposure": exposure,
+        "outcome": outcome,
+        "measure": "odds ratio",
+        "value": 1.4,
+        "ci_low": 1.1,
+        "ci_high": 1.8,
+        "direction": "positive",
+        "quote": "OR 1.4 (95% CI 1.1 to 1.8)",
+    }
+    card = {
+        "card_id": "c1",
+        "record_id": "r1",
+        "reference_key": "r1",
+        "design": {"value": "cohort"},
+        "population": {"value": "adults"},
+        "effects": [effect, {**effect, "outcome": "elsewhere", "value": 9.0}],
+    }
+    literature = {
+        "id": "literature_base",
+        "version": 1,
+        "evidence_cards": [card],
+        "appraisals": [
+            {"card_id": "c1", "risk_of_bias": "low", "population_match": True, "reason": "sound"}
+        ],
+        "evidence_map": {
+            "cells": [
+                {
+                    "exposure": exposure,
+                    "outcome": outcome,
+                    "card_ids": ["c1"],
+                    "study_count": 1,
+                    "directions": {"positive": 1},
+                    "certainty": "low",
+                },
+                {"exposure": "x", "outcome": "y", "card_ids": ["c1"], "study_count": 1},
+            ]
+        },
+        "references": [
+            {"key": "r1", "card_id": "c1", "title": "A cohort", "authors": ["Ng, A."], "year": 2019}
+        ],
+        "chosen_gaps": [{"id": "G1", "kind": "population", "sentences": ["Not in students."]}],
+    }
+    hypothesis_set = {
+        "id": "hypothesis_set",
+        "version": 1,
+        "hypotheses": [
+            {
+                "id": h["id"],
+                "statement": h["statement"],
+                "primary": True,
+                "prior_support": {
+                    "facts": {"studies": 1, "card_ids": ["c1"]},
+                    "judgement": "mixed",
+                    "reason": "one cohort",
+                },
+                "inquiry": {
+                    "rivals": [
+                        {
+                            "kind": "confounder",
+                            "statement": "age",
+                            "columns": ["a"],
+                            "card_ids": ["c1"],
+                        }
+                    ]
+                },
+            }
+        ],
+        "not_studied": [{"target": "sleep", "reason": "no column"}],
+    }
+    return hypothesis_set, literature
+
+
+@pytest.mark.parametrize("case", ["full", "none", "missing_card", "by_columns", "other_columns"])
+def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_not_get(done, case):
+    _, ws = done
+    plan, _, snapshot, _, _ = parts(ws)
+    given = dict(zip(("hypothesis_set", "literature"), earlier_stages(plan), strict=True))
+    received = case != "none"
+    [cell_in] = [c for c in given["literature"]["evidence_map"]["cells"] if c["exposure"] != "x"]
+    if case == "missing_card":
+        cell_in["card_ids"] = ["c1", "c9"]
+    over: dict[str, Any] = {}
+    if case in ("by_columns", "other_columns"):
+        # the plan of a design stage lists the columns of each hypothesis; the test world does not
+        program = plan.hypotheses[0]["program"]
+        listed = {"exposure": list(program["exposure"]), "outcome": list(program["outcome"])}
+        h = {**plan.hypotheses[0], **listed}
+        over["plan"] = plan.model_copy(update={"hypotheses": [h, *plan.hypotheses[1:]]})
+        cell_in.update(exposure="Concept A", outcome="Concept B")
+        for effect in given["literature"]["evidence_cards"][0]["effects"][:1]:
+            effect.update(exposure="concept  a", outcome="CONCEPT B")  # spelled as a key would fold
+        cell_in["pairs"] = [
+            {"exposure_column": h["exposure"][0], "outcome_column": h["outcome"][0]}
+            if case == "by_columns"
+            else {"exposure_column": h["exposure"][0], "outcome_column": "elsewhere"}
+        ]
+    anomaly = Finding(
+        id="F1", check_id="gated_missing", category="completeness", columns=["y"], explanation="why"
+    )
+    package = built(
+        ws,
+        snapshot=snapshot.model_copy(update={"findings": [anomaly]}),
+        **(given if received else {}),
+        **over,
+    )
+    data = package.data_intelligence
+    # the dataset stage's records reach the package whatever else arrives
+    assert data is not None and data.snapshot_id == snapshot.id
+    assert [(f.finding_id, f.reading) for f in data.findings] == [("F1", "why")]
+    found = package.scientific_foundation
+    assert found is not None
+    if not received:
+        assert set(found.not_available) == {"hypothesis_set", "literature_base"}
+        assert (found.hypotheses, found.pair_evidence, found.references) == ([], [], [])
+        return
+    if case == "other_columns":
+        # only one side of the pair is the hypothesis's: the cell is not its cell
+        assert found.pair_evidence == [] and "pair_evidence" in found.not_available
+        return
+    hid = plan.hypotheses[0]["id"]
+    [cell] = found.pair_evidence
+    assert cell.hypothesis_ids == [hid] and cell.certainty == "low"
+    assert cell.matched_by == {hid: "columns" if case == "by_columns" else "claim_key"}
+    if case == "missing_card":
+        # the cell counts a card the run could not read: said, not dropped
+        assert cell.unread_card_ids == ["c9"] and set(found.not_available) == {"cards_unread"}
+    else:
+        assert found.not_available == {}
+    # only the effects of the tested pair are carried, with the study's appraisal and its source
+    [study] = cell.studies
+    assert (study.risk_of_bias, study.design, len(study.effects), study.effects_filtered) == (
+        "low",
+        "cohort",
+        1,
+        1,
+    )
+    assert [(r.key, r.year, r.card_ids) for r in found.references] == [("r1", 2019, ["c1"])]
+    [hypothesis] = found.hypotheses
+    assert hypothesis.tested and hypothesis.rivals[0].card_ids == ["c1"]
+    assert (found.gaps[0].text, found.not_studied) == (
+        "Not in students.",
+        [{"target": "sleep", "reason": "no column"}],
+    )

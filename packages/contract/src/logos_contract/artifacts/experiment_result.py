@@ -34,6 +34,7 @@ __all__ = [
     "ArtifactRecord",
     "Comparison",
     "ConfoundingSensitivity",
+    "DataIntelligence",
     "DataStatusItem",
     "Descriptive",
     "DecisionRule",
@@ -53,6 +54,7 @@ __all__ = [
     "Observation",
     "ReadinessItem",
     "RowCount",
+    "ScientificFoundation",
     "Specification",
     "StrobeCoverage",
     "TrustBlock",
@@ -1133,6 +1135,250 @@ class Conventions(_Open):
     notes: list[str]
 
 
+# ---------- what the earlier stages knew, as a reader takes it ----------
+class DataVariable(_Open):
+    """One column the study uses, as the dataset stage understood it. ``said_by`` maps each field
+    held to ``<by>:<status>`` of the decision in force (``researcher:confirmed``,
+    ``agent:standing``, ``code:proposed``); a field nobody recorded is None."""
+
+    column: str = Field(min_length=1)
+    label: str | None = None
+    meaning: str | None = None
+    type: str | None = None
+    unit: str | None = None
+    measure: str | None = None
+    role: str | None = None
+    #: The tier of the timeline the column was fixed at, when a claim places it.
+    timing: str | None = None
+    said_by: dict[str, str] = Field(default_factory=dict)
+
+
+class DataFinding(_Open):
+    """A fact code measured about the table (an anomaly, a structure). ``text`` is code's
+    sentence; ``reading`` is an agent's plain reading of it, which is a reading and no fact."""
+
+    finding_id: str = Field(min_length=1)
+    check_id: str
+    category: str
+    columns: list[str] = Field(default_factory=list)
+    severity: str | None = None
+    counts: dict[str, int | None] = Field(default_factory=dict)
+    text: str | None = None
+    reading: str | None = None
+
+
+class DataPair(_Open):
+    """How far one exposure and outcome pair can carry a claim: the ceiling, the smallest effect
+    the confirmation rows detect, and each dimension of the fitness with its reason."""
+
+    exposure: str
+    outcome: str
+    claim_ceiling: str
+    mde: float | None = None
+    mde_unit: str | None = None
+    dimensions: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class DataDecision(_Open):
+    """A decision of the dataset stage with who made it, why and how far it stands."""
+
+    decision_id: str = Field(min_length=1)
+    kind: str
+    subject: str
+    value: str | int | float | bool | None = None
+    by: str
+    status: str
+    reason: str = ""
+    evidence_refs: list[str] = Field(default_factory=list)
+
+
+class DataLead(_Open):
+    """An exploratory relation the dataset stage found for the hypothesis stage to weigh. The
+    numbers are the computation's; ``why`` and ``uncertainty`` are the agent's words."""
+
+    lead_id: str = Field(min_length=1)
+    label: str
+    target: str
+    column: str
+    p_value: float
+    noise_bar: float
+    n: int
+    candidates: int
+    why: str | None = None
+    uncertainty: str | None = None
+
+
+class DataPreparation(_Open):
+    """What was done to the file before the analysis. ``cleaning`` is each rule applied, in order
+    (kind, column, codes, type, the anomaly it answers). ``confirmations`` are the researcher's
+    answers that confirmed a suggestion. ``sensitivity_requests`` are doubts about values that stay
+    in the table and that the analysis was run both ways on. The data checks that ran are in
+    ``provenance.data[].ida_summary``."""
+
+    cleaning: list[dict[str, Any]] = Field(default_factory=list)
+    rows_after_cleaning: int | None = None
+    confirmations: list[dict[str, Any]] = Field(default_factory=list)
+    sensitivity_requests: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DataIntelligence(_Open):
+    """What the dataset stage understood of the data: what each column measures, who the rows are,
+    when and how they were measured, what code found in them, how far each pair can carry a claim
+    and how the file was prepared. Every sentence is a record of the stage's code, agent or
+    researcher. ``not_available`` names each part the snapshot did not hold, with the reason."""
+
+    snapshot_id: str
+    snapshot_version: int = Field(ge=1)
+    question: str | None = None
+    #: The question map's rows: each requirement of the question, the column that covers it and
+    #: who said so; the population rows say who the rows are.
+    question_map: list[dict[str, Any]] = Field(default_factory=list)
+    #: How and over what period the data were measured, as the researcher or the documentation
+    #: said, each with who stands behind it (``confirmed``, ``proposed``, ``unknown``).
+    measurement: list[dict[str, str]] = Field(default_factory=list)
+    variables: list[DataVariable] = Field(default_factory=list)
+    findings: list[DataFinding] = Field(default_factory=list)
+    pairs: list[DataPair] = Field(default_factory=list)
+    verdict: dict[str, Any] = Field(default_factory=dict)
+    limits: list[str] = Field(default_factory=list)
+    preparation: DataPreparation = Field(default_factory=DataPreparation)
+    decisions: list[DataDecision] = Field(default_factory=list)
+    leads: list[DataLead] = Field(default_factory=list)
+    not_available: dict[str, str] = Field(default_factory=dict)
+
+
+class StudyReference(_Open):
+    """A study of the literature base a reader can cite. ``key`` is its BibTeX key; a field the
+    source did not give is None."""
+
+    key: str = Field(min_length=1)
+    card_ids: list[str] = Field(default_factory=list)
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    year: int | None = None
+    venue: str | None = None
+    doi: str | None = None
+    url: str | None = None
+
+
+class StudyEffect(_Open):
+    """One effect a study states on the pair, as its card quotes it."""
+
+    measure: str
+    value: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    direction: str | None = None
+    unit: str | None = None
+    quote: str = ""
+
+
+class PairStudy(_Open):
+    """A study on the pair with the design and population its card states, the appraisal of its
+    risk of bias and its effects on the pair."""
+
+    card_id: str = Field(min_length=1)
+    reference_key: str | None = None
+    title: str | None = None
+    year: int | None = None
+    design: str | None = None
+    population: str | None = None
+    risk_of_bias: str | None = None
+    population_match: bool | None = None
+    appraisal_reason: str | None = None
+    effects: list[StudyEffect] = Field(default_factory=list)
+    #: How many effects of the card are on another pair and so are not listed.
+    effects_filtered: int = Field(default=0, ge=0)
+
+
+class PairEvidence(_Open):
+    """The evidence map's cell of a tested pair: how many studies, in which directions, how
+    certain, what is missing, and the studies themselves."""
+
+    exposure: str
+    outcome: str
+    hypothesis_ids: list[str] = Field(default_factory=list)
+    #: By hypothesis id, how the cell was matched to it: ``claim_key`` or ``columns``.
+    matched_by: dict[str, str] = Field(default_factory=dict)
+    #: Cards the cell names that the run could not read; ``study_count`` counts them, ``studies``
+    #: does not hold them.
+    unread_card_ids: list[str] = Field(default_factory=list)
+    study_count: int = Field(ge=0)
+    directions: dict[str, int] = Field(default_factory=dict)
+    certainty: str | None = None
+    certainty_reasons: list[str] = Field(default_factory=list)
+    strongest_design: str | None = None
+    gaps: list[str] = Field(default_factory=list)
+    studies: list[PairStudy] = Field(default_factory=list)
+
+
+class FoundationRival(_Open):
+    """An explanation that would produce the same pattern, as the hypothesis stage recorded it,
+    with the cards and findings it rests on."""
+
+    kind: str
+    statement: str
+    columns: list[str] = Field(default_factory=list)
+    card_ids: list[str] = Field(default_factory=list)
+    grounds: list[str] = Field(default_factory=list)
+    distinguishable: bool | None = None
+    distinguishing_note: str = ""
+    by: str | None = None
+
+
+class FoundationHypothesis(_Open):
+    """A hypothesis of the set with its basis: what the prior work showed (the counts are code's,
+    the judgement and its reason are the agent's), its mechanism, what would falsify it and its
+    rivals. ``tested`` is whether the locked plan runs it."""
+
+    hypothesis_id: str = Field(min_length=1)
+    statement: str
+    tested: bool
+    primary: bool = False
+    claim_type: str | None = None
+    basis: str | None = None
+    origin: str | None = None
+    prediction: str | None = None
+    mechanism: str | None = None
+    falsification: str = ""
+    approved_by: str | None = None
+    prior_support: dict[str, Any] | None = None
+    difference: dict[str, Any] | None = None
+    card_ids: list[str] = Field(default_factory=list)
+    rivals: list[FoundationRival] = Field(default_factory=list)
+
+
+class FoundationGap(_Open):
+    """A gap of the literature the review chose to work on: where it is, what a study on it would
+    add, why it stays open and the cards it rests on."""
+
+    gap_id: str = Field(min_length=1)
+    exposure: str | None = None
+    outcome: str | None = None
+    kind: str | None = None
+    text: str = ""
+    card_ids: list[str] = Field(default_factory=list)
+    chosen_by: str | None = None
+    confirmed: bool | None = None
+
+
+class ScientificFoundation(_Open):
+    """What the hypothesis stage knew: the studies a claim rests on (citable), the evidence of each
+    tested pair, the hypotheses with their rivals and grounds, the gaps chosen and what was not
+    studied. ``not_available`` names each part the run did not receive, with the reason."""
+
+    hypothesis_set_id: str | None = None
+    hypothesis_set_version: int | None = None
+    literature_base_id: str | None = None
+    literature_base_version: int | None = None
+    hypotheses: list[FoundationHypothesis] = Field(default_factory=list)
+    pair_evidence: list[PairEvidence] = Field(default_factory=list)
+    references: list[StudyReference] = Field(default_factory=list)
+    gaps: list[FoundationGap] = Field(default_factory=list)
+    not_studied: list[dict[str, Any]] = Field(default_factory=list)
+    not_available: dict[str, str] = Field(default_factory=dict)
+
+
 class ExperimentResultPackage(_Open):
     """``status``: complete has nothing missing, every checksum verified, no gate pending or
     failed and the assurance decided; partial says in ``quality.validation`` what it lacks;
@@ -1154,6 +1400,14 @@ class ExperimentResultPackage(_Open):
     figures: list[FigureData]
     provenance: Provenance
     quality: Quality
+    #: What the dataset stage understood of the data. Left out when the producer built none.
+    data_intelligence: DataIntelligence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: What the hypothesis stage knew of the field. Left out when the producer built none.
+    scientific_foundation: ScientificFoundation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def analyses(self) -> list[AnalysisPlan]:
         """Every analysis the results may name: the planned ones, then those added later."""
