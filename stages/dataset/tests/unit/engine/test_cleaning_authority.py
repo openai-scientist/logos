@@ -226,4 +226,5 @@ def test_a_bound_read_off_the_data_is_labelled_and_is_no_passed_check(state, bou
     )
     stored = next(c for c in build_snapshot(ws).data_checks if c["id"] == "from_data")
     assert stored.get("bound_from_data", []) == taken
-    assert told["ok"] and ("bound_from_data" in str(told)) is bool(taken)
+    [entry] = told["accepted"]
+    assert told["ok"] and entry.get("bound_from_data", []) == taken

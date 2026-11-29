@@ -422,16 +422,19 @@ def test_a_suspect_code_under_min_cell_leaves_no_count():
     [
         (150, "measure", True),  # 0 in 30% of a measure that starts at 20: the share is no excuse
         (30, "measure", True),  # a few such rows: the same
+        # an amount that is 0 on most rows and 5 or more elsewhere, on a grid of 0.01: pinned as a
+        # candidate, since 0 for "spent nothing" and 0 for "not recorded" look alike in the table
+        (300, "money", True),
         (150, "count", False),  # 0 beside 1, 2, 3: a count that runs on from 0 is no code
     ],
 )
 def test_a_zero_below_a_measure_is_named_a_suspect_code_whatever_its_share(zeros, above, named):
     rng = np.random.default_rng(5)
-    rest = (
-        rng.normal(80, 12, 500 - zeros).round().clip(min=20)
-        if above == "measure"
-        else rng.poisson(2.5, 500 - zeros).clip(min=1)
-    )
+    rest = {
+        "measure": lambda: rng.normal(80, 12, 500 - zeros).round().clip(min=20),
+        "money": lambda: rng.uniform(5, 400, 500 - zeros).round(2),
+        "count": lambda: rng.poisson(2.5, 500 - zeros).clip(min=1),
+    }[above]()
     x = pd.Series(np.concatenate([np.zeros(zeros), rest]))
     found = [i for i in _oddities(pd.DataFrame({"x": x}))["suspect_codes"] if i["value"] == 0]
     assert bool(found) is named
