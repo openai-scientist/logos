@@ -489,9 +489,16 @@ async def test_a_research_run_completes_at_execution_and_a_manuscript_reads_its_
     assert download.status_code == 200 and json.loads(download.content) == BUNDLE
     assert (await flow.newest(manuscript, "writing")).status == "RUNNING"
     async with flow.harness.factory() as db:
+        # the package's files are copied onto the run itself; a stage's own inputs (the project
+        # view the Platform builds for it) belong to that stage
         copies = list(
-            await db.scalars(select(RunArtifact).where(RunArtifact.run_id == UUID(manuscript)))
+            await db.scalars(
+                select(RunArtifact).where(
+                    RunArtifact.run_id == UUID(manuscript), RunArtifact.stage_run_id.is_(None)
+                )
+            )
         )
+        assert copies
         assert {c.artifact_metadata["package_hash"] for c in copies} == {package_hash}
         assert {c.artifact_metadata["source_run_id"] for c in copies} == {source}
 
