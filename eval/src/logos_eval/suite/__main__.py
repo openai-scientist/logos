@@ -226,6 +226,13 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--trials", type=int, default=3)
     run.add_argument("--tasks")
     run.add_argument("--hours", type=float, default=3.0)
+    run.add_argument(
+        "--seed-offset",
+        type=int,
+        default=0,
+        help="platform: draw each trial's rows with the world seed + offset + trial; the "
+        "confirmation rows of one file can be opened once, so a new trial needs new rows",
+    )
     from logos_eval import e2e  # noqa: PLC0415
 
     e2e.add_platform_flags(run)
