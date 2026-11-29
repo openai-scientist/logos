@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -2029,6 +2030,10 @@ async def _revises(app_state, engine) -> bool:
 NEXT_STAGE_INPUT = "next_stage_input"
 
 
+#: Stands for a hand-off the engine's signal did not name by schema, so a repair is still counted.
+_HANDOFF_UNNAMED = "next_stage_input"
+
+
 def _handoff_signal_id(stage_key: str) -> str:
     return signal_id(SignalKind.stage_gap, stage_key, SignalRefs(object=NEXT_STAGE_INPUT))
 
@@ -2082,8 +2087,10 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
             await _revises(app_state, pipeline[index].engine),
             await revise_already_failed(db, stage_run),
         )
+        # the schemas the engine names as not made, so a revise that ends the same way is known
+        made_not = tuple(dict.fromkeys(re.findall(r"(\S+/v\d+) was not made", cause)))
         return MissingInput(
-            (),
+            made_not or (_HANDOFF_UNNAMED,),
             f"The {stage_run.stage_key} stage ended without a hand-off the {next_config.stage_key} "
             f"stage needs. Why: {cause} {todo}; accepting it now would only stop the next stage.",
             repair,
