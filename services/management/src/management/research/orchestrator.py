@@ -1481,7 +1481,7 @@ async def accept_stage(
     if locks:
         # a plan that gave up its confirmation part is refused before anything changes when a
         # confirmation row was read
-        await seal_confirmatory(db, app_state, run, artifact)
+        await seal_confirmatory(db, app_state, run, stage_run)
     # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
     # chosen question is the problem: read it before anything changes, so a missing one leaves the
     # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
