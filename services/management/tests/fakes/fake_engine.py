@@ -114,6 +114,8 @@ class FakeEngine:
         self.finishes: list[tuple[str, str]] = []  # (engine run id, gap) of each finish request
         self.deleted: list[str] = []
         self._scripted = False
+        #: The review a scripted run reports; None reports a clean pass.
+        self.script_findings: ReviewFindings | None = None
         self._unreachable = False
         #: The engine's tools, by name: body -> answer. Each call is kept in ``tool_calls``.
         self.tools: dict = {}
@@ -425,7 +427,7 @@ class FakeEngine:
         await self._llm(engine_id)
         await self.to_phase(engine_id, Phase.reviewing)
         await self._llm(engine_id)
-        await self.open_review_gate(engine_id)
+        await self.open_review_gate(engine_id, findings=self.script_findings)
 
     async def _upload(
         self,
