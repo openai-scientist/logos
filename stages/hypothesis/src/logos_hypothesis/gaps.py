@@ -2,8 +2,9 @@
 gap.
 
 A gap is one exposure and outcome column pair of a cell of the evidence map. Code ranks the gaps;
-the researcher picks one to three before any hypothesis is proposed, and a hypothesis of the agent
-with basis gap must sit on a chosen cell; one with basis question or theory may sit elsewhere. Code
+the researcher picks the gaps to work on before any hypothesis is proposed, and a hypothesis of
+the agent with basis gap must sit on a chosen cell; one with basis question or theory may sit
+elsewhere. Code
 writes four of the sentences. A model writes two, and every rule that this module checks is stated
 in their prompt (``gap_choice.py``)."""
 
@@ -32,7 +33,6 @@ SELECTED = "selected_gaps"
 #: The object that holds the six sentences of each chosen gap.
 ANATOMY = "gap_anatomy"
 
-MAX_PICKS = 3
 #: The most card ids the sentence on what is known names.
 _CITED_CARDS = 5
 #: The gap kinds a model may tag on the gap it explains; each needs a stored card of the cell.
@@ -184,14 +184,11 @@ def line(gap: dict[str, Any]) -> str:
     return text
 
 
-def pick_refusal(
-    picked: Any, ranked: list[dict[str, Any]], asked: list[str] | None = None
-) -> str | None:
+def pick_refusal(picked: Any, ranked: list[dict[str, Any]]) -> str | None:
     """Why the ids a researcher sent are not a choice, or None. Each id is a gap of the list; the
     gap of the student's claim is kept by code whatever is sent, so naming it is never refused and
-    a researcher who has one may send none. At most ``MAX_PICKS`` gaps, except gaps the question
-    itself asks about (``asked``): the researcher may take all of those, so any part of them is a
-    choice too."""
+    a researcher who has one may send none. No count is asked: a gap the table can answer is a
+    gap worth taking, and the researcher knows how many they can work on."""
     picked = picked_ids(picked, ranked)
     if picked is None:
         return f"send the ids of the gaps as a list, for example {example_ids(ranked)}"
@@ -203,11 +200,6 @@ def pick_refusal(
     own = any(g["student"] for g in ranked)
     if not own and not picked:
         return "name at least one gap"
-    if len(picked) > MAX_PICKS and not set(picked) <= set(asked or []):
-        return (
-            f"name at most {MAX_PICKS} gaps, or only gaps your question asks about, as many as "
-            "you want"
-        )
     return None
 
 

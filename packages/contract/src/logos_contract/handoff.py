@@ -257,6 +257,13 @@ class LiteratureBase(HandoffObject):
     #: settled it is; the cards to cite; and the size of the effect code computed, or why there is
     #: none. Left out when empty, for the same reason.
     brief: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the agent decided about pooling the effect sizes of each cell it looked at, each with
+    #: its studies, the effects code could not put on a common scale, and, when it pooled, the
+    #: random-effects estimate with its heterogeneity (``tau2``, ``i2``, Q and the prediction
+    #: interval); when it did not, why not. Left out when empty, for the same reason.
+    syntheses: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -502,8 +509,33 @@ class HypothesisEntry(ContractModel):
         return self
 
 
+class ResearchIdea(ContractModel):
+    """A study worth doing next that this review did not do, in the agent's words, and what it
+    comes from."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    id: str = Field(min_length=1)
+    #: The question of the next study, as one plain statement.
+    idea: str = Field(min_length=1)
+    #: ``gap`` (a gap of the evidence map), ``rival`` (an explanation the table cannot tell from a
+    #: hypothesis) or ``conflict`` (studies whose results disagree).
+    source: Literal["gap", "rival", "conflict"]
+    #: What it comes from: gap ids of the literature base's ``chosen_gaps`` and candidates, a rival
+    #: as ``<hypothesis id>#<position among its rivals, from 1>``, or the ids of the cards that
+    #: disagree.
+    refs: list[str] = Field(min_length=1)
+    #: Why this study would add what the hypotheses of the set do not.
+    why: str = Field(min_length=1)
+
+
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
+    #: Studies worth doing next, written by the agent from the gaps the set did not take, the
+    #: rivals the table cannot tell apart and the conflicts of the literature. Left out when
+    #: empty, so a set saved without it keeps its hash.
+    research_ideas: list[ResearchIdea] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: What the review could have tested and did not, each ``{target, reason}``: a cell
     #: ("sleep x wellbeing") or a dataset column. Left out when empty, so a set saved without it
     #: keeps the hash it had before the field existed.

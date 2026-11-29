@@ -690,17 +690,12 @@ def literature_summary(
 # -- harness: tool and contract check -------------------------------------------------------------
 
 
-def placed_effects(
-    cards: list[Card],
-    support: list[dict[str, Any]] | None,
-    concepts: list[dict[str, Any]] | None = None,
-) -> list[Card]:
-    """``cards`` without the effects whose quote the support check judged ``no`` and without the
-    effects the concept check judged ``different``: a quote that says nothing of the claim, or a
-    result about another construct than the concept, places no study in a cell. The card keeps
-    its effects; a card left with none is unplaced. A partial or narrower verdict and an unchecked
-    effect stay."""
-    refuted = {
+def refuted_effects(
+    support: list[dict[str, Any]] | None, concepts: list[dict[str, Any]] | None = None
+) -> set[tuple[str, int]]:
+    """The effects (card id, position from 1) whose quote the support check judged ``no`` or that
+    the concept check judged ``different``."""
+    return {
         (s["card_id"], e["effect"])
         for s in support or []
         for e in s.get("effects") or []
@@ -711,6 +706,19 @@ def placed_effects(
         for e in s.get("effects") or []
         if e["verdict"] == "different"
     }
+
+
+def placed_effects(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None = None,
+) -> list[Card]:
+    """``cards`` without the effects whose quote the support check judged ``no`` and without the
+    effects the concept check judged ``different``: a quote that says nothing of the claim, or a
+    result about another construct than the concept, places no study in a cell. The card keeps
+    its effects; a card left with none is unplaced. A partial or narrower verdict and an unchecked
+    effect stay."""
+    refuted = refuted_effects(support, concepts)
     return [
         c.model_copy(
             update={

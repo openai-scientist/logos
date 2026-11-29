@@ -50,6 +50,25 @@ _EN: dict[str, Checkpoint] = {
         risk="A factor read wrongly from a study can lead the design to adjust for the wrong "
         "column. You can overrule each one.",
     ),
+    "hypothesis.synthesise_effects": Checkpoint(
+        decides="Decide whether the effect sizes of the studies of one pair can be pooled into "
+        "one average, and say why.",
+        why="Studies that ask the same question of similar people can be averaged; others "
+        "cannot. How much they differ is shown beside the average and is part of the result.",
+        if_approved="Code puts each effect on one scale, says which it could not and why, and "
+        "pools the rest. Pooling is recorded with its spread between studies; a refusal to pool "
+        "is recorded with its reason.",
+        risk="Studies that are not alike give an average that describes none of them. Read the "
+        "spread before you rely on it.",
+    ),
+    "hypothesis.record_ideas": Checkpoint(
+        decides="Write the studies worth doing next, from the gaps, rivals and conflicts this "
+        "run leaves open.",
+        why="A review that finds what it did not settle gives the next study a starting point.",
+        if_approved="Each idea is saved with what it comes from and travels with the hypotheses. "
+        "It changes no hypothesis and no result.",
+        risk="An idea is a suggestion, not a finding; it rests on what the review could read.",
+    ),
     "hypothesis.dictionary_columns": Checkpoint(
         decides="List the columns of the data dictionary.",
         why="The names, types, time axes and roles of the columns guide which exposures and "
@@ -213,6 +232,29 @@ _VI: dict[str, Checkpoint] = {
         risk="Một yếu tố đọc sai từ một nghiên cứu có thể khiến thiết kế điều chỉnh nhầm cột. "
         "Bạn có thể bác từng mục.",
         done_by="viết điều các nghiên cứu nói về từng cặp biến",
+    ),
+    "hypothesis.synthesise_effects": Checkpoint(
+        decides="Quyết định xem độ lớn tác động của các nghiên cứu về một cặp biến có gộp được "
+        "thành một giá trị trung bình hay không, và nói vì sao.",
+        why="Các nghiên cứu hỏi cùng một câu hỏi trên những người tương tự có thể lấy trung "
+        "bình; các nghiên cứu khác thì không. Mức chúng khác nhau được hiện cạnh giá trị trung "
+        "bình và là một phần của kết quả.",
+        if_approved="Code đưa từng tác động về một thang, nói cái nào không đưa được và vì sao, "
+        "rồi gộp phần còn lại. Việc gộp được ghi kèm độ phân tán giữa các nghiên cứu; quyết định "
+        "không gộp được ghi kèm lý do.",
+        risk="Các nghiên cứu không giống nhau cho một giá trị trung bình không mô tả nghiên cứu "
+        "nào. Hãy đọc độ phân tán trước khi dựa vào nó.",
+        done_by="quyết định có gộp độ lớn tác động của các nghiên cứu hay không",
+    ),
+    "hypothesis.record_ideas": Checkpoint(
+        decides="Viết các nghiên cứu đáng làm tiếp, từ những khoảng trống, giải thích đối lập "
+        "và mâu thuẫn mà lần chạy này còn bỏ ngỏ.",
+        why="Một tổng quan chỉ ra điều nó chưa giải quyết được sẽ cho nghiên cứu sau một điểm "
+        "xuất phát.",
+        if_approved="Mỗi ý tưởng được lưu kèm nguồn của nó và đi cùng các giả thuyết. Nó không "
+        "đổi giả thuyết hay kết quả nào.",
+        risk="Một ý tưởng là gợi ý, không phải phát hiện; nó dựa vào điều tổng quan đọc được.",
+        done_by="viết các nghiên cứu đáng làm tiếp",
     ),
     "hypothesis.dictionary_columns": Checkpoint(
         decides="Liệt kê các cột của từ điển dữ liệu.",

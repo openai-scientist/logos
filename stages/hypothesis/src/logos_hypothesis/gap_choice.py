@@ -1,5 +1,5 @@
 """The choice of gaps before any hypothesis is proposed. Code ranks the gaps of the evidence map;
-the agent proposes one to three with its reason, and the researcher may veto or change the
+the agent proposes the gaps to work on with its reason, and the researcher may veto or change the
 proposal; for each chosen gap code writes four sentences and a model two checked ones. The question
 never blocks: an away researcher and an auto run keep the agent's proposal (else the gaps the
 question asks about, the top gap when it names none) and record that nobody confirmed them. A
@@ -79,7 +79,7 @@ _REASON_CHARS = 400
 class ProposeArgs(BaseModel):
     ids: list[str] = Field(
         default_factory=list,
-        description="The ids of the one to three gaps you propose, from the ranked gaps. May be "
+        description="The ids of the gaps you propose, from the ranked gaps. May be "
         "empty only when every gap is kept whatever you say (the student's own claim).",
     )
     reason: str = Field(
@@ -126,8 +126,7 @@ def question(
         (f"Refused: {refusal}\n" if refusal else "")
         + f"Gaps ({len(ranked)}), the ones the table can answer first:\n"
         + "\n".join(lines)
-        + f"\nTo choose, send up to {gaps.MAX_PICKS} ids, for example {gaps.example_ids(ranked)}"
-        + (", or any of the gaps your question asks about." if asked else ".")
+        + f"\nTo choose, send their ids, for example {gaps.example_ids(ranked)}."
     )
     if proposal:
         ids, reason = proposal
@@ -341,7 +340,7 @@ async def _decide(
                 f"choose one of the {len(options)} options, or type the ids of the gaps you want"
             )
             continue
-        if (refusal := gaps.pick_refusal(sent, ranked, asked) or "") == "":
+        if (refusal := gaps.pick_refusal(sent, ranked) or "") == "":
             picked = gaps.picked_ids(sent, ranked) or []
             _keep_choice(ctx, ws, _pairs_word(ranked, list(picked)))
             return list(picked), True, "researcher"
@@ -569,8 +568,8 @@ def gap_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 TOOL,
-                "Propose the one to three gaps to work on, with the reason: ids from the ranked "
-                f"gaps (at most {gaps.MAX_PICKS}) and a plain reason with no number. The "
+                "Propose the gaps to work on, with the reason: ids from the ranked gaps and a "
+                "plain reason with no number. The "
                 "researcher is asked and may keep your proposal, change it or send other ids; "
                 "when they do not answer, your proposal stands. Then each chosen gap is "
                 "explained in six sentences. The gap of the student's own claim is always "
