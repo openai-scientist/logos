@@ -402,3 +402,71 @@ def program_result(
         result["outcome_sd"] = None if sd is None else significant(sd)
     result["seconds"] = round(time.monotonic() - started, 3)
     return result
+
+
+def same_rows_body(
+    main: IndexedExperiment,
+    fork: IndexedExperiment,
+    card: DataCard,
+    frame: pd.DataFrame,
+    keep: np.ndarray,
+    seed: int,
+    fork_result: dict[str, Any],
+    merge_rare_below: int | None = None,
+) -> dict[str, Any] | None:
+    """What a fork that changed the rows owes to the rows and what to the model: the main program
+    on the rows the fork used, beside the main program on all the rows ``keep`` selects.
+    ``from_rows`` is the move of the estimate from the main program to the main program on the
+    fork's rows; ``from_model`` is the rest of the move to the fork. None when the fork used the
+    rows the main program uses, so there is nothing to split. Supplementary: computed once, on
+    rows the fork result already holds, and no verdict reads it."""
+    own = fork_result.get("estimate")
+    if own is None:
+        return None
+    whole = program_result(
+        main, card, frame, keep, seed, 0, kind=FORK, merge_rare_below=merge_rare_below
+    )
+    if whole["estimate"] is None:
+        return {"status": "gap", "gap": whole.get("not_computed")}
+    if fork.outcome != main.outcome:
+        return {"status": "gap", "gap": "the fork changes the outcome, so no split is meaningful"}
+    prepared = [
+        prepare(
+            p,
+            card,
+            frame,
+            seed,
+            keep,
+            unit_column=unit_column(frame),
+            merge_rare_below=merge_rare_below,
+        )
+        for p in (main, fork)
+    ]
+    if any(isinstance(a, str) for a in prepared):
+        return {"status": "gap", "gap": next(a for a in prepared if isinstance(a, str))}
+    if prepared[0].frame.index.equals(prepared[1].frame.index) or set(
+        prepared[0].frame.index
+    ) == set(prepared[1].frame.index):
+        return None  # the same set of rows, whatever their count
+    analysis = prepared[1]
+    rows = np.zeros(len(frame), dtype=bool)
+    rows[frame.index.get_indexer(analysis.frame.index)] = True
+    there = program_result(
+        main, card, frame, rows, seed, 0, kind=FORK, merge_rare_below=merge_rare_below
+    )
+    if there["estimate"] is None:
+        return {"status": "gap", "gap": there.get("not_computed")}
+    if len({whole["estimate"]["metric"], there["estimate"]["metric"], own["metric"]}) != 1:
+        return {"status": "gap", "gap": "the fork and the main program do not share one metric"}
+    first, second, third = (e["value"] for e in (whole["estimate"], there["estimate"], own))
+    return {
+        "status": "done",
+        "kept": "computed once, on the confirmation rows; no second path, no verdict reads it",
+        "main": {"value": first, "n_used": whole["n_used"]},
+        "main_on_fork_rows": {"value": second, "n_used": there["n_used"]},
+        "from_rows": significant(second - first),
+        "from_model": significant(third - second),
+        # a fork that changes the family changes the model and the link together
+        "from_model_is": "model_and_link_together" if fork.family != main.family else "model",
+        "sign_changes_with_rows": first * second < 0,
+    }

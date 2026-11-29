@@ -774,6 +774,8 @@ def keep_released(ws: Workspace, entries: list[Any]) -> None:
         if bundle is not None and bundle.estimate is not None:
             released["estimate"] = bundle.estimate.model_dump(mode="json")
             released["n_rows"] = bundle.n_rows
+            if bundle.n_units is not None:
+                released["n_units"] = bundle.n_units
             released["support"] = bundle.support
         else:
             released["reason"] = (
@@ -794,6 +796,8 @@ def keep_released(ws: Workspace, entries: list[Any]) -> None:
                     (commit["confirm"].get("released") or {}).get("estimate"),
                     ((second.get("confirm") or {}).get("released") or {}).get("estimate"),
                     tolerance,
+                    commit["confirm"].get("released"),
+                    (second.get("confirm") or {}).get("released"),
                 )
             )
     _save(ws, found)

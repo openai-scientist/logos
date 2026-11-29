@@ -14,7 +14,7 @@ import pytest
 from logos_analysis.sandbox import Limits
 from logos_contract import JobLimits, JobRequest
 from logos_contract.jobs import BundleAsk, BundleSplit
-from logos_tables.split import CONFIRMATION, EXPLORATION, split_labels
+from logos_tables.split import CONFIRMATION, EXPLORATION, mask_digest, split_labels
 
 from logos_runner.bundle import _result, bundle
 from logos_runner.environment import computation_id
@@ -273,3 +273,28 @@ def test_a_bundle_whose_exposure_level_or_own_support_is_small_is_withheld(
         assert found.cause.model_dump(exclude_none=True).keys() <= {"rule", "column", "min_cell"}
         if expected == "small_exposure_level":
             assert found.cause.column == "group"
+
+
+def test_a_bundle_over_a_table_with_a_unit_column_releases_the_count_of_units_and_no_row(dataset):
+    path, sha256, _ = dataset
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, frame["age"], frame)
+    request = ask_for(path, sha256, purpose="confirm", commit_sha256=CODE_SHA256)
+    request.bundle.split = BundleSplit(fractions=FRACTIONS, unit_column="age")
+    request.bundle.split_mask_sha256 = mask_digest(labels)
+    found = bundle(request, path, Recording({"estimate": ESTIMATE}))
+    wanted = frame.loc[labels == CONFIRMATION, "age"]
+    assert found.bundle.n_rows == len(wanted)
+    assert found.bundle.n_units == wanted.nunique() < found.bundle.n_rows
+    check(found, request)
+    # control: a table with no unit column has no count of units
+    assert (
+        bundle(ask_for(path, sha256), path, Recording({"estimate": ESTIMATE})).bundle.n_units
+        is None
+    )
+    # a result that names more units than rows is refused
+    forged = found.model_copy(
+        update={"bundle": found.bundle.model_copy(update={"n_units": found.bundle.n_rows + 1})}
+    )
+    with pytest.raises(FirewallError):
+        check(forged, request)

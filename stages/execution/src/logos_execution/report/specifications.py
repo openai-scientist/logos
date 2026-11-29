@@ -119,6 +119,7 @@ def hypothesis_specifications(
                 outcome.get("estimate"),
                 outcome.get("not_computed") or ("it was not computed" if not outcome else None),
                 change=fork.get("change"),
+                **({"same_rows": outcome["same_rows"]} if outcome.get("same_rows") else {}),
             )
         )
     have = {frozenset(e["covariates"]) for e in found if e["rows"] is not None}

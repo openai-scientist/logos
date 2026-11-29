@@ -161,6 +161,8 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
         raise FirewallError("a bundle that did not finish returns a number")
     if found.estimate is not None and found.estimate.n_used > found.n_rows:
         raise FirewallError("a bundle used more rows than it was given")
+    if found.n_units is not None and found.n_units > found.n_rows:
+        raise FirewallError("a bundle names more units than rows")
     if found.estimate is not None and small_cells(
         found.estimate.model_dump(mode="json"), request.bundle.min_cell
     ):

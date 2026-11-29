@@ -28,6 +28,7 @@ from logos_execution.data.results import (
     NO_PERMUTATION,
     freedman_lane_body,
     program_result,
+    same_rows_body,
 )
 from logos_execution.data.tables import part_rows
 from logos_execution.second_path import second_path
@@ -395,6 +396,23 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         # a comparison fork may lead the claim, so it is computed twice like the main program
         # the second computation gets the program that ran, with the sparse branch's merges
         result["second_path"] = second_path(ctx, ws, program.model_dump(mode="json"), result)
+    if slot.kind == FORK and result.get("estimate") is not None:
+        main = main_program(plan_of(ws), slot.hypothesis_id)
+        try:
+            split = same_rows_body(
+                branches.merged(ws, main.experiment_id, main),
+                program,
+                card,
+                found.primary,
+                part_rows(found.labels, names.CONFIRMATION),
+                seed_of(ws, slot),
+                result,
+                branches.separation_rows(plan_of(ws)),
+            )
+        except Exception as error:  # noqa: BLE001 - a supplementary split that fails is a gap
+            split = {"status": "gap", "gap": f"the split raised {type(error).__name__}"}
+        if split is not None:
+            result["same_rows"] = split
     return result
 
 

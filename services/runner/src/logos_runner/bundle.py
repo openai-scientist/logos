@@ -148,7 +148,12 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         if purpose == "search"
         else None,
     )
-    return _result(sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose, ask.min_cell)
+    n_units = None if unit is None else int(frame.loc[labels == wanted, unit].nunique())
+    if n_units is not None and n_units < ask.min_cell:
+        n_units = None  # a few units is a small cell, so the count stays here
+    return _result(
+        sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose, ask.min_cell, n_units
+    )
 
 
 def _small_exposure_level(part: Any, ask: Any, control: Any, min_cell: int) -> Finding | None:
@@ -174,6 +179,7 @@ def _result(
     n_rows: int,
     purpose: str = "explore",
     min_cell: int = DEFAULT_MIN_CELL,
+    n_units: int | None = None,
 ) -> JobResult:
     """The job result of what the sandbox gave, read as untrusted. A search gives diagnostics and
     never an estimate, whatever the container wrote; the other purposes give an estimate. An
@@ -194,6 +200,7 @@ def _result(
     try:
         result = BundleResult(
             n_rows=n_rows,
+            n_units=n_units,
             estimate=None if searching else found.get("estimate"),
             negative_control=None if searching else found.get("negative_control"),
             diagnostics=found.get("diagnostics") if searching else None,

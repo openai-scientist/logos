@@ -131,14 +131,32 @@ def unproven(reason: str) -> dict[str, Any]:
     return {"status": UNPROVEN, "reason": reason, "method": AGENT_METHOD}
 
 
+def _counted(n_used: Any, facts: dict[str, Any] | None) -> str | None:
+    """What an estimate's ``n_used`` counts, from the aggregate counts the runner released for the
+    same rows: ``units`` or ``rows``. None when the table does not repeat a unit, a count is not
+    released, or ``n_used`` is neither."""
+    n_units, n_rows = (facts or {}).get("n_units"), (facts or {}).get("n_rows")
+    if n_units is None or n_rows is None or n_units == n_rows:
+        return None
+    return {n_units: "units", n_rows: "rows"}.get(n_used)
+
+
 def compare_estimates(
-    first: dict[str, Any] | None, second: dict[str, Any] | None, tolerance: float
+    first: dict[str, Any] | None,
+    second: dict[str, Any] | None,
+    tolerance: float,
+    first_facts: dict[str, Any] | None = None,
+    second_facts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``second_path`` of two sealed estimates of the same analysis, the code of the first
     path and the code the second agent wrote: ``equal`` when the estimate, both intervals and the
     rows used agree (the numbers within the relative ``tolerance``, the rows exactly), ``differs``
     when one does not, ``unproven`` when either has no estimate. Both are on the confirmation rows
-    and in the unit and direction of the code contract, so a sign that flips is a difference."""
+    and in the unit and direction of the code contract, so a sign that flips is a difference.
+    ``first_facts`` and ``second_facts`` are what the runner released with each estimate (the rows
+    and, for a table that repeats a unit, the units); when both name what ``n_used`` counts and
+    the two differ (persons against measurements) the ``unit`` field is a mismatch, so the pair
+    is not called agreed whatever the coefficient."""
     if first is None or second is None:
         return unproven(
             "the first computation gave no estimate to compare"
@@ -160,6 +178,20 @@ def compare_estimates(
         fields.append(
             {"field": name, "published": a, "recomputed": b, "status": MATCH if ok else MISMATCH}
         )
+    counted = (
+        _counted(first.get("n_used"), first_facts),
+        _counted(second.get("n_used"), second_facts),
+    )
+    if None not in counted:
+        fields.append(
+            {
+                "field": "unit",
+                "unit_basis": "inferred_from_counts",
+                "published": counted[0],
+                "recomputed": counted[1],
+                "status": MATCH if counted[0] == counted[1] else MISMATCH,
+            }
+        )
     found: dict[str, Any] = {
         "status": EQUAL if all(f["status"] == MATCH for f in fields) else DIFFERS,
         "fields": fields,
@@ -174,6 +206,12 @@ def compare_estimates(
             "error or simulation noise (a bootstrap or cross-fit without a shared seed) is "
             "behind it"
         )
+        if counted[0] != counted[1] and None not in counted:
+            found["reason"] += (
+                f" (n_used of the first matches the {counted[0]} and of the second the "
+                f"{counted[1]}, so they may not "
+                "answer for the same unit)"
+            )
         value = fields[0]
         if (
             value["published"]
