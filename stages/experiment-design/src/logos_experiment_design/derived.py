@@ -14,9 +14,10 @@ import re
 from typing import Any
 
 from logos_contract.artifacts.experiment_design import PAIR_KINDS
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design.workspace import hypothesis_of, variables_of
+from logos_experiment_design import families
+from logos_experiment_design.workspace import hypothesis_of, mapping, put, variables_of
 
 #: The transforms the agent may derive an exposure with; the pairs read two columns, the others one.
 KINDS = (*PAIR_KINDS, "log", "zscore")
@@ -76,6 +77,33 @@ def known_of(ws: Workspace) -> dict[str, dict[str, Any]]:
     """The dictionary of the snapshot with the derived columns beside its own."""
     real = variables_of(ws)
     return {**real, **{c["into"]: row_of(c, real) for c in choices_of(ws).values()}}
+
+
+def refit(ws: Workspace, hid: str) -> None:
+    """The families and effect measures of ``hid`` from the dictionary rows of its ends as they
+    stand now: the derived column is a number on a scale, so it takes the families of a scale
+    where the raw exposure fit those of groups, and the raw column's rows return when the derived
+    column is taken away."""
+    hypothesis = hypothesis_of(ws, hid)
+    if hypothesis is None:
+        return
+    ends = view(ws, hypothesis)
+    if len(ends["outcome"]) != 1 or len(ends["exposure"]) != 1:
+        return
+    known = known_of(ws)
+    outcome, exposure = known.get(ends["outcome"][0]), known.get(ends["exposure"][0])
+    put(
+        ws,
+        "families",
+        {**mapping(ws, "families"), hid: families.fitting(outcome, exposure)},
+        Actor.code,
+    )
+    put(
+        ws,
+        "measures",
+        {**mapping(ws, "measures"), hid: families.measures(outcome, exposure)},
+        Actor.code,
+    )
 
 
 def derived_names(ws: Workspace) -> set[str]:

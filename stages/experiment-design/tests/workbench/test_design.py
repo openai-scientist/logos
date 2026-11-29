@@ -290,7 +290,9 @@ def _all_families():
     return [f.value for f in _F]
 
 
-def _rate_world(tmp_path, claim_type="association"):
+def _rate_world(
+    tmp_path, claim_type="association", *, measures=None, family="linear_regression", drop=()
+):
     """H2 asks whether more satisfaction goes with more pay; the question is about satisfaction per
     year of experience, which no column holds."""
     body = world.set_dict()
@@ -303,8 +305,9 @@ def _rate_world(tmp_path, claim_type="association"):
     h2["claim_type"] = claim_type
     if claim_type == "causal":
         h2["covariates"] = ["OrgSize", "Age"]
-    pick = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regression"}
-    return _built(tmp_path, hypothesis_set=body, pick=pick)
+    pick = {"H1": "linear_regression", "H2": family, "H3": "linear_regression"}
+    snapshot = _snapshot(measures=measures) if measures else None
+    return _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick, drop_default=drop)
 
 
 @pytest.mark.parametrize("claim_type", ["association", "causal"])
@@ -351,6 +354,41 @@ def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as
     assert item["program"]["exposure"] == [into] and lock.program_hash
     # taking it away puts the raw column back
     assert "error" not in world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
+    assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+
+
+def test_a_derived_exposure_takes_the_menu_of_a_scale_and_the_family_that_no_longer_fits_goes(
+    tmp_path,
+):
+    """H2 is built on an ordered exposure with a family of two groups; the derived column is a
+    number on a scale, so the menu offers the families of a scale, code takes the first of them in
+    place of the family that cannot read a number, and takes the raw column's menu back when the
+    derived column is taken away."""
+    from logos_experiment_design.families import takes_number
+
+    ctx, ws, _ = _rate_world(
+        tmp_path, measures={"JobSat": "ordinal"}, family="mean_difference", drop=("H2",)
+    )
+    assert ws.get("programs")["H2"]["family"] == "mean_difference"  # control: it was on the menu
+    into = "JobSat_per_year"
+    send = {
+        "hypothesis_id": "H2",
+        "kind": "ratio",
+        "variables": ["JobSat", "WorkExp"],
+        "into": into,
+    }
+    why = "the claim is about satisfaction for each year worked"
+    made = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    assert "error" not in made, made
+    menu = {o["family"] for o in ws.get(state.MENU)["H2"]}
+    program = ws.get("programs")["H2"]
+    assert menu and all(takes_number(f) for f in menu)
+    assert program["exposure"] == ["JobSat_per_year"] and program["family"] in menu
+    assert any(
+        g["kind"] == state.FAMILY_NOT_CHOSEN and g["field"] == "H2" for g in state.stored_gaps(ws)
+    )
+    assert "error" not in world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
+    assert "mean_difference" in {o["family"] for o in ws.get(state.MENU)["H2"]}
     assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
 
 

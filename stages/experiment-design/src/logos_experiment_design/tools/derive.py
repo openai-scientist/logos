@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import derived, ledger
 from logos_experiment_design.tools.common import refuse, unknown_hypothesis
-from logos_experiment_design.workbench import build, state
+from logos_experiment_design.workbench import build, families, state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import hypothesis_of, mapping
 
 DERIVE_VARIABLE = ActionType(
@@ -67,6 +68,31 @@ def _put(ws: Any, hid: str, value: dict[str, Any] | None) -> None:
     ws.put(derived.KEY, {**held, **({hid: value} if value is not None else {})}, Actor.code)
 
 
+def _refit(ws: Any, hid: str) -> str | None:
+    """The families and the menu of ``hid`` read the derived column's dictionary row, as a number on
+    a scale, in place of the raw column's. A family the new menu does not hold is replaced by the
+    first of it, as code does when nobody chose; the replaced family is returned."""
+    derived.refit(ws, hid)
+    menus = {**(ws.get(state.MENU) or {}), hid: families.menu(ws, hid)}
+    ws.put(state.MENU, menus, Actor.code)
+    held = dict(ws.get(state.KEY) or {})
+    options = menus[hid]
+    if not options or held.get("families", {}).get(hid) in {o["family"] for o in options}:
+        return None
+    taken = options[0]["family"]
+    words = say("family_not_chosen", hid=hid, family=taken)
+    ws.put(
+        state.KEY,
+        {
+            **held,
+            "families": {**held.get("families", {}), hid: taken},
+            "chosen_by": {**held.get("chosen_by", {}), hid: {"by": "code", "words": words}},
+        },
+        Actor.code,
+    )
+    return taken
+
+
 def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
     ws = current_workspace()
     hid = args.hypothesis_id
@@ -100,6 +126,8 @@ def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
     if mapping(ws, "programs").get(hid) is None:
         _put(ws, hid, before)
         return refuse(f"{hid} has no design yet; choose its family first")
+    held = {name: ws.get(name) for name in (state.KEY, state.MENU, "families", "measures")}
+    replaced = _refit(ws, hid)
     build.rebuild(ctx, ws, hypothesis)
     program = mapping(ws, "programs").get(hid) or {}
     wanted = [args.into.strip()] if not args.remove else hypothesis["exposure"]
@@ -110,12 +138,19 @@ def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
             "the design does not hold with it",
         )
         _put(ws, hid, before)
+        for name, value in held.items():
+            ws.put(name, value, Actor.code)
         build.rebuild(ctx, ws, hypothesis)
         return refuse(unheld)
+    if replaced is not None:
+        state.add_gap(
+            ws, state.FAMILY_NOT_CHOSEN, hid, say("family_not_chosen", hid=hid, family=replaced)
+        )
     ledger.settle_objection(ws, EXPOSURE_FORM, hid)
     return accepted(
         hypothesis_id=hid,
         exposure=program.get("exposure"),
+        family=program.get("family"),
         derived=None if args.remove else derived.formula(derived.choice_of(ws, hid) or {}),
         first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
         gaps=_gaps(ws, hid),
