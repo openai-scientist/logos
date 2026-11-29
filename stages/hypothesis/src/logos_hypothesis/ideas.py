@@ -101,7 +101,7 @@ def _problems(ws: Workspace, ideas: list[IdeaArgs]) -> list[str]:
         if idea.source == "conflict" and len(set(idea.refs)) < 2:
             found.append(f"{name}: a conflict names at least two cards")
         change = idea.would_change
-        if change and change.target != "none" and change.target not in targets:
+        if change and change.target.strip() not in targets | {"none"}:
             found.append(f"{name}: {change.target} is no hypothesis or rival of this run")
         for label, text in (
             ("idea", idea.idea),
@@ -137,7 +137,9 @@ def _record(ctx: RunContext, args: RecordIdeasArgs) -> dict[str, Any]:
             id=f"R{n}", idea=i.idea.strip(), source=i.source, refs=list(dict.fromkeys(i.refs)),
             why=i.why.strip(),
             would_change=(
-                IdeaChange(target=i.would_change.target.strip(), reason=i.would_change.reason.strip())
+                IdeaChange(
+                    target=i.would_change.target.strip(), reason=i.would_change.reason.strip()
+                )
                 if i.would_change
                 else None
             ),
@@ -172,8 +174,9 @@ def idea_tools() -> list[HarnessTool]:
         "Write the studies worth doing next, after the set is chosen: from a gap the set did not "
         "take, a rival the table cannot tell from its hypothesis, or studies whose results "
         "disagree. Each idea names its source (gap ids, rival as H1#2, or card ids) and says why "
-        "it adds what the set does not; may also say which hypothesis or rival its result would change and which way (would_change). Write none when nothing is worth doing. A call replaces "
-        "the ideas written before. Never write a number.",
+        "it adds what the set does not; it may also say which hypothesis or rival its result "
+        "would change and which way (would_change). Write none when nothing is worth doing. A "
+        "call replaces the ideas written before. Never write a number.",
         RecordIdeasArgs,
         _record,
         mutates=True,
