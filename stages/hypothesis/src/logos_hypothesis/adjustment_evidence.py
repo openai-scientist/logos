@@ -23,6 +23,7 @@ from typing import Any
 
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
+from logos_tables.fdr import fdr_keep
 from scipy import stats
 
 from logos_hypothesis import exploration, snapshot_view
@@ -59,8 +60,8 @@ def _estimate(test: dict[str, Any] | None) -> dict[str, float] | None:
 def _relates(found: dict[str, Any], level: float) -> dict[str, bool]:
     """Which exposures of a scan clear the false discovery rate over the tests of that scan."""
     tests = found["tests"]
-    q_values = exploration.adjusted([t["p_value"] for t in tests]) if tests else []
-    return {t["exposure"]: q <= level for t, q in zip(tests, q_values, strict=True)}
+    kept = fdr_keep([t["p_value"] for t in tests], level)
+    return {t["exposure"]: keep for t, keep in zip(tests, kept, strict=True)}
 
 
 def _pairs(ws: Workspace) -> list[tuple[str, str, list[str]]]:

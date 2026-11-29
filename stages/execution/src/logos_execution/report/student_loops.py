@@ -18,6 +18,7 @@ from logos_contract.handoff import (
     LaneCandidate,
     Lock,
 )
+from logos_tables.power import normal_power
 
 from logos_execution.report.forecast import NOT_RUN, score_forecasts
 
@@ -138,14 +139,13 @@ def validation_power(
     alpha = next(h for h in plan.hypotheses if h["id"] == hid)["decision_rule"].get("alpha")
     if not alpha:
         return _not_computed(f"the plan states no test level for {hid}", source_id)
-    normal = NormalDist()
-    z_here = -normal.inv_cdf(p)
+    z_here = -NormalDist().inv_cdf(p)
     z_there = z_here * sqrt(rows / n)
     return {
         "status": "computed",
         "source_id": source_id,
         "rows": rows,
-        "power": normal.cdf(z_there + normal.inv_cdf(alpha)),
+        "power": normal_power(z_there, alpha, two_sided=False),
         "alpha": alpha,
         "basis": POWER_BASIS,
     }

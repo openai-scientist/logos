@@ -16,8 +16,8 @@ import math
 from typing import Any
 
 import pandas as pd
+from logos_tables.power import scale_effect, scale_power
 from logos_tables.relations import exposure_r2
-from scipy import stats
 
 #: The R squared at which the VIF is taken as unbounded: it keeps the ratio finite.
 R2_CEILING = 0.999999
@@ -30,13 +30,15 @@ def variance_ratio(real_r2: float, twin_r2: float) -> float:
     return max(1.0, ratio)
 
 
+def _edge(reps: int) -> float:
+    """How far from 0 and 1 a power measured in ``reps`` replicates is held: half a replicate."""
+    return 0.5 / max(1, reps)
+
+
 def scaled_power(power: float, alpha: float, factor: float, reps: int) -> float:
     """The power after the noncentrality is multiplied by ``factor``. ``power`` is clipped half a
     replicate from 0 and 1, so a measured 1.0 gives the lowest power it can stand for."""
-    edge = 0.5 / max(1, reps)
-    z_alpha = stats.norm.ppf(1.0 - alpha / 2.0)
-    noncentrality = z_alpha + stats.norm.ppf(min(max(power, edge), 1.0 - edge))
-    return float(stats.norm.cdf(noncentrality * factor - z_alpha))
+    return scale_power(power, alpha, factor, _edge(reps))
 
 
 def detectable_effect(
@@ -47,11 +49,7 @@ def detectable_effect(
     effect, so the effect that reaches the target is the SESOI times the ratio of the two
     noncentralities. ``power`` is clipped half a replicate from 0 and 1 as in ``scaled_power``.
     None when the power is so low that the test has no positive noncentrality to scale."""
-    edge = 0.5 / max(1, reps)
-    z_alpha = stats.norm.ppf(1.0 - alpha / 2.0)
-    have = z_alpha + stats.norm.ppf(min(max(power, edge), 1.0 - edge))
-    need = z_alpha + stats.norm.ppf(target_power)
-    return float(sesoi * need / have) if have > 0 else None
+    return scale_effect(sesoi, power, alpha, target_power, _edge(reps))
 
 
 def twin_r2(frame: pd.DataFrame, answer: dict[str, Any], fit: dict[str, Any]) -> float | None:

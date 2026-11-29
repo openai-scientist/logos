@@ -8,12 +8,12 @@ the run before the unseal through the blind end, so the fallback of the blind en
 from __future__ import annotations
 
 from collections.abc import Mapping
-from statistics import NormalDist
 from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment, Transform
 from logos_contract.handoff import AnalysisPlan, BranchSignal
 from logos_engine.harness import Actor, Workspace
+from logos_tables.power import scale_power
 
 from logos_execution.workspace import hypothesis_of as plan_hypothesis
 from logos_execution.workspace import listing, mapping, now, plan_of, put
@@ -99,11 +99,7 @@ def power_at_rows(power: float, planned_n: int, rows: int, alpha: float) -> floa
     standard error moves with the square root of the rows, so the distance of the margin from
     zero in standard errors moves with it (the same normal approximation as the realised power).
     It reads no outcome."""
-    normal = NormalDist()
-    z = normal.inv_cdf(1 - alpha / 2)
-    kept = min(max(power, 1e-9), 1 - 1e-9)
-    reach = (normal.inv_cdf(kept) + z) * (rows / planned_n) ** 0.5 - z
-    return normal.cdf(reach)
+    return scale_power(power, alpha, (rows / planned_n) ** 0.5)
 
 
 def _alpha_of(plan: AnalysisPlan, hid: str) -> float:

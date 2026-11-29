@@ -26,6 +26,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.derive import current_derivations
 from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, level_text
+from logos_tables.power import normal_two_group_mde
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
 from logos_tables.split import PART_NAMES, coarsest_unit
@@ -50,7 +51,7 @@ from logos_dataset.data.recipe import (
     UNCONFIRMED_RULE,
     UNPLACED_PREFIX,
 )
-from logos_dataset.data.split import SplitDecision, decide_split, detectable_effect
+from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.workspace import (
     CROSS_PREFIX,
@@ -890,7 +891,7 @@ def lowered_share_line(
     default = float(decision.exploration_default or 0)
     share = min(arms) / sum(arms)
     rows = n_complete * (1 - default)
-    at_default = detectable_effect(
+    at_default = normal_two_group_mde(
         rows * share, rows * (1 - share), limits.split_alpha, limits.split_power
     )
     kept = decision.fractions.get("exploration", 0.0)

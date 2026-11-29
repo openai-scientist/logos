@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
-from statistics import NormalDist
 from typing import Any, Literal
 
 from logos_contract.handoff import SplitKind
+from logos_tables.power import normal_shift, normal_two_group_mde, normal_two_group_rows
 from logos_tables.split import coarsest_unit
 from pydantic import BaseModel
 
@@ -46,37 +45,12 @@ class SplitDecision(BaseModel):
     unit_column: str | None = None  # the column whose units the split keeps whole (by_unit)
 
 
-def _z(alpha: float, power: float) -> float:
-    normal = NormalDist()
-    return normal.inv_cdf(1 - alpha / 2) + normal.inv_cdf(power)
-
-
-def required_n(effect_size: float, alpha: float, power: float, share: float = 0.5) -> int:
-    """Rows, both groups together, for one comparison to detect ``effect_size`` (normal
-    approximation, the inverse of ``detectable_effect``). ``share`` is the part of the rows in the
-    smaller group: 0.5 is two equal groups, a smaller share needs more rows."""
-    return 2 * math.ceil((_z(alpha, power) / effect_size) ** 2 / (2 * share * (1 - share)))
-
-
-def detectable_effect(n_one: float, n_other: float, alpha: float, power: float) -> float:
-    """The smallest standardised difference two groups of these sizes detect: the normal
-    approximation of ``pwr.t2n.test`` of the R package pwr, whose non-centrality is
-    d / sqrt(1/n1 + 1/n2)."""
-    return _z(alpha, power) * math.sqrt(1 / n_one + 1 / n_other)
-
-
-def detectable_correlation(n: float, alpha: float, power: float) -> float:
-    """The smallest correlation ``n`` complete rows detect: the Fisher z approximation of
-    ``pwr.r.test`` of the R package pwr."""
-    return math.tanh(_z(alpha, power) / math.sqrt(n - 3))
-
-
 def confirming_share_needed(
     n: float, share: float, effect: float, alpha: float, power: float
 ) -> float:
     """The share of ``n`` rows two groups, ``share`` of them in the smaller one, need to detect
-    ``effect``: the inverse of ``detectable_effect`` in the rows."""
-    return (_z(alpha, power) / effect) ** 2 / (n * share * (1 - share))
+    ``effect``: the inverse of ``normal_two_group_mde`` in the rows."""
+    return (normal_shift(power, alpha) / effect) ** 2 / (n * share * (1 - share))
 
 
 def _row_use_text(everything: float, confirming: float, share: float, small: bool) -> str:
@@ -132,7 +106,7 @@ def decide_split(
     rows a part needs and the effect it detects are sized from them, and without them from two
     equal groups."""
     share = 0.5 if arms is None else min(arms) / sum(arms)
-    need = required_n(effect_size, alpha, power, share)
+    need = normal_two_group_rows(effect_size, alpha, power, share)
     e, r = exploration_fraction, reserve_fraction
     small = n_complete >= 2 * min_cell and n_complete < min_rows
     if small and small_exploration is not None:
@@ -163,13 +137,13 @@ def decide_split(
         sizes = _sizes(n_complete, fractions)
         confirming = sizes.get("confirmation", 0)
         found = (
-            detectable_effect(confirming * share, confirming * (1 - share), alpha, power)
+            normal_two_group_mde(confirming * share, confirming * (1 - share), alpha, power)
             if confirming > 0
             else None
         )
         use: RowUse | None = None
         if found is not None and "exploration" in fractions:
-            everything = detectable_effect(
+            everything = normal_two_group_mde(
                 n_complete * share, n_complete * (1 - share), alpha, power
             )
             use = RowUse(
@@ -218,7 +192,7 @@ def decide_split(
     for_one = f"the rows one comparison of {groups} needs"
 
     def effect_of(rows: float) -> float:
-        return detectable_effect(rows * share, rows * (1 - share), alpha, power)
+        return normal_two_group_mde(rows * share, rows * (1 - share), alpha, power)
 
     keeps_enough = f"the confirmation part keeps at least {need} rows, {for_one}"
     no_reserve = f"a reserve would leave the confirmation part under {need} rows, {for_one}"

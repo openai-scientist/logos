@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from statistics import NormalDist
 from typing import Any
 
 from logos_analysis import verdict as shared
@@ -31,6 +30,7 @@ from logos_analysis.verdict import (
 )
 from logos_contract.artifacts import claim_id
 from logos_contract.handoff import AnalysisPlan
+from logos_tables.power import normal_power
 from scipy.stats import beta
 
 from logos_execution.report.claims import FailedMust
@@ -517,7 +517,6 @@ def realised_power(
     found: dict[str, dict[str, Any]] = {}
     hypotheses = _hypotheses(plan)
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
-    normal = NormalDist()
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
@@ -528,7 +527,7 @@ def realised_power(
         if rule.get("direction") == "≈ 0" or rule.get("sesoi") is None or not se:
             continue
         alpha = (diagnosed.get(hid) or {}).get("alpha") or rule["alpha"]
-        reach = normal.cdf(abs(rule["sesoi"]) / se - normal.inv_cdf(1 - alpha / 2))
+        reach = normal_power(abs(rule["sesoi"]) / se, alpha)
         found[hid] = {"planned": planned, "realised": reach, "se": se, "sesoi": rule["sesoi"]}
     return found
 

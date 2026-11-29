@@ -24,6 +24,7 @@ from scipy.spatial.distance import squareform
 from scipy.stats import chi2, chi2_contingency
 from scipy.stats import t as t_dist
 
+from logos_tables.fdr import fdr_keep
 from logos_tables.screening.logit import auc, coded, fit, log_likelihood
 from logos_tables.screening.model import (
     DECIMALS,
@@ -579,17 +580,6 @@ def _scored_all(
     return [(float(statistic[k]), df) if 0 < ones[k] < n else None for k in range(masks.shape[1])]
 
 
-def _benjamini_hochberg(p_values: list[float], alpha: float) -> list[bool]:
-    order = np.argsort(p_values)
-    ranked = np.asarray(p_values)[order]
-    limit = alpha * np.arange(1, len(ranked) + 1) / len(ranked)
-    passing = np.flatnonzero(ranked <= limit)
-    keep = np.zeros(len(ranked), dtype=bool)
-    if passing.size:
-        keep[order[: passing.max() + 1]] = True
-    return keep.tolist()
-
-
 def missing_model(table: Table) -> list[Found]:
     """For each column with missing cells, the columns that tell its missing rows from the others.
 
@@ -629,7 +619,7 @@ def missing_model(table: Table) -> list[Found]:
             else []
         )
     p_values = chi2.sf([r[0] for _, _, r in tests], [r[1] for _, _, r in tests]).tolist()
-    keep = _benjamini_hochberg(p_values, a.missing_model_alpha)
+    keep = fdr_keep(p_values, a.missing_model_alpha)
     chosen: dict[str, list[tuple[float, str]]] = {}
     for (target, name, (score, _)), passed in zip(tests, keep, strict=True):
         if passed:

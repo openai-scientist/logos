@@ -28,13 +28,13 @@ from logos_contract.words import DIRECTION_WORDS
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
+from logos_tables.fdr import benjamini_hochberg
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
 from logos_tables.split import snapshot_unit
-from scipy import stats
 
 from logos_hypothesis import exposure_listing, ledger, snapshot_view
 from logos_hypothesis.hypotheses import EXPLORATION_SCANS, _hypotheses, _pair, question_columns
@@ -176,11 +176,6 @@ def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> 
     return _answers(ctx, snapshot, [args])[0]
 
 
-def adjusted(p_values: list[float]) -> list[float]:
-    """The Benjamini-Hochberg adjusted p of each test, over all the tests given."""
-    return [float(q) for q in stats.false_discovery_control(p_values, method="bh")]
-
-
 def found_scan(answer: dict[str, Any]) -> dict[str, Any]:
     """The scan an answer holds; ``_NoAnswer`` when the host answered an error or a reason."""
     if "error" in answer:
@@ -195,7 +190,7 @@ def _read(answer: dict[str, Any], level: float) -> dict[str, Any]:
     """What the log keeps of an answer: every test, ranked by its p, with its adjusted p."""
     found = found_scan(answer)
     tests = found["tests"]
-    q_values = adjusted([t["p_value"] for t in tests]) if tests else []
+    q_values = benjamini_hochberg([t["p_value"] for t in tests])
     paired = sorted(
         zip(tests, q_values, strict=True),
         key=lambda pair: (pair[0]["p_value"], pair[0]["exposure"], pair[0]["outcome"]),
