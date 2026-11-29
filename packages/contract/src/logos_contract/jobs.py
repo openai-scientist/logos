@@ -452,6 +452,10 @@ class BundleDiagnostics(ContractModel):
 
 class BundleResult(ContractModel):
     n_rows: int = Field(ge=0)  # the rows of the part the bundle was given
+    # The distinct units (persons) of those rows when the split names a unit column; none without
+    # one, and none when fewer than ``min_cell`` units. The runner counts it, so two computations
+    # of one analysis can be told apart by what their ``n_used`` counts.
+    n_units: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     estimate: BundleEstimate | None = None
     negative_control: NegativeControl | None = None
     diagnostics: BundleDiagnostics | None = None  # a search bundle only; it has no estimate

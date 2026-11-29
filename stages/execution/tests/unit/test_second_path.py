@@ -11,7 +11,7 @@ from logos_execution.branches import MERGES
 from logos_execution.data.results import program_result as real_program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.report.assessment import with_layers
-from logos_execution.second_path import DIFFERS, EQUAL, UNPROVEN, second_path
+from logos_execution.second_path import DIFFERS, EQUAL, UNPROVEN, compare_estimates, second_path
 from logos_execution.workspace import card_for, held, plan_of, put
 from tests.data.builders import program as make_program
 from tests.support import world
@@ -141,3 +141,33 @@ def test_a_program_run_with_the_sparse_branch_merge_has_a_second_computation(tmp
     found = programs.compute(ctx, ws, slot)["second_path"]
     assert found["status"] == EQUAL, found
     assert {f["status"] for f in found["fields"]} == {"match"}
+
+
+def _estimate(n_used):
+    return {
+        "value": 0.8,
+        "ci_low": 0.5,
+        "ci_high": 1.1,
+        "ci90_low": 0.55,
+        "ci90_high": 1.05,
+        "n_used": n_used,
+    }
+
+
+def test_two_paths_with_one_coefficient_differ_when_one_counts_measurements_and_one_persons():
+    facts = {"n_rows": 120, "n_units": 40}
+    # the first path counts persons, the second measurements; coefficient and intervals are equal
+    found = compare_estimates(_estimate(40), _estimate(120), 1e-6, facts, facts)
+    assert found["status"] == DIFFERS
+    assert {f["field"]: f["status"] for f in found["fields"]}["unit"] == "mismatch"
+    assert {f["field"]: f["status"] for f in found["fields"]}["value"] == "match"
+    assert "unit" in found["reason"]
+    # control: both count persons
+    same = compare_estimates(_estimate(40), _estimate(40), 1e-6, facts, facts)
+    assert same["status"] == EQUAL
+    assert {f["field"]: f["status"] for f in same["fields"]}["unit"] == "match"
+    # control: a table with no repeated unit has no unit field and is judged as before
+    plain = compare_estimates(
+        _estimate(120), _estimate(120), 1e-6, {"n_rows": 120}, {"n_rows": 120}
+    )
+    assert plain["status"] == EQUAL and "unit" not in {f["field"] for f in plain["fields"]}
