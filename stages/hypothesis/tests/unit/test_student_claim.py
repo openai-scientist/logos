@@ -280,3 +280,25 @@ def test_a_claim_the_review_proposed_and_the_student_approved_is_not_handed_over
     assert "error" not in select(ws, ["H2"], "H1", [])
     [first, *_] = build_hypothesis_set(ws).hypotheses  # type: ignore[union-attr]
     assert first.id == "H1" and first.origin is Origin.model and first.primary
+
+
+def test_the_columns_of_a_case_claim_are_mapped_and_the_claim_keeps_the_students_words():
+    from logos_hypothesis import entry
+
+    ws = workspace()
+    ws.put(
+        entry.ENTRY,
+        {"kind": "test", "problem": "Remote staff are happier.", "intent": "t"},
+        Actor.code,
+    )
+    tools = {ht.tool.name: ht.tool for ht in entry.tools()}
+    with bound_workspace(ws):
+        tools[entry.RECORD_TOOL].run(None, tools[entry.RECORD_TOOL].args())  # type: ignore[arg-type]
+        result = tools[entry.MAP_TOOL].run(
+            None,
+            entry.MapColumnsArgs(exposure="RemoteWork", outcome="JobSat", direction="> 0"),  # type: ignore[arg-type]
+        )
+    assert "error" not in result, result
+    [h1] = [h for h in ws.get("hypotheses") if h["id"] == "H1"]
+    assert h1["variables"]["exposure"] == ["RemoteWork"]
+    assert h1["draft_estimand"]["student_quote"] == "Remote staff are happier."

@@ -214,6 +214,8 @@ def _map(ctx: RunContext, args: MapColumnsArgs) -> dict[str, Any]:
         "outcome": args.outcome,
         "direction": args.direction,
         "claim_type": args.claim_type,
+        # the student's words, which the design stage reads the question from
+        "question": first["student_words"]["claim"],
     }
     mapped = {
         **student_hypothesis(ws, claim),
