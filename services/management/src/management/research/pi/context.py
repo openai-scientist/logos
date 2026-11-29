@@ -28,6 +28,7 @@ from management.research import explorations
 from management.research.admission import run_settings
 from management.research.case import load as load_case
 from management.research.case import profile_domain
+from management.research.explorations import DATASET_ENGINE_KEY
 from management.research.models import (
     ExplorationNote,
     PiNote,
@@ -71,16 +72,22 @@ def artifact_url(app_state, artifact_id) -> str:
 
 async def outcome_options(db, app_state, run, stage_run) -> tuple[list[str], bool]:
     """What a stage outcome offers besides accept: the declared stages the stage may be sent
-    back to, and whether the PI may still ask the explorer. Targets follow the rules of
-    `orchestrator.send_back`: the iteration and evidence round limits."""
+    back to, and whether the PI may still ask the explorer. The stage itself is a target: a defect
+    of its own work is repaired there. Targets follow the rules of `orchestrator.send_back`: the
+    iteration and evidence round limits; a send-back to the stage itself starts no round."""
     stages = app_state.settings.pipelines[run.pipeline_key]
     config = next(c for c in stages if c.stage_key == stage_run.stage_key)
     admitted, _ = await run_settings(db, run.id, run.project_id)
-    targets = [key for key in config.loop_back_to if key != stage_run.stage_key]
+    earlier = [key for key in config.loop_back_to if key != stage_run.stage_key]
     if run.iteration >= admitted.max_iterations:
-        targets = []
+        earlier = []
     elif run.round >= admitted.max_rounds and await has_evidence_records(db, stage_run):
-        targets = []
+        earlier = []
+    # The dataset is the researcher's own start: no path leads back to it.
+    own = [] if config.engine == DATASET_ENGINE_KEY else [stage_run.stage_key]
+    if run.iteration - (run.round - 1) >= admitted.max_iterations:
+        own = []
+    targets = [*earlier, *own]
     settings = app_state.settings
     asked = await db.scalar(
         select(func.count())

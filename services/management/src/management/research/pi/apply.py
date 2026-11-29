@@ -43,6 +43,7 @@ from management.research.orchestrator import (
     _relock,
     accept_stage,
     begin_after_charter,
+    engine_capabilities,
     rerun_stage,
     send_back,
     stage_awaiting_charter,
@@ -356,6 +357,19 @@ async def apply_decision(
                 consultation_id=cid,
                 stage_key=stage_run.stage_key,
             )
+        mode = None
+        if decision.target_stage_key == stage_run.stage_key and primary and note:
+            # A defect of the stage's own work is repaired in what it published: the engine
+            # takes the note as the repair task when it can revise, else starts the stage again.
+            caps = await engine_capabilities(
+                app_state,
+                next(
+                    c
+                    for c in app_state.settings.pipelines[run.pipeline_key]
+                    if c.stage_key == stage_run.stage_key
+                ).engine,
+            )
+            mode = "revise" if caps.revises and stage_run.engine_run_id else "redo"
         row = await send_back(
             db,
             app_state,
@@ -363,6 +377,7 @@ async def apply_decision(
             target_stage_key=decision.target_stage_key,
             note=note,
             artifact_ids=[primary] if primary else [],
+            mode=mode,
             **common,
         )
         return row.id

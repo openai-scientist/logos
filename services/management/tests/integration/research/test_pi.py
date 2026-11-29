@@ -384,7 +384,7 @@ async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path
         outcome = await _design_outcome(env)
         assert {a.action: a.targets for a in outcome.allowed} == {
             "accept": [],
-            "send_back": ["hypothesis"],
+            "send_back": ["hypothesis", "experiment_design"],
         }
         await env.pi.respond(
             outcome,
@@ -403,6 +403,35 @@ async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path
             ("experiment_design", [published])
         ]
         assert len(await env.rows(StageRun, StageRun.stage_key == "hypothesis")) == 2
+
+
+async def test_auto_pi_sends_a_stage_back_to_itself_to_repair_its_own_plan(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        outcome = await _design_outcome(env)
+        await env.pi.respond(
+            outcome,
+            decided(
+                outcome,
+                {
+                    "action": "send_back",
+                    "target_stage_key": "experiment_design",
+                    "note": "State the smallest effect of interest",
+                },
+            ),
+        )
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "send_back")
+        assert decision.actor == "pi"
+        assert decision.payload["target_stage_key"] == "experiment_design"
+        assert decision.payload["mode"] == "revise"
+        rows = await env.rows(StageRun, StageRun.stage_key == "experiment_design")
+        assert len(rows) == 2
+        assert len(await env.rows(StageRun, StageRun.stage_key == "hypothesis")) == 1
+        (started,) = await env.events("iteration.started")
+        assert started.payload["target_stage_key"] == "experiment_design"
+        assert started.payload["mode"] == "revise"
+        sent = env.fakes["experiment_design"].requests[-1].inputs
+        assert sent.revision is True
+        assert [f.note for f in sent.feedback] == ["State the smallest effect of interest"]
 
 
 async def test_auto_pi_send_back_to_an_undeclared_stage_is_refused(tmp_path):
