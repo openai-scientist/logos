@@ -323,6 +323,8 @@ def test_a_run_that_asks_only_what_it_owes_puts_no_origin_question_and_says_so(
     assert ("note" in told) is (not cards)  # the tool says no question was put, not "unanswered"
     assert "where the data came from" not in check_confirmations(ws).reason  # met, not asked again
     assert ws.get("provenance") is None  # nobody answered: the card says not stated
+    origin = handoff.build_snapshot(ws).origin
+    assert origin["question"] == ("put" if cards else "not_put") and origin["answered"] is False
 
 
 @pytest.mark.parametrize(("restate", "cards"), [(True, 1), (False, 0)])
