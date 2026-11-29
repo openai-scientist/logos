@@ -1837,6 +1837,9 @@ class MissingInput:
     #: again: a revise already ended the same way, or the engine cannot revise), or None when no
     #: send-back of this stage is the repair.
     repair: str | None = None
+    #: The stage a send-back goes to when another stage makes what is missing (an explore round
+    #: whose chosen findings the design stage locks before a confirm round), else None.
+    target: str | None = None
 
     def error(self) -> APIError:
         return APIError(
@@ -2041,7 +2044,14 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
     if artifact is None:
         return None
     if next_config is None:
-        return await _unhanded_result(db, app_state, pipeline[index].engine, stage_run, artifact)
+        # chosen findings go back to the nearest stage this one may loop back to: the one that
+        # wrote the plan its next round tests
+        back = set(pipeline[index].loop_back_to)
+        earlier = reversed(pipeline[:index])
+        design = next((c.stage_key for c in earlier if c.stage_key in back), None)
+        return await _unhanded_result(
+            db, app_state, pipeline[index].engine, stage_run, artifact, design
+        )
     try:
         _, missing = await _next_stage_inputs(
             db, app_state, run, stage_run, artifact, pipeline, index, next_config
@@ -2051,7 +2061,9 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
     return missing
 
 
-async def _unhanded_result(db, app_state, engine, stage_run, artifact) -> MissingInput | None:
+async def _unhanded_result(
+    db, app_state, engine, stage_run, artifact, design: str | None = None
+) -> MissingInput | None:
     """The last stage of a pipeline ends without the result package its engine makes: nothing is
     handed over to the researcher or to a manuscript. Unlike a stage the next one cannot start
     from, this one can still be accepted (an inconclusive study is the researcher's to take); the
@@ -2069,6 +2081,19 @@ async def _unhanded_result(db, app_state, engine, stage_run, artifact) -> Missin
         made.add(parse_schema_id(artifact.schema_id))
     if wanted in made:
         return None
+    chosen = await _chosen_findings(db, app_state, stage_run) if design else []
+    if chosen:
+        # an explore round: the researcher chose findings to confirm, and the package comes from
+        # the round that tests them after the design stage locks them
+        return MissingInput(
+            (PLATFORM_EXPERIMENT_RESULT,),
+            f"The {stage_run.stage_key} stage explored and the researcher chose "
+            f"{len(chosen)} finding(s) to confirm; the result package comes from the round that "
+            f"tests them. Send this stage back to {design}: it locks them with you, then the "
+            "next round tests them on the sealed rows.",
+            None,
+            design,
+        )
     cause = _handoff_cause(artifact)
     repair, _ = _repair_offer(caps.revises, await revise_already_failed(db, stage_run))
     why = f" Why: {cause.strip()}" if cause.strip() else ""
@@ -2105,6 +2130,8 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
     metadata["signals"] = [*kept, signal.model_dump(mode="json")]
     artifact.artifact_metadata = metadata
     words = {"missing": list(missing.schemas), "text": missing.message, "repair": missing.repair}
+    if missing.target:
+        words["target_stage_key"] = missing.target
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
     if run.interaction_mode != "auto":
         await emit_attention(db, run, stage_run, reason | words)

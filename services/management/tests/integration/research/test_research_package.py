@@ -290,7 +290,11 @@ FLOW_ENGINES = {
     for key in (*RESEARCH, "writing")
 }
 FLOW_PIPELINES = {
-    "research": [{"stage_key": key, "engine": key} for key in RESEARCH],
+    "research": [
+        {"stage_key": key, "engine": key}
+        | ({"loop_back_to": ["hypothesis", "experiment_design"]} if key == "execution" else {})
+        for key in RESEARCH
+    ],
     "dataset_first": [{"stage_key": key, "engine": key} for key in (*RESEARCH, "writing")],
     "manuscript": [{"stage_key": "writing", "engine": "writing"}],
 }
@@ -535,7 +539,17 @@ async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can
     await flow.through_execution(bare)  # accepting still works
     stops = await handoff_stops(flow, bare)
     assert [s["missing"] for s in stops] == [[PLATFORM_EXPERIMENT_RESULT]]
+    assert "target_stage_key" not in stops[0]
     assert await flow.run_status(bare) == "completed"
+
+    # an explore round whose researcher chose findings: they go back to the design stage
+    chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
+    flow.fakes["execution"].primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    explored = await flow.start("research")
+    await flow.through_execution(explored)
+    (stop,) = await handoff_stops(flow, explored)
+    assert stop["target_stage_key"] == "experiment_design"
+    assert stop["repair"] is None
 
 
 async def test_a_manuscript_asked_on_a_package_that_changed_is_refused(flow):
