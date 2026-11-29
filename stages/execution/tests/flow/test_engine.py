@@ -490,6 +490,53 @@ def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_de
     assert ws.get(KEY)["chosen"]
 
 
+@pytest.mark.parametrize(("chosen", "delivered"), [(False, True), (True, False)])
+def test_an_explore_round_that_confirms_nothing_ends_with_an_exploratory_result_package(
+    tmp_path, chosen, delivered
+):
+    """No finding chosen: the round hands over the result package the Platform asks for, every
+    analysis exploratory, no lock and no verdict. A finding chosen: the package comes from the
+    round that tests it, so none is made here."""
+    import dataclasses
+
+    from logos_engine.harness import Workspace, bound_workspace
+
+    from logos_execution import assembly, tree
+    from logos_execution.engine import ROUND_PRELUDE
+    from logos_execution.tools.choose import kept_nodes
+
+    built = world.build(tmp_path)
+    built = dataclasses.replace(built, plan={**built.plan, "row_mode": "explore"})
+    ctx = world.StubCtx(built, [i for i in built.inputs() if i.ref.schema_id != names.LOCK], None)
+    ws = Workspace(ctx)
+    with bound_workspace(ws):
+        for step in ROUND_PRELUDE:
+            step(ctx, ws)
+    assert tree.explore_round(ws) and ws.get("lock") is None
+    for hid in ("H1", "H2"):
+        world.call(ctx, ws, "analyze", hypothesis_id=hid)
+    offered = [n["node_id"] for n in kept_nodes(ws)]
+    assert offered
+    ctx.reply = ("researcher", "proposal" if chosen else "none")
+    world.call(
+        ctx, ws, "choose_findings", findings=offered[:1] if chosen else [], reasons="a reason"
+    )
+    assembly.assemble(ctx, ws, assembly.SessionEnd("done"))
+    assert (names.RECORDS_FILE in ctx.files) and (names.BUNDLE_FILE in ctx.files)
+    assert (assembly.result_package.PACKAGE_FILE in ctx.files) is delivered
+    if not delivered:
+        return
+    package = json.loads(ctx.files[assembly.result_package.PACKAGE_FILE])
+    classes = {a["analysis_class"] for a in package["protocol"]["specification"]["analyses"]}
+    classes |= {a["analysis_class"] for a in package["results"]["added_analyses"]}
+    assert classes == {"exploratory"}
+    assert package["protocol"]["lock"] is None
+    assert not package["results"]["verdicts"]
+    assert package["protocol"]["specification"]["classification"]["strategy"] == "exploratory"
+    assert package["status"] != "complete"
+    assert package["results"]["added_analyses"], "the tries of the tree are in the package"
+
+
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
     tmp_path,
 ):
