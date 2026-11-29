@@ -561,6 +561,7 @@ def _ask(
             options = [_repeat_option(ctx, repeat), *options]
         ask = Ask(
             header="Timing",
+            action=CONFIRM_TIMING.name,
             text=question_words(ws, listed, refusal, earlier, used),
             options=tuple(options),
             recommended=DECLINE,

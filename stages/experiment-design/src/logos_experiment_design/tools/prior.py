@@ -67,6 +67,7 @@ def _ask() -> Ask:
     """The suggestion, to skip, comes first; what the researcher looked at is typed."""
     return Ask(
         header="Prior look",
+        action=RECORD_PRIOR_KNOWLEDGE.name,
         text=QUESTION,
         options=(
             AskOption(

@@ -547,6 +547,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
                 counted=False,
                 yours=True,
                 header=PROPOSED_HEADER,
+                action=STATE_CLAIM.name,
             )
             if answer.by != "researcher":  # an auto run states no claim
                 ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
@@ -561,7 +562,9 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
                 return
             continue
         asked = question(dictionary, refusal, decided=decided, language=ctx.language)
-        answer = ctx.ask(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
+        answer = ctx.ask(
+            asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True, action=STATE_CLAIM.name
+        )
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)
@@ -587,6 +590,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
                 counted=False,
                 yours=True,
                 header=PROPOSED_HEADER,
+                action=STATE_CLAIM.name,
             )
             if answer.by != "researcher":
                 ws.put(KEY, {"status": "skipped", "reason": "no claim stated"}, Actor.code)
@@ -600,7 +604,9 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
                 return
             continue
         asked = question(dictionary, refusal, before, decided, ctx.language)
-        answer = await ctx.ask_async(asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True)
+        answer = await ctx.ask_async(
+            asked, _OPTIONS, SKIP, _WHY, counted=False, yours=True, action=STATE_CLAIM.name
+        )
         if (refusal := _take(ctx, ws, answer, dictionary, decided)) is None:
             return
     ws.put(KEY, {"status": "refused", "reason": refusal}, Actor.code)

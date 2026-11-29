@@ -44,6 +44,7 @@ class FakeCtx:
         why: str,
         *,
         counted: bool = True,
+        action: str = "",
     ) -> Answer:
         self.asked.append(question)
         option_id = self.replies.pop(0) if self.replies else recommended

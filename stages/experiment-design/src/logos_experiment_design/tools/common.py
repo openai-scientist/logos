@@ -72,7 +72,15 @@ def ask_researcher(
     options = [o.model_copy(update={"description": ""}) for o in ask.options]
     if suggestion_last:
         options.sort(key=lambda o: o.id == ask.recommended)
-    return ctx.ask(ask.text, options, ask.recommended, ask.why, counted=counted, sealed=ask.sealed)
+    return ctx.ask(
+        ask.text,
+        options,
+        ask.recommended,
+        ask.why,
+        counted=counted,
+        sealed=ask.sealed,
+        action=ask.action,
+    )
 
 
 def decide_or_ask(

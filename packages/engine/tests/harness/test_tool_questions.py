@@ -34,7 +34,16 @@ class SealedResearcher(ToyCtx):
         self.sealed: list[str] = []
 
     async def ask_async(
-        self, question, options, recommended, why, *, counted=True, header="", sealed=False
+        self,
+        question,
+        options,
+        recommended,
+        why,
+        *,
+        counted=True,
+        header="",
+        sealed=False,
+        action="",
     ):
         if sealed:
             self.sealed.append(question)

@@ -430,6 +430,7 @@ class ActionPipeline:
                     **({"header": header} if header else {}),
                     **({"data": data} if data else {}),
                     **({"yours": True} if self._yours(action) else {}),
+                    action=action.name,
                 )
             finally:
                 _pipeline_asking.reset(asking)

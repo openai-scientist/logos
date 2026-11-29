@@ -279,5 +279,6 @@ class ToyCtx:
         why: str,
         *,
         counted: bool = True,
+        action: str = "",
     ) -> Answer:
         return answered(self, option_id=recommended, label=recommended, text="", by="researcher")

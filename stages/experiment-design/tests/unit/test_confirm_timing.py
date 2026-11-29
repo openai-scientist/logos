@@ -114,6 +114,9 @@ def test_forks_that_compute_the_same_are_one_program_that_answers_to_every_name(
 def test_a_model_answer_and_auto_mode_confirm_nothing(at_timing, by, option, text):
     ctx, ws = at_timing
     assert asked(ctx, ws, (by, option, text))["status"] == "not_confirmed"
+    # the gate names what it decides, so a client reads it in any language of the run
+    assert all(q["action"] for q in ctx.questions)
+    assert "experiment_design.confirm_timing" in {q["action"] for q in ctx.questions}
     for hid in ("H1", "H2"):
         entry = entry_of(ws, hid)
         assert entry["timing_confirmed"] is False and entry["timing_source"] == "not_confirmed"

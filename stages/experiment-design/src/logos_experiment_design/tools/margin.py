@@ -280,6 +280,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     offered = choices(ctx, ws, hid, event)
     ask = Ask(
         header="Margin",
+        action=ASK_MARGIN.name,
         text=frame(decision, " ".join(data), SUGGESTED, OTHERWISE, MARGIN_MATTERS),
         options=(
             *(
