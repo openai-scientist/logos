@@ -29,7 +29,9 @@ SYNTHESISE = ActionType(name="hypothesis.synthesise_effects", group=ActionGroup.
 #: The workspace object: one entry per cell the agent decided on.
 OBJECT = "syntheses"
 #: How a reported interval is read, stated with every synthesis.
-INTERVAL_BASIS = "each reported confidence interval is read as a 95% interval"
+INTERVAL_BASIS = "a confidence interval is read as 95% unless the study states its level"
+#: The pooled k below which the between-study variance is too uncertain to rely on.
+SMALL_K = 3
 _REASON_CHARS = 600
 _HELD = ("cards", "evidence_map", "protocol", "appraisals")
 _ROUND = 6
@@ -42,6 +44,13 @@ class Study(BaseModel):
         False,
         description="Read the result the other way round (1/OR, minus d) because its outcome "
         "is worded in the opposite orientation to the others.",
+    )
+    ci_level: float | None = Field(
+        None,
+        gt=0,
+        lt=1,
+        description="The confidence level of the result's interval when the paper states one "
+        "other than 95% (0.9 for a 90% interval); leave empty when it states none.",
     )
 
 
@@ -144,9 +153,30 @@ def _refusal(ws: Workspace, args: SynthesiseArgs) -> str | None:
         if (s.card_id, s.effect) not in known
     ]
     cards = [s.card_id for s in args.studies]
+    record_of = {c["card_id"]: c.get("record_id") for c in ws.get("cards") or []}
+    records = [record_of.get(c) for c in cards]
+    if same := sorted({str(r) for r in records if r is not None and records.count(r) > 1}):
+        problems.append(
+            f"one result per study: cards of the same paper ({', '.join(same)}) would count it "
+            "twice"
+        )
     if twice := sorted({c for c in cards if cards.count(c) > 1}):
         problems.append(f"one result per study: {', '.join(twice)} is named more than once")
     return "; ".join(problems) or None
+
+
+def _warnings(studies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the pooled studies differ in or lack, as data: shown beside the pool, never a block."""
+    found: list[dict[str, Any]] = []
+    for kind, field in (("mixed_measure", "measure"), ("mixed_unit", "unit")):
+        values = sorted({str(s[field]) for s in studies if s.get(field) is not None})
+        if len(values) > 1:
+            found.append({"kind": kind, "values": values})
+    if assumed := [s["card_id"] for s in studies if s["ci_level_assumed"]]:
+        found.append({"kind": "ci_level_assumed_95", "card_ids": assumed})
+    if len(studies) < SMALL_K:
+        found.append({"kind": "small_k", "k": len(studies)})
+    return found
 
 
 def _entry(ws: Workspace, args: SynthesiseArgs) -> dict[str, Any]:
@@ -180,6 +210,8 @@ def _entry(ws: Workspace, args: SynthesiseArgs) -> dict[str, Any]:
             "ci_low": effect.get("ci_low"),
             "ci_high": effect.get("ci_high"),
             "reverse": s.reverse,
+            "ci_level": s.ci_level if s.ci_level is not None else 0.95,
+            "ci_level_assumed": s.ci_level is None,
         }
         got = meta.to_scale(
             args.scale,
@@ -187,6 +219,7 @@ def _entry(ws: Workspace, args: SynthesiseArgs) -> dict[str, Any]:
             effect.get("ci_low"),
             effect.get("ci_high"),
             reverse=s.reverse,
+            level=shown["ci_level"],
         )
         if isinstance(got, str):
             entry["excluded"].append({**shown, "reason": got})
@@ -200,6 +233,7 @@ def _entry(ws: Workspace, args: SynthesiseArgs) -> dict[str, Any]:
         entry["not_pooled_because"] += f" ({why})" if why else ""
         return entry
     entry["decision"] = "pooled"
+    entry["warnings"] = _warnings(entry["studies"])
     entry["pooled"] = _pooled(args.scale, meta.pool(usable))
     return entry
 

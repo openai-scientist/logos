@@ -7,8 +7,8 @@ from logos_analysis.meta import OnScale, from_scale, pool, to_scale
 _Z = 1.959963984540054
 
 #: dat.bcg of the R package metafor (tpos, tneg, cpos, cneg of 13 trials). The random-effects
-#: DerSimonian-Laird fit of the log odds ratios, ``rma(yi, vi, method="DL")``, gives an estimate of
-#: -0.7474 (se 0.1923), tau2 0.3663, I2 92.65% and Q(12) = 163.1649.
+#: DerSimonian-Laird fit of the log odds ratios (statsmodels ``combine_effects(method_re="dl")``)
+#: gives an estimate of -0.7474 (se 0.1923), tau2 0.3663, I2 92.65% and Q(12) = 163.1649.
 _BCG = (
     (4, 119, 11, 128), (6, 300, 29, 274), (3, 228, 11, 209), (62, 13536, 248, 12619),
     (33, 5036, 47, 5761), (180, 1361, 372, 1079), (8, 2537, 10, 619), (505, 87886, 499, 87892),
@@ -93,3 +93,12 @@ def test_an_effect_goes_to_its_scale_with_the_standard_error_of_its_interval(sca
 def test_an_effect_that_cannot_go_to_the_scale_is_refused_with_a_reason(scale, args):
     got = to_scale(scale, *args)
     assert isinstance(got, str) and got
+
+
+def test_an_interval_of_another_level_gives_the_standard_error_of_that_level():
+    z90 = 1.6448536269514722
+    low, high = math.exp(0.5 - 0.1 * z90), math.exp(0.5 + 0.1 * z90)
+    got = to_scale("log_ratio", math.exp(0.5), low, high, level=0.9)
+    assert isinstance(got, OnScale) and got.se == pytest.approx(0.1)
+    assert to_scale("log_ratio", math.exp(0.5), low, high).se != pytest.approx(0.1)  # read as 95%
+    assert isinstance(to_scale("smd", 0.4, 0.2, 0.6, level=1.2), str)

@@ -149,6 +149,37 @@ def test_a_call_that_pools_nothing_real_is_refused_and_stores_nothing(over):
     assert "error" not in call(ws)  # positive control: the same call without the fault passes
 
 
+def test_two_cards_of_one_paper_are_refused_as_one_study_counted_twice():
+    ws = sized()
+    cards = [
+        {**c, "record_id": "p-1"} if c["card_id"] == "card-p-2" else c for c in ws.get("cards")
+    ]
+    ws.put("cards", cards, Actor.code)
+    assert "error" in call(ws)
+
+
+def test_the_entry_carries_the_levels_the_differences_and_the_small_k_as_data():
+    ws = sized()
+    cards = [
+        {**c, "effects": [{**c["effects"][0], "measure": "hazard ratio", "unit": "per year"}]}
+        if c["card_id"] == "card-p-2"
+        else c
+        for c in ws.get("cards")
+    ]
+    ws.put("cards", cards, Actor.code)
+    studies = [{"card_id": "card-p-1", "effect": 1, "ci_level": 0.9},
+               {"card_id": "card-p-2", "effect": 1}]  # fmt: skip
+    got = call(ws, studies=studies)
+    by_card = {s["card_id"]: (s["ci_level"], s["ci_level_assumed"]) for s in got["studies"]}
+    assert by_card == {"card-p-1": (0.9, False), "card-p-2": (0.95, True)}
+    kinds = {w["kind"]: w for w in got["warnings"]}
+    assert kinds["mixed_measure"]["values"] == ["hazard ratio", "odds ratio"]
+    assert kinds["ci_level_assumed_95"]["card_ids"] == ["card-p-2"]
+    assert kinds["small_k"]["k"] == 2 and got["pooled"] is not None
+    wide = call(sized())  # a 90% interval is narrower, so its result weighs more than at 95%
+    assert got["pooled"]["estimate"] != wide["pooled"]["estimate"]
+
+
 def test_cells_with_two_sized_results_and_no_decision_are_a_gap_until_decided():
     ws = sized()
     assert synthesis.synthesis_gaps(ws) == [

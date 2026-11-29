@@ -37,13 +37,17 @@ def to_scale(
     ci_high: float | None,
     *,
     reverse: bool = False,
+    level: float = 0.95,
 ) -> OnScale | str:
     """The effect on ``scale``, or the reason it cannot be put there. The standard error comes
-    from the width of the interval read as a 95% interval; a missing number is a reason, never a
+    from the width of the interval read at confidence ``level`` (95% unless the source says
+    otherwise); a missing number is a reason, never a
     guess. ``reverse`` reads the effect the other way round (1/OR, -d), for studies that report
     the outcome with the opposite orientation."""
     if scale not in SCALES:
         return f"unknown scale {scale!r}"
+    if not 0 < level < 1:
+        return "the confidence level must be between 0 and 1"
     if value is None or ci_low is None or ci_high is None:
         return "it has no value with both ends of its confidence interval"
     if not ci_low <= value <= ci_high:
@@ -58,7 +62,7 @@ def to_scale(
         y, lo, hi = math.atanh(value), math.atanh(ci_low), math.atanh(ci_high)
     else:
         y, lo, hi = value, ci_low, ci_high
-    se = (hi - lo) / (2 * _Z95)
+    se = (hi - lo) / (2 * stats.norm.ppf(0.5 + level / 2))
     if not se > 0:
         return "its confidence interval has no width"
     return OnScale(-y if reverse else y, se)
