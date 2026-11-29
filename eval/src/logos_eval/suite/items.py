@@ -1,10 +1,11 @@
 """The items a model judge and a human rater both label, taken from saved runs and transcripts.
 
-Three dimensions, one judge each, every one with the label ``unknown`` besides its own two:
+Four dimensions, one judge each, every one with the label ``unknown`` besides its own two:
 
 - ``claim_strength``: does the text say why a claim is as strong or as weak as it is;
 - ``rival``: is a competing explanation of a result a real one, with support and a test;
-- ``question``: is a question put to the researcher worth asking.
+- ``question``: is a question put to the researcher worth asking;
+- ``next_idea``: is the next study a result proposes one that follows from what it leaves open.
 
 An item is a few numbered passages (``material``), each at a ``position`` of the source: an
 event's ``seq``, a path of the package, a paragraph of a report. A judge cites positions; a rater
@@ -65,6 +66,16 @@ DIMENSIONS: dict[str, Dimension] = {
             "to this study, and a clear answer changes what happens next. perfunctory: it asks "
             "the researcher to confirm what the system already knows or could compute, is "
             "generic, vague or leading, or no answer would change anything.",
+        ),
+        Dimension(
+            "next_idea",
+            ("concrete", "generic"),
+            "Does the text name a next study or analysis that follows from what this result "
+            "leaves open?",
+            "concrete: it names what to collect or compare, in which design, and which open "
+            "limit or rival of this result it would settle. generic: it only says to replicate, "
+            "to get more data or to study it further, or it does not follow from this result's "
+            "limits.",
         ),
     )
 }
@@ -193,6 +204,28 @@ def rival_items_of_run(run: Path) -> list[tuple[str, list[dict[str, str]]]]:
     return found
 
 
+def idea_items_of_run(run: Path) -> list[tuple[str, list[dict[str, str]]]]:
+    """The next study each reading of the evidence bundle proposes, with the limits and rivals it
+    rests on and the step the finding settles."""
+    file = run / "objects" / "execution.bundle.v1.json"
+    bundle = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
+    found = []
+    findings = {f.get("hypothesis_id"): f for f in _dig(bundle, "findings") or []}
+    for r, reading in enumerate(_dig(bundle, "interpretation", "readings") or []):
+        base = f"bundle:interpretation.readings.{r}"
+        finding = findings.get(reading.get("hypothesis_id")) or {}
+        pairs: list[tuple[str, Any]] = [
+            (f"{base}.would_change.next_study", _dig(reading, "would_change", "next_study")),
+            (f"{base}.would_change.text", _dig(reading, "would_change", "text")),
+            (f"bundle:findings.{reading.get('hypothesis_id')}.settles", finding.get("settles")),
+        ]
+        for k, limit in enumerate(finding.get("limits") or []):
+            pairs.append((f"bundle:findings.{reading.get('hypothesis_id')}.limits.{k}", limit))
+        if _dig(reading, "would_change", "next_study"):
+            found.append((run.name, _passages(pairs)))
+    return found
+
+
 def question_items_of_run(run: Path) -> list[tuple[str, list[dict[str, str]]]]:
     found = []
     for e in _events(run):
@@ -220,6 +253,7 @@ EXTRACTORS = {
     "claim_strength": (claim_items_of_run, claim_items_of_probe),
     "rival": (rival_items_of_run,),
     "question": (question_items_of_run,),
+    "next_idea": (idea_items_of_run,),
 }
 
 

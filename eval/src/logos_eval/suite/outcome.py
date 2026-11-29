@@ -165,5 +165,15 @@ def from_saved_run(
         ]
         if run
         else [],
-        notes={"commit": run.get("commit"), "answers": run.get("answers") or []},
+        notes={
+            "commit": run.get("commit"),
+            "answers": run.get("answers") or [],
+            "trial_dir": str(out),
+        },
     )
+
+
+def trial_folder(trials: Path, o: Outcome) -> Path:
+    """Where the driver saved the run of ``o`` under ``trials``, as ``runner.run`` lays it out."""
+    model = (o.model or "none").replace("/", "_")
+    return trials / o.branch / model / o.task_id / str(o.trial)
