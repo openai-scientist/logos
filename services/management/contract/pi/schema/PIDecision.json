@@ -203,6 +203,53 @@
       "title": "FindingKind",
       "type": "string"
     },
+    "ObligationCheck": {
+      "description": "The PI's reading of one obligation against the artifacts of the stage it targets.",
+      "properties": {
+        "locator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Locator"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "obligation_id": {
+          "title": "Obligation Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "controlled",
+            "unresolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "obligation_id",
+        "status"
+      ],
+      "title": "ObligationCheck",
+      "type": "object"
+    },
     "PIAction": {
       "enum": [
         "charter",
@@ -294,6 +341,13 @@
       ],
       "default": null,
       "title": "Note"
+    },
+    "obligation_checks": {
+      "items": {
+        "$ref": "#/$defs/ObligationCheck"
+      },
+      "title": "Obligation Checks",
+      "type": "array"
     },
     "option_id": {
       "anyOf": [

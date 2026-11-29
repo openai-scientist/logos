@@ -9,6 +9,14 @@
     "charter": null,
     "findings": [],
     "note": null,
+    "obligation_checks": [
+      {
+        "locator": "plan:baselines",
+        "note": null,
+        "obligation_id": "R1",
+        "status": "controlled"
+      }
+    ],
     "option_id": null,
     "params": {},
     "question": null,
