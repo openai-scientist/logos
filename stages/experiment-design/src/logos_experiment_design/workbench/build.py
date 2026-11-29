@@ -553,6 +553,7 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     rule = {
         "sesoi": float(stated) if has_margin else None,
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
+        "sesoi_state": ledger.margin_state(ws, hid),
         "sesoi_source": _margin_source(ws, hid)
         if has_margin
         else "the researcher stated no smallest effect that matters",

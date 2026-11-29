@@ -214,6 +214,10 @@ class AnalysisPlan(_Open):
     failure_policy: str  # what failed, censored and timed-out runs count as
     # None: the reader judges by the interval alone, in the direction the metric prefers
     decision: DecisionRule | None = None
+    #: The smallest effect that matters, as the researcher's answer stands in the locked plan:
+    #: ``stated`` (a value), ``asked_none`` (asked, and they gave none), ``not_asked`` (no answer
+    #: of theirs). None: the plan does not say.
+    sesoi_state: Literal["stated", "asked_none", "not_asked"] | None = None
     #: The work the method and its interval are cited as ("Efron and Tibshirani (1993)"), first
     #: author and year as the references of the case give it; None when not given.
     reference: str | None = None

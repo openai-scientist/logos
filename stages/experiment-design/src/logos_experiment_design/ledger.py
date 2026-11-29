@@ -709,6 +709,16 @@ def researcher_tier(ws: Workspace, column: str) -> str | None:
     return "before" if tier.value == "before" else "after"
 
 
+def margin_state(ws: Workspace, hid: str) -> str:
+    """What the margin record in force of ``hid`` says about the question: ``stated`` for a
+    positive number of the researcher, ``asked_none`` when the researcher answered and gave none,
+    ``not_asked`` when no answer of theirs stands (no record, or the agent's)."""
+    found = in_force(records(ws), MARGIN, hid)
+    if found is None or found.by != "researcher":
+        return "not_asked"
+    return "stated" if researcher_margin(ws, hid) is not None else "asked_none"
+
+
 def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
     """The margin record in force of ``hid`` when it is the researcher's and states a positive
     number, in the units of the question that asked it; else None."""

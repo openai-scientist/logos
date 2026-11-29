@@ -594,6 +594,25 @@ def test_a_fork_that_was_not_computed_is_a_failure_and_no_comparison(done):
     assert check_result_package(package) == []
 
 
+SESOI_STATES = {
+    "stated": ({"sesoi_state": "stated"}, "stated"),
+    "asked_none": ({"sesoi": None, "sesoi_state": "asked_none"}, "asked_none"),
+    "an_older_plan": ({"sesoi": None}, None),
+}
+
+
+@pytest.mark.parametrize("rule, state", SESOI_STATES.values(), ids=SESOI_STATES.keys())
+def test_each_analysis_carries_how_the_researcher_answered_the_margin_question(done, rule, state):
+    _, ws = done
+    plan = plan_of(ws)
+    changed = [{**h, "decision_rule": {**h["decision_rule"], **rule}} for h in plan.hypotheses]
+    package = built(ws, plan=plan.model_copy(update={"hypotheses": changed}))
+    body = package.model_dump(mode="json")
+    analyses = body["protocol"]["specification"]["analyses"]
+    assert {a["sesoi_state"] for a in analyses if a["analysis_id"].endswith("-analysis")} == {state}
+    assert check_result_package(package) == []
+
+
 def test_a_column_of_personal_data_marks_the_data_as_personal(done):
     _, ws = done
     snapshot = snapshot_of(ws)
