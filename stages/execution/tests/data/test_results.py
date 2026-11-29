@@ -1,10 +1,11 @@
 import time
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from logos_execution.data import results
-from logos_execution.data.results import program_result
+from logos_execution.data.results import program_result, same_rows_body
 from logos_execution.data.subgroups import unit_codes, unit_column
 from tests.data.builders import clustered, program, survey, survey_card
 
@@ -126,3 +127,41 @@ def test_rows_of_a_repeated_unit_get_standard_errors_clustered_by_the_unit():
     (count,) = [d for d in named["diagnostics"] if d["check"] == "few_clusters"]
     assert count["value"] == 40 and not count["bad"]
     assert all(d["check"] != "few_clusters" for d in alone["diagnostics"])
+
+
+def _dropped_group_frame():
+    """Two populations of 96 rows, a and b equally in each. In p the means are 0 (a) and -1 (b); in
+    q they are 0 and +4, and q has no ``age``. The noise is orthogonal to the group and to ``age``,
+    so every cell mean and the effect of ``age`` are exact."""
+    rows = []
+    for population, b_mean in (("p", -1.0), ("q", 4.0)):
+        for group, mean in (("a", 0.0), ("b", b_mean)):
+            for i in range(48):
+                noise = 0.5 if (i // 4) % 2 == 0 else -0.5
+                age = float(i % 4) if population == "p" else np.nan
+                rows.append({"group": group, "age": age, "y": mean + noise})
+    return pd.DataFrame(rows)
+
+
+def test_a_covariate_with_missing_values_that_drops_a_group_splits_the_change_by_closed_form():
+    frame = _dropped_group_frame()
+    keep = np.ones(len(frame), dtype=bool)
+    main = program()
+    fork = program("H1-fork", covariates=["age"])
+    seen = program_result(fork, survey_card(), frame, keep, seed=1, permutation_k=0, kind="fork")
+    found = same_rows_body(main, fork, survey_card(), frame, keep, 1, seen)
+    # main: (0 + 1.5) mean of b minus the mean of a = 1.5; on the p rows alone it is -1
+    assert found["main"]["value"] == pytest.approx(1.5)
+    assert found["main_on_fork_rows"]["value"] == pytest.approx(-1.0)
+    assert (found["main"]["n_used"], found["main_on_fork_rows"]["n_used"]) == (192, 96)
+    # the sign flips already on the same rows; the model adds nothing
+    assert found["sign_changes_with_rows"] is True
+    assert found["from_rows"] == pytest.approx(-2.5)
+    assert found["from_model"] == pytest.approx(0.0, abs=1e-9)
+    # control: a fork on the same rows has nothing to split
+    assert same_rows_body(main, main, survey_card(), frame, keep, 1, found_of(main, frame)) is None
+
+
+def found_of(main, frame):
+    keep = np.ones(len(frame), dtype=bool)
+    return program_result(main, survey_card(), frame, keep, seed=1, permutation_k=0, kind="fork")
