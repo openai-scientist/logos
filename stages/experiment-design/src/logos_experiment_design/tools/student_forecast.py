@@ -77,6 +77,7 @@ def probability_of(text: str) -> float | None:
 def _ask(hid: str, statement: str) -> Ask:
     return Ask(
         header="Forecast",
+        action=RECORD_STUDENT_FORECASTS.name,
         text=question_words(hid, statement),
         options=(
             AskOption(

@@ -23,17 +23,22 @@ from typing import Any
 #: Option ids and headers on the wire that this researcher reads.
 APPROVE, REJECT, OTHER = "approve", "reject", "other"
 STATE, SKIP = "state", "skip"
-TIMING, ANSWER = "Timing", "answer"
-MARGIN, NOT_KNOWN = "Margin", "unknown"
-PRIOR_LOOK, FORECAST = "Prior look", "Forecast"
+ANSWER = "answer"
+NOT_KNOWN = "unknown"
+#: The actions the engines name on the questions this researcher answers, in any language.
+TIMING = "experiment_design.confirm_timing"
+MARGIN = "experiment_design.ask_margin"
+PRIOR_LOOK = "experiment_design.record_prior_knowledge"
+FORECAST = "experiment_design.record_student_forecasts"
+DESCRIBE_COLUMNS = "dataset.describe_columns"
 #: The action the Platform names on the question that asks to accept the final claim.
 ACCEPT_CLAIM = "execution.accept_claim"
-OUTCOME = "Outcome"
+OUTCOME = "dataset.define_outcome"
 ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
 ORIGIN_HEADERS = frozenset({"Source", "Provenance"})
 #: Questions about what a column means or how its labels are ordered: the researcher knows the
 #: answer, but the question shows the proposal only in its text.
-MEANING_HEADERS = frozenset({"Meanings", "Column", "Confirm", "Order", "Groups", "Key column"})
+MEANING_HEADERS = frozenset({"Column", "Confirm", "Order", "Groups", "Key column"})
 I_DO_NOT_KNOW = "I do not know this."
 
 
@@ -183,6 +188,7 @@ class Researcher:
         if gate.get("kind") != "question":
             return {"action": "approve"}, "a review of the stage's work: approved", None
         header = gate.get("header") or ""
+        action = gate.get("action") or ""
         options = {o.get("option_id"): o for o in gate.get("options") or []}
         prompt = gate.get("prompt") or ""
         q = self.question
@@ -196,7 +202,7 @@ class Researcher:
                 "why": "this is the question the study was set up to answer",
             }
             return {"action": "answer", "option_id": STATE, "params": params}, "own question", None
-        if header == TIMING and ANSWER in options:
+        if action == TIMING and ANSWER in options:
             known = {c: w for c, w in self.knowledge.orders.items() if c in self.named(prompt)}
             if known:
                 return (
@@ -210,7 +216,7 @@ class Researcher:
                 "knows the order of none of the columns asked",
                 None,
             )
-        if header == MARGIN:
+        if action == MARGIN:
             pair = {q["exposure"], q["outcome"]} <= set(self.named(prompt))
             if self.knowledge.margin_sd is None or not pair or OTHER not in options:
                 choice = NOT_KNOWN if NOT_KNOWN in options else gate.get("default_option_id")
@@ -225,7 +231,7 @@ class Researcher:
                 "the margin question states its unit only in its text: the researcher assumed "
                 "outcome units per one unit of the exposure (two levels: between them)",
             )
-        if header == OUTCOME and APPROVE in options:
+        if action == OUTCOME and APPROVE in options:
             if q["outcome"] in self.named(prompt) or OTHER not in options:
                 return self._recommended(gate), "its outcome is named", None
             return (
@@ -233,13 +239,13 @@ class Researcher:
                 "its outcome is not the one named",
                 None,
             )
-        if header == PRIOR_LOOK and APPROVE in options:
+        if action == PRIOR_LOOK and APPROVE in options:
             return (
                 {"action": "answer", "option_id": APPROVE},
                 "has not looked at this table: its rows are new",
                 None,
             )
-        if header == FORECAST and SKIP in options:
+        if action == FORECAST and SKIP in options:
             return {"action": "answer", "option_id": SKIP}, "gives no forecast", None
         if header in ORIGIN_HEADERS:
             if self.knowledge.knows_origin and OTHER in options:
@@ -277,7 +283,7 @@ class Researcher:
                 "the claim question carries the claim only in its text: the researcher could not "
                 "check its direction and size against what it expects",
             )
-        if header in MEANING_HEADERS:
+        if action == DESCRIBE_COLUMNS or header in MEANING_HEADERS:
             return (
                 self._recommended(gate),
                 "nearest option: the recommended one",

@@ -88,6 +88,8 @@ class Ask:
     open: bool = False
     #: The agent wrote the words in the run's language: no model rewrites them for the gate.
     as_written: bool = False
+    #: A stable name for what the question decides (``Gate.action``); empty when it has none.
+    action: str = ""
 
 
 @dataclass(frozen=True)
@@ -409,7 +411,7 @@ class Questions:
         same_choice = [o.id for o in worded.options] == [o.id for o in ask.options]
         if not same_choice or worded.recommended != ask.recommended or problems(worded):
             return ask, False
-        return replace(worded, header=worded.header or ask.header), True
+        return replace(worded, header=worded.header or ask.header, action=ask.action), True
 
     async def _answer(self, question: Question, shown: Ask, why: str) -> Answer:
         """Put ``shown`` at the gate and give the answer to ``question.on_answer``."""
@@ -420,6 +422,7 @@ class Questions:
             shown.why or why or WHY,
             counted=question.counted,
             header=shown.header,
+            **({"action": shown.action} if shown.action else {}),
             **({"sealed": True} if shown.sealed else {}),
             **({"as_written": True} if shown.as_written else {}),
         )
@@ -578,6 +581,7 @@ def ask_question(ctx: Any, question: Question) -> Answer:
         ask.why or WHY,
         counted=question.counted,
         header=ask.header,
+        **({"action": ask.action} if ask.action else {}),
         **({"sealed": True} if ask.sealed else {}),
         **({"as_written": True} if ask.as_written else {}),
     )

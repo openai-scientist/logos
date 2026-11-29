@@ -345,6 +345,7 @@ class StubCtx:
         counted: bool = True,
         sealed: bool = False,
         header: str = "",
+        action: str = "",
     ) -> Answer:
         self.asked.append(question)
         self.headers.append(header)
@@ -356,6 +357,7 @@ class StubCtx:
                 "why": why,
                 "sealed": sealed,
                 "header": header,
+                "action": action,
             }
         )
         if sealed:

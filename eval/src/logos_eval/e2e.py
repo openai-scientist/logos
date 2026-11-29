@@ -60,7 +60,11 @@ AWAITING_RESEARCHER = "awaiting_researcher"
 PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
-PRIOR_KNOWLEDGE = "have you already looked at this dataset"
+#: The actions the engines name on the questions the researcher answers, in any language.
+PRIOR_KNOWLEDGE = "experiment_design.record_prior_knowledge"
+CONFIRM_TIMING = "experiment_design.confirm_timing"
+ASK_MARGIN = "experiment_design.ask_margin"
+STATE_CLAIM = CATALOGUE["hypothesis.state_claim"].name
 #: The action the Platform names on the question that asks the researcher to accept the final
 #: claim of a hypothesis, and the sentence the script types as its teach-back. The script writes
 #: it, not a student, so the proof says so.
@@ -76,30 +80,25 @@ SCRIPTED_LOCK_TEACH_BACK = (
     "adjustment the plan names; it cannot tell that one causes the other, and it speaks only for "
     "the people in the table."
 )
-#: The words of the question that asks which columns came before the exposure, its option to
-#: answer column by column, and the start of each line that lists a column.
-TIMING_WORDS = ("have changed each of these columns?", "come before its outcome?")
+#: The option of the timing question to answer column by column, and the start of each line that
+#: lists a column.
 TIMING_OPTION = "answer"
-#: The opening of the question that asks the smallest effect of one hypothesis that matters.
-MARGIN_WORDS = "For {hid}: what is the smallest"
-MARGIN_QUESTION = ": what is the smallest"
 TIMING_LINE = re.compile(r"^- (\S+?)(?: \(|:)", re.MULTILINE)
-#: The decision words of the question that asks for the student's claim, and its option to state.
-STATE_CLAIM_WORDS = "State the claim you want tested"
+#: The option of the student's claim question to state it.
 STATE_CLAIM_OPTION = "state"
 #: The label of the margin question's option for a researcher with no value in mind; the
 #: question hides the agent's pick behind a "type it" default, and its wording varies by measure.
 NO_VALUE_IN_MIND = "I have no value in mind"
-#: The dissenting researcher (``--dissent``): the opening words of the question, and the reason it
+#: The dissenting researcher (``--dissent``): the action of the question, and the reason it
 #: types the one time it says no. Each reason fits any plan.
 DISSENT = {
     "lock": (
-        "Lock the whole analysis plan",
+        LOCK_PLAN,
         "Drop the last variable from the adjustment set of the primary hypothesis: it may be "
         "measured after the exposure.",
     ),
     "select": (
-        "Choose which hypotheses go on to experiment design",
+        SELECT_SET,
         "Select fewer hypotheses: keep the primary one and the strongest other one, and say in "
         "dropped why each of the rest is left out.",
     ),
@@ -446,21 +445,19 @@ def decide(
         return {"action": "answer", "option_id": placed}, (
             "lock: the script places the columns it was given, not a student"
         )
-    for kind, (words, reason) in DISSENT.items():
-        pinned = SELECT_SET if kind == "select" else LOCK_PLAN
-        # the engine opens a decision with "Decision: ", so the words may follow that label
-        asked = words in prompt.split("\n", 1)[0] or f"Allow {pinned}" in prompt
-        if dissent and kind in dissent and asked and "other" in options:
+    named_action = gate.get("action")
+    for kind, (pinned, reason) in DISSENT.items():
+        if dissent and kind in dissent and named_action == pinned and "other" in options:
             dissent.discard(kind)
             return {"action": "answer", "option_id": "other", "text": reason}, (
                 f"dissent {kind}: say no once with a typed reason"
             )
-    if claim and STATE_CLAIM_WORDS in prompt and STATE_CLAIM_OPTION in options:
+    if claim and named_action == STATE_CLAIM and STATE_CLAIM_OPTION in options:
         return (
             {"action": "answer", "option_id": STATE_CLAIM_OPTION, "params": claim_params(claim)},
             "state the claim of the student",
         )
-    if timing and TIMING_OPTION in options and any(words in prompt for words in TIMING_WORDS):
+    if timing and TIMING_OPTION in options and named_action == CONFIRM_TIMING:
         listed = set(TIMING_LINE.findall(prompt))
         known = {column: word for column, word in timing.items() if column in listed}
         if known:
@@ -472,9 +469,7 @@ def decide(
     for hid, value in (margins or {}).items():
         # a key is a hypothesis id, or a column the question names: the ids follow the order of
         # one run's hypotheses, a column of the outcome names the same question in every run
-        named = MARGIN_WORDS.format(hid=hid) in prompt or (
-            MARGIN_QUESTION in decision and re.search(rf"\b{re.escape(hid)}\b", decision)
-        )
+        named = named_action == ASK_MARGIN and re.search(rf"\b{re.escape(hid)}\b", decision)
         if named and "other" in options:
             return (
                 {"action": "answer", "option_id": "other", "text": value},
@@ -483,19 +478,19 @@ def decide(
     # the question opens with the decision words; an approval gate names the action instead
     # the lock question carries the plan's records as data, in whatever language the run writes
     holds_plan = bool((gate.get("data") or {}).get("records"))
-    if (holds_plan or LOCK_PLAN in prompt or DISSENT["lock"][0] in prompt) and "approve" in options:
+    if (holds_plan or named_action == LOCK_PLAN) and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_LOCK_TEACH_BACK},
             f"{LOCK_PLAN}: approve with a teach-back written by the script, not by a student",
         )
-    if SELECT_SET in prompt and "approve" in options:
+    if named_action == SELECT_SET and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, f"{SELECT_SET}: approve"
     if gate.get("action") == ACCEPT_CLAIM_ACTION and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_TEACH_BACK},
             "accept claim: approve with a teach-back written by the script, not by a student",
         )
-    if PRIOR_KNOWLEDGE in prompt and "approve" in options:
+    if named_action == PRIOR_KNOWLEDGE and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
     labels = {o["option_id"]: o.get("label") or "" for o in gate.get("options") or []}

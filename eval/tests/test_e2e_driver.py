@@ -76,7 +76,8 @@ class FakePlatform:
         gate = {
             "gate_id": "ask_user-1",  # the engine numbers gates per stage, so stages share ids
             "kind": "question",
-            "prompt": "Allow hypothesis.select_set {...}?" if key == "hypothesis" else "Go on?",
+            "prompt": "Chọn các giả thuyết?" if key == "hypothesis" else "Tiếp tục?",
+            **({"action": "hypothesis.select_set"} if key == "hypothesis" else {}),
             "options": [
                 {"option_id": "approve", "label": "A"},
                 {"option_id": "other", "label": "B"},
@@ -555,16 +556,17 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
     assert e2e.decide({"kind": "artifact_review"})[0] == {"action": "approve"}
     prior = {
         "kind": "question",
-        "prompt": f"{e2e.PRIOR_KNOWLEDGE} of this data?",
+        "action": e2e.PRIOR_KNOWLEDGE,
+        "prompt": "Trước khi khoá kế hoạch: bạn đã xem bộ dữ liệu này chưa?",
         "options": [{"option_id": "approve"}, {"option_id": "reject"}],
         "default_option_id": "reject",
     }
     assert e2e.decide(prior)[0]["option_id"] == "approve"  # the script has seen no value
-    lock = {"kind": "question", "prompt": "Allow experiment_design.lock_plan?", "options": [
+    lock = {"kind": "question", "action": e2e.LOCK_PLAN, "prompt": "Khoá kế hoạch?", "options": [
         {"option_id": "approve", "label": "A"}, {"option_id": "reject", "label": "R"}],
         "default_option_id": "reject"}  # fmt: skip
     assert e2e.decide(lock)[0]["option_id"] == "approve"
-    other = {**lock, "prompt": "Pick a column", "default_option_id": "reject"}
+    other = {**lock, "action": "x.y", "prompt": "Chọn một cột", "default_option_id": "reject"}
     assert e2e.decide(other)[0]["option_id"] == "reject"
     with pytest.raises(e2e.PlatformError):
         e2e.decide({**other, "default_option_id": "missing"})
@@ -585,9 +587,10 @@ def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_ans
     ):
         margin = {
             "kind": "question",
+            "action": e2e.ASK_MARGIN,
             "options": options,
             "default_option_id": "other",
-            "prompt": f"Decision: For H1: what is {words}?",
+            "prompt": f"Quyết định: Với H1: {words} là bao nhiêu?",
         }
         assert e2e.decide(margin)[0] == {"action": "answer", "option_id": "approve"}
     timing = {
@@ -603,13 +606,14 @@ def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> No
     def question(hid: str) -> dict[str, Any]:
         return {
             "kind": "question",
+            "action": e2e.ASK_MARGIN,
             "options": [
                 {"option_id": "unknown", "label": "I do not know yet"},
                 {"option_id": "direction_only", "label": "Only the direction matters"},
                 {"option_id": "other", "label": "None of these: type the answer"},
             ],
             "default_option_id": "other",
-            "prompt": f"Decision: For {hid}: what is the smallest change in y worth acting on?",
+            "prompt": f"Quyết định: Với {hid}: thay đổi nhỏ nhất của y đáng làm là bao nhiêu?",
         }
 
     body, rule = e2e.decide(question("H1"), margins={"H1": "0.5"})
@@ -622,10 +626,12 @@ def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> No
     assert "text" not in e2e.decide(question("H7"), margins={"income": "2"})[0]
 
 
-def _pinned(words: str) -> dict[str, Any]:
+def _pinned(action: str) -> dict[str, Any]:
+    # the words are the run's language (Vietnamese): only the action names the question
     return {
         "kind": "question",
-        "prompt": f"Decision: {words}.\nWhy: it matters.",
+        **({"action": action} if action else {}),
+        "prompt": "Quyết định: Chọn một mục.\nVì sao: điều này quan trọng.",
         "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
         "default_option_id": "approve",
     }
@@ -661,7 +667,7 @@ def test_e2e_without_dissent_every_pinned_question_is_approved() -> None:
 
 
 def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
-    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    other = {**_pinned(""), "default_option_id": "reject"}
     still = {"lock", "select"}
     assert e2e.decide(other, still)[0]["option_id"] == "reject" and still == {"lock", "select"}
     assert e2e.decide({"kind": "artifact_review"}, still)[0] == {"action": "approve"}
@@ -670,7 +676,8 @@ def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
 def _claim_question() -> dict[str, Any]:
     return {
         "kind": "question",
-        "prompt": f"Decision: {e2e.STATE_CLAIM_WORDS}, or skip.\nThe data shows: 12 columns.",
+        "action": e2e.STATE_CLAIM,
+        "prompt": "Quyết định: Nêu khẳng định bạn muốn kiểm định, hoặc bỏ qua.\nDữ liệu: 12 cột.",
         "options": [{"option_id": "state"}, {"option_id": "skip"}, {"option_id": "other"}],
         "default_option_id": "skip",
     }
@@ -685,7 +692,7 @@ def test_e2e_the_claim_question_is_answered_with_the_given_claim_and_skipped_wit
     assert rule == "state the claim of the student"
     assert e2e.decide(_claim_question())[0] == {"action": "answer", "option_id": "skip"}
     # a claim does not change the answer to any other question
-    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    other = {**_pinned(""), "default_option_id": "reject"}
     assert e2e.decide(other, None, claim)[0]["option_id"] == "reject"
 
 
@@ -964,3 +971,60 @@ def test_the_simulated_researcher_knows_the_final_claim_question_by_its_action()
     }
     body = researcher.answer(gate, "execution")
     assert body is not None and body["option_id"] == "approve" and body["text"]
+
+
+def test_e2e_the_timing_question_is_known_by_its_action_in_the_runs_language() -> None:
+    gate = {
+        "kind": "question",
+        "action": e2e.CONFIRM_TIMING,
+        "prompt": "Quyết định: Cột nào đã thay đổi?\n- age: tuổi\n- dose: liều",
+        "options": [{"option_id": "answer"}, {"option_id": "other"}],
+        "default_option_id": "other",
+    }
+    body, rule = e2e.decide(gate, timing={"age": "before", "bmi": "changed"})
+    assert body == {"action": "answer", "option_id": "answer", "params": {"age": "before"}}
+    assert "timing" in rule
+    # the same words under no action are no timing question
+    assert (
+        e2e.decide({**gate, "action": "x.y"}, timing={"age": "before"})[0]["option_id"] == "other"
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "options", "header", "expected"),
+    [
+        (
+            "experiment_design.record_prior_knowledge",
+            ["approve", "reject"],
+            "Nhìn trước",
+            "approve",
+        ),
+        ("experiment_design.record_student_forecasts", ["approve", "skip"], "Dự đoán", "skip"),
+        ("dataset.define_outcome", ["approve", "reject"], "Kết cục", "approve"),
+        ("experiment_design.confirm_timing", ["answer", "reject"], "Thời điểm", "reject"),
+        ("experiment_design.ask_margin", ["unknown", "other"], "Biên", "unknown"),
+    ],
+)
+def test_the_simulated_researcher_knows_a_question_by_its_action_in_any_language(
+    action: str, options: list[str], header: str, expected: str
+) -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={"outcome": "y", "exposure": "x", "population_words": "người"},
+        columns=["x", "y"],
+        knowledge=Knowledge(),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    gate = {
+        "kind": "question",
+        "header": header,
+        "action": action,
+        "prompt": "Quyết định: câu hỏi bằng tiếng Việt về x và y",
+        "options": [{"option_id": o} for o in options],
+        "default_option_id": options[0],
+    }
+    body = researcher.answer(gate, "experiment_design")
+    assert body is not None and body["option_id"] == expected

@@ -62,6 +62,7 @@ class Researcher(ToyCtx):
         *,
         counted: bool = True,
         header: str = "",
+        action: str = "",
     ) -> Answer:
         self.asked.append(question)
         self.headers.append(header)
