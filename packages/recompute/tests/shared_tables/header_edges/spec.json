@@ -1,0 +1,20 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "score"
+    ],
+    "exposure": [
+      "group"
+    ],
+    "covariates": [
+      "column_2",
+      "score__2",
+      "age",
+      "age__2",
+      "age__2__2"
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 48
+}

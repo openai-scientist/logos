@@ -1,0 +1,14 @@
+{
+  "program": {
+    "family": "mean_difference",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "g"
+    ],
+    "covariates": [],
+    "reference_level": "a"
+  },
+  "n_used": 49
+}

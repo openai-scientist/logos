@@ -47,6 +47,7 @@ ignore = [
 "eval/recompute/**" = ["logos-eval:tests"]
 "packages/recompute/**" = ["logos-eval:tests"]  # tests load the command line, which imports the package by path
 "packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
+"packages/recompute/tests/shared_tables/**" = ["logos-recompute:tests"]  # the tables both computations read
 "services/runner/sandbox/harness.py" = ["logos-runner:tests"]  # a test loads the harness by path
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):

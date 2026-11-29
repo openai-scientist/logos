@@ -1,0 +1,25 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "sc"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [],
+    "transforms": [
+      {
+        "kind": "scale_sum",
+        "variables": [
+          "i1",
+          "i2",
+          "i3"
+        ],
+        "into": "sc"
+      }
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 70
+}

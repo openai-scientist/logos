@@ -1,0 +1,65 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "score"
+    ],
+    "exposure": [
+      "g"
+    ],
+    "covariates": [
+      "age",
+      "arm"
+    ],
+    "reference_level": "a"
+  },
+  "recipe": {
+    "steps": [
+      {
+        "kind": "normalise_text",
+        "column": "g"
+      },
+      {
+        "kind": "set_invalid_missing",
+        "column": "age",
+        "check_id": "c1"
+      },
+      {
+        "kind": "set_invalid_missing",
+        "column": "arm",
+        "check_id": "c2"
+      },
+      {
+        "kind": "drop_duplicate_rows",
+        "column": "g"
+      }
+    ],
+    "checks": [
+      {
+        "id": "c1",
+        "kind": "range",
+        "columns": [
+          "age"
+        ],
+        "params": {
+          "min": 0,
+          "max": 120
+        }
+      },
+      {
+        "id": "c2",
+        "kind": "levels",
+        "columns": [
+          "arm"
+        ],
+        "params": {
+          "allowed": [
+            "ctl",
+            "trt"
+          ]
+        }
+      }
+    ]
+  },
+  "n_used": 56
+}

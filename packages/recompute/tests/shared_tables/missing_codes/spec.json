@@ -1,0 +1,34 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "g"
+    ],
+    "covariates": [
+      "site"
+    ],
+    "reference_level": "a"
+  },
+  "recipe": {
+    "steps": [
+      {
+        "kind": "set_missing_codes",
+        "column": "y",
+        "codes": [
+          "-99"
+        ]
+      },
+      {
+        "kind": "set_missing_codes",
+        "column": "site",
+        "codes": [
+          "9"
+        ]
+      }
+    ]
+  },
+  "n_used": 45
+}
