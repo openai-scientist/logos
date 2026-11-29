@@ -2761,6 +2761,107 @@ def _with_tree(built: ExperimentResultPackage, tree: Mapping[str, Any]) -> Exper
 STOP = "stop"
 
 
+def minimal_package(ws: Workspace, reason: str) -> dict[str, Any]:
+    """The package of a run whose result could not be assembled: valid in shape, ``blocked``, with
+    ``assembly failed: <reason>`` as its one condition, the last gate failed and every other
+    group empty or not computed. It holds no number, so it claims nothing."""
+    lang = ws.ctx.language
+    now = datetime.now(UTC).isoformat()
+    line = say("condition_assembly_failed", lang, reason=reason)
+    none = say("not_computed", lang)
+    gates = [_gate(gid, say(f"gate_{gid}", lang), "pending", [], none) for gid, _ in _GATES[:-1]]
+    gates.append(_gate(_GATES[-1][0], say("gate_QG10", lang), "failed", [], line))
+    package: dict[str, Any] = {
+        "schema": PACKAGE_SCHEMA,
+        "erp_id": f"ERP-{(ws.ctx.run_id or 'none')[:8]}",
+        "version": 1,
+        "supersedes_version": None,
+        "status": "blocked",
+        "generated_at": now,
+        "generated_by": _generated_by(),
+        "conventions": {"timezone": "UTC", "notes": []},
+        "protocol": {
+            "specification": {
+                "ees_id": "EES-none",
+                "version": 1,
+                "document_artifact_id": None,
+                "sha256": "0" * 64,
+                "title": none,
+                "question": none,
+                "objective": none,
+                "population": none,
+                "claim_kind": "descriptive",
+                "classification": {
+                    "objectives": [],
+                    "methods": [],
+                    "strategy": "exploratory",
+                    "result_kinds": [],
+                    "templates": [],
+                },
+                "assurance_target": None,
+                "units": [],
+                "factors": [],
+                "inputs": [],
+                "treatments": [],
+                "metrics": [
+                    {
+                        "metric_id": "none",
+                        "name": none,
+                        "definition": none,
+                        "unit": "",
+                        "direction": "higher",
+                        "aggregation": none,
+                        "granularity": none,
+                        "primary": True,
+                        "valid_min": None,
+                        "valid_max": None,
+                    }
+                ],
+                "hypotheses": [],
+                "analyses": [],
+                "decision_rule": none,
+                "exclusion_rule": none,
+                "prior_knowledge": [],
+            },
+            "lock": None,
+            "amendments": [],
+            "deviations": [],
+        },
+        "design": {
+            "matrix_id": "none",
+            "ees_version": 1,
+            "sha256": "0" * 64,
+            "generation_mode": "full",
+            "jobs": [],
+            "randomization": {"method": none, "seeds": [], "splits": []},
+        },
+        "execution": {"started_at": now, "runs": [], "attempts": [], "resource_usage": []},
+        "results": {
+            "observations": [],
+            "descriptives": [],
+            "comparisons": [],
+            "checks": [],
+            "flags": [],
+            "failures": [],
+            "added_analyses": [],
+        },
+        "artifacts": [],
+        "figures": [],
+        "provenance": {"data": [], "code": [], "environments": []},
+        "quality": {
+            "gates": gates,
+            "assurance": {
+                "target": None,
+                "achieved": None,
+                "unmet": [f"{g['gate_id']} {g['name']}: {g['status']}" for g in gates],
+                "conditions": [line],
+            },
+            "validation": {"missing_items": [], "checksum_failures": [], "warnings": [line]},
+        },
+    }
+    return ExperimentResultPackage.model_validate(package).model_dump(mode="json", by_alias=True)
+
+
 def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | None]:
     """The package and the bundle of the run, built together from the records of the workspace;
     the one entry the engine calls to publish the result.
@@ -2770,10 +2871,9 @@ def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | Non
     rule's; the readings and the claim acceptances are the agent's and the researcher's own. A
     run that stopped before the unseal, or before it finished, still has a package: its status
     says what is missing (``blocked`` with no verdict, never ``complete`` after a ``STOP``), and a
-    package that fails its own check is ``blocked`` with the problems stated. The package is None
-    only when the plan has no hypothesis to state results for, or when it could not be built; the
-    gap says why (``package_gaps``) and the computed results of the run stand without it. The
-    bundle is None when it could not be built."""
+    package that fails its own check is ``blocked`` with the problems stated. The package is never
+    None: when it cannot be built, ``minimal_package`` is published, ``blocked`` with the reason as
+    a condition, and ``package_gaps`` says why. The bundle is None when it could not be built."""
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
     bundle = None
@@ -2791,20 +2891,19 @@ def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | Non
             artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
             language=ws.ctx.language,
         )
-        if built is not None and (written := ws.get("interpretation")) is not None:
+        if built is None:
+            raise ValueError(say("assembly_no_hypothesis", ws.ctx.language))
+        if (written := ws.get("interpretation")) is not None:
             reading = Interpretation.model_validate(written)
             results = built.results.model_copy(update={"interpretation": reading})
             built = built.model_copy(update={"results": results})
-        if built is not None:
-            built = _with_search(ws, built)
-        if built is not None and bundle.research_tree is not None:
+        built = _with_search(ws, built)
+        if bundle.research_tree is not None:
             built = _with_tree(built, bundle.research_tree.model_dump(mode="json", by_alias=True))
-    except (KeyError, TypeError, ValueError) as exc:
-        reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
-        ws.put(_PACKAGE_GAP, reason, Actor.code)
-        return None, bundle
-    if built is None:
-        return None, bundle
+    except Exception as exc:  # noqa: BLE001 - whatever broke the build, the run still has a package
+        reason = f"{type(exc).__name__}: {str(exc)[:300]}"
+        ws.put(_PACKAGE_GAP, f"no full result package for the writing stage: {reason}", Actor.code)
+        return minimal_package(ws, reason), bundle
     package = published(built, ws)
     if bundle.research_tree is not None:
         # the writing stage reads the tree's counts from the package, not from the bundle

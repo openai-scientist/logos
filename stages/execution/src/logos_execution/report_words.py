@@ -423,6 +423,15 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "the package fails its own check: {problems}",
         "gói kết quả không qua kiểm tra của chính nó: {problems}",
     ),
+    "condition_assembly_failed": (
+        "assembly failed: {reason}",
+        "không dựng được gói kết quả: {reason}",
+    ),
+    "assembly_no_hypothesis": (
+        "the plan has no hypothesis to state results for",
+        "kế hoạch không có giả thuyết nào để nêu kết quả",
+    ),
+    "not_computed": ("not computed", "chưa tính"),
     "condition_stopped": (
         "the run stopped before it finished ({kind}): {reason}",
         "lần chạy dừng trước khi xong ({kind}): {reason}",
