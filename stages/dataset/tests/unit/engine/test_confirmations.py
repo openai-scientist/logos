@@ -91,6 +91,25 @@ def test_one_by_one_confirms_nothing_and_the_card_is_not_asked_again(first):
     assert handoff.build_snapshot(ws).confirmations == []
 
 
+def test_a_reused_answer_keeps_its_run_and_is_marked_as_an_earlier_run(first, tmp_path):
+    ctx, ws = first
+    ctx.ask = Asker(confirmations.KEEP_ALL)
+    confirmations.settle(ctx, ws)
+    given = [
+        {**c.model_dump(mode="json"), "from_run_id": "run-1"} for c in confirmations.snapshot(ws)
+    ]
+    assert {c["kind"] for c in given} >= {"key_meaning"}
+
+    again_ctx, again = _run(tmp_path / "again", _primary(), prior=given)
+    again_ctx.ask = Asker(confirmations.ONE_BY_ONE)
+    confirmations.settle(again_ctx, again)
+
+    reused = confirmations.snapshot(again)
+    assert {(c.earlier, c.from_run_id) for c in reused} == {(True, "run-1")}
+    key = next(r for r in dictionary_of(again) if r["column"] == "ResponseId")
+    assert key["key_confirmed"] and key["source_marks"]["meaning"] == "researcher_earlier_run"
+
+
 def test_an_answer_the_agent_picks_in_an_auto_run_confirms_nothing(first):
     ctx, ws = first
     ctx.ask = Asker(confirmations.KEEP_ALL, by="agent")

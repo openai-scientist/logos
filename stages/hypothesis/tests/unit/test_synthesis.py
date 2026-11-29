@@ -198,7 +198,8 @@ def test_the_syntheses_and_the_ideas_reach_the_published_objects():
     ws.put(gaps.CANDIDATES, {"ranked": [{"id": "G1"}, {"id": "G2"}]}, Actor.code)
     ws.put(gaps.SELECTED, {"ids": [], "by": "code", "confirmed": False}, Actor.code)
     ok = {"idea": "Test the effect among people changing jobs.", "source": "gap", "refs": ["G2"],
-          "why": "The set studies only people who stayed in one job."}  # fmt: skip
+          "why": "The set studies only people who stayed in one job.",
+          "would_change": {"target": "H1", "reason": "A null here would weaken the claim of H1."}}  # fmt: skip
     with bound_workspace(ws):
         stored = _record(None, RecordIdeasArgs(ideas=[IdeaArgs(**ok)]))  # type: ignore[arg-type]
     assert stored["ok"] and stored["ideas"][0]["id"] == "R1"
@@ -208,6 +209,7 @@ def test_the_syntheses_and_the_ideas_reach_the_published_objects():
     assert first is not None and first["synthesis"]["decision"] == "pooled"
     HypothesisSet.model_validate(published.model_dump(mode="json"))
     assert [(i.id, i.source, i.refs) for i in published.research_ideas] == [("R1", "gap", ["G2"])]
+    assert published.research_ideas[0].would_change.target == "H1"  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(
@@ -218,8 +220,9 @@ def test_the_syntheses_and_the_ideas_reach_the_published_objects():
         {"source": "conflict", "refs": ["card-p-1"]},
         {"source": "conflict", "refs": ["card-p-1", "card-gone"]},
         {"source": "gap", "refs": ["G2"], "why": "It was found in 2019 by 12 teams."},
+        {"source": "gap", "refs": ["G2"], "would_change": {"target": "H9", "reason": "Moves it up."}},
     ],
-    ids=["no_gap", "no_rival", "one_card", "no_card", "number"],
+    ids=["no_gap", "no_rival", "one_card", "no_card", "number", "no_target"],
 )
 def test_an_idea_must_name_a_source_the_run_holds_and_state_no_number_of_its_own(idea):
     ws = with_hypotheses(sized())
@@ -234,4 +237,7 @@ def test_an_idea_must_name_a_source_the_run_holds_and_state_no_number_of_its_own
     assert "error" in record(**idea)
     assert ws.get("research_ideas") is None
     assert "error" not in record(source="rival", refs=["H1#1"])  # positive control
+    assert "error" not in record(  # a target the run holds, or none, is allowed
+        source="gap", refs=["G2"], would_change={"target": "none", "reason": "Moves no claim."}
+    )
     assert "error" not in record(source="conflict", refs=["card-p-1", "card-p-2"])

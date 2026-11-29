@@ -1393,6 +1393,8 @@ class FoundationIdea(_Open):
     source: str
     refs: list[str] = Field(default_factory=list)
     why: str = ""
+    #: ``{target, reason}``: the claim or rival the result would change; ``None`` is not stated.
+    would_change: dict[str, str] | None = None
 
 
 class ScientificFoundation(_Open):

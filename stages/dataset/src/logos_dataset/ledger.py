@@ -55,8 +55,16 @@ ROW_KINDS = {
     "role": COLUMN_ROLE,
     "time_axis": COLUMN_TIME,
 }
+#: The source mark of an attribute the researcher answered in an earlier run and the stage applied
+#: again here: theirs, but not given at this run.
+EARLIER_RUN_MARK = "researcher_earlier_run"
 #: Who stands behind a source mark.
-_BY_MARK = {"researcher": "researcher", "model": "agent", "codebook": "agent"}
+_BY_MARK = {
+    "researcher": "researcher",
+    EARLIER_RUN_MARK: "researcher",
+    "model": "agent",
+    "codebook": "agent",
+}
 _FILE_REASON = "the file states it"
 _SENSITIVE_REASON = "the name or the values of the column match a listed sensitive kind"
 #: The prefix of an evidence ref that names the passage of a tier.
