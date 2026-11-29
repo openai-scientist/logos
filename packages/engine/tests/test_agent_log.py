@@ -22,6 +22,7 @@ from agent_support import (
 
 from logos_engine import (
     AgentLimits,
+    Compaction,
     Finish,
     Tool,
 )
@@ -84,6 +85,52 @@ async def test_a_pause_at_turn_4_resumes_with_only_the_remaining_model_calls():
     chats = [r for r in logs.read("a") if r["op"] == "chat"]
     assert [r["turn"] for r in chats] == [1, 2, 3, 4, 5, 6]  # every call is in the log once
     assert "resume" in ops(logs)
+
+
+class Folding(ScriptLLM):
+    """A script that also answers the call that summarises folded turns, and records the
+    messages of the agent's own calls."""
+
+    def __init__(self, script):
+        super().__init__(script)
+        self.main: list[list[dict]] = []
+
+    def complete(self, messages, tools, **kwargs):
+        if "fold the earlier turns" in messages[0]["content"]:
+            return step(("finish", SUMMARY))
+        self.main.append([dict(m) for m in messages])
+        return super().complete(messages, tools, **kwargs)
+
+
+SUMMARY = {
+    "tried": ["searched x0"],
+    "results": [],
+    "assumptions": [],
+    "open_items": [],
+    "questions_for_researcher": [],
+}
+FOLD = Compaction(window_tokens=60, threshold=0.5, keep_turns=2)
+
+
+async def test_a_resume_after_a_compaction_sends_the_messages_an_uninterrupted_run_sends():
+    script = [*searches(8), accept()]
+    straight_llm = Folding(script)
+    await go(Host(straight_llm, MemoryLogStore()), compaction=FOLD)
+    # the 7th call comes after compactions: its context is shorter than 2 + 2 per turn before it
+    assert len(straight_llm.main[6]) < 2 + 2 * 6
+
+    logs = MemoryLogStore()
+    first = Folding(script)
+    host = Host(first, logs, pause_on=at_turn(6))
+    with pytest.raises(RunInterrupted):
+        await go(host, compaction=FOLD)
+    assert "compact" in ops(logs)
+
+    rest = Folding(script[6:])
+    host.llm = rest
+    result = await go(host, compaction=FOLD)
+    assert result.stopped == "finished" and result.metrics["compactions"] >= 1
+    assert rest.main[0] == straight_llm.main[6]
 
 
 async def test_an_answered_ask_and_a_pause_at_the_done_event_replay_with_no_model_call():

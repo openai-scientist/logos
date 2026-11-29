@@ -37,7 +37,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import httpx
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from . import loop_rules as rules
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
@@ -47,6 +47,7 @@ from .framing import frame, nonce_for
 from .host import AgentLogStore, MemoryLogStore
 from .language import language_rule
 from .narrate import cause_of, narrate, turn_note
+from .note import NOTE_TOOL, read_note
 from .provider import ProviderError, ProviderUnavailable, ServiceUnavailable
 from .redact import scrub
 from .spec import SpecError
@@ -64,6 +65,8 @@ DEFAULT_MAX_TOKENS = 8192  # charged for a call whose provider reports no usage 
 LOG_VERSION = 2
 NO_PROGRESS_STREAK = 3  # identical rejections, or turns of only repeated calls, before stopping
 _SUMMARY_CHARS = 200
+#: The most ids of one kind a compaction carries forward.
+_SEEN_IDS = 200
 #: The characters of an agent's words a turn event keeps.
 _NOTE_CHARS = 2000
 #: The answer to a reply in words: it stays in the conversation as the agent's note.
@@ -162,7 +165,9 @@ class Tool[A: BaseModel]:
 
 @dataclass(frozen=True)
 class AgentLimits:
-    max_turns: int = 12
+    #: None: no turn limit; the task ends by its tokens, its time, its attempts or for want of
+    #: progress.
+    max_turns: int | None = 12
     max_tokens: int = 150_000
     max_calls_per_turn: int = 8
     max_result_chars: int = 12_000
@@ -174,6 +179,49 @@ class AgentLimits:
 #: The name in the spec; ``logos_engine.Limits`` is the run's limits, so the root exports
 #: ``AgentLimits``.
 Limits = AgentLimits
+
+
+@dataclass(frozen=True)
+class Compaction:
+    """When an agent's old turns are folded into a summary. The window is the model's context
+    window in tokens; before a turn whose projected prompt passes ``threshold`` of it, every turn
+    but the last ``keep_turns`` becomes one structured summary."""
+
+    window_tokens: int
+    threshold: float = 0.6
+    keep_turns: int = 4
+
+    def __post_init__(self) -> None:
+        if self.window_tokens < 1 or not 0 < self.threshold <= 1 or self.keep_turns < 1:
+            raise ValueError("a compaction needs a window, a threshold in (0, 1], keep_turns >= 1")
+
+
+class _Result(BaseModel):
+    what: str = Field(description="One result, with its figures as the turns state them.")
+    ref: str = Field(
+        default="",
+        description="The id of the computation, call or object that produced it, copied exactly "
+        "from the turns; empty when it has none.",
+    )
+
+
+class CompactSummary(BaseModel):
+    """What the agent keeps of the turns that were folded away."""
+
+    tried: list[str] = Field(description="What was tried, one line each, failures included.")
+    results: list[_Result]
+    assumptions: list[str]
+    open_items: list[str] = Field(description="What is still to do.")
+    questions_for_researcher: list[str]
+
+
+_COMPACT_SYSTEM = (
+    "You fold the earlier turns of a working session into a summary the same worker reads in "
+    "their place. Keep what it needs to go on: what was tried and why it failed or worked, each "
+    "result with the id it came from (copy ids exactly, never invent one), the assumptions it "
+    "made, what is still open and any question for the researcher. Carry forward everything in "
+    "previous_summary and notes that still holds. Write no figure that the turns do not state."
+)
 
 
 @dataclass(frozen=True)
@@ -267,6 +315,8 @@ class AgentResult[T: BaseModel]:
     #: The provider error of ``stopped="error"`` (live runs only): a caller re-raises it to keep
     #: its type, e.g. for its failure codes.
     error: BaseException | None = field(default=None, repr=False)
+    #: The tokens the task charged, those of its compactions included.
+    tokens: int = 0
 
 
 class AgentObserver:
@@ -723,6 +773,40 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _group_starts(messages: list[dict[str, Any]], base: int, finish_name: str) -> list[int]:
+    """Where each turn's messages begin from ``base`` on: its assistant message, or the notice
+    of a final turn just before it."""
+    notice = rules.final_notice(finish_name)
+    starts = []
+    for i in range(base, len(messages)):
+        if messages[i].get("role") != "assistant":
+            continue
+        starts.append(i - 1 if i - 1 >= base and messages[i - 1] == notice else i)
+    return starts
+
+
+def _summary_message(record: dict[str, Any]) -> dict[str, str]:
+    """What stands in the conversation for the turns a ``compact`` record folded."""
+    parts = [
+        f"Turns 1 to {record['from_turn'] - 1} were folded into this summary to make room.",
+        "Summary:\n" + _dumps(record["summary"]),
+    ]
+    if record.get("observed"):
+        parts.append("Ids your tools reported in those turns:\n" + _dumps(record["observed"]))
+    if record.get("notes"):
+        parts.append("Your notes:\n" + _dumps(record["notes"]))
+    return {"role": "user", "content": "\n\n".join(parts)}
+
+
+def _folded(
+    messages: list[dict[str, Any]], body: int, has_summary: bool, finish_name: str, record: dict
+) -> list[dict[str, Any]]:
+    """The messages after a ``compact`` record: the opening, the summary, the last ``keep``
+    turns."""
+    starts = _group_starts(messages, body + (1 if has_summary else 0), finish_name)
+    return [*messages[:body], _summary_message(record), *messages[starts[-record["keep"]] :]]
+
+
 # -- the state the log folds into -------------------------------------------------------------
 
 
@@ -758,6 +842,9 @@ class _State:
     memo: dict[str, str] = field(default_factory=dict)  # call key -> result ref
     begun: set[tuple[int, int]] = field(default_factory=set)  # mutating calls started
     last_prompt: tuple[int, int] | None = None  # (prompt tokens, prompt chars) of the last call
+    body: int = -1  # the messages before the turns: the opening, set from ``messages``
+    summary: dict[str, Any] | None = None  # the folded turns' summary, after a compaction
+    compactions: int = 0
     metrics: dict[str, int | None] = field(
         default_factory=lambda: {
             "tool_calls": 0,
@@ -768,6 +855,10 @@ class _State:
             "failed_calls": 0,
         }
     )
+
+    def __post_init__(self) -> None:
+        if self.body < 0:
+            self.body = len(self.messages)
 
 
 class _Fold:
@@ -819,6 +910,16 @@ class _Fold:
             s.messages.append(
                 {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
             )
+
+    def _compact(self, record: dict[str, Any]) -> None:
+        self.close_turn()
+        s = self.s
+        s.messages = _folded(s.messages, s.body, s.summary is not None, self.finish_name, record)
+        s.summary = record["summary"]
+        s.compactions += 1
+        s.tokens += record.get("charged", 0)
+        # a pointer to a folded result would point at nothing
+        s.memo = {k: ref for k, ref in s.memo.items() if _turn_of(ref) >= record["from_turn"]}
 
     def _call_failed(self, record: dict[str, Any]) -> None:
         self.s.tokens += record.get("charged", 0)
@@ -903,8 +1004,10 @@ class _Agent[T: BaseModel]:
         time_limit_s: float | None = None,
         clock: Callable[[], float] | None = None,
         parallel_reads: bool = False,
+        compaction: Compaction | None = None,
     ):
         self.host, self.name, self.role, self.kind = host, name, role, kind
+        self.compaction = compaction
         self.time_limit_s = time_limit_s
         self.clock = clock or time.monotonic
         self.parallel_reads = parallel_reads
@@ -1071,9 +1174,90 @@ class _Agent[T: BaseModel]:
         tokens, at_chars = self.state.last_prompt
         return max(0, tokens + (chars - at_chars) // 4)
 
+    def _seen_before(self, from_turn: int) -> dict[str, list[str]]:
+        """The ids tools reported (``observe``) in the turns before ``from_turn``."""
+        seen: dict[str, list[str]] = {}
+        for call in self.state.trace.calls:
+            if call.turn < from_turn:
+                for key, values in call.observed.items():
+                    kept = seen.setdefault(key, [])
+                    kept.extend(v for v in values if v not in kept)
+        return {key: values[-_SEEN_IDS:] for key, values in seen.items()}
+
+    async def _maybe_compact(self, budget: TokenBudget, turn: int) -> None:
+        """Fold the old turns into a summary when the next prompt would pass the threshold."""
+        c, s = self.compaction, self.state
+        if c is None or not self.by_name or self.kind != "agent":
+            return
+        before = self._projected(s.messages)
+        if before <= c.window_tokens * c.threshold:
+            return
+        has_summary = s.summary is not None
+        starts = _group_starts(s.messages, s.body + (1 if has_summary else 0), self.finish_name)
+        if len(starts) <= c.keep_turns:
+            return
+        from_turn = s.turn - c.keep_turns + 1
+        notes = read_note(self.host) if NOTE_TOOL in self.by_name else {}
+        source = _dumps(
+            {
+                "previous_summary": s.summary,
+                "notes": notes,
+                "turns": s.messages[s.body + (1 if has_summary else 0) : starts[-c.keep_turns]],
+            }
+        )
+
+        def cited(out: CompactSummary, trace: Trace) -> list[str]:
+            bad = [r.ref for r in out.results if r.ref and r.ref not in source]
+            return [f"these ids are not in the turns: {', '.join(bad)}"] if bad else []
+
+        result = await run_call(
+            self.host,
+            f"{self.name}-compact",
+            role=self.role,
+            system=_COMPACT_SYSTEM,
+            task=source,
+            finish=Finish(CompactSummary, cited),
+            repairs=1,
+            max_tokens=self.limits.max_tokens,
+            key=f"{self.key}.compact{turn}",
+            llm=self.llm,
+        )
+        if result.output is None:
+            self.stopped, self.reason = "error", scrub(f"compaction failed: {result.reason}")
+            self.error = result.error
+            raise _Stop
+        record = {
+            "op": "compact",
+            "turn": turn,
+            "keep": c.keep_turns,
+            "from_turn": from_turn,
+            "summary": result.output.model_dump(mode="json"),
+            "notes": notes,
+            "observed": self._seen_before(from_turn),
+            "tokens_before": before,
+            "charged": result.tokens,
+        }
+        after = self._projected(_folded(s.messages, s.body, has_summary, self.finish_name, record))
+        record["tokens_after"] = after
+        self._write(record)
+        budget.charge(result.tokens, ancestors=False)  # the call's own budget holds the parents
+        self._note(
+            "agent.compact",
+            {
+                "agent": self.name,
+                "turn": turn,
+                "tokens_before": before,
+                "tokens_after": after,
+                "folded_turns": from_turn - 1,
+                "kept_turns": c.keep_turns,
+            },
+            narrate(self.host, "agent.compact", f"{self.name}: earlier turns folded", turn=turn),
+        )
+
     async def _call_model(self, budget: TokenBudget) -> None:
         s = self.state
         turn = s.turn + 1
+        await self._maybe_compact(budget, turn)
         send_tools = self.tools
         messages = s.messages
         choice: Any = None
@@ -1207,7 +1391,8 @@ class _Agent[T: BaseModel]:
                     raise
                 if call.name == self.finish_name:
                     token = _current.set(observed)  # a check's observe goes into this record
-                    s.trace.final = turn.number >= self.limits.max_turns or (
+                    limit = self.limits.max_turns
+                    s.trace.final = (limit is not None and turn.number >= limit) or (
                         self.max_rejections is not None and s.rejections + 1 >= self.max_rejections
                     )
                     try:
@@ -1508,7 +1693,7 @@ class _Agent[T: BaseModel]:
                 return None
         while True:
             self._safe_point()
-            if s.turn >= self.limits.max_turns:
+            if self.limits.max_turns is not None and s.turn >= self.limits.max_turns:
                 self.stopped = "turns"
                 self.reason = f"no accepted answer within {self.limits.max_turns} turns"
                 return None
@@ -1543,6 +1728,7 @@ class _Agent[T: BaseModel]:
         return {
             **s.metrics,
             "rejections": s.rejections,
+            "compactions": s.compactions,
             "resumed": self.resumed,
             "replayed": self.replayed,
             "wall_ms": round((time.monotonic() - self.started) * 1000),
@@ -1600,6 +1786,7 @@ class _Agent[T: BaseModel]:
             self.reason,
             self._metrics(),
             self.error,
+            self.state.tokens,
         )
 
 
@@ -1634,6 +1821,7 @@ async def run_agent[T: BaseModel](
     time_limit_s: float | None = None,
     clock: Callable[[], float] | None = None,
     parallel_reads: bool = False,
+    compaction: Compaction | None = None,
 ) -> AgentResult[T]:
     """Run the loop. Never raises for limits or errors; see ``AgentResult.stopped`` and
     ``reason``. A pause, a provider outage and a spent stage budget propagate; the log keeps the
@@ -1662,7 +1850,13 @@ async def run_agent[T: BaseModel](
     ``time_limit_s`` ends the task with ``stopped="time"`` before a model call once that many
     seconds of ``clock`` have passed since this run of the loop began (``clock`` defaults to the
     wall clock; the harness passes the stage's active time, which leaves out the waits for the
-    researcher). ``parallel_reads`` runs the calls of one turn to read-only tools at once."""
+    researcher). ``parallel_reads`` runs the calls of one turn to read-only tools at once.
+
+    ``limits.max_turns=None`` sets no turn limit. ``compaction`` folds the old turns into a
+    structured summary (one ``run_call``, logged as a ``compact`` record) when the projected
+    prompt passes its share of the model's window; the opening, the summary, the agent's note
+    (``note.note_tool``) and the last turns stay. A resume rebuilds the same messages from the
+    log."""
     agent = _Agent(
         ctx,
         name,
@@ -1685,6 +1879,7 @@ async def run_agent[T: BaseModel](
         time_limit_s=time_limit_s,
         clock=clock,
         parallel_reads=parallel_reads,
+        compaction=compaction,
     )
     return await agent.run()
 

@@ -186,6 +186,13 @@ class HarnessSettings(BaseModel):
     #: The most turns of one repair task of an outcome (a group of contract items); below it, the
     #: task gets the spec's turns of one item for each red item of the group.
     outcome_max_turns: int = Field(36, ge=1)
+    #: The context window of the stage model, in tokens. Set, an agent task folds its old turns
+    #: into a summary when its prompt passes ``compact_at`` of it; ``None`` never folds.
+    context_window_tokens: int | None = Field(None, ge=1)
+    #: The share of the window the prompt may reach before the old turns are folded.
+    compact_at: float = Field(0.6, gt=0, le=1)
+    #: The last turns a compaction keeps as they are.
+    compact_keep_turns: int = Field(4, ge=1)
     #: The most of the stage token budget one outcome may spend; below it, an outcome may spend
     #: ``item_budget_share`` for each of its items.
     outcome_budget_share: float = Field(0.5, gt=0, le=1)

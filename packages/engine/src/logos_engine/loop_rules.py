@@ -28,14 +28,15 @@ def needs_final_turn(
     reply_cap: int,
     budget: int,
     turn: int,
-    max_turns: int,
+    max_turns: int | None,
     prompt: int | None = None,
 ) -> bool:
-    """True when the next call could pass ``budget`` tokens or is the last allowed turn.
-    ``turn`` counts from 1 and is the turn about to be sent. ``prompt`` is a better projection
-    of the prompt (the last reported prompt size plus what was added); default: the estimate."""
+    """True when the next call could pass ``budget`` tokens or is the last allowed turn
+    (``max_turns`` None: no turn is the last). ``turn`` counts from 1 and is the turn about to be
+    sent. ``prompt`` is a better projection of the prompt (the last reported prompt size plus
+    what was added); default: the estimate."""
     size = estimate_tokens(messages) if prompt is None else prompt
-    return used + size + reply_cap > budget or turn >= max_turns
+    return used + size + reply_cap > budget or (max_turns is not None and turn >= max_turns)
 
 
 def final_notice(tool: str) -> dict[str, str]:

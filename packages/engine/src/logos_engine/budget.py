@@ -78,14 +78,15 @@ class TokenBudget:
         ancestors already hold them (the stage's persisted usage)."""
         return TokenBudget(cap, name=name, parent=self, used=used)
 
-    def charge(self, tokens: int) -> None:
-        """Count ``tokens`` here and in every ancestor."""
+    def charge(self, tokens: int, *, ancestors: bool = True) -> None:
+        """Count ``tokens`` here and in every ancestor; ``ancestors=False`` counts them here
+        only (the spend of work another budget of the tree already holds)."""
         amount = max(0, int(tokens))
         node: TokenBudget | None = self
         while node is not None:
             with node._lock:
                 node._used += amount
-            node = node.parent
+            node = node.parent if ancestors else None
 
     @property
     def used(self) -> int:
