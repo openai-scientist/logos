@@ -14,6 +14,7 @@ from logos_contract import (
     FAILURE_ENGINE_RUN_LOST,
     FAILURE_STAGE_TIME_LIMIT,
     PLATFORM_DATASET,
+    PLATFORM_EXPERIMENT_RESULT,
     TERMINAL_PHASES,
     Anchor,
     ArtifactRef,
@@ -1843,6 +1844,22 @@ class MissingInput:
         )
 
 
+def _repair_offer(resumes: bool, revise_failed: bool) -> tuple[str, str]:
+    """The send-back that can repair a stage's missing hand-off, and the sentence that offers it."""
+    if resumes and not revise_failed:
+        return "revise", (
+            "Send this stage back with a note: it goes on from where it stopped, keeps the "
+            "answers already given and reads your note. If it ends the same way, send it "
+            "back again: it then starts afresh"
+        )
+    return "redo", (
+        "Going on from where it stopped already ended the same way, so send this stage "
+        "back to start again (redo): it rebuilds its work and asks its questions again"
+        if revise_failed
+        else "Send this stage back to start again (redo)"
+    )
+
+
 async def find_missing_input(
     db,
     app_state,
@@ -1874,21 +1891,7 @@ async def find_missing_input(
     missing = [s for s in needed if parse_schema_id(s) not in by_schema]
     if missing and accepting is not None:
         cause = f" Why: {why.strip()}" if why.strip() else ""
-        if resumes and not revise_failed:
-            repair = "revise"
-            todo = (
-                "Send this stage back with a note: it goes on from where it stopped, keeps the "
-                "answers already given and reads your note. If it ends the same way, send it "
-                "back again: it then starts afresh"
-            )
-        else:
-            repair = "redo"
-            todo = (
-                "Going on from where it stopped already ended the same way, so send this stage "
-                "back to start again (redo): it rebuilds its work and asks its questions again"
-                if revise_failed
-                else "Send this stage back to start again (redo)"
-            )
+        repair, todo = _repair_offer(resumes, revise_failed)
         return MissingInput(
             tuple(missing),
             f"The {stage_key} stage cannot start: this stage did not produce "
@@ -2035,8 +2038,10 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
     next_config = pipeline[index + 1] if index + 1 < len(pipeline) else None
     primary_id = stage_run.config_snapshot.get("published_artifact_id")
     artifact = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
-    if next_config is None or artifact is None:
+    if artifact is None:
         return None
+    if next_config is None:
+        return await _unhanded_result(db, app_state, pipeline[index].engine, stage_run, artifact)
     try:
         _, missing = await _next_stage_inputs(
             db, app_state, run, stage_run, artifact, pipeline, index, next_config
@@ -2044,6 +2049,36 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
     except APIError:
         return None
     return missing
+
+
+async def _unhanded_result(db, app_state, engine, stage_run, artifact) -> MissingInput | None:
+    """The last stage of a pipeline ends without the result package its engine makes: nothing is
+    handed over to the researcher or to a manuscript. Unlike a stage the next one cannot start
+    from, this one can still be accepted (an inconclusive study is the researcher's to take); the
+    gap stays on the stage as an open signal until they do. None when the engine makes no result
+    package, when it was made, and when the engine cannot be asked."""
+    try:
+        caps = await engine_capabilities(app_state, engine)
+    except APIError:
+        return None
+    wanted = parse_schema_id(PLATFORM_EXPERIMENT_RESULT)
+    if not any(parse_schema_id(out.schema_id) == wanted for out in caps.output_schemas):
+        return None
+    made = {parse_schema_id(s) for s in await _latest_by_schema(db, stage_run.id)}
+    if artifact.schema_id:
+        made.add(parse_schema_id(artifact.schema_id))
+    if wanted in made:
+        return None
+    cause = _handoff_cause(artifact)
+    repair, _ = _repair_offer(caps.revises, await revise_already_failed(db, stage_run))
+    why = f" Why: {cause.strip()}" if cause.strip() else ""
+    return MissingInput(
+        (PLATFORM_EXPERIMENT_RESULT,),
+        f"The {stage_run.stage_key} stage ended without {PLATFORM_EXPERIMENT_RESULT}: this run "
+        f"hands over no result package.{why} Accept the stage as it stands to take it without "
+        "a package, or send it back to try for one.",
+        repair,
+    )
 
 
 async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:

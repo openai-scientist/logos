@@ -60,17 +60,20 @@ async def envelope(tmp_path):
         db.add_all([design, execution])
         await db.flush()
         # what the researcher and others answered at the stage's question gates
-        for gate_id, option_id, actor, user in (
-            (APPROVED_GATE, "approve", "user", run.created_by_user_id),
-            ("ask_user-2", "not_now", "user", run.created_by_user_id),
-            ("ask_user-3", "approve", "system", None),
+        for gate_id, option_id, actor, user, gate_action in (
+            (APPROVED_GATE, "approve", "user", run.created_by_user_id, "execution.unseal"),
+            ("ask_user-2", "not_now", "user", run.created_by_user_id, "execution.unseal"),
+            ("ask_user-3", "approve", "system", None, "execution.unseal"),
+            ("ask_user-4", "approve", "user", run.created_by_user_id, "execution.deviate"),
+            ("ask_user-5", "approve", "user", run.created_by_user_id, None),
         ):
             db.add(
                 StageDecision(
                     stage_run_id=execution.id,
                     gate_id=gate_id,
                     action="answer_gate",
-                    payload={"option_id": option_id},
+                    payload={"option_id": option_id}
+                    | ({"gate_action": gate_action} if gate_action else {}),
                     actor=actor,
                     decided_by_user_id=user,
                 )
@@ -232,6 +235,8 @@ async def test_an_unseal_the_user_approves_releases_the_results_and_records_who_
         {"approval_gate_id": "ask_user-2"},  # the researcher answered not now
         {"approval_gate_id": "ask_user-3"},  # approve, but the system answered
         {"approval_gate_id": "ask_user-9"},  # no such gate
+        {"approval_gate_id": "ask_user-4"},  # the researcher approved another decision
+        {"approval_gate_id": "ask_user-5"},  # approve, at a gate that names no decision
     ],
 )
 async def test_an_unseal_the_researcher_did_not_approve_releases_nothing(envelope, more):

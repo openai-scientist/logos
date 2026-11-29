@@ -17,9 +17,9 @@ from uuid import UUID
 from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, HYPOTHESIS_HYPOTHESES, PriorUnseal
 from logos_contract.artifacts import claim_scope, pair_key
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, HypothesisSet, Lock
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
-from management.datasets.models import DatasetVersion
+from management.datasets.models import DatasetVersion, same_data_as
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import ResearchRun, RunArtifact, StageRun
 from management.research.seal import latest_artifact
@@ -151,15 +151,12 @@ async def unsealed_on_same_data(db, run: ResearchRun) -> list[tuple[UUID, UUID |
     # session writes nothing by itself: without this the run's own hypothesis set reads as absent.
     await db.flush()
     version = await db.get(DatasetVersion, run.dataset_version_id)
-    same_data = [DatasetVersion.sha256 == version.sha256]
-    if version.content_sha256:
-        same_data.append(DatasetVersion.content_sha256 == version.content_sha256)
     earlier = await db.execute(
         select(ResearchRun.id, ResearchRun.created_by_user_id)
         .join(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
         .where(
             ResearchRun.id != run.id,
-            or_(*same_data),
+            same_data_as(version.sha256, version.content_sha256),
             ResearchRun.id.in_(select(EnvelopeUnseal.research_run_id)),
         )
         .order_by(ResearchRun.created_at, ResearchRun.id)

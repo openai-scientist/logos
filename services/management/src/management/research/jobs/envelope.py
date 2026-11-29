@@ -21,6 +21,7 @@ from logos_contract import (
     UnsealResult,
     result_sha256,
 )
+from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
 from sqlalchemy import select
 
@@ -39,6 +40,8 @@ DESIGN_ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 CONFIRM_PREFIX = "confirm:"
 #: The option of the execution stage's unseal question that opens the results.
 APPROVE_OPTION = "approve"
+#: What the gate that asks to open the results names as the decision it makes.
+UNSEAL_ACTION = CATALOGUE["execution.unseal"].name
 
 
 def _utc(moment: datetime) -> datetime:
@@ -250,10 +253,10 @@ async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
         )
     # the partition ledger spans runs: rows another run opened after this lock was sealed confirm
     # nothing, whatever the commit says
-    rows = await run_split_digest(db, app_state, run)
-    if rows is not None and (
+    dataset = load(run).dataset
+    if dataset is not None and (
         spent := await partitions.spent_part(
-            db, run, snapshot_sha256=load(run).dataset.snapshot_sha256, rows=rows, own=True
+            db, run, snapshot_sha256=dataset.snapshot_sha256, own=True
         )
     ):
         raise spent.error()
@@ -338,8 +341,10 @@ def _released(unseal: EnvelopeUnseal, rows: list[EnvelopeEntryRow]) -> UnsealRes
 
 
 async def _check_approval(db, stage: StageRun, body: UnsealRequest) -> None:
-    """The unseal is the researcher's act (S4): it needs a question gate of this stage run that a
-    signed-in person answered with the approving option. An automatic approval is never taken."""
+    """The unseal is the researcher's act (S4): it needs the unseal question gate of this stage
+    run (the gate that names ``execution.unseal`` as what it decides) that a signed-in person
+    answered with the approving option. An approval of another gate, or an automatic one, is
+    never taken."""
     decision = None
     if body.approved_by == "user" and body.approval_gate_id:
         decision = await db.scalar(
@@ -350,7 +355,11 @@ async def _check_approval(db, stage: StageRun, body: UnsealRequest) -> None:
                 StageDecision.decided_by_user_id.is_not(None),
             )
         )
-    if decision is None or decision.payload.get("option_id") != APPROVE_OPTION:
+    if (
+        decision is None
+        or decision.payload.get("gate_action") != UNSEAL_ACTION
+        or decision.payload.get("option_id") != APPROVE_OPTION
+    ):
         raise APIError(
             409,
             "UNSEAL_NOT_APPROVED",
@@ -414,14 +423,13 @@ async def unseal(
     db.add(record)
     await db.flush()
     # the confirmation rows are no longer unseen: later locks see it in the partition ledger
-    mask = await run_split_digest(db, app_state, run)
-    if mask is not None:
+    if (dataset := load(run).dataset) is not None:
         await partitions.append(
             db,
             run,
             part=partitions.CONFIRMATION,
             state="unsealed",
-            snapshot_sha256=load(run).dataset.snapshot_sha256,
-            rows=mask,
+            snapshot_sha256=dataset.snapshot_sha256,
+            rows=await run_split_digest(db, app_state, run) or partitions.UNKNOWN_ROWS,
         )
     return _released(record, rows)

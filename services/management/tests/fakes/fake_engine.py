@@ -502,6 +502,7 @@ class FakeEngine:
         options: list[str],
         default: str,
         data: dict | None = None,
+        action: str | None = None,
     ) -> Gate:
         state = self.states[engine_run_id]
         gate = Gate(
@@ -513,6 +514,7 @@ class FakeEngine:
             default_option_id=default,
             opened_at=datetime.now(UTC),
             data=data,
+            action=action,
         )
         if self._requests[engine_run_id].interaction_mode == "auto":
             await self.emit_activity(

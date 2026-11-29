@@ -299,7 +299,7 @@ async def _unseal(harness, run_id: str, gate: str) -> None:
                 stage_run_id=stage.id,
                 gate_id=gate,
                 action="answer_gate",
-                payload={"option_id": "approve"},
+                payload={"option_id": "approve", "gate_action": "execution.unseal"},
                 actor="user",
                 decided_by_user_id=(await db.get(ResearchRun, UUID(run_id))).created_by_user_id,
             )
@@ -336,12 +336,27 @@ async def _unseal(harness, run_id: str, gate: str) -> None:
     assert opened.status_code == 200, opened.text
 
 
+#: The file the second run starts from: the first run's own, the same table saved with other line
+#: ends (other bytes, the same data), or a table with another value.
+LATER_FILES = {
+    "same_file": None,
+    "same_data_other_bytes": b"student_id,school,exam_score\r\n1,A,70\r\n2,B,81\r\n",
+    "other_data": b"student_id,school,exam_score\n1,A,70\n2,B,99\n",
+}
+
+
 @pytest.mark.parametrize(
-    ("unsealed", "chose_every_row"),
-    [(False, False), (True, False), (True, True)],  # the first is the positive control
+    ("unsealed", "chose_every_row", "later_file"),
+    [
+        (False, False, "same_file"),  # the first is the positive control
+        (True, False, "same_file"),
+        (True, True, "same_file"),
+        (True, False, "same_data_other_bytes"),
+        (True, False, "other_data"),  # fresh rows: the seal is taken
+    ],
 )
 async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken_on_fresh_ones(
-    env, unsealed, chose_every_row
+    env, unsealed, chose_every_row, later_file
 ):
     harness, client, session, project, _, fakes = env
     fakes["experiment_design"].extra_artifacts.append(
@@ -353,14 +368,20 @@ async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken
     await _accept(harness, client, session, project, first, fakes, "execution")
     if chose_every_row:  # the researcher locks the next plan as exploratory, with every row
         fakes["experiment_design"].primary_content = json.dumps(EVERY_ROW_PLAN).encode()
+    later = env
+    if (content := LATER_FILES[later_file]) is not None:
+        uploaded = await upload_dataset(
+            client, session, project["id"], name="Again", content=content
+        )
+        later = (*env[:4], uploaded.json()["data"]["latest_version"], env[5])
 
-    refused = unsealed and not chose_every_row
-    second = await _sealed_run(env, expect=409 if refused else 200)
+    refused = unsealed and not chose_every_row and later_file != "other_data"
+    second = await _sealed_run(later, expect=409 if refused else 200)
 
     seals = await _seals(harness)
     if chose_every_row:
         assert [s.confirmatory for s in seals] == [True, False]
-    elif unsealed:
+    elif refused:
         error = second.json()["error"]
         assert (second.status_code, error["code"], error["reason"]) == (
             409,
@@ -371,9 +392,7 @@ async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken
         # the cause the refusal carries: the rule, the part and the earlier run
         async with harness.factory() as db:
             run = await db.scalar(select(ResearchRun).where(ResearchRun.id != UUID(first["id"])))
-            cause = await partitions.spent_part(
-                db, run, snapshot_sha256=seals[0].snapshot_sha256, rows=MASK
-            )
+            cause = await partitions.spent_part(db, run, snapshot_sha256=seals[0].snapshot_sha256)
         assert cause.detail() == {
             "rule": "partition_spent",
             "part": "confirmation",
