@@ -29,14 +29,15 @@ from logos_contract.handoff import (
     LiteratureBase,
     Origin,
     PopulationScope,
+    ResearchIdea,
     content_hash,
 )
 from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ledger, study_intent
-from logos_hypothesis.evidence import brief, findings
+from logos_hypothesis import exposure_listing, gaps, ideas, ledger, study_intent
+from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
 from logos_hypothesis.evidence.models import (
@@ -608,6 +609,7 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
         chosen_gaps=chosen_gaps_of(ws),
         decisions=[r for r in ledger.held(ws) if r.kind == GAP or r.id in brief.records_of(ws)],
         brief=ws.get(brief.OBJECT) or [],
+        syntheses=ws.get(synthesis.OBJECT) or [],
     )
 
 
@@ -687,6 +689,15 @@ def prior_art_summary(
     }
 
 
+def _with_synthesis(
+    ws: Workspace, h: dict[str, Any], summary: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The literature summary of a hypothesis with the agent's synthesis of its cell, when one
+    was written."""
+    found = synthesis.summary_of(ws, h["exposure"], h["outcome"])
+    return summary if summary is None or found is None else {**summary, "synthesis": found}
+
+
 def _entry(
     ws: Workspace,
     h: dict[str, Any],
@@ -719,12 +730,14 @@ def _entry(
         confounders=ledger.confounders(records, h),
         prior_effect_range=h["prior_effect_range"],
         sesoi_suggestion=h.get("sesoi_suggestion"),
-        literature_summary=(
+        literature_summary=_with_synthesis(
+            ws,
+            h,
             literature_summary(
                 cited, h["exposure"], h["outcome"], prediction, falling_is_good(ws, h)
             )
             if cited
-            else None
+            else None,
         ),
         falsification=h["falsify"]["text"],
         contribution_type=h["contribution_type"],
@@ -796,6 +809,7 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         hypotheses=entries,
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
+        research_ideas=[ResearchIdea.model_validate(i) for i in ws.get(ideas.OBJECT) or []],
         decisions=records,
         ledger=research_ledger.carry(
             ws,

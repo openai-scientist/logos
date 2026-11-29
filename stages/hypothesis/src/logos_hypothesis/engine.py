@@ -100,6 +100,7 @@ from logos_hypothesis.evidence.search import (
     check_stopping,
     search_limit,
 )
+from logos_hypothesis.evidence.synthesis import SYNTHESISE, synthesis_gaps, synthesis_tools
 from logos_hypothesis.exploration import exploration_scan, scan_gaps
 from logos_hypothesis.gap_choice import (
     RECORD_GAPS,
@@ -137,6 +138,7 @@ from logos_hypothesis.hypotheses import (
     selection_gaps,
     set_awaits_approval,
 )
+from logos_hypothesis.ideas import RECORD_IDEAS, idea_tools, open_sources
 from logos_hypothesis.inquiry import WRITE_RIVALS, rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
@@ -166,7 +168,7 @@ READABLE = (
     "rivals", "gap_candidates", "gap_anatomy", "selected_set", "entry", "student_claim",
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "risks_sent_back", "research_ledger",
-    "carried_answers", "covariate_roles_asked", "prior_support",
+    "carried_answers", "covariate_roles_asked", "prior_support", "syntheses", "research_ideas",
 )  # fmt: skip
 
 
@@ -218,6 +220,12 @@ What you must keep:
 - The gaps are your proposal with a reason, and the researcher may change it. The hypotheses
   follow the chosen gaps; no count is asked for, and you never invent a hypothesis to make the set
   larger. When the researcher refused a selection with words, those words rule.
+- Where two or more studies of a cell report an effect with an interval, decide with
+  synthesise_effects whether they are alike enough to pool, and say why; code converts them to one
+  scale and pools them, and the heterogeneity it reports is yours to read before you rely on the
+  average. Once the hypotheses are written, record_research_ideas keeps what the run leaves for a
+  later study: a gap the set did not take, a rival the table cannot tell apart, studies that
+  disagree. Write none when nothing is worth doing.
 - A hypothesis may be revised when a review finding, the earlier results or any evidence against it
   show the claim is wrong; the researcher's own claim is never replaced. A result of this file's
   own earlier runs outweighs a study on other people, and a study outweighs an abstract. The
@@ -540,6 +548,8 @@ ACTIONS = {
         REVIEW_ROUND,
         BUILD_MAP,
         brief.WRITE_BRIEF,
+        SYNTHESISE,
+        RECORD_IDEAS,
         PROPOSE,
         CHECK_PRIOR_ART,
         DICTIONARY_COLUMNS,
@@ -562,6 +572,8 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *_stopping_gaps(ws),
         *not_screened_gaps(ws),
         *brief.brief_gaps(ws),
+        *synthesis_gaps(ws),
+        *open_sources(ws),
         *entry.gaps(ws),
         *selection_gaps(ws),
         *anatomy_findings(ws),
@@ -610,6 +622,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *review_tools(literature, _stopping, _stopping_limit),
             *map_tools(),
             *brief.brief_tools(),
+            *synthesis_tools(),
+            *idea_tools(),
             *student_tools(),
             *entry.tools(),
             *gap_tools(),

@@ -360,7 +360,8 @@ class Effect(_Record):
     result_population: str | None = Field(None, exclude_if=lambda text: text is None)
     #: Whether ``value`` is on the same scale as the table's column of the exposure and the
     #: column of the outcome, as the agent judged it from the units the task lists; None when
-    #: there is no value or the units give no ground. Nothing is converted or pooled.
+    #: there is no value or the units give no ground. The card keeps the value as the study
+    #: reports it; a synthesis converts it on its own, only for the effects its agent names.
     same_scale_as_table: bool | None = Field(None, exclude_if=lambda flag: flag is None)
 
 
