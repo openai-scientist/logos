@@ -78,7 +78,9 @@ def _read[M: (DatasetSnapshot, HypothesisSet)](
     try:
         return model.model_validate(json.loads(file.path.read_bytes()))
     except (ValueError, ValidationError) as exc:  # JSON errors and pydantic's ValidationError
-        raise StepError(INVALID_PARAMS, f"{what} is not valid: {exc}") from exc
+        raise StepError(
+            INVALID_PARAMS, f"{what} (artifact {file.ref.artifact_id}) is not valid: {exc}"
+        ) from exc
 
 
 def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
@@ -100,7 +102,7 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def _testable(
-    ws: Workspace, hypothesis_set: HypothesisSet, entries: list[dict[str, Any]]
+    ws: Workspace, hypothesis_set: HypothesisSet, artifact: str, entries: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The hypotheses of the set the plan can design, with ids by position in the set. One that
     names no exposure or no outcome variable cannot be designed: it is left out and the plan says
@@ -111,7 +113,7 @@ def _testable(
     if not usable:
         raise StepError(
             INVALID_PARAMS,
-            f"No hypothesis of the set {hypothesis_set.id} (version {hypothesis_set.version}) "
+            f"No hypothesis of the set {hypothesis_set.id} (artifact {artifact}) "
             "names both an exposure and an outcome variable, so there is nothing to design. "
             "Run the hypothesis stage again to fill them.",
         )
@@ -120,8 +122,8 @@ def _testable(
             missing = " and ".join(f for f in ("exposure", "outcome") if not h[f])
             ws.note_decided(
                 f"{h['id']} is left out of the plan: the hypothesis set "
-                f"{hypothesis_set.id} gives it no {missing} variable. To reverse: run the "
-                "hypothesis stage again so it names its columns."
+                f"{hypothesis_set.id} (artifact {artifact}) gives it no {missing} variable. "
+                "To reverse: run the hypothesis stage again so it names its columns."
             )
     if usable and not any(h.get("primary") for h in usable):
         usable[0] = {**usable[0], "primary": True}
@@ -178,7 +180,8 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     body = snapshot.model_dump(mode="json")
     entries = [h.model_dump(mode="json") for h in hypothesis_set.hypotheses]
-    hypotheses = _testable(ws, hypothesis_set, entries)
+    held = ctx.input(names.HYPOTHESIS_SET)
+    hypotheses = _testable(ws, hypothesis_set, held.ref.artifact_id if held else "", entries)
     hypotheses = _round(ctx, ws, hypotheses)
     rows = {r["column"]: r for r in body["dictionary"]}
     unknown = sorted(

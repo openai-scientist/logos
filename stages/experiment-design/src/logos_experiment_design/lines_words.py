@@ -67,12 +67,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "no_role": ("the agent gave it no role", "agent chưa gán vai trò cho nó"),
     "order_row": (
-        "- {column}: when {outcome} came, relative to {exposure}, in {hids}. {before}: {outcome} was "
-        "recorded first, then {exposure}; {after}: {outcome} was recorded after {exposure} "
+        "- {column}: when {outcome} came, relative to {exposure}, in {hids}. {before}: "
+        "{outcome} was recorded first, then {exposure}; {after}: {outcome} was recorded after "
+        "{exposure} "
         "({exposure} could have changed it); {unknown}: you cannot say. If nobody confirms this "
         "order, the claim stands as an association at most.",
-        "- {column}: {outcome} xuất hiện khi nào so với {exposure}, trong {hids}. {before} (trước): "
-        "{outcome} được ghi trước, rồi mới đến {exposure}; {after} (sau): {outcome} được ghi sau "
+        "- {column}: {outcome} xuất hiện khi nào so với {exposure}, trong {hids}. "
+        "{before} (trước): {outcome} được ghi trước, rồi mới đến {exposure}; {after} (sau): "
+        "{outcome} được ghi sau "
         "{exposure} ({exposure} có thể đã làm thay đổi {outcome}); {unknown} (chưa rõ): bạn không "
         "thể nói. Nếu không ai xác nhận thứ tự này, kết luận nhiều nhất chỉ là một mối liên quan.",
     ),
