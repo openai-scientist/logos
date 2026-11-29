@@ -6,11 +6,6 @@ from pydantic import BaseModel, Field
 
 class ExecutionSettings(BaseModel):
     min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)  # a count below it is never shown
-    # prototype: the explore round is an investigation objective (what bears on the claim, which
-    # experiments carry information) instead of a tree to grow, and the findings offered are
-    # distinct inquiries; the agent may put a question of its own to the researcher
-    # (ask_researcher) and writes its own account at the stage review; off, all runs as before
-    outcome_tasks: bool = False
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
     # permutations of the Freedman-Lane test: at 999 the Monte Carlo error of a p near 0.05 is
     # 0.007 and the smallest p is 0.001 (at 100 they were 0.022 and 0.0099); the test is one
@@ -33,23 +28,16 @@ class ExecutionSettings(BaseModel):
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
-    # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
-    # the items still red are open gaps of the stage, never a silent stop
-    enforce_budgets: bool = True
-    # The approach search: the most approaches the Engineer may try on the exploration rows (a
-    # busy sandbox does not count), the debug tries one lineage gets after its code failed, the
-    # folds that score an approach, the exploration rows below which none is scored, the longest
-    # one approach may run, and the bounds an approach must meet to be committed. At 0 nodes the
-    # search is off and only the locked programs run.
-    search_max_nodes: int = Field(
-        0,
-        ge=0,
-        description="Off by default: at 0 only the locked programs run. Above 0 the search is on, "
-        "with a fallback: a search step that raises, a commit or confirm that is not settled at "
-        "the unseal, or a refused unseal that names search entries stops the search and the "
-        "unseal names the locked programs alone.",
-    )
-    search_max_debug: int = Field(2, ge=0)
+    # The session of the agent ends by its own budget, never by a count of steps: the tokens of the
+    # stage (``stage_max_tokens``), these seconds of active time (a wait for the researcher does not
+    # count) and the turns it spends with no progress.
+    session_max_seconds: float = Field(7200, gt=0)
+    # The context window of the stage model, in tokens: the session folds its old turns into a
+    # summary when the prompt passes ``compact_at`` of it.
+    context_window_tokens: int | None = Field(200_000, ge=1)
+    # The approach analyses of the agent on the exploration rows: the folds that score one, the
+    # exploration rows below which none is scored, the longest one may run, and the bounds an
+    # approach is shown against.
     search_folds: int = Field(5, ge=2, le=10)
     search_min_rows: int = Field(60, ge=10)
     search_job_seconds: int = Field(300, ge=1)
@@ -63,19 +51,5 @@ class ExecutionSettings(BaseModel):
     search_max_smd: float = Field(0.25, ge=0)  # weighted covariate imbalance
     # a loss within this share of the best counts as a tie, which the earliest approach wins
     search_loss_tolerance: float = Field(0.01, ge=0, le=1)
-    # The experiment tree of an explore round (exploration rows only, nothing is unsealed). Each
-    # stage has a cap of nodes that is a budget, not an order: initial drafts approaches,
-    # tune improves the best node, explore follows directions (modifiers, subgroups, other
-    # outcomes), robust forks the best nodes for sensitivity. A debug try counts as a node of its
-    # stage. At 0 a stage runs no node.
-    tree_initial_max_nodes: int = Field(9, ge=0)
-    tree_tune_max_nodes: int = Field(6, ge=0)
-    tree_explore_max_nodes: int = Field(8, ge=0)
-    tree_robust_max_nodes: int = Field(4, ge=0)
-    # the most nodes one grow_tree call makes: the Engineer reads the tree between calls and steers
-    # the next one, so a call stays short
-    tree_nodes_per_call: int = Field(3, ge=1)
-    # how many debug tries in a row one lineage gets
-    tree_max_debug_depth: int = Field(3, ge=0)
     # an explore node is kept only when its Benjamini-Hochberg p over the whole tree is under this
     tree_keep_fdr: float = Field(0.05, gt=0, lt=1)

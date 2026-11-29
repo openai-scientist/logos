@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import CATALOGUE
 from logos_contract.artifacts import RowFilter
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, current_workspace, load_views
+from logos_engine.harness import Workspace, load_views
 from logos_tables.split import RESERVE as RESERVE_PART
 from pydantic import BaseModel, Field
 
@@ -28,8 +27,6 @@ from logos_execution.workspace import (
     put,
 )
 
-REDESIGN = CATALOGUE["execution.redesign"]
-
 
 class RedesignArgs(BaseModel):
     hypothesis_id: str
@@ -43,8 +40,7 @@ class RedesignArgs(BaseModel):
     )
 
 
-def _redesign(ctx: RunContext, args: RedesignArgs) -> dict[str, Any]:
-    ws = current_workspace()
+def _redesign(ctx: RunContext, ws: Workspace, args: RedesignArgs) -> dict[str, Any]:
     if reason := sealed_refusal(ws):
         return refuse(reason)
     limits, plan = limits_of(ws), plan_of(ws)
@@ -129,21 +125,15 @@ def _redesign(ctx: RunContext, args: RedesignArgs) -> dict[str, Any]:
     return {"ok": True, "label": "redesign, a candidate and never a verdict", **entry}
 
 
-def redesign_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                "redesign",
-                "Test one changed design of a main program (other covariates or population) on "
-                "the reserve rows, after the unseal. The researcher approves the call. It is a "
-                "candidate with a tier from code and never a verdict. The settings cap the "
-                "redesigns of a run; the reason may hold no number except in a plan identifier "
-                "such as H1.",
-                RedesignArgs,
-                _redesign,
-                memo=False,
-                mutates=True,
-            ),
-            REDESIGN.name,
-        ),
-    ]
+def redesign_tool(ws: Workspace) -> Tool[Any]:
+    return Tool(
+        "redesign",
+        "Test one changed design of a main program (other covariates or population) on the "
+        "reserve rows, after the unseal. It is a candidate with a tier from code and never a "
+        "verdict. The settings cap the redesigns of a run; the reason may hold no number except "
+        "in a plan identifier such as H1.",
+        RedesignArgs,
+        lambda ctx, args: _redesign(ctx, ws, args),
+        memo=False,
+        mutates=True,
+    )

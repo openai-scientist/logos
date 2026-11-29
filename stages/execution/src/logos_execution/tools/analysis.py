@@ -5,11 +5,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import CATALOGUE
 from logos_contract.artifacts import RowFilter
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff, names, programs
@@ -28,9 +27,6 @@ from logos_execution.workspace import (
     put,
 )
 
-POST_HOC = CATALOGUE["execution.post_hoc"]
-DEVIATE = CATALOGUE["execution.deviate"]
-
 
 class PostHocArgs(BaseModel):
     hypothesis_id: str
@@ -44,8 +40,7 @@ class PostHocArgs(BaseModel):
     )
 
 
-def _post_hoc(ctx: RunContext, args: PostHocArgs) -> dict[str, Any]:
-    ws = current_workspace()
+def _post_hoc(ctx: RunContext, ws: Workspace, args: PostHocArgs) -> dict[str, Any]:
     if reason := sealed_refusal(ws):
         return refuse(reason)
     plan = plan_of(ws)
@@ -108,8 +103,7 @@ class DeviateArgs(BaseModel):
     )
 
 
-def _deviate(ctx: RunContext, args: DeviateArgs) -> dict[str, Any]:
-    ws = current_workspace()
+def _deviate(ctx: RunContext, ws: Workspace, args: DeviateArgs) -> dict[str, Any]:
     if not args.what.strip() or not args.why.strip():
         return refuse("say what departs from the plan and why")
     for text in (args.what, args.why):
@@ -119,31 +113,27 @@ def _deviate(ctx: RunContext, args: DeviateArgs) -> dict[str, Any]:
     return {"ok": True}
 
 
-def analysis_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                "post_hoc",
-                "Run a variant of a main program (other covariates or population) on the "
-                "confirmation part, after the unseal. It is labelled post hoc and is never a "
-                "verdict or a record. The reason may hold no number except in a plan identifier "
-                "such as H1; numbers come from code.",
-                PostHocArgs,
-                _post_hoc,
-                memo=False,
-                mutates=True,
-            ),
-            POST_HOC.name,
-        ),
-        HarnessTool(
-            Tool(
-                "deviate",
-                "Record a departure from the locked plan. The researcher approves it. The text may "
-                "hold no number except in a plan identifier such as H1; numbers come from code.",
-                DeviateArgs,
-                _deviate,
-                mutates=True,
-            ),
-            DEVIATE.name,
-        ),
-    ]
+def post_hoc_tool(ws: Workspace) -> Tool[Any]:
+    return Tool(
+        "post_hoc",
+        "Run a variant of a main program (other covariates or population) on the confirmation "
+        "part, after the unseal. It is labelled post hoc and is never a verdict or a record. The "
+        "reason may hold no number except in a plan identifier such as H1; numbers come from "
+        "code.",
+        PostHocArgs,
+        lambda ctx, args: _post_hoc(ctx, ws, args),
+        memo=False,
+        mutates=True,
+    )
+
+
+def deviate_tool(ws: Workspace) -> Tool[Any]:
+    return Tool(
+        "deviate",
+        "Record a departure from the locked plan, as your own record: it is kept as the agent's "
+        "and the package states it. The text may hold no number except in a plan identifier such "
+        "as H1; numbers come from code.",
+        DeviateArgs,
+        lambda ctx, args: _deviate(ctx, ws, args),
+        mutates=True,
+    )

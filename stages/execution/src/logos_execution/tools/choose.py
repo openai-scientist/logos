@@ -15,31 +15,17 @@ import ast
 import re
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import AskOption, Tool
+from logos_engine import AskOption, Tool, observe
 from logos_engine.answering import OptionSets
 from logos_engine.context import Answer, RunContext
-from logos_engine.harness import (
-    Actor,
-    Ask,
-    HarnessTool,
-    Question,
-    QuestionRefused,
-    Workspace,
-    ask_question,
-    current_workspace,
-)
+from logos_engine.harness import Actor, Ask, Workspace
 from pydantic import BaseModel, Field
 
-from logos_execution import tree
+from logos_execution import explore, tree
 from logos_execution.report_words import say
 from logos_execution.tools.common import refuse, words_refusal
-from logos_execution.workspace import hypothesis_of, limits_of, mapping, now, plan_of, put
+from logos_execution.workspace import hypothesis_of, mapping, now, plan_of, put
 
-#: The tool puts the question itself and records only a researcher's reply, so the action passes
-#: the pipeline without a question of its own.
-CHOOSE_FINDINGS = ActionType(name="execution.choose_findings", group=ActionGroup.read_compute)
-ACTIONS = {CHOOSE_FINDINGS.name: CHOOSE_FINDINGS}
 KEY = "finding_choice"
 TOOL = "choose_findings"
 #: The most findings one round confirms, and the most the question lists.
@@ -53,19 +39,7 @@ def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
     """The kept candidate nodes of the research tree, as the search lists them (``tree_summary``);
     only a node with a hypothesis can be confirmed."""
     nodes = tree.tree_summary(ws)["kept"]
-    if limits_of(ws).outcome_tasks:
-        nodes, _ = tree.split_same_estimate(nodes, tree.state(ws))
     return [dict(n) for n in nodes if n.get("hypothesis_id")][:MAX_LISTED]
-
-
-def same_estimate_checks(ws: Workspace) -> list[dict[str, Any]]:
-    """The kept nodes that compute a baseline's estimand again by other code: evidence for the
-    baseline (not the independent recompute), not findings to confirm. Empty unless the
-    investigation flag is on."""
-    if not limits_of(ws).outcome_tasks:
-        return []
-    kept = tree.tree_summary(ws)["kept"]
-    return [dict(n) for n in tree.split_same_estimate(kept, tree.state(ws))[1]]
 
 
 def _short(value: Any) -> str:
@@ -114,14 +88,13 @@ def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
     """Why the nodes of ``hid`` have no held-out fit, counted from their reasons: those the runner
     did not compute, those whose code failed, and those that computed an estimate without a fit
     (a registry baseline has none by design)."""
-    from logos_execution.explore import NO_RUNNER_REASON, SANDBOX_BUSY  # noqa: PLC0415
-
     nodes = [n for n in tree.resolved(ws) if n["hypothesis_id"] == hid]
     failed = [n for n in nodes if n["status"] == tree.BUGGY]
     by_runner = [
         n
         for n in failed
-        if n["reason_code"] in (NO_RUNNER_REASON, SANDBOX_BUSY)
+        if n["reason_code"] == explore.NO_RUNNER_REASON
+        or str(n["reason_code"] or "").startswith(tree.NOT_COMPUTED)
         or str(n.get("error") or "").startswith("not computed")
     ]
     return say(
@@ -146,18 +119,6 @@ def _text(
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
-    for n in same_estimate_checks(ws):
-        e = n["estimate"]
-        lines.append(
-            say(
-                "choose_same_estimate",
-                lang,
-                hid=n["hypothesis_id"],
-                value=_short(e.get("value")),
-                low=_short(e.get("ci_low")),
-                high=_short(e.get("ci_high")),
-            )
-        )
     lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
     lines.append(
         say(
@@ -233,10 +194,6 @@ def chosen_ids(ws: Workspace) -> list[str]:
 def chosen_of(ws: Workspace) -> list[dict[str, Any]]:
     """The chosen findings as ``ChosenFinding`` dicts (node id, hypothesis id, line, method)."""
     return list(mapping(ws, KEY).get("chosen") or [])
-
-
-def _kept(ws: Workspace, answer: Answer) -> None:
-    """The tool reads the answer it gets back and writes it itself."""
 
 
 def imports_of(code: str) -> list[str]:
@@ -316,11 +273,6 @@ def _put(
             "offered": [n["node_id"] for n in nodes],
             "chosen": chosen,
             "reason": why,
-            **(
-                {"same_estimate_checks": [n["node_id"] for n in same_estimate_checks(ws)]}
-                if same_estimate_checks(ws)
-                else {}
-            ),
             # the Engineer's proposal and whether the researcher's choice is the same set: the
             # proposal is a recommendation and never the record
             **({"proposal": proposal} if proposal is not None else {}),
@@ -347,12 +299,9 @@ class ChooseArgs(BaseModel):
     )
 
 
-def _precheck(args: ChooseArgs) -> str | None:
-    ws = current_workspace()
+def _precheck(ws: Workspace, args: ChooseArgs) -> str | None:
     if ws.get(KEY) is not None:
         return "the findings to confirm are chosen already"
-    if not tree.ended(ws):
-        return "the experiment tree has not ended: grow it with grow_tree, then end it"
     if reason := words_refusal(ws, args.reasons):
         return reason
     offered = [n["node_id"] for n in kept_nodes(ws)]
@@ -366,10 +315,14 @@ def _precheck(args: ChooseArgs) -> str | None:
     return None
 
 
-def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if ws.get(KEY) is not None:
-        return refuse("the findings to confirm are chosen already")
+def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
+    if not tree.explore_round(ws):
+        return refuse("findings are chosen in an explore round; this round confirms")
+    if reason := _precheck(ws, args):
+        return refuse(reason)
+    if not tree.ended(ws):
+        # choosing is the agent's own word that the exploration is done
+        explore.end_tree(ws, "")
     nodes = kept_nodes(ws)
     if not nodes:
         _put(ws, [], [], "code", "the tree kept no finding to confirm")
@@ -379,17 +332,16 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
     proposal = {"findings": list(args.findings), "reasons": args.reasons}
     answer = None
     for attempt in range(2):
-        try:
-            answer = ask_question(
-                ctx,
-                Question(
-                    f"{KEY}:{attempt}",
-                    lambda w, retry=bool(attempt): _ask(w, nodes, proposed, args.reasons, retry),
-                    _kept,
-                ),
-            )
-        except QuestionRefused as exc:
-            return refuse(str(exc))
+        ask = _ask(ws, nodes, proposed, args.reasons, bool(attempt))
+        assert ask is not None  # nodes is not empty
+        answer = ctx.ask(
+            ask.text,
+            list(ask.options),
+            ask.recommended,
+            ask.why,
+            header=ask.header,
+            counted=False,  # code asks, not the agent: it spends none of the agent's questions
+        )
         if answer.by != "researcher" or answer.option_id in (NONE, PROPOSAL):
             break
         if parse_numbers(answer.text, len(nodes)) is not None and answer.text.strip():
@@ -430,28 +382,27 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
     return {"ok": True, "chosen": chosen_of(ws), "next": "send_back_to_experiment_design"}
 
 
-def choose_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                TOOL,
-                "At the end of the exploration round, propose 0 to 2 findings of the research "
-                "tree to confirm on the sealed rows, with your reasons; the researcher approves "
-                "the proposal or changes it, and only their reply is the choice. Read the tree "
-                "first. Weigh what each finding rests on: the held-out fit of its approach, the "
-                "p adjusted over every direction tried, and whether it answers the question the "
-                "plan asked. Do not propose a finding for the size of its effect or the "
-                "smallness of its p: the search tried many directions, and the winner of many "
-                "tries is optimistic. Propose none when no finding is worth the sealed rows. 0 "
-                "chosen ends the run with the exploration package; 1 or 2 send the run back to "
-                "the design stage to lock and confirm them. Call it once, when the search is "
-                "done.",
-                ChooseArgs,
-                _choose,
-                mutates=True,
-            ),
-            CHOOSE_FINDINGS.name,
-            precheck=_precheck,
-            writes=(KEY, tree.KEY),
-        )
-    ]
+def choose_findings_tool(ws: Workspace) -> Tool[Any]:
+    def run(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
+        found = _choose(ctx, ws, args)
+        if found.get("ok"):
+            observe("decision", [KEY])
+        return found
+
+    return Tool(
+        TOOL,
+        "At the end of the exploration round, propose 0 to 2 findings of the research "
+        "tree to confirm on the sealed rows, with your reasons; the researcher approves "
+        "the proposal or changes it, and only their reply is the choice. Read the tree "
+        "first. Weigh what each finding rests on: the held-out fit of its approach, the "
+        "p adjusted over every direction tried, and whether it answers the question the "
+        "plan asked. Do not propose a finding for the size of its effect or the "
+        "smallness of its p: the search tried many directions, and the winner of many "
+        "tries is optimistic. Propose none when no finding is worth the sealed rows. 0 "
+        "chosen ends the run with the exploration package; 1 or 2 send the run back to "
+        "the design stage to lock and confirm them. Call it once, when the search is "
+        "done: it ends the tree.",
+        ChooseArgs,
+        run,
+        mutates=True,
+    )

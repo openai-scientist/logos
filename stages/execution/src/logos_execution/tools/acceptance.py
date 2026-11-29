@@ -9,30 +9,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool, statements
+from logos_engine import AskOption, Tool, observe, statements
 from logos_engine.context import RunContext
-from logos_engine.harness import (
-    Actor,
-    HarnessTool,
-    Workspace,
-    answer_ref,
-    answer_text,
-    answered_by,
-    current_workspace,
-)
-from logos_engine.harness.tool_rules import ToolRule, describe, observation, violations
+from logos_engine.harness import Actor, Workspace
+from logos_engine.harness.tool_rules import ToolRule, describe, violations
 from pydantic import BaseModel, Field
 
 from logos_execution import handoff, names
+from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.report_words import TEMPLATES, say
 from logos_execution.tools.common import refuse, words_refusal
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
 KEY = "claim_acceptances"
 TOOL = "accept_claim"
-ACCEPT_CLAIM = ActionType(name="execution.accept_claim", group=ActionGroup.pinned)
-ACTIONS = {ACCEPT_CLAIM.name: ACCEPT_CLAIM}
+ACCEPT_CLAIM = "execution.accept_claim"
+APPROVE, REJECT = "approve", "reject"
 
 
 @dataclass(frozen=True)
@@ -222,28 +214,58 @@ def _claim_words(ws: Workspace, hid: str) -> str:
     )
 
 
-def _describe(args: AcceptArgs) -> str:
-    words = _claim_words(current_workspace(), args.hypothesis_id)
-    return f"{args.explanation.strip()}\n\n{words}" if args.explanation.strip() else words
+def _question(ws: Workspace, args: AcceptArgs) -> str:
+    """What the researcher reads: what they decide, the claim in words from the plan and code, what
+    the agent asks them to weigh, and what accepting records."""
+    frame = CHECKPOINTS[ACCEPT_CLAIM].in_language(ws.ctx.language)
+    explained = args.explanation.strip()
+    words = _claim_words(ws, args.hypothesis_id)
+    return "\n\n".join(
+        part for part in (frame.decides, explained, words, frame.if_approved, frame.risk) if part
+    )
 
 
-def _precheck(args: AcceptArgs) -> str | None:
-    found = violations(RULES, _Call(None, current_workspace(), args))
-    if found:
+def _precheck(ws: Workspace, args: AcceptArgs) -> str | None:
+    if found := violations(RULES, _Call(None, ws, args)):
         return "; ".join(problem for _, problem in found)
-    return words_refusal(current_workspace(), args.explanation) if args.explanation else None
+    return words_refusal(ws, args.explanation) if args.explanation else None
 
 
-def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if found := violations(RULES, _Call(ctx, ws, args)):
-        return observation(found)
-    if answered_by() != "researcher":
+def _ask(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> Any:
+    frame = CHECKPOINTS[ACCEPT_CLAIM].in_language(ws.ctx.language)
+    return ctx.ask(
+        _question(ws, args),
+        [
+            AskOption(id=APPROVE, label="Approve (recommended)", description=frame.if_approved),
+            AskOption(
+                id=REJECT, label="Reject", description=frame.otherwise or "Nothing is saved."
+            ),
+        ],
+        APPROVE,
+        frame.why,
+        header=frame.header,
+        action=ACCEPT_CLAIM,
+        yours=frame.yours,
+        counted=False,  # code asks, not the agent: it spends none of the agent's questions
+    )
+
+
+def _accept(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> dict[str, Any]:
+    if reason := _precheck(ws, args):
+        return refuse(reason)
+    answer = _ask(ctx, ws, args)
+    if answer.by != "researcher":
         return refuse(
             "only the researcher accepts a claim, and no researcher answered; the claim stays "
-            "open and the run ends with it as a gap, so call cannot_repair for this item"
+            "open and the run ends with it as a gap, so finish without it"
         )
-    sentence = answer_text()
+    sentence = answer.text.strip()
+    if answer.option_id != APPROVE:
+        typed = f' and wrote: "{sentence}"' if sentence else ""
+        return refuse(
+            f"the researcher did not approve this{typed}; the claim stays open. Change your "
+            "proposal to follow these words or leave the claim open"
+        )
     if not sentence:
         return refuse(
             "the researcher approved without writing their sentence; the claim is accepted with "
@@ -256,7 +278,7 @@ def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
         "by": "user",
         "at": now(),
     }
-    put(ws, KEY, [*listing(ws, KEY), entry], Actor.user, answer_ref=answer_ref())
+    put(ws, KEY, [*listing(ws, KEY), entry], Actor.user, answer=answer)
     # a sentence that says they had already seen data or results is their declaration, recorded
     # with their words after the lock; the locked plan, the verdict and the assessment stay as
     # they were
@@ -267,33 +289,26 @@ def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
         statements.declarations_frame(names.ENGINE_KEY, lambda w: plan_of(w).decisions),
         f"teach_back:{args.hypothesis_id}",
     )
+    observe("claim", [args.hypothesis_id])
     return {"ok": True, **entry, "still_open": open_hypotheses(ws), **told}
 
 
-def acceptance_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                TOOL,
-                describe(
-                    "Propose that the researcher accepts the final claim of one main hypothesis, "
-                    "after the unseal and the interpretation. The researcher approves with one "
-                    "sentence of their own words that says what the result shows and what it "
-                    "does not; code stores their sentence and never writes or grades it. "
-                    "Without a researcher the claim stays open and the run ends with it as a "
-                    "gap. The verdict, the assessment and every number stay as code computed "
-                    "them.",
-                    RULES,
-                    ['{"hypothesis_id": "H1", "explanation": "..."}'],
-                ),
-                AcceptArgs,
-                _accept,
-                memo=False,
-                mutates=True,
-            ),
-            ACCEPT_CLAIM.name,
-            describe=_describe,
-            precheck=_precheck,
-            writes=(KEY,),
+def accept_claim_tool(ws: Workspace) -> Tool[Any]:
+    return Tool(
+        TOOL,
+        describe(
+            "Propose that the researcher accepts the final claim of one main hypothesis, "
+            "after the unseal and the interpretation. The researcher approves with one "
+            "sentence of their own words that says what the result shows and what it "
+            "does not; code stores their sentence and never writes or grades it. "
+            "Without a researcher the claim stays open and the run ends with it as a "
+            "gap. The verdict, the assessment and every number stay as code computed "
+            "them.",
+            RULES,
+            ['{"hypothesis_id": "H1", "explanation": "..."}'],
         ),
-    ]
+        AcceptArgs,
+        lambda ctx, args: _accept(ctx, ws, args),
+        memo=False,
+        mutates=True,
+    )

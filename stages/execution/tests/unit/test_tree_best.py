@@ -164,15 +164,15 @@ def test_a_planned_analysis_whose_folds_all_failed_is_never_an_anchor(w, planned
 
 
 @pytest.mark.parametrize(
-    ("ran", "counted", "offered"),
+    ("ran", "counted"),
     [
-        # the runner refused the result for a boundary: not a bug of the code, never repaired
-        ({"status": "not_computed", "reason": "disclosure"}, "not_computed", False),
-        # control: the code itself raised, so it is buggy and offered for repair
-        ({"status": "error", "error": {"type": "KeyError", "phase": "run"}}, "buggy", True),
+        # the runner refused the result for a boundary: not a bug of the code
+        ({"status": "not_computed", "reason": "disclosure"}, "not_computed"),
+        # control: the code itself raised, so it is buggy
+        ({"status": "error", "error": {"type": "KeyError", "phase": "run"}}, "buggy"),
     ],
 )
-def test_a_node_the_runner_did_not_compute_is_not_a_buggy_node(w, ran, counted, offered):
+def test_a_node_the_runner_did_not_compute_is_not_a_buggy_node(w, ran, counted):
     ctx, ws = world.prepared(w)
     found = {"nodes": [], "stages": {}, "rows": {}, "language": "en", "chosen": [], "limits": []}
     node = tree.new_node(
@@ -190,4 +190,3 @@ def test_a_node_the_runner_did_not_compute_is_not_a_buggy_node(w, ran, counted, 
     put(ws, tree.KEY, found)
     stored = tree.research_tree(ws)
     assert {k: v for k, v in stored["counts"].items() if v and k != "tried"} == {counted: 1}
-    assert (node["node_id"] in explore.repairable(ws, tree.INITIAL)) is offered

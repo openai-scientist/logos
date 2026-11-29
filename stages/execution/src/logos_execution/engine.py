@@ -1,164 +1,139 @@
-"""The execution engine: run the locked plan on the data and judge each result by code, on the
-common stage harness. Read this file to know the whole flow.
+"""The execution engine: one agent, the Engineer, investigates the locked plan on the data in a
+single session. Read this file to know the whole flow.
 
-    lock check -> rehearsal -> dry runs -> confirmatory and robustness results posted to the
-    envelope -> unseal -> judge, validate, rerun -> rival tests -> bundle
+    prelude (code) -> session of the agent -> assembly (code)
 
 Code runs the prelude (``prelude.py``): it reads the snapshot, the plan and the lock, checks that
 the plan is the locked plan on the data it was planned for, asks the data again what the design
 asked, and computes every program on the confirmation part. Each result goes to the Platform's
-envelope; the workspace keeps only its receipt, so the agent (the Engineer) never sees a
-confirmatory estimate before the unseal. An agent repairs one contract item at a time with the
-tools of ``tools/``; every item is a check on the workspace (``items.py``). The run ends when no
-item is red or the budget is spent; what is still open is published as a gap.
+envelope; the workspace keeps only its receipt, so the Engineer never sees a confirmatory
+estimate before the unseal (S2).
 
-``request_unseal`` opens the results. Code then judges each hypothesis by the locked
-interpretation table, flags and grades it, runs the external validation and reruns every program
-to compare hashes (``judging.py``). ``handoff.py`` builds the published files: the evidence bundle
-with one finding per hypothesis, ``records.json`` and ``results.md``.
+The session is one ``run_agent`` with no limit on its turns: it ends by the stage's tokens, its
+seconds of active time or the agent's own ``finish``. The Engineer picks the method, the order,
+when to ask for the unseal and when to stop; the tools of ``tools/`` compute, store and keep the
+rules. The researcher's decisions are asked by their tools: ``request_unseal``, ``accept_claim``
+and, in an explore round, ``choose_findings``. A tool that computes names its computation in the
+trace.
+
+Every way the session stops goes to ``assembly.assemble``, which publishes the bundle, the
+records, ``results.md``, ``finding.md``, the story and the result package from the workspace as it
+stands, and states what the stop left open. A pause or a provider outage ends nothing: the log
+keeps the work and a rerun continues it.
 
 A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
-The Engineer grows an experiment tree on the exploration rows with ``grow_tree`` (``explore.py``,
-``tree.py``): it picks the stage, the directions and when to end, and code makes every node. The
-stage publishes the bundle with ``research_tree``, ``research_tree.json`` and
-``research_tree.md``. The round ends with ``choose_findings``: the Engineer proposes 0 to 2
-findings to confirm with its reasons, the researcher approves or changes the proposal, and with
-none the files it wrote (``records.json``, ``results.md``, ``finding.md``, labelled
-exploratory) are the package.
+The Engineer analyses on the exploration rows (``analyze``, ``explore.py``, ``tree.py``) and ends
+with ``choose_findings``: it proposes 0 to 2 findings to confirm with its reasons, and the
+researcher approves or changes the proposal.
 """
 
 from __future__ import annotations
 
+import asyncio
 from importlib import metadata
+from typing import Any, Literal
 
-from logos_engine import EngineSpec
-from logos_engine.harness import Budgets, HarnessSpec, Workspace, no_fix, to_engine_spec
-
-from logos_execution import (
-    explore,
-    handoff,
-    judging,
-    names,
-    prelude,
-    programs,
-    search,
-    story,
+from logos_contract import Phase
+from logos_contract.language import NAMES
+from logos_engine import (
+    AgentLimits,
+    Compaction,
+    EngineSpec,
+    Finish,
+    RunContext,
+    Step,
+    StepResult,
+    run_agent,
 )
-from logos_execution.checkpoints import CHECKPOINTS
-from logos_execution.items import CONTRACT
+from logos_engine.agent_trace import trace_of
+from logos_engine.budget import StageCapReached
+from logos_engine.harness import Workspace, policy_for
+from logos_engine.harness.actions import answer_logger
+from logos_engine.harness.clock import StageClock
+from logos_engine.harness.journal import Journal
+from logos_engine.harness.spec import HarnessSettings
+from pydantic import BaseModel, Field
+
+from logos_execution import assembly, explore, judging, names, programs, search, tree
+from logos_execution.assembly import SessionEnd
 from logos_execution.prelude import PRELUDE
-from logos_execution.report import result_package
-from logos_execution.review import BEFORE_CLAIM, SKEPTIC, decisions_of
 from logos_execution.settings import ExecutionSettings
-from logos_execution.tools import ACTIONS, engineer_tools
-from logos_execution.tools.acceptance import ACCEPT_CLAIM
-from logos_execution.tools.interpret import CALL as INTERPRET_CALL
-from logos_execution.workspace import AGENT_VIEWS
+from logos_execution.tools import session_tools
+from logos_execution.tools.choose import KEY as CHOICE_KEY
+from logos_execution.tools.common import words_refusal
+from logos_execution.workspace import plan_of, sealed
 
 ENGINE_KEY = names.ENGINE_KEY
+SESSION = "investigate"
+AGENT = "engineer"
 
-_HEAD = """\
-You are the Engineer. You run a locked analysis plan on the data and you never change it. Code
-checks the lock, rehearses the design, computes every program and posts each result to the
-Platform's envelope; you see only the receipts until the results are unsealed. Numbers, verdicts,
-flags, grades, E-values, the replication package and every file come from code, never from your
-text. You never see a data row.
+SYSTEM_PROMPT = """\
+You are the Engineer. You investigate, in one session, whether the claims of a locked analysis
+plan hold on the data, and you say honestly how far the evidence goes. Code computes, stores and
+keeps the access rules; you choose the method, the order, when to ask for the unseal and when to
+stop. Numbers, verdicts, flags, grades, E-values, the replication package and every file come
+from code, never from your text. You never see a data row.
 
-The objects are "snapshot", "plan", "lock", "files", "lock_check", "rehearsal", "skipped",
-"dry_runs" (how each program runs: row counts, variable kinds, missing share per exposure arm,
-never an estimate or a diagnostic), "branches" (the if-then branches that fired), "drift"
-(programs whose rows differ from the plan by more than the tolerance),
-"envelope" (one receipt per posted program, or an error), "deviations", and after the unseal
-"unseal", "results", "verdicts", "flags", "grades", "evalues", "replication", "replicator",
-"redesigns", "post_hoc", "rival_tests", "interpretation" and "claim_acceptances". In an explore
-round the object "tree" is the experiment tree and "finding_choice" the researcher's choice. Read
-with read_object only what the item at hand needs; contract_status tells what is missing.
+Before your first turn code checked the lock, rehearsed the design, ran every program of the plan
+on the confirmation rows and posted each result to the Platform's envelope. You see only the
+receipts until the results are unsealed. A plan that is not the locked plan ended in code before
+any post (object "blind_end").
 
-Order of work:"""
-_REST = """
-- Before the unseal, an entry of the envelope with an error is repaired with rerun_program; a
-  posted result is final. A plan that is not the locked plan ends the run in code before any post
-  ("blind_end"). An unclean rehearsal, an if-then tree that sends back or a program that does not
-  build is a stated gap and the locked plan runs as it is, unless the settings allow returns to the
-  design stage; the Platform's send-back takes the stage back to the design. Drift and differing
-  missing shares only warn.
-- The plan carries an if-then tree. Code measures each signal of the tree before the unseal
-  (a sparse level, a difference of the row count from the plan, a share of missing values) and
-  runs the branch the plan registered for it. A merge of sparse levels changes the program as the
-  plan's rule states. When the power of the design at the analysed rows is below the floor of the
-  plan, the run ends in code as a blind end. The object "branches" lists each branch that fired;
-  a signal with no registered branch is a deviation that code records. You neither start nor
-  change a branch. Code also runs one fork for each doubt about the data that the plan carries
-  (rows holding a suspect code or far values left out, missing cells imputed with shifted
-  outcomes) and posts it. A fork changes no verdict or grade.
-- request_unseal opens the results once the lock and the confirmatory analysis are in order (a
-  failed rehearsal or dry run is a stated limit). A hypothesis whose plan lacks a test level or an
-  interpretation table is opened too and is reported as not judged, with the reason. Code then
-  judges, validates and reruns. A flag never changes a verdict; it is a limit that bears on the
-  claim. A causal claim whose identification is fragile (its robustness value
-  is not larger than the partial R2 bound of the strongest measured covariate) has a limit that
-  bears on the claim; an association or prediction claim has none. Do not argue with a verdict:
-  report it. Code also assesses each
-  claim as supported, unsupported, inconclusive or invalid, from the run status of its program,
-  its verdict, the timing of its covariates, its flags and the freshness of its rows; nothing you
-  write changes a run status, a verdict or an assessment.
-- Right after the unseal code tests each rival explanation the plan names ("rival_tests"):
-  the main program without the columns of a rival the plan adjusts for, or with them added, the
-  E-value for a cause no column measures, and why the rows cannot test the order of time,
-  selection or measurement error. Each test is post hoc and computed once.
-- post_hoc runs a variant of a main program after the unseal. It changes the covariates or the
-  population. It is labelled post hoc and is never a verdict or a record. Its reason may hold no
-  number except in a plan identifier such as H1.
-- redesign tests one changed design of a main program (other covariates or population) on the
-  reserve rows only, after the unseal, and the researcher approves the call. The settings cap the
-  redesigns of a run, and a redesign past the cap is refused. It is a candidate with a tier from
-  code and is never a verdict. Its adjusted p is its one-sided p times the tests the reserve rows
-  may see: explore_max_candidates plus redesigns_on_reserve plus the earlier runs' tests.
-- interpret writes a scientific reading of each main result in one model call. Call it once
-  the results are judged and you have read the verdicts, flags, replication and rival tests; call
-  it again when it published no reading. The reference of an explanation names a record of its
-  own hypothesis, and no explanation holds a number outside a mark of a fact. It changes no
-  verdict, grade or tier.
-- accept_claim proposes that the researcher accepts the final claim of a main hypothesis, once the
-  interpretation is written. Code asks the question for each claim; the researcher approves with
-  one sentence of their own words that says what the result shows and what it does not. You never
-  write that sentence or accept for them. Without a researcher the claim stays open and the run
-  ends with it as a gap. It changes no verdict, grade or assessment.
-- Before the unseal you may also search for a better approach to a hypothesis: try_approach runs
-  analysis code you write in the sandbox on the exploration rows only and returns the held-out
-  diagnostics (outcome loss, exposure loss, overlap, balance), never an estimate; an error comes
-  back as its type, line and phase and you debug it with parent_id. The settings cap the
-  approaches. Try approaches that differ in kind (the model class of the outcome or exposure
-  model, the handling of the covariates), read the object "search" to compare them, then
-  commit_approach: code picks the best approach under the rule (inside the overlap and balance
-  bounds, then the lowest held-out outcome loss), the Platform records the commit and the code
-  runs once on the confirmation rows. Its result is released with the others at the unseal and is
-  reported as computed once, in the table of the approaches tried; it never replaces a locked
-  result and never changes a verdict. The search is optional: skip it when the locked programs
-  leave nothing to compare.
-- Record every departure from the plan with deviate; the researcher approves it. Its text may
-  hold no number except in a plan identifier such as H1: numbers come from code. The tools record
-  a rerun for you.
-- In an explore round you grow the experiment tree on the exploration rows with grow_tree: read
-  the object tree between calls, pick the stage, give your own directions for the explore stage,
-  and end the tree when more nodes would not help. Code makes each node, counts every test and
-  ranks a hypothesis's nodes by held-out prediction error; steer by the science, never toward a
-  larger effect or a smaller p. Test what could undo the claim: a rival of the plan (the object
-  plan lists each hypothesis's rivals and why each was put forward), a negative control, a signal
-  in the tree that does not fit (two nodes that disagree, a sign that flips). The node cap is a
-  budget, not a target. Once the tree has ended, call choose_findings exactly once with your
-  proposal of 0 to 2 findings and your reasons: the researcher approves it or changes it, and the
-  round ends only after that choice exists. Their reply is the choice, never your proposal. You
-  write your reasons for the choice, and the explanation of accept_claim, in the run language
-  yourself, with a number only as a {{ref:...}} mark.
+The objects, read with read_object: "snapshot", "plan", "lock", "lock_check", "dry_runs" (how
+each program runs, never an estimate), "branches", "drift", "envelope" (a receipt per posted
+program, or an error), "deviations", and after the unseal "results", "verdicts", "flags",
+"grades", "evalues", "replication", "replicator", "rival_tests", "redesigns", "post_hoc",
+"interpretation", "claim_acceptances", "findings", "search". In an explore round "tree" is the
+experiment tree and "finding_choice" the researcher's choice.
 
-When a tool refuses with a reason, act on that reason. When no tool of yours can repair an item,
-say so with cannot_repair; in a task for an outcome, name that item. Finish when the item or
-the outcome you were given is met: an outcome is met when each of its items is green or not
-applicable. In a task for an outcome, finish also when code has a call ready for a red item
-of it: code makes that call next, not you."""
+What you can do:
+- analyze runs analysis code you write in the sandbox (or, in an explore round, the plan's program
+  through the registry) on the exploration rows only, and returns the held-out diagnostics and the
+  estimate there. An estimate on those rows is exploratory: it changes no verdict. Try approaches
+  that differ in kind, compare them, and say in the note what each does differently; an error comes
+  back as its type, line and phase, and you debug it with parent_id. Test what could undo the
+  claim: a rival of the plan, a negative control, a signal that does not fit. Steer by the science,
+  never toward a larger effect or a smaller p: the winner of many tries is optimistic.
+- run_locked puts one computation on the confirmation rows into the envelope: an approach you
+  analysed (computed once, reported next to the locked result, never replacing it), or a locked
+  program whose first computation failed. A posted result is final.
+- request_unseal asks the researcher and, only with their approval, opens the results; code then
+  judges each hypothesis, validates and reruns every program. A flag never changes a verdict: it
+  is a limit that bears on the claim. Do not argue with a verdict: report it.
+- After the unseal: recompute, diagnostics, power and evidence_state read what code computed of a
+  main result; post_hoc runs a variant on the confirmation rows and redesign tests one changed
+  design on the reserve rows (both are leads, never verdicts); deviate records a departure from
+  the plan as yours; interpret writes a reading of each main result in one checked model call.
+- record_finding records what you found, in your words, with every number as a {{ref:H1.estimate}}
+  mark that code fills. accept_claim proposes that the researcher accepts a final claim: they
+  approve with one sentence of their own, and you never write it or accept for them.
+- ask_researcher puts a question of your own when a wrong guess would change the study.
+  project_brief, project_records and project_request reach the project's earlier work. note keeps
+  what you must not lose in a long session.
 
-SYSTEM_PROMPT = _HEAD + _REST
+In an explore round nothing is posted or unsealed: grow the tree with analyze, read it between
+calls, and end with choose_findings, once, with your proposal of 0 to 2 findings and your reasons.
+Their reply is the choice, never your proposal.
+
+Write every sentence for the researcher in the run language, with a number only as a {{ref:...}}
+mark. When a tool refuses with a reason, act on that reason. Finish with reason "done" when the
+work is complete: in a confirm round the results are unsealed (or the run ended before the
+unseal), in an explore round the findings are chosen. Finish with "open" and say what is left when
+the researcher did not open the results or accept a claim, and with "cannot" when no tool of yours
+can go on. What stays open is published as a stated gap, never hidden."""
+
+
+class Ended(BaseModel):
+    reason: Literal["done", "cannot", "open"] = Field(
+        description="done: the work is complete. open: something is left that needs the "
+        "researcher or more work. cannot: no tool of yours can go on."
+    )
+    note: str = Field(
+        "",
+        max_length=800,
+        description="What is left open or why you cannot go on, in the language of the run; a "
+        "number only as a {{ref:...}} mark. Required unless the reason is done.",
+    )
 
 
 def _version() -> str:
@@ -168,16 +143,34 @@ def _version() -> str:
         return "0+unknown"
 
 
-def _gaps(ws: Workspace) -> list[str]:
-    return [
-        *prelude.blind_gaps(ws),
-        *result_package.package_gaps(ws),
-    ]
+def finish_problems(ws: Workspace):
+    """The check of the agent's finish: ``done`` rests on the state the run holds."""
+
+    def check(ended: Ended, trace: Any) -> list[str]:
+        problems = []
+        if ended.reason != "done" and not ended.note.strip():
+            problems.append("say what is left open, or why you cannot go on, in note")
+        if ended.note and (reason := words_refusal(ws, ended.note)):
+            problems.append(reason)
+        if ended.reason == "done" and not ws.get("blind_end"):
+            if tree.explore_round(ws):
+                if ws.get(CHOICE_KEY) is None:
+                    problems.append(
+                        "the findings to confirm are not chosen: propose them with choose_findings"
+                    )
+            elif sealed(ws):
+                problems.append(
+                    "the results are sealed: call request_unseal, or finish with reason open if "
+                    "the researcher did not open them"
+                )
+        return problems
+
+    return check
 
 
 #: The prelude of a round. A confirm round runs every step as ever. An explore round reads the
 #: inputs, then fixes the rows the experiment tree reads (``explore.py``): it checks no lock, posts
-#: nothing to the envelope and never unseals, and the Engineer grows the tree with ``grow_tree``.
+#: nothing to the envelope and never unseals.
 ROUND_PRELUDE = [
     PRELUDE[0],
     *[explore.confirm_only(step) for step in PRELUDE[1:]],
@@ -185,46 +178,105 @@ ROUND_PRELUDE = [
 ]
 
 
-#: The time limits of the stage in seconds. The baseline of the runs before the harness upgrade is
-#: 420 to 590 s of active time for a whole stage; the limits hold while the run's
-#: ``enforce_budgets`` setting is on, and the owner sets their values once the baseline is measured
-#: on the harness spans. An explore round's tree used to grow in the prelude, outside every task
-#: limit; the Engineer now grows it inside the task of the tree item, so the stage and the task
-#: get the time of that work (a node runs up to a model call and a runner job).
-BUDGETS = Budgets(stage_s=3600, call_s=120, task_s=900)
+def _prelude(ctx: RunContext, ws: Workspace) -> None:
+    for step in ROUND_PRELUDE:
+        step(ctx, ws)
+
+
+def _task(ctx: RunContext, ws: Workspace) -> str:
+    language = NAMES.get(ctx.language, ctx.language)
+    kind = (
+        "an explore round: the exploration rows only, nothing is posted or unsealed"
+        if tree.explore_round(ws)
+        else "a confirm round: the plan is locked and its programs are posted"
+    )
+    ids = ", ".join(h["id"] for h in plan_of(ws).hypotheses)
+    return (
+        f"This is {kind}. The language of the run is {language}. The hypotheses of the plan are "
+        f"{ids}. Read the objects plan, lock_check and envelope first, then investigate."
+    )
+
+
+async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:
+    """The session of the agent and how it ended; a pause or a provider outage propagates."""
+    window = ctx.settings.context_window_tokens
+    try:
+        result = await run_agent(
+            ctx,
+            AGENT,
+            key=AGENT,
+            role="stage",
+            system=SYSTEM_PROMPT,
+            task=_task(ctx, ws),
+            frame_results=True,
+            tools=session_tools(ws),
+            finish=Finish(Ended, finish_problems(ws)),
+            limits=AgentLimits(max_turns=None, max_tokens=max(1, ctx.budget.remaining)),
+            time_limit_s=ctx.settings.session_max_seconds,
+            clock=clock.active_s,
+            parallel_reads=ctx.settings.concurrency > 1,
+            compaction=(
+                Compaction(window, ctx.settings.compact_at, ctx.settings.compact_keep_turns)
+                if window is not None
+                else None
+            ),
+        )
+    except StageCapReached:
+        return SessionEnd(assembly.BUDGET, stopped="stage_cap"), None
+    if result.output is not None:
+        ended = result.output
+        return SessionEnd(ended.reason, ended.note, result.stopped), result
+    why = result.reason or "; ".join(result.problems)
+    reason = {
+        "tokens": assembly.BUDGET,
+        "time": assembly.TIME,
+        "error": assembly.ERROR,
+    }.get(result.stopped, assembly.NO_PROGRESS)
+    return SessionEnd(reason, why, result.stopped), result
+
+
+async def run_session(ctx: RunContext) -> StepResult:
+    journal = Journal.open(ctx, None)
+    ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
+    ws = Workspace(ctx, journal)
+    state = journal.state
+    clock = StageClock(ctx, state.active_s)
+    if not state.prelude_done:
+        # off the event loop, as a tool runs: a step may wait on a Platform call
+        await asyncio.to_thread(_prelude, ctx, ws)
+        state.prelude_done = True
+        journal.save()
+    # a run cut after the unseal and before the judging finishes the judging here
+    await asyncio.to_thread(judging.finish_derivation, ctx, ws)
+    end, result = await _investigate(ctx, ws, clock)
+    state.active_s = clock.active_s()
+    journal.save()
+    await asyncio.to_thread(judging.finish_derivation, ctx, ws)
+    if explore_open(ws):
+        explore.end_tree(ws, f"the session ended: {end.reason}")
+    trace = trace_of(ctx, AGENT)
+    if trace is not None:
+        ctx.write("trace.json", trace.model_dump(mode="json"))
+    return await asyncio.to_thread(assembly.assemble, ctx, ws, end)
+
+
+def explore_open(ws: Workspace) -> bool:
+    """An explore round whose tree is still open when the session ends: it ends there, with the
+    stop as its stated limit."""
+    return tree.explore_round(ws) and not tree.ended(ws)
+
+
+class _Settings(ExecutionSettings, HarnessSettings):
+    """The settings of a run: the stage's own and those every engine takes."""
 
 
 def build_spec() -> EngineSpec:
-    harness = HarnessSpec(
+    return EngineSpec(
         engine_key=ENGINE_KEY,
-        repair_turns=12,
         version=_version(),
-        contract=CONTRACT,
-        prelude=ROUND_PRELUDE,
-        recover=judging.finish_derivation,
-        tools=engineer_tools(),
-        calls=(INTERPRET_CALL, explore.CODE_CALL, explore.DIRECTIONS_CALL),
-        budgets=BUDGETS,
-        agent_views={**AGENT_VIEWS, "tree": explore.shown},
-        views_only=True,
-        actions=ACTIONS,
-        checkpoints=CHECKPOINTS,
-        guards=[],
-        reviewers=[SKEPTIC],
-        # the bundle is reviewed once, before the researcher is asked to accept a claim, so a
-        # finding reaches the question while the answer can follow it, and the agent answers each
-        # challenge first; a locked result has no repair, so the findings join the question and
-        # are never sent back to the agent. The end of the stage reviews the same version only
-        # when no claim question was reached.
-        reviewed_actions={ACCEPT_CLAIM.name: BEFORE_CLAIM},
-        keep_findings_as_risks=lambda ws: True,
-        review_records=decisions_of,
-        # a locked result has no record the agent may change: it keeps each with its reason
-        answer_with_tools=False,
-        activity_types=[programs.PROGRESS, search.DROPPED, explore.NODE_ADDED],
-        system_prompt=SYSTEM_PROMPT,
-        handoff=(names.BUNDLE_FILE, names.BUNDLE),
-        build_handoff=explore.build_bundle,
+        steps=[Step(SESSION, "Investigate the locked plan", Phase.drafting, run_session)],
+        primary_artifact=assembly.PRIMARY[0],
+        output_schemas=assembly.output_schemas(),
         input_schemas=[
             names.SNAPSHOT,
             names.PLAN,
@@ -236,34 +288,11 @@ def build_spec() -> EngineSpec:
         ],
         # the lock is read in a confirm round only; an explore round locks nothing
         required_input_schemas=[names.SNAPSHOT, names.PLAN],
-        settings_model=ExecutionSettings,
-        review_object=BEFORE_CLAIM,
-        fix=no_fix,  # see review.py: a blocking finding is kept as a known risk
-        gaps=explore.gaps_for(_gaps),
-        outputs=[
-            (
-                names.RECORDS_FILE,
-                names.RECORDS,
-                explore.output_for(handoff.build_records, explore.build_records),
-            ),
-            (
-                names.RESULTS_FILE,
-                names.RESULTS,
-                explore.output_for(handoff.build_results_md, explore.build_results_md),
-            ),
-            (
-                names.FINDING_FILE,
-                names.FINDING,
-                explore.output_for(handoff.build_finding_md, explore.build_finding_md),
-            ),
-            (names.STORY_FILE, names.STORY, explore.output_for(story.build_story)),
-            (
-                result_package.PACKAGE_FILE,
-                result_package.PACKAGE_SCHEMA,
-                explore.output_for(result_package.build_package),
-            ),
-            (explore.TREE_FILE, explore.TREE_SCHEMA, explore.tree_json),
-            (explore.TREE_MD_FILE, explore.TREE_MD_SCHEMA, explore.tree_markdown),
+        activity_types=[
+            f"{ENGINE_KEY}.span",
+            programs.PROGRESS,
+            search.DROPPED,
+            explore.NODE_ADDED,
         ],
+        settings_model=_Settings,
     )
-    return to_engine_spec(harness)

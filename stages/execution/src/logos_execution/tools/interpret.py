@@ -29,21 +29,12 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
-from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.story import MARK
 from logos_contract.handoff_finding import CLAIM_WORDS
 from logos_engine import Finish, Tool
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
-from logos_engine.harness import (
-    Actor,
-    CallSpec,
-    CheckResult,
-    HarnessRule,
-    HarnessTool,
-    Workspace,
-    current_workspace,
-)
+from logos_engine.harness import Actor, CallSpec, HarnessRule, Workspace
 from logos_engine.harness.calls import call, system_of
 from logos_engine.harness.rules import violations
 from pydantic import BaseModel, Field, ValidationError
@@ -54,7 +45,6 @@ from logos_execution.report.rivals import finding, name_of
 from logos_execution.story import build_story
 from logos_execution.workspace import listing, mapping, plan_of, put, snapshot_of
 
-INTERPRET = ActionType(name="execution.interpret", group=ActionGroup.read_compute)
 #: The words that state a cause. A reading of a claim that is not causal uses none of them.
 CAUSAL_WORDS = re.compile(
     r"\b(caus\w*|driv\w*|drov\w*|determin\w*|produc\w*|trigger\w*|influenc\w*|affect\w*|"
@@ -1078,49 +1068,23 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
     return {"ok": not blocking, "findings": stored["findings"]}
 
 
-async def _interpret(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if ws.get("unseal") is None:
-        return {"error": "the results are sealed until request_unseal succeeds"}
-    if (ws.get(KEY) or {}).get("readings"):
-        return {"error": "the interpretation is written already"}
-    return await interpret(ctx, ws)
+def interpret_tool(ws: Workspace) -> Tool[Any]:
+    async def run(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+        if ws.get("unseal") is None:
+            return {"error": "the results are sealed until request_unseal succeeds"}
+        if (ws.get(KEY) or {}).get("readings"):
+            return {"error": "the interpretation is written already"}
+        return await interpret(ctx, ws)
 
-
-# -- the contract item ---------------------------------------------------------------------------
-
-
-def check_interpretation(ws: Workspace) -> CheckResult:
-    if ws.get("unseal") is None:
-        return CheckResult(False, "the results are sealed")
-    stored = ws.get(KEY)
-    if stored is None:
-        return CheckResult(False, "the interpretation is not written; call interpret")
-    if not stored.get("readings") and mains(ws):
-        why = "; ".join(stored.get("findings") or []) or "no reading was published"
-        return CheckResult(
-            False,
-            f"the interpretation has no reading ({why}); call interpret again, or say with "
-            "cannot_repair that it cannot be written",
-        )
-    return CheckResult(True)
-
-
-def interpret_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                TOOL,
-                "Write a scientific reading of each main result: what it rests on, the live "
-                "explanations, its size, how it stands against the literature and what would "
-                "change it, in one model call checked part by part by code. Call it once the "
-                "results are judged and you have read the verdicts, flags, replication and "
-                "rival tests; call it again when it published no reading. It changes no "
-                "verdict, grade or tier.",
-                NoArgs,
-                _interpret,
-                mutates=True,
-            ),
-            INTERPRET.name,
-        )
-    ]
+    return Tool(
+        TOOL,
+        "Write a scientific reading of each main result: what it rests on, the live "
+        "explanations, its size, how it stands against the literature and what would "
+        "change it, in one model call checked part by part by code. Call it once the "
+        "results are judged and you have read the verdicts, flags, replication and "
+        "rival tests; call it again when it published no reading. It changes no "
+        "verdict, grade or tier.",
+        NoArgs,
+        run,
+        mutates=True,
+    )

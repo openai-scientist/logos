@@ -1,4 +1,4 @@
-"""request_unseal and rerun_program: the two tools around the Platform's envelope."""
+"""request_unseal: the tool that opens the Platform's envelope, with the researcher's approval."""
 
 from __future__ import annotations
 
@@ -6,25 +6,21 @@ from typing import Any
 
 from logos_contract.actions import CATALOGUE
 from logos_contract.envelope import UnsealRequest
-from logos_engine import AskOption, EnvelopeRefused, Tool
+from logos_engine import AskOption, EnvelopeRefused, Tool, observe
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
-from logos_engine.harness.loop import peek
+from logos_engine.harness import Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from logos_execution import items, judging, programs, search
+from logos_execution import judging, programs, search
 from logos_execution.names import ENGINE_KEY
 from logos_execution.report_words import say
 from logos_execution.tools.common import refuse
-from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
+from logos_execution.workspace import lock_of, mapping, plan_of, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
-RERUN = CATALOGUE["execution.rerun"]
-#: The items that must be green before the results may be opened. A failed rehearsal, dry run or
-#: robustness check is a stated limit, not a refusal.
-BEFORE_UNSEAL = ("lock", "confirmatory")
+_SHOWN = 3  # problems named in one reason
 UNSEALED = f"{ENGINE_KEY}.unsealed"
 add_sentences(
     {
@@ -37,13 +33,33 @@ add_sentences(
 )
 
 
+def _receipt_problems(ws: Workspace) -> list[str]:
+    envelope = mapping(ws, "envelope")
+    found: list[str] = []
+    for slot in programs.slots(plan_of(ws)):
+        if slot.kind != programs.MAIN:
+            continue
+        entry = envelope.get(slot.entry_id)
+        if entry is None:
+            found.append(
+                f"{slot.entry_id} has no receipt: "
+                + (mapping(ws, "skipped").get("envelope") or "it was not posted")
+            )
+        elif "error" in entry:
+            found.append(f"{slot.entry_id} failed: {entry['error']}; call run_locked with it")
+    return found
+
+
 def unseal_refusal(ws: Workspace) -> str | None:
-    """Why the results cannot be opened yet, or None. The tool's own refusal, and its precheck: a
-    call code can already refuse never reaches the pipeline."""
+    """Why the results cannot be opened yet, or None: the run ended blind, the plan is not the
+    locked plan, or a main program has no posted result. A failed rehearsal, dry run or robustness
+    check is a stated limit, not a refusal."""
     if ended := ws.get("blind_end"):
         return "the run ended before the unseal: " + "; ".join(ended)
-    if unmet := items.unmet(ws, BEFORE_UNSEAL):
-        return "these items are not met: " + "; ".join(unmet)
+    problems = [*(ws.get("lock_check") or []), *_receipt_problems(ws)]
+    if problems:
+        more = f"; and {len(problems) - _SHOWN} more" if len(problems) > _SHOWN else ""
+        return "the results cannot be opened yet: " + "; ".join(problems[:_SHOWN]) + more
     return None
 
 
@@ -121,13 +137,7 @@ def _researcher_approval(
     return answer.gate_id, ""
 
 
-def _unseal_precheck(args: NoArgs) -> str | None:
-    ws = current_workspace()
-    return unseal_refusal(ws) if sealed(ws) else None
-
-
-def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
-    ws = current_workspace()
+def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
     if sealed(ws):
         if reason := unseal_refusal(ws):
             return refuse(reason)
@@ -146,7 +156,8 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             entry_ids=entry_ids,
             approved_by="user",
             approval_gate_id=gate_id,
-            contract_status={row["key"]: row["state"] for row in peek(items.CONTRACT, ws)},
+            # the two things the refusal above has just checked
+            contract_status={"lock": "green", "confirmatory": "green"},
         )
         try:
             released = ctx.unseal_blocking(request)
@@ -188,6 +199,7 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
     # a run cut after the unseal and before the judging finishes the judging here
     judging.derive(ctx, ws)
     mains = {s.entry_id for s in programs.slots(plan_of(ws)) if s.kind == programs.MAIN}
+    observe("computation", sorted(mapping(ws, "results")))
     return {
         "ok": True,
         "unsealed_at": mapping(ws, "unseal")["unsealed_at"],
@@ -196,66 +208,24 @@ def _unseal(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
             for v in ws.get("verdicts") or []
             if v["experiment_id"] in mains
         },
-        "next": "read verdicts, flags, grades, replication and replicator; then explore",
+        "next": "read verdicts, flags, grades, replication and replicator; then interpret and "
+        "record what you found",
     }
 
 
-class RerunArgs(BaseModel):
-    entry_id: str = Field(description="The program whose computation failed (see envelope).")
+def unseal_tool(ws: Workspace) -> Tool[Any]:
+    def run(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+        if sealed(ws) and (reason := unseal_refusal(ws)):
+            return refuse(reason)
+        return _unseal(ctx, ws)
 
-
-def _rerun(ctx: RunContext, args: RerunArgs) -> dict[str, Any]:
-    ws = current_workspace()
-    if not sealed(ws):
-        return refuse("the envelope is closed: a posted result is final")
-    slot = programs.slot_of(plan_of(ws), args.entry_id)
-    if slot is None:
-        known = ", ".join(s.entry_id for s in programs.slots(plan_of(ws)))
-        return refuse(f"{args.entry_id} is not a program of the plan; the programs are {known}")
-    entry = mapping(ws, "envelope").get(slot.entry_id) or {}
-    if "result_sha256" in entry:
-        return refuse(f"{slot.entry_id} was posted: a posted result is final")
-    if "error" not in entry:
-        return refuse(f"{slot.entry_id} has no error to repair; nothing was computed or posted")
-    reason = entry["error"]
-    fresh = programs.compute_and_post(ctx, ws, slot, rerun=True)
-    put(ws, "envelope", {**mapping(ws, "envelope"), slot.entry_id: fresh})
-    programs.deviate(
-        ws,
-        f"rerun of {slot.entry_id}",
-        f"rerun after a technical failure: {reason}",
-        actor=Actor.code,
+    return Tool(
+        "request_unseal",
+        "Open the results of the confirmatory analysis, once the lock and the confirmatory "
+        "analysis are in order. The researcher is asked first and only their approval opens "
+        "them. Code then judges each hypothesis, flags and grades it, runs the external "
+        "validation and reruns every program to check its hash.",
+        NoArgs,
+        run,
+        mutates=True,
     )
-    if "error" in fresh:
-        return refuse(f"{slot.entry_id} failed again: {fresh['error']}")
-    return {"ok": True, "entry_id": slot.entry_id, "received_at": fresh.get("received_at")}
-
-
-def unseal_tools() -> list[HarnessTool]:
-    return [
-        HarnessTool(
-            Tool(
-                "request_unseal",
-                "Open the results of the confirmatory analysis, once the lock and the "
-                "confirmatory analysis are in order. Code then judges each hypothesis, flags and "
-                "grades it, runs the external validation and reruns every program to check its "
-                "hash. After this call you may explore.",
-                NoArgs,
-                _unseal,
-                mutates=True,
-            ),
-            UNSEAL.name,
-            precheck=_unseal_precheck,
-        ),
-        HarnessTool(
-            Tool(
-                "rerun_program",
-                "Compute and post again a program whose computation failed before the unseal "
-                "(its entry in the object envelope has an error). A posted result is final.",
-                RerunArgs,
-                _rerun,
-                mutates=True,
-            ),
-            RERUN.name,
-        ),
-    ]
