@@ -29,6 +29,7 @@ _TEMPLATES: dict[str, dict[str, str]] = {
     "en": {
         "agent.turn": "Turn {turn} is done; the assistant is reading what it produced and choosing "
         "the next step.",
+        "agent.compact": "Turn {turn}: the earlier turns were folded into a summary to make room.",
         "agent.tool": "One action finished.",
         "agent.tool.failed": "One action failed ({cause}); the assistant reads the error and tries "
         "another way.",
@@ -104,6 +105,7 @@ _TEMPLATES: dict[str, dict[str, str]] = {
     },
     "vi": {
         "agent.turn": "Xong lượt {turn}: trợ lý đang đọc kết quả và chọn bước tiếp theo.",
+        "agent.compact": "Lượt {turn}: các lượt trước đã được gộp thành bản tóm tắt để lấy chỗ.",
         "agent.tool": "Một thao tác đã chạy xong.",
         "agent.tool.failed": "Một thao tác lỗi ({cause}); trợ lý đọc lỗi và thử cách khác.",
         "agent.done.finished": "Xong phần việc này sau {turns} lượt.",

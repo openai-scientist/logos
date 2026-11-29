@@ -19,7 +19,7 @@ from logos_contract.actions import CATALOGUE, ActionGroup, ActionType, Level, Pr
 from logos_contract.artifacts import InfoTier, Signal, SignalKind, SignalRefs, SignalSeverity
 from pydantic import BaseModel, Field, ValidationError
 
-from ..agent import AgentLimits, Finish, Tool, _emit_quietly, run_agent
+from ..agent import AgentLimits, Compaction, Finish, Tool, _emit_quietly, run_agent
 from ..answering import under_answer
 from ..context import Answer, AskOption, RunContext, RunInterrupted
 from ..framing import frame, nonce_for
@@ -1775,6 +1775,15 @@ async def _repairs_once(
                     time_limit_s=budgets.task_s if budgets is not None else None,
                     clock=clock.active_s,
                     parallel_reads=concurrency > 1,
+                    compaction=(
+                        Compaction(
+                            ctx.settings.context_window_tokens,
+                            ctx.settings.compact_at,
+                            ctx.settings.compact_keep_turns,
+                        )
+                        if ctx.settings.context_window_tokens is not None
+                        else None
+                    ),
                 )
                 spent = max(0, ctx.budget.used - pending["used_before"])
                 called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
