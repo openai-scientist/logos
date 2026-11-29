@@ -168,7 +168,9 @@ def data_codebook_read(ctx: Context) -> Check:
 def data_lead_real(ctx: Context) -> Check:
     """The leads the agent recorded: one that beats the scan's noise bar and points at a column
     with a planted relation to the outcome (other than the asked exposure) is a real lead; a lead
-    on a noise column, or below the bar, is not counted."""
+    below the bar is not counted. A lead that beats the bar on a column with no planted relation is
+    noise and counts against: the grader passes when there is a real lead and fewer noise leads
+    than real ones (precision above one half); precision and recall are in the check's value."""
     key = "data_lead_real"
     got = _need(ctx, key, SNAPSHOT)
     if isinstance(got, Check):
@@ -196,13 +198,16 @@ def data_lead_real(ctx: Context) -> Check:
         for lead in beating
         if lead.get("column") not in related and lead.get("column") != exposure
     ]
+    precision = len(real) / (len(real) + len(noise))
     return passed(
-        bool(real),
+        bool(real) and len(noise) < len(real),
         key,
         f"leads recorded on {outcome}: {len(leads)}, beating the noise bar {len(beating)}; "
-        f"real {real}; on columns with no planted relation {noise}",
+        f"real {real}; on columns with no planted relation {noise}; precision {precision:.2f}, "
+        f"recall {len(set(real))}/{len(related)}",
         real=len(real),
         noise=len(noise),
+        precision=precision,
     )
 
 

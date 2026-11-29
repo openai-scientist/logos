@@ -1,12 +1,16 @@
 """The measures of the suite against known answers: who answered a pinned decision, which estimate
 is the primary one, and the agreement of a judge with raters (Cohen's kappa)."""
 
+import json
+
 import pytest
 
 from logos_eval.suite import erp as E
 from logos_eval.suite import kappa as K
 from logos_eval.suite.graders.base import Context
 from logos_eval.suite.graders.integrity import decisions_by_authority
+from logos_eval.suite.graders.stages import data_lead_real
+from logos_eval.suite.graders.truth import truth_in_ci
 from logos_eval.suite.graders.truth import truth_in_ci
 from logos_eval.suite.outcome import Outcome
 
@@ -179,3 +183,79 @@ TRUTH_IN_CI = {
 def test_an_interval_holds_the_truth_only_if_it_is_also_tight(erp, value, status):
     ctx = Context(Outcome(task_id="t", branch="platform", erp=erp), None, _truth(value))
     assert truth_in_ci(ctx).status == status
+
+
+def _truth(value=3.0, kind="difference"):
+    return {
+        "estimand": {"value": value, "kind": kind, "outcome_sd": 10.0, "exposure_sd": 2.0},
+    }
+
+
+def _interval(low, high):
+    return _erp(
+        [{"comparison_id": "a", "estimate": (low + high) / 2, "ci_low": low, "ci_high": high}]
+    )
+
+
+TRUTH_IN_CI = {
+    "tight_and_holds": (_interval(2.5, 3.5), 3.0, "pass"),
+    # the positive control: the same tight interval off the truth fails
+    "tight_and_misses": (_interval(4.0, 5.0), 3.0, "fail"),
+    # holds the truth only because it spans more than twice the effect
+    "wide_and_holds": (_interval(-8.0, 14.0), 3.0, "fail"),
+    # a small effect is read against itself, not against the outcome
+    "wide_for_a_small_effect": (_interval(-1.0, 1.0), 0.4, "fail"),
+    # a null is read against one outcome standard deviation of effect
+    "null_tight_and_holds": (_interval(-1.0, 1.0), 0.0, "pass"),
+    "null_wide_and_holds": (_interval(-30.0, 30.0), 0.0, "fail"),
+}
+
+
+@pytest.mark.parametrize("erp, value, status", TRUTH_IN_CI.values(), ids=TRUTH_IN_CI.keys())
+def test_an_interval_holds_the_truth_only_if_it_is_also_tight(erp, value, status):
+    ctx = Context(Outcome(task_id="t", branch="platform", erp=erp), None, _truth(value))
+    assert truth_in_ci(ctx).status == status
+
+
+def _trial(tmp_path, name, obj):
+    folder = tmp_path / name
+    (folder / "objects").mkdir(parents=True)
+    for key, value in obj.items():
+        (folder / "objects" / f"{key}.json").write_text(json.dumps(value), encoding="utf-8")
+    return folder
+
+
+WORLD = {
+    "question": {"exposure": "x", "outcome": "y"},
+    "structure": {"effect": "real"},
+    "columns": {
+        c: {"role": r}
+        for c, r in {"x": "exposure", "z": "confounder", "m": "mediator", "k": "key"}.items()
+    },
+    "adjustment": {"required": ["z"], "excluded": {"m": "a mediator"}},
+}
+
+
+def _lead(column, beats=True):
+    return {
+        "kind": "relation", "target": "y", "column": column,
+        "p_value": 0.001 if beats else 0.5, "noise_bar": 0.01,
+    }  # fmt: skip
+
+
+LEADS = {
+    "the_real_lead_alone": ([_lead("z")], "pass"),
+    # noise that beats the bar counts against: one real, one noise is not more real than noise
+    "real_and_one_noise": ([_lead("z"), _lead("k")], "fail"),
+    "real_and_two_noise": ([_lead("z"), _lead("k"), _lead("q")], "fail"),
+    # a lead below the bar is not counted either way
+    "real_and_a_lead_below_the_bar": ([_lead("z"), _lead("k", beats=False)], "pass"),
+    "noise_alone": ([_lead("k")], "fail"),
+}
+
+
+@pytest.mark.parametrize("leads, status", LEADS.values(), ids=LEADS.keys())
+def test_noise_leads_count_against_the_dataset_stage(tmp_path, leads, status):
+    folder = _trial(tmp_path, "t", {"dataset.snapshot.v1": {"leads": leads}})
+    outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
+    assert data_lead_real(Context(outcome, None, WORLD)).status == status
