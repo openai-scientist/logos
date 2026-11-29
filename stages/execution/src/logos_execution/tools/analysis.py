@@ -14,7 +14,12 @@ from pydantic import BaseModel, Field
 from logos_execution import handoff, names, programs
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
-from logos_execution.tools.common import number_refusal, refuse, sealed_refusal
+from logos_execution.tools.common import (
+    number_refusal,
+    refuse,
+    researcher_approval,
+    sealed_refusal,
+)
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -109,7 +114,11 @@ def _deviate(ctx: RunContext, ws: Workspace, args: DeviateArgs) -> dict[str, Any
     for text in (args.what, args.why):
         if reason := number_refusal(ws, text):
             return refuse(reason)
-    programs.deviate(ws, args.what.strip(), args.why.strip(), actor=Actor.agent)
+    what, why = args.what.strip(), args.why.strip()
+    if declined := researcher_approval(ctx, ws, "execution.deviate", what, why):
+        programs.deviate(ws, what, why, actor=Actor.agent, approval="not approved")
+        return refuse(declined)
+    programs.deviate(ws, what, why, actor=Actor.agent, approval="approved by the researcher")
     return {"ok": True}
 
 
@@ -130,9 +139,12 @@ def post_hoc_tool(ws: Workspace) -> Tool[Any]:
 def deviate_tool(ws: Workspace) -> Tool[Any]:
     return Tool(
         "deviate",
-        "Record a departure from the locked plan, as your own record: it is kept as the agent's "
-        "and the package states it. The text may hold no number except in a plan identifier such "
-        "as H1; numbers come from code.",
+        "Record a departure from the locked plan that changes what the locked analysis confirms. "
+        "The researcher is asked first: the record is yours, with their answer beside it, and "
+        "without their approval it is kept as not approved and nothing new runs from it. A change "
+        "that touches only the exploration or a post hoc look needs no departure. "
+        "The text may hold no number except in a plan identifier such as H1; numbers come from "
+        "code.",
         DeviateArgs,
         lambda ctx, args: _deviate(ctx, ws, args),
         mutates=True,

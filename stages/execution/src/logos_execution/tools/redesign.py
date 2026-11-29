@@ -14,7 +14,12 @@ from pydantic import BaseModel, Field
 from logos_execution import handoff, names, programs, redesign
 from logos_execution.data.subgroups import prior_tests
 from logos_execution.data.tables import part_rows
-from logos_execution.tools.common import number_refusal, refuse, sealed_refusal
+from logos_execution.tools.common import (
+    number_refusal,
+    refuse,
+    researcher_approval,
+    sealed_refusal,
+)
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -67,6 +72,24 @@ def _redesign(ctx: RunContext, ws: Workspace, args: RedesignArgs) -> dict[str, A
             f"the decision rule of {args.hypothesis_id} states no direction a reserve test can "
             "read, so it cannot be redesigned"
         )
+    changed = ", ".join(
+        part
+        for part in (
+            f"covariates {args.covariates}" if args.covariates is not None else "",
+            "a changed population" if args.population is not None else "",
+        )
+        if part
+    )
+    if declined := researcher_approval(
+        ctx,
+        ws,
+        "execution.redesign",
+        f"test {args.hypothesis_id} again on the reserve rows with {changed}"
+        if ws.ctx.language != "vi"
+        else f"kiểm lại {args.hypothesis_id} trên các hàng dự trữ với {changed}",
+        args.reason,
+    ):
+        return refuse(declined)
     main = programs.main_program(plan, args.hypothesis_id)
     update: dict[str, Any] = {
         "role": "exploratory",

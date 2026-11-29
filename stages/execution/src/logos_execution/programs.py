@@ -615,8 +615,10 @@ def receipts(ws: Workspace) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in mapping(ws, "envelope").items() if "result_sha256" in v}
 
 
-def deviate(ws: Workspace, what: str, why: str, *, actor: Actor) -> None:
-    """Add a deviation to the log; ``actor`` says who wrote it. Only an entry code wrote can change
-    the run status of a program."""
+def deviate(ws: Workspace, what: str, why: str, *, actor: Actor, approval: str = "") -> None:
+    """Add a deviation to the log; ``actor`` says who wrote it and ``approval`` what the researcher
+    said of it. Only an entry code wrote can change the run status of a program."""
     entry = {"what": what, "why": why, "at": now(), "actor": actor.value}
+    if approval:
+        entry["approval"] = approval
     put(ws, "deviations", [*listing(ws, "deviations"), entry])

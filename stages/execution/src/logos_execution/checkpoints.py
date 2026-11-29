@@ -18,6 +18,27 @@ _EN: dict[str, Checkpoint] = {
         "check on the validation source.",
         risk="Once the results are open, you cannot go back to not having seen them.",
     ),
+    "execution.redesign": Checkpoint(
+        decides="Test a changed design of a main analysis on the reserve rows. A design chosen "
+        "after the lock is a new lock, so it needs you.",
+        why="The reserve rows can test a design the plan did not lock, once and only if you allow "
+        "it. Without your answer nothing new is computed on them.",
+        if_approved="Code tests the changed design on the reserve rows and reports it as a "
+        "candidate with a tier from code, never as a verdict.",
+        risk="Each design tried on the reserve rows uses them up for the next one.",
+        header="New design",
+        yours=True,
+    ),
+    "execution.deviate": Checkpoint(
+        decides="Record a departure from the locked plan that changes what was confirmed.",
+        why="A change to the locked analysis is a new lock, and a new lock is yours to make.",
+        if_approved="The departure is recorded and stated in the package; it is the agent's "
+        "record, approved by you.",
+        risk="If you do not approve it, the departure is recorded as not approved and nothing "
+        "new is computed from it.",
+        header="Departure",
+        yours=True,
+    ),
     "execution.accept_claim": Checkpoint(
         decides="Accept the final claim of a hypothesis, in a sentence of your own.",
         why="The result is open and read. Only you can say that you understand what it shows and "
@@ -48,6 +69,28 @@ _VI: dict[str, Checkpoint] = {
         "chạy phép kiểm tra trên nguồn đối chiếu.",
         risk="Khi kết quả đã mở, bạn không thể quay lại trạng thái chưa thấy chúng.",
         done_by="việc mở kết quả của phân tích đã khóa",
+    ),
+    "execution.redesign": Checkpoint(
+        decides="Kiểm một thiết kế đã đổi của phân tích chính trên các hàng dự trữ. Thiết kế chọn "
+        "sau khi khóa là một lần khóa mới, nên cần bạn.",
+        why="Các hàng dự trữ có thể kiểm một thiết kế kế hoạch chưa khóa, một lần và chỉ khi bạn "
+        "cho phép. Không có câu trả lời của bạn thì không tính gì mới trên chúng.",
+        if_approved="Code kiểm thiết kế đã đổi trên các hàng dự trữ và báo cáo nó như một ứng "
+        "viên có hạng từ code, không bao giờ là kết luận.",
+        risk="Mỗi thiết kế thử trên các hàng dự trữ làm chúng cạn dần cho thiết kế sau.",
+        header="Thiết kế mới",
+        yours=True,
+        done_by="việc kiểm một thiết kế mới trên các hàng dự trữ",
+    ),
+    "execution.deviate": Checkpoint(
+        decides="Ghi một sai lệch khỏi kế hoạch đã khóa làm đổi điều đã xác nhận.",
+        why="Đổi phân tích đã khóa là một lần khóa mới, và khóa mới là việc của bạn.",
+        if_approved="Sai lệch được ghi và nêu trong gói; đó là bản ghi của agent, được bạn đồng ý.",
+        risk="Nếu bạn không đồng ý, sai lệch được ghi là chưa được duyệt và không tính gì mới "
+        "từ nó.",
+        header="Sai lệch",
+        yours=True,
+        done_by="việc ghi một sai lệch khỏi kế hoạch đã khóa",
     ),
     "execution.accept_claim": Checkpoint(
         decides="Chấp nhận kết luận cuối của một giả thuyết, bằng một câu của chính bạn.",

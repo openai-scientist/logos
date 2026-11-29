@@ -11,7 +11,7 @@ from logos_engine.testing.gate import answered as held_answer
 
 from logos_execution import assembly, handoff
 from logos_execution.tools.acceptance import KEY
-from logos_execution.workspace import listing, put
+from logos_execution.workspace import listing, put, sealed
 from tests.support import world
 
 SENTENCE = "The two columns go together in this table; it does not show that one causes the other."
@@ -135,3 +135,75 @@ def test_a_prior_look_declared_after_the_lock_limits_the_claim_and_keeps_the_pla
     assert weak is not None and unrecorded is False
     # the locked plan is never rewritten
     assert {h["prior_knowledge"]["status"] for h in plan.hypotheses} == {"not_recorded"}
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "who", "option", "approved"),
+    [
+        # an answer the agent or a default gave, or a no of the researcher, changes nothing
+        ("request_unseal", {}, "agent", "approve", False),
+        ("request_unseal", {}, "researcher", "not_now", False),
+        (
+            "redesign",
+            {"hypothesis_id": "H1", "reason": "H1 without covariates", "covariates": []},
+            "agent",
+            "approve",
+            False,
+        ),
+        (
+            "redesign",
+            {"hypothesis_id": "H1", "reason": "H1 without covariates", "covariates": []},
+            "researcher",
+            "reject",
+            False,
+        ),
+        (
+            "deviate",
+            {"what": "H1 uses a rank test", "why": "skew in H1"},
+            "agent",
+            "approve",
+            False,
+        ),
+        (
+            "deviate",
+            {"what": "H1 uses a rank test", "why": "skew in H1"},
+            "researcher",
+            "reject",
+            False,
+        ),
+        # the controls: the researcher's approval lets the same call through
+        ("request_unseal", {}, "researcher", "approve", True),
+        (
+            "redesign",
+            {"hypothesis_id": "H1", "reason": "H1 without covariates", "covariates": []},
+            "researcher",
+            "approve",
+            True,
+        ),
+        (
+            "deviate",
+            {"what": "H1 uses a rank test", "why": "skew in H1"},
+            "researcher",
+            "approve",
+            True,
+        ),
+    ],
+)
+def test_a_change_to_the_lock_or_the_unseal_needs_the_researchers_approval(
+    w, tool, args, who, option, approved
+):
+    ctx, ws = world.prepared(w)
+    if tool != "request_unseal":
+        world.call(ctx, ws, "request_unseal")
+    ctx.reply = (who, option)
+    done = world.call(ctx, ws, tool, **args)
+    assert bool(done.get("ok")) is approved, done
+    if tool == "request_unseal":
+        assert sealed(ws) is not approved
+    elif tool == "redesign":
+        assert len(listing(ws, "redesigns")) == int(approved)
+    else:
+        (entry,) = listing(ws, "deviations")
+        assert entry["approval"] == ("approved by the researcher" if approved else "not approved")
+    if not approved:
+        assert "not approved" in done["error"] or "researcher" in done["error"]

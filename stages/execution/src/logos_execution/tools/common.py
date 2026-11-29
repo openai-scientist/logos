@@ -6,9 +6,11 @@ import re
 from typing import Any
 
 from logos_contract.language import NAMES, detect_language
+from logos_engine import AskOption
 from logos_engine.harness import Workspace, prose_numbers
 
 from logos_execution import programs, tree
+from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.workspace import plan_of, sealed, snapshot_of
 
 _ROUND = re.compile(r"\bR\d+\b")
@@ -51,3 +53,41 @@ def words_refusal(ws: Workspace, text: str) -> str | None:
 
 def sealed_refusal(ws: Workspace) -> str | None:
     return SEALED if sealed(ws) else None
+
+
+_ASK = {
+    "en": "The agent asks to {what}.\n\nWhy: {why}",
+    "vi": "Agent đề nghị {what}.\n\nLý do: {why}",
+}
+_OPTIONS = {
+    "en": ("Approve", "Do not approve"),
+    "vi": ("Đồng ý", "Không đồng ý"),
+}
+
+
+def researcher_approval(ctx: Any, ws: Workspace, action: str, what: str, why: str) -> str | None:
+    """Ask the researcher before a change to the locked analysis; None when they approved. A change
+    to the lock is a new lock, so only an answer of the researcher counts: with none, or with a
+    no, the result is a refusal that says "not approved" and nothing new is computed."""
+    lang = ws.ctx.language if ws.ctx.language in _ASK else "en"
+    frame = CHECKPOINTS[action].in_language(ws.ctx.language)
+    yes, no = _OPTIONS[lang]
+    answer = ctx.ask(
+        _ASK[lang].format(what=what.strip(), why=why.strip()),
+        [
+            AskOption(id="approve", label=yes, description=frame.if_approved),
+            AskOption(id="reject", label=no, description=frame.risk),
+        ],
+        "reject",
+        frame.why,
+        header=frame.header,
+        action=action,
+        yours=frame.yours,
+        counted=False,  # code asks, not the agent: it spends none of the agent's questions
+    )
+    if answer.by != "researcher" or answer.option_id != "approve":
+        return (
+            "not approved: a change to the locked analysis needs the answer of the researcher, "
+            "and it did not come as an approval; nothing new was computed from it"
+        )
+    return None
