@@ -86,9 +86,8 @@ TIMING_OPTION = "answer"
 TIMING_LINE = re.compile(r"^- (\S+?)(?: \(|:)", re.MULTILINE)
 #: The option of the student's claim question to state it.
 STATE_CLAIM_OPTION = "state"
-#: The label of the margin question's option for a researcher with no value in mind; the
-#: question hides the agent's pick behind a "type it" default, and its wording varies by measure.
-NO_VALUE_IN_MIND = "I have no value in mind"
+#: The id of the margin question's option for a researcher with no value in mind.
+MARGIN_NOT_KNOWN = "unknown"
 #: The dissenting researcher (``--dissent``): the action of the question, and the reason it
 #: types the one time it says no. Each reason fits any plan.
 DISSENT = {
@@ -493,11 +492,9 @@ def decide(
     if named_action == PRIOR_KNOWLEDGE and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, "prior knowledge: none seen"
     recommended = gate.get("default_option_id")
-    labels = {o["option_id"]: o.get("label") or "" for o in gate.get("options") or []}
-    if labels.get("approve", "").startswith(NO_VALUE_IN_MIND):
-        # the sealed margin question defaults to "type the answer"; this researcher has no
-        # value to type, which the question's first option says
-        return {"action": "answer", "option_id": "approve"}, "margin: no value in mind"
+    if named_action == ASK_MARGIN and MARGIN_NOT_KNOWN in options:
+        # the margin question defaults to "type the answer"; this researcher has no value to type
+        return {"action": "answer", "option_id": MARGIN_NOT_KNOWN}, "margin: no value in mind"
     if recommended not in options:
         raise PlatformError(0, "NO_RECOMMENDED_OPTION", f"gate {gate.get('gate_id')} has none")
     return {"action": "answer", "option_id": recommended}, "recommended option"

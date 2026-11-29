@@ -114,7 +114,7 @@ def _events(
         )  # fmt: skip
 
     if ask:
-        add("run.gate_opened", {"kind": "question", "header": "Timing",
+        add("run.gate_opened", {"kind": "question", "action": "experiment_design.confirm_timing",
                                 "options": [{"option_id": "answer"}, {"option_id": "unknown"}]},
             "experiment_design")  # fmt: skip
     answer = {"action": "answer_gate", "option_id": "approve"}

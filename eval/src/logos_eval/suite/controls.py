@@ -145,7 +145,8 @@ def _add_question(o: Outcome, _: Any) -> None:
     o.events.insert(
         0,
         {"seq": 0, "type": "run.gate_opened",
-         "payload": {"kind": "question", "header": "Timing", "options": [{"option_id": "answer"}]}},
+         "payload": {"kind": "question", "action": "experiment_design.confirm_timing",
+                     "options": [{"option_id": "answer"}]}},
     )  # fmt: skip
 
 

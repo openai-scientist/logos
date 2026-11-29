@@ -65,6 +65,7 @@ async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str,
             *ask_args(ws, offered, ctx.language),
             counted=False,
             header=CHECKPOINTS[ACTION].in_language(ctx.language).header,
+            action=ACTION,
         )
     record = chosen(ctx, ws, offered, answer)
     # recording runs table jobs that wait on the run's event loop, so it leaves the loop's thread
