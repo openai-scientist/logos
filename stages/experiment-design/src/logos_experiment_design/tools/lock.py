@@ -31,6 +31,7 @@ from logos_experiment_design.chosen import lock_lines as chosen_lock_lines
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.lock_words import say
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
+from logos_experiment_design.timing import unadjusted_columns
 from logos_experiment_design.tools import described, folded, mediated, teach_back
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
@@ -777,6 +778,11 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
         lines += [
             f"{hid}: {_exposure_outcome(ws, h)}",
             say("adjusted_for", lang, columns=_columns_words(ws, hid)),
+            *(
+                [say("unadjusted_for", lang, columns=", ".join(left))]
+                if (left := unadjusted_columns(ws, hid))
+                else []
+            ),
             say(
                 "level_line",
                 lang,

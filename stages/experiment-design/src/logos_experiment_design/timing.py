@@ -311,6 +311,15 @@ def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
     )
 
 
+def unadjusted_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns related to the exposure of ``hid`` that the timeline does not place and that a
+    program whose family does not adjust leaves unadjusted; empty with a family that adjusts."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None or program.get("family") in {f.value for f in ADJUSTING}:
+        return []
+    return list(impact_of(ws, hid))
+
+
 def unadjusted_notes(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the columns related to the exposure that a timeline does not place
     when the family of ``hid`` does not adjust. The estimate is not adjusted for them and the claim
@@ -318,11 +327,7 @@ def unadjusted_notes(ws: Workspace, hid: str) -> list[str]:
     relation does not say whether a column is a confounder, a mediator or a collider, so the agent
     or the researcher decides. Empty with a family that adjusts, or without such columns."""
     program = mapping(ws, "programs").get(hid)
-    if program is None:
-        return []
-    if program.get("family") in {f.value for f in ADJUSTING}:
-        return []
-    if not (impact := impact_of(ws, hid)):
+    if not (impact := unadjusted_columns(ws, hid)) or program is None:
         return []
     proposal = (
         f" A family that adjusts ({', '.join(sorted(f.value for f in ADJUSTING))}) fits these "
@@ -463,7 +468,8 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
     asked again: it stays open, a stated limit (``cannot_tell``)."""
     found: dict[str, Ranked] = {}
     held = ledger.records(ws)
-    for hid in adjusting_ids(ws):
+    adjusting = adjusting_ids(ws)
+    for hid in adjusting:
         # a column the plan adjusts for on nobody's confirmed order is asked too, after the ones
         # the screen ranks: ``1.0`` is no p value, it only puts them last
         unconfirmed = dict.fromkeys(_agent_ordered(ws, hid), 1.0)
@@ -474,6 +480,18 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
             found[name] = Ranked(
                 name, min(p, old.p_value) if old else p, [*(old.hypotheses if old else []), hid]
             )
+    # a hypothesis whose family does not adjust is asked too when its exposure is related to a
+    # column nobody placed that no adjusting hypothesis asks: the answer may change the family
+    asked = set(found)
+    for h in hypotheses_of(ws):
+        if h["id"] in adjusting:
+            continue
+        for name, p in impact_of(ws, h["id"]).items():
+            if name in asked or answered_cannot_tell(held, name):
+                continue
+            old = found.get(name)
+            held_by = [*(old.hypotheses if old else []), h["id"]]
+            found[name] = Ranked(name, min(p, old.p_value) if old else p, held_by)
     return [*open_orders(ws), *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
 
 
@@ -929,7 +947,13 @@ def covariate_grounds(ws: Workspace, hid: str) -> dict[str, dict[str, str]]:
                 "the hypothesis stage named it as a confounder of this hypothesis",
             )
         else:
-            row = ("adjusted", "code", "the timeline places it before the exposure")
+            row = (
+                "adjusted",
+                "code",
+                "the timeline places it before the exposure"
+                if confirmed
+                else "code's default set holds it; its place before the exposure is not confirmed",
+            )
         found[c] = dict(zip(("role", "by", "ground"), row, strict=True), timing=timing)
     return found
 

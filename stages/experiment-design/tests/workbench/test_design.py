@@ -252,6 +252,38 @@ def test_a_confounder_role_stands_only_on_a_confirmed_order_and_every_adjusted_c
         if row["role"] == "confounder":
             assert row["timing"] == "confirmed"
     opened = next(iter(grounds))
+    earlier = grounds[opened]
     world.open_timeline(ws, opened)
+    if earlier["by"] == "code":  # a ground that rests on the timeline goes when the timeline does
+        assert timing.covariate_grounds(ws, "H1")[opened]["ground"] != earlier["ground"]
     assert ledger.role_words(ws, "H1", opened, "confounder") == ledger.PROPOSED_CONFOUNDER
     assert timing.covariate_grounds(ws, "H1")[opened]["timing"] != "confirmed"
+
+
+def test_a_design_that_does_not_adjust_still_asks_the_timing_of_a_column_related_to_its_exposure(
+    tmp_path, monkeypatch
+):
+    """A hypothesis whose family does not adjust is not left out of the timing question: the
+    related column is ranked for the researcher, and the lock question says it stays unadjusted."""
+    from logos_experiment_design import timing
+    from logos_experiment_design.families import ADJUSTING
+    from logos_experiment_design.tools.lock import confirm_words
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, _ = _built(tmp_path)
+    program = mapping(ws, "programs")["H1"]
+    plain = next(f for f in _all_families() if f not in {a.value for a in ADJUSTING})
+    ws.put("programs", {**ws.get("programs"), "H1": {**program, "family": plain}}, state.Actor.code)
+    column = "ZZ_unplaced"
+    with bound_workspace(ws):
+        assert column not in {r.column for r in timing.ranked_columns(ws)}  # control
+        monkeypatch.setattr(timing, "impact_of", lambda _ws, hid: {column: 0.01} if hid == "H1" else {})
+        assert "H1" in next(r for r in timing.ranked_columns(ws) if r.column == column).hypotheses
+        assert timing.unadjusted_columns(ws, "H1") == [column]
+        assert column in confirm_words(ws)
+
+
+def _all_families():
+    from logos_experiment_design.families import _F
+
+    return [f.value for f in _F]
