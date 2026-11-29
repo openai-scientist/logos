@@ -14,6 +14,9 @@ system: |
     column exactly as the list shows them. A population that is exact or derived must give its
     levels; otherwise mark it a proxy or a gap. The outcome column never says who the question is
     about, and one column defines the population only once.
+  - A population is a part of the rows. When the question names every label of its column, or
+    every row of the table is one of the people the question names, write no population
+    requirement; a column that only tells which site or group a row comes from is a covariate.
   - An exposure marked exact must name every label of its column; when the question names only
     some of them, mark it derived.
 user: |
