@@ -13,7 +13,7 @@ from logos_execution.report.claims import FailedMust
 from logos_execution.report.flags import FLAGS
 
 #: The rule id the evidence records carry for this grade.
-GRADE_RULE = "grade/7"
+GRADE_RULE = "grade/8"
 #: The one mapping from the dimensions to the letter that ``EvidenceRecord.grade`` and the
 #: bundle's ``grade`` keep for the wire, read top-down: the first row whose computation state
 #: and bearing (whether any limit bears on the claim; None for either) hold.
