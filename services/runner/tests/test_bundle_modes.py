@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 from logos_analysis.sandbox import Limits
 from logos_contract import JobLimits, JobRequest
+from logos_contract.artifacts import Transform
 from logos_contract.jobs import BundleAsk, BundleSplit
 from logos_tables.split import CONFIRMATION, EXPLORATION, mask_digest, split_labels
 
@@ -20,6 +21,7 @@ from logos_runner.bundle import _result, bundle
 from logos_runner.environment import computation_id
 from logos_runner.firewall import FirewallError, check
 from logos_runner.worker import Worker
+from tests.helpers import survey, write_csv
 from tests.test_bundle import FRACTIONS, read, run_digest
 from tests.test_harness_diagnostics import harness
 from tests.test_worker import VERSION
@@ -53,9 +55,11 @@ class Recording:
         self.found = found
         self.rows: int | None = None
         self.limits: Limits | None = None
+        self.frame: pd.DataFrame | None = None
 
     def run(self, code: str, parquet: bytes, limits: Limits) -> dict:
-        self.rows = len(pd.read_parquet(BytesIO(parquet)))
+        self.frame = pd.read_parquet(BytesIO(parquet))
+        self.rows = len(self.frame)
         self.limits = limits
         return self.found
 
@@ -64,7 +68,7 @@ def ask_for(path, sha256, **more) -> JobRequest:
     ask = BundleAsk(
         filename="survey.csv",
         code=CODE,
-        columns=["group", "age", "y"],
+        columns=more.pop("columns", ["group", "age", "y"]),
         split=BundleSplit(fractions=FRACTIONS),
         split_mask_sha256=run_digest(path, sha256),
         **more,
@@ -298,3 +302,35 @@ def test_a_bundle_over_a_table_with_a_unit_column_releases_the_count_of_units_an
     )
     with pytest.raises(FirewallError):
         check(forged, request)
+
+
+def test_a_bundle_hands_the_code_a_derived_column_made_from_the_recipe_and_counts_its_empty_rows(
+    tmp_path,
+):
+    table = survey()
+    table.loc[::10, "age"] = "0"  # a divisor of 0 has no ratio
+    path, sha256 = write_csv(table, tmp_path)
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
+    part = frame.loc[labels == EXPLORATION]
+    y, age = (pd.to_numeric(part[c]) for c in ("y", "age"))
+    planted = y / age.where(age != 0)  # the recipe: a ratio, empty where the divisor is 0
+    recipe = Transform(kind="ratio", variables=["y", "age"], into="age_per_y")
+    request = ask_for(
+        path,
+        sha256,
+        columns=["group", "age_per_y"],
+        derive=[recipe],
+        exposure="age_per_y",
+        outcome="group",
+        purpose="search",
+        min_cell=1,
+    )
+    sandbox = Recording({"diagnostics": DIAGNOSTICS})
+    found = bundle(request, path, sandbox)
+    assert found.status == "done"
+    assert list(sandbox.frame.columns) == ["group", "age_per_y"]  # the sources stay behind
+    assert sandbox.frame["age_per_y"].to_numpy() == pytest.approx(planted.to_numpy(), nan_ok=True)
+    assert 0 < planted.isna().sum() < len(planted)  # the control: some rows are empty, not all
+    assert found.bundle.derived_empty == {"age_per_y": int(planted.isna().sum())}
+    check(found, request)

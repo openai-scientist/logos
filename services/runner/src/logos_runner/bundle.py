@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from logos_analysis.frame import derive
+from logos_analysis.registry import NotComputedError
 from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_contract import JobRequest, JobResult
 from logos_contract.disclosure import DEFAULT_MIN_CELL, Finding, small_cells, small_level
@@ -95,9 +97,11 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     frame = as_missing(stored(read_dataset(path, ask.filename, ask.max_unpacked_bytes).frame))
     unit = ask.split.unit_column
     control = ask.control
-    named = {*ask.columns, *ask.split.outcomes, *([unit] if unit else [])}
+    made = {str(step.into) for step in ask.derive}
+    read = [n for step in ask.derive for n in step.variables if n not in made]
+    named = {*ask.columns, *ask.split.outcomes, *([unit] if unit else [])} - made | set(read)
     if control is not None:
-        named |= set(control.exposure)
+        named |= set(control.exposure) - made
     absent = sorted(named - {str(c) for c in frame.columns})
     if absent:
         return _not_computed(
@@ -122,10 +126,24 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     if ask.split_mask_sha256 not in split_digests(labels):  # None too: no run split, no rows
         return _not_computed("split_mismatch", "split_differs")
     wanted = CONFIRMATION if purpose == "confirm" else EXPLORATION
-    part = frame.loc[labels == wanted, ask.columns].reset_index(drop=True)
+    # a column the plan derives is made on the rows of this part alone, so a z-score never reads
+    # the other part's rows
+    taken = list(dict.fromkeys([*(c for c in ask.columns if c not in made), *read]))
+    part = frame.loc[labels == wanted, taken].reset_index(drop=True)
     n_rows = len(part)
     if n_rows == 0:
         return _not_computed("too_few_rows", "no_rows_in_part")
+    empty: dict[str, int | None] = {}
+    if ask.derive:
+        try:
+            part = derive(part, list(ask.derive))
+        except NotComputedError as error:
+            return _not_computed(error.reason, "code_result_unusable")
+        empty = {
+            name: _withheld(int(part[name].isna().sum()), ask.min_cell)
+            for name in dict.fromkeys(made)
+        }
+        part = part[ask.columns]
     small = None if purpose == "search" else _small_exposure_level(part, ask, control, ask.min_cell)
     if small is not None:
         return _not_computed(
@@ -152,7 +170,12 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     if n_units is not None and n_units < ask.min_cell:
         n_units = None  # a few units is a small cell, so the count stays here
     return _result(
-        sandbox.run(ask.code, parquet.getvalue(), limits), n_rows, purpose, ask.min_cell, n_units
+        sandbox.run(ask.code, parquet.getvalue(), limits),
+        n_rows,
+        purpose,
+        ask.min_cell,
+        n_units,
+        empty,
     )
 
 
@@ -180,6 +203,7 @@ def _result(
     purpose: str = "explore",
     min_cell: int = DEFAULT_MIN_CELL,
     n_units: int | None = None,
+    derived_empty: dict[str, int | None] | None = None,
 ) -> JobResult:
     """The job result of what the sandbox gave, read as untrusted. A search gives diagnostics and
     never an estimate, whatever the container wrote; the other purposes give an estimate. An
@@ -194,13 +218,16 @@ def _result(
             return _not_computed("error", "code_result_unusable")
         code: NotComputed = "undeclared_column" if failure["type"] == _UNDECLARED else "error"
         return _not_computed(
-            code, "code_result_unusable", BundleResult(n_rows=n_rows, error=failure)
+            code,
+            "code_result_unusable",
+            BundleResult(n_rows=n_rows, error=failure, derived_empty=derived_empty or {}),
         )
     searching = purpose == "search"
     try:
         result = BundleResult(
             n_rows=n_rows,
             n_units=n_units,
+            derived_empty=derived_empty or {},
             estimate=None if searching else found.get("estimate"),
             negative_control=None if searching else found.get("negative_control"),
             diagnostics=found.get("diagnostics") if searching else None,
@@ -238,3 +265,8 @@ def _failure(error: Any) -> dict[str, Any] | None:
     if kind == "AttributeError" and error.get("hook") in _HOOKS:
         failure["hook"] = error["hook"]
     return failure
+
+
+def _withheld(empty: int, min_cell: int) -> int | None:
+    """The rows where a derived column is empty; none when a few rows, which is a small cell."""
+    return None if 0 < empty < min_cell else empty
