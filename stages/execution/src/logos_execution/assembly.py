@@ -74,11 +74,6 @@ OUTPUTS = [
         explore.output_for(handoff.build_finding_md, explore.build_finding_md),
     ),
     (names.STORY_FILE, names.STORY, explore.output_for(story.build_story)),
-    (
-        result_package.PACKAGE_FILE,
-        result_package.PACKAGE_SCHEMA,
-        explore.output_for(result_package.build_package),
-    ),
     (explore.TREE_FILE, explore.TREE_SCHEMA, explore.tree_json),
     (explore.TREE_MD_FILE, explore.TREE_MD_SCHEMA, explore.tree_markdown),
 ]
@@ -86,7 +81,12 @@ PRIMARY = (names.BUNDLE_FILE, names.BUNDLE, explore.build_bundle)
 
 
 def output_schemas() -> dict[str, str]:
-    return {PRIMARY[0]: PRIMARY[1], **{name: schema for name, schema, _ in OUTPUTS}}
+    return {
+        PRIMARY[0]: PRIMARY[1],
+        **{name: schema for name, schema, _ in OUTPUTS},
+        names.TRACE_FILE: names.TRACE,
+        result_package.PACKAGE_FILE: result_package.PACKAGE_SCHEMA,
+    }
 
 
 def _body(built: Any) -> Any:
@@ -112,7 +112,10 @@ def open_claims(ws: Workspace) -> list[str]:
 def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
     """Write the files of the package from the workspace as it stands and return the gaps."""
     put(ws, KEY, asdict(end), Actor.code)
-    gaps = [*session_gaps(end), *open_claims(ws)]
+    stated = session_gaps(end)
+    if stated:
+        ws.put(result_package.STOP, {"kind": end.reason, "reason": stated[0]}, Actor.code)
+    gaps = [*stated, *open_claims(ws)]
     limits = [
         StatedLimit(stage=names.ENGINE_KEY, item="session", label="the session", reason=gap)
         for gap in gaps
@@ -129,5 +132,17 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
             continue
         if built is not None:
             ctx.write(out_name, _body(built))
+    if not tree.explore_round(ws):
+        # the package is built last: it lists the files written before it and points at the trace
+        try:
+            package, _ = result_package.assemble(ws)
+        except Exception as error:  # noqa: BLE001  # the package that fails is a gap; the rest stands
+            logger.exception("the result package was not made")
+            package = None
+            gaps.append(
+                f"{result_package.PACKAGE_FILE} was not made ({type(error).__name__}: {error})"
+            )
+        if package is not None:
+            ctx.write(result_package.PACKAGE_FILE, package)
     gaps = list(dict.fromkeys([*gaps, *explore.gaps_for(_gaps)(ws)]))
     return StepResult(gaps=gaps)

@@ -256,7 +256,7 @@ async def run_session(ctx: RunContext) -> StepResult:
         explore.end_tree(ws, f"the session ended: {end.reason}")
     trace = trace_of(ctx, AGENT)
     if trace is not None:
-        ctx.write("trace.json", trace.model_dump(mode="json"))
+        ctx.write(names.TRACE_FILE, trace.model_dump(mode="json"))
     return await asyncio.to_thread(assembly.assemble, ctx, ws, end)
 
 

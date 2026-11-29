@@ -285,6 +285,7 @@ async def test_a_full_run_posts_unseals_through_the_researcher_judges_and_publis
             "results.md",
             "finding.md",
             "story.json",
+            names.TRACE_FILE,
             "experiment_result.json",
         }
         meta, body = files["evidence_bundle.json"]
@@ -314,6 +315,7 @@ async def test_a_full_run_posts_unseals_through_the_researcher_judges_and_publis
             "results.md",
             "finding.md",
             "story.json",
+            names.TRACE_FILE,
         }
         for name, record in listed.items():
             assert record["sha256"] == hashlib.sha256(files[name][1]).hexdigest()
