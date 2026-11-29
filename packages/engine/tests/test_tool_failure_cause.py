@@ -35,6 +35,7 @@ async def test_an_unexpected_exception_is_named_by_class_and_its_message_stays_i
     )
     (event,) = _failed_events(host)
     assert event["cause"] == "tool_exception" and event["error"] == "ValueError"
+    assert event["where"].endswith(" run")  # the code path, innermost last, with no message
     assert CELL not in json.dumps(host.events)
     # positive control: the full message is in the agent log, so the matcher can find it there
     assert CELL in json.dumps(logs.read("a"))
