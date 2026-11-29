@@ -136,7 +136,9 @@ def from_saved_run(
     snapshot = _read_json(out / "objects" / "dataset.snapshot.v1.json")
     failure = run.get("failure")
     kind, infra = SCIENCE_RESULT, None
-    if not run or (failure and is_infra(str(failure.get("code")))):
+    # a failure before the Platform started a run (sign-in, project, upload) says nothing about
+    # the science, whatever its code
+    if not run or (failure and (is_infra(str(failure.get("code"))) or not run.get("run_id"))):
         code = str((failure or {}).get("code") or "NO_RUN_FILE")
         kind = INFRA_FAILURE
         infra = {"code": code, "message": str((failure or {}).get("message") or "")[:300]}
