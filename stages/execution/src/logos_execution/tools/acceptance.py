@@ -152,6 +152,9 @@ def _three_states(found: dict[str, Any], assessment: dict[str, Any], lang: str) 
     value = assessment.get("value")
     verdict = found["verdict"]
     place = f"place_{verdict}"
+    if "no_margin" in (assessment.get("codes") or []):
+        # a verdict read against zero is no place against a margin nobody stated
+        place = f"place_zero_{verdict}" if f"place_zero_{verdict}" in TEMPLATES else "place_zero"
     assess = f"assess_{value}"
     return say(
         "claim_states",

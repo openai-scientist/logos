@@ -635,8 +635,9 @@ def judge_claim(
             value = "inconclusive"
             codes.insert(0, NO_MARGIN)
             parts[0] = (
-                "no smallest effect that matters was stated, so the estimate is reported with its "
-                "interval and no verdict of supported"
+                "the planned test reads supported against zero, but no smallest effect that matters "
+                "was stated, so the claim is inconclusive and the estimate is reported with its "
+                "interval"
                 + (f": {words}" if (words := place_words(estimate, None)) else "")
             )
         elif all_rows:

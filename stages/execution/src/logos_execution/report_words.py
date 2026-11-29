@@ -713,6 +713,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "place_inconclusive": ("not settled against the margin", "chưa rõ so với biên"),
     "place_not_computed": ("not computed", "chưa tính"),
+    "place_zero_supported": (
+        "no margin was stated, so it is read against zero only: on the predicted side of zero",
+        "chưa nêu biên nên chỉ so với không: nằm ở phía dự đoán của không",
+    ),
+    "place_zero_contradicted": (
+        "no margin was stated, so it is read against zero only: on the other side of zero",
+        "chưa nêu biên nên chỉ so với không: nằm ở phía ngược của không",
+    ),
+    "place_zero": (
+        "no margin was stated, so it is read against zero only",
+        "chưa nêu biên nên chỉ so với không",
+    ),
     "assess_supported": ("Supported", "Được hỗ trợ"),
     "assess_unsupported": ("Not supported", "Không được hỗ trợ"),
     "assess_inconclusive": ("Inconclusive", "Chưa kết luận được"),
