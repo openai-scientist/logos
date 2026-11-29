@@ -104,17 +104,20 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
 def _testable(
     ws: Workspace, hypothesis_set: HypothesisSet, artifact: str, entries: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The hypotheses of the set the plan can design, with ids by position in the set. One that
-    names no exposure or no outcome variable cannot be designed: it is left out and the plan says
-    so (a decision the researcher can reverse by sending the set back), and when it was the primary
-    the first one left takes the role. The stage stops only when none is left."""
+    """The hypotheses of the set the plan can design, with ids by position in the set. A
+    secondary one that names no exposure or no outcome variable cannot be designed: it is left out
+    and the plan says so (a decision the researcher can reverse by sending the set back). The
+    primary is the researcher's choice, so when it names none the stage stops, naming the set, and
+    the hypothesis stage is sent back to fill it."""
     built = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
     usable = [h for h in built if h["exposure"] and h["outcome"]]
-    if not usable:
+    broken = [h["id"] for h in built if h.get("primary") and h not in usable]
+    if broken or not usable:
         raise StepError(
             INVALID_PARAMS,
-            f"No hypothesis of the set {hypothesis_set.id} (artifact {artifact}) "
-            "names both an exposure and an outcome variable, so there is nothing to design. "
+            f"The set {hypothesis_set.id} (artifact {artifact}) gives "
+            + (f"its primary hypothesis {', '.join(broken)}" if broken else "no hypothesis")
+            + " no exposure or no outcome variable, so there is nothing to design. "
             "Run the hypothesis stage again to fill them.",
         )
     for h in built:
@@ -125,8 +128,6 @@ def _testable(
                 f"{hypothesis_set.id} (artifact {artifact}) gives it no {missing} variable. "
                 "To reverse: run the hypothesis stage again so it names its columns."
             )
-    if usable and not any(h.get("primary") for h in usable):
-        usable[0] = {**usable[0], "primary": True}
     return usable
 
 

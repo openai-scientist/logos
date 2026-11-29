@@ -121,16 +121,16 @@ def _prelude_of(tmp_path, saved: dict):
     return ws
 
 
-def test_a_hypothesis_with_no_exposure_is_left_out_and_the_stage_stops_only_when_none_is_left(
+def test_a_secondary_hypothesis_with_no_exposure_is_left_out_and_a_broken_primary_stops_the_stage(
     tmp_path,
 ):
     saved = _saved("hypothesis.set.v1.json")
-    saved["hypotheses"][0]["exposure"] = []
+    primary = next(e for e in saved["hypotheses"] if e["primary"])
+    other = next(e for e in saved["hypotheses"] if not e["primary"])
+    other["exposure"] = []
     kept = _prelude_of(tmp_path, saved).get("hypotheses")
-    first = saved["hypotheses"][0]["id"]
-    assert first not in [h["id"] for h in kept]
-    assert sum(1 for h in kept if h["primary"]) == 1  # the role passed on
-    for entry in saved["hypotheses"]:
-        entry["exposure"] = []
-    with pytest.raises(StepError, match=saved["id"]):
+    assert other["id"] not in [h["id"] for h in kept]  # left out
+    assert [h["id"] for h in kept if h["primary"]] == [primary["id"]]  # the primary is unchanged
+    primary["exposure"] = []
+    with pytest.raises(StepError, match=saved["id"]):  # the stage stops and names the set
         _prelude_of(tmp_path, saved)
