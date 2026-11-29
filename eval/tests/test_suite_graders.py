@@ -218,6 +218,8 @@ LEADS = {
     # a lead below the bar is not counted either way
     "real_and_a_lead_below_the_bar": ([_lead("z"), _lead("k", beats=False)], "pass"),
     "noise_alone": ([_lead("k")], "fail"),
+    "no_lead_beats_the_bar": ([_lead("z", beats=False)], "fail"),
+    "no_lead": ([], "fail"),
 }
 
 

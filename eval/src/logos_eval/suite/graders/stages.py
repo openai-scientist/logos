@@ -198,7 +198,7 @@ def data_lead_real(ctx: Context) -> Check:
         for lead in beating
         if lead.get("column") not in related and lead.get("column") != exposure
     ]
-    precision = len(real) / (len(real) + len(noise))
+    precision = len(real) / (len(real) + len(noise)) if real or noise else 0.0
     return passed(
         bool(real) and len(noise) < len(real),
         key,
