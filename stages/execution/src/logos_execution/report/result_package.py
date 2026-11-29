@@ -2857,6 +2857,9 @@ def minimal_package(ws: Workspace, reason: str) -> dict[str, Any]:
         "artifacts": [],
         "figures": [],
         "provenance": {"data": [], "code": [], "environments": []},
+        # no data_intelligence or scientific_foundation: this package claims nothing and holds no
+        # record of the earlier stages, because it is built when the run's records could not be
+        # read together
         "quality": {
             "gates": gates,
             "assurance": {

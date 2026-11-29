@@ -974,13 +974,30 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
     return hypothesis_set, literature
 
 
-@pytest.mark.parametrize("received", [True, False])
-def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_not_get(
-    done, received
-):
+@pytest.mark.parametrize("case", ["full", "none", "missing_card", "by_columns", "other_columns"])
+def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_not_get(done, case):
     _, ws = done
     plan, _, snapshot, _, _ = parts(ws)
     given = dict(zip(("hypothesis_set", "literature"), earlier_stages(plan), strict=True))
+    received = case != "none"
+    [cell_in] = [c for c in given["literature"]["evidence_map"]["cells"] if c["exposure"] != "x"]
+    if case == "missing_card":
+        cell_in["card_ids"] = ["c1", "c9"]
+    over: dict[str, Any] = {}
+    if case in ("by_columns", "other_columns"):
+        # the plan of a design stage lists the columns of each hypothesis; the test world does not
+        program = plan.hypotheses[0]["program"]
+        listed = {"exposure": list(program["exposure"]), "outcome": list(program["outcome"])}
+        h = {**plan.hypotheses[0], **listed}
+        over["plan"] = plan.model_copy(update={"hypotheses": [h, *plan.hypotheses[1:]]})
+        cell_in.update(exposure="Concept A", outcome="Concept B")
+        for effect in given["literature"]["evidence_cards"][0]["effects"][:1]:
+            effect.update(exposure="concept  a", outcome="CONCEPT B")  # spelled as a key would fold
+        cell_in["pairs"] = [
+            {"exposure_column": h["exposure"][0], "outcome_column": h["outcome"][0]}
+            if case == "by_columns"
+            else {"exposure_column": h["exposure"][0], "outcome_column": "elsewhere"}
+        ]
     anomaly = Finding(
         id="F1", check_id="gated_missing", category="completeness", columns=["y"], explanation="why"
     )
@@ -988,6 +1005,7 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
         ws,
         snapshot=snapshot.model_copy(update={"findings": [anomaly]}),
         **(given if received else {}),
+        **over,
     )
     data = package.data_intelligence
     # the dataset stage's records reach the package whatever else arrives
@@ -999,12 +1017,27 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
         assert set(found.not_available) == {"hypothesis_set", "literature_base"}
         assert (found.hypotheses, found.pair_evidence, found.references) == ([], [], [])
         return
-    assert found.not_available == {}
+    if case == "other_columns":
+        # only one side of the pair is the hypothesis's: the cell is not its cell
+        assert found.pair_evidence == [] and "pair_evidence" in found.not_available
+        return
+    hid = plan.hypotheses[0]["id"]
     [cell] = found.pair_evidence
-    assert cell.hypothesis_ids == [plan.hypotheses[0]["id"]] and cell.certainty == "low"
+    assert cell.hypothesis_ids == [hid] and cell.certainty == "low"
+    assert cell.matched_by == {hid: "columns" if case == "by_columns" else "claim_key"}
+    if case == "missing_card":
+        # the cell counts a card the run could not read: said, not dropped
+        assert cell.unread_card_ids == ["c9"] and set(found.not_available) == {"cards_unread"}
+    else:
+        assert found.not_available == {}
     # only the effects of the tested pair are carried, with the study's appraisal and its source
     [study] = cell.studies
-    assert (study.risk_of_bias, study.design, len(study.effects)) == ("low", "cohort", 1)
+    assert (study.risk_of_bias, study.design, len(study.effects), study.effects_filtered) == (
+        "low",
+        "cohort",
+        1,
+        1,
+    )
     assert [(r.key, r.year, r.card_ids) for r in found.references] == [("r1", 2019, ["c1"])]
     [hypothesis] = found.hypotheses
     assert hypothesis.tested and hypothesis.rivals[0].card_ids == ["c1"]

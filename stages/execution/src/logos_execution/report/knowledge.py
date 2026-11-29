@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from logos_contract.artifacts.evidence import _key_side
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
 from logos_contract.handoff_decisions import (
     COLUMN_MEANING,
@@ -229,7 +230,15 @@ def _study(
     pair: tuple[str, str],
 ) -> dict[str, Any]:
     """A study with the effects its card states on ``pair`` only; its title and year come from the
-    card, else from its reference."""
+    card, else from its reference. Names are compared as a claim key writes them.
+    ``effects_filtered`` counts the effects on another pair, so a study with none on this pair is
+    not read as a study with no result."""
+    on_pair = [
+        e
+        for e in card.get("effects") or []
+        if isinstance(e, Mapping)
+        and (_key_side([str(e.get("exposure"))]), _key_side([str(e.get("outcome"))])) == pair
+    ]
     return {
         "card_id": card["card_id"],
         "reference_key": _text(card.get("reference_key")) or _text(card.get("record_id")),
@@ -240,11 +249,8 @@ def _study(
         "risk_of_bias": _text(appraisal.get("risk_of_bias")),
         "population_match": appraisal.get("population_match"),
         "appraisal_reason": _text(appraisal.get("reason")),
-        "effects": [
-            _effect(e)
-            for e in card.get("effects") or []
-            if isinstance(e, Mapping) and (e.get("exposure"), e.get("outcome")) == pair
-        ],
+        "effects": [_effect(e) for e in on_pair],
+        "effects_filtered": len(card.get("effects") or []) - len(on_pair),
     }
 
 
@@ -318,22 +324,24 @@ def _reference(ref: Mapping[str, Any], card_ids: Iterable[str]) -> dict[str, Any
     }
 
 
-def _tested_on(cell: Mapping[str, Any], plan: AnalysisPlan) -> list[str]:
-    """The ids of the plan's hypotheses that read an evidence-map cell: the claim key names the
-    cell's exposure and outcome, or one of the cell's column pairs is a pair of the hypothesis."""
-    pairs = [
-        (p.get("exposure_column"), p.get("outcome_column"))
+def _tested_on(cell: Mapping[str, Any], plan: AnalysisPlan) -> dict[str, str]:
+    """The plan's hypotheses that read an evidence-map cell, each with how: ``claim_key`` when the
+    cell's exposure and outcome are those of its claim key, ``columns`` when one column pair of the
+    cell is exactly the exposure and outcome columns of the hypothesis. Names are compared as a
+    claim key writes them."""
+    side = (_key_side([str(cell.get("exposure"))]), _key_side([str(cell.get("outcome"))]))
+    pairs = {
+        (_key_side([str(p.get("exposure_column"))]), _key_side([str(p.get("outcome_column"))]))
         for p in cell.get("pairs") or []
         if isinstance(p, Mapping)
-    ]
-    found = []
+    }
+    found: dict[str, str] = {}
     for h in plan.hypotheses:
         exposure, outcome, *_ = [*str(h.get("claim_key") or "").split("|"), "", ""]
-        columns = (set(h.get("exposure") or []), set(h.get("outcome") or []))
-        if (cell.get("exposure"), cell.get("outcome")) == (exposure, outcome) or any(
-            e in columns[0] and o in columns[1] for e, o in pairs
-        ):
-            found.append(str(h.get("id")))
+        if side == (exposure, outcome):
+            found[str(h.get("id"))] = "claim_key"
+        elif (_key_side(h.get("exposure") or []), _key_side(h.get("outcome") or [])) in pairs:
+            found[str(h.get("id"))] = "columns"
     return found
 
 
@@ -370,17 +378,21 @@ def scientific_foundation(
         _hypothesis(h, tested) for h in held.get("hypotheses") or [] if isinstance(h, Mapping)
     ]
     evidence = []
+    unread: list[str] = []
     for cell in (base.get("evidence_map") or {}).get("cells") or []:
-        hids = _tested_on(cell, plan)
-        if not hids:
+        matched = _tested_on(cell, plan)
+        if not matched:
             continue
         ids = [str(i) for i in cell.get("card_ids") or []]
-        pair = (cell.get("exposure"), cell.get("outcome"))
+        pair = (_key_side([str(cell.get("exposure"))]), _key_side([str(cell.get("outcome"))]))
+        unread.extend(i for i in ids if i not in cards)
         evidence.append(
             {
-                "exposure": pair[0],
-                "outcome": pair[1],
-                "hypothesis_ids": hids,
+                "exposure": cell.get("exposure"),
+                "outcome": cell.get("outcome"),
+                "hypothesis_ids": list(matched),
+                "matched_by": matched,
+                "unread_card_ids": [i for i in ids if i not in cards],
                 "study_count": int(cell.get("study_count") or 0),
                 "directions": dict(cell.get("directions") or {}),
                 "certainty": _text(cell.get("certainty")),
@@ -396,6 +408,10 @@ def scientific_foundation(
         )
     if literature is not None and plan.hypotheses and not evidence:
         gone["pair_evidence"] = say("know_no_pair_cell", language)
+    if unread:
+        gone["cards_unread"] = say(
+            "know_cards_unread", language, ids=", ".join(dict.fromkeys(unread))
+        )
     gaps = [_gap(g) for g in base.get("chosen_gaps") or [] if isinstance(g, Mapping)]
     cited = list(
         dict.fromkeys(

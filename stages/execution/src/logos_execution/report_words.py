@@ -462,6 +462,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "the evidence map has no cell for the pairs this plan tests",
         "bản đồ bằng chứng không có ô nào cho các cặp biến mà kế hoạch này kiểm định",
     ),
+    "know_cards_unread": (
+        "the evidence map names cards the run could not read ({ids}); the study count of their "
+        "cell includes them and its studies do not",
+        "bản đồ bằng chứng nêu các card mà lần chạy không đọc được ({ids}); số nghiên cứu của ô "
+        "đó có tính chúng còn danh sách nghiên cứu thì không",
+    ),
     "condition_stopped": (
         "the run stopped before it finished ({kind}): {reason}",
         "lần chạy dừng trước khi xong ({kind}): {reason}",

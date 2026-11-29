@@ -1287,6 +1287,8 @@ class PairStudy(_Open):
     population_match: bool | None = None
     appraisal_reason: str | None = None
     effects: list[StudyEffect] = Field(default_factory=list)
+    #: How many effects of the card are on another pair and so are not listed.
+    effects_filtered: int = Field(default=0, ge=0)
 
 
 class PairEvidence(_Open):
@@ -1296,6 +1298,11 @@ class PairEvidence(_Open):
     exposure: str
     outcome: str
     hypothesis_ids: list[str] = Field(default_factory=list)
+    #: By hypothesis id, how the cell was matched to it: ``claim_key`` or ``columns``.
+    matched_by: dict[str, str] = Field(default_factory=dict)
+    #: Cards the cell names that the run could not read; ``study_count`` counts them, ``studies``
+    #: does not hold them.
+    unread_card_ids: list[str] = Field(default_factory=list)
     study_count: int = Field(ge=0)
     directions: dict[str, int] = Field(default_factory=dict)
     certainty: str | None = None
