@@ -985,6 +985,7 @@ def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
+    from logos_experiment_design import derived  # noqa: PLC0415
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     value, words = _form(program), _form_words(program)
@@ -992,7 +993,12 @@ def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
     if held is not None and not isinstance(held.value, str):
         return  # the researcher's reply on whom to compare is the record; the design reads it
     chosen = (ws.get(state.COMPARISON) or {}).get(hid)
-    if chosen is not None:
+    if (made := derived.choice_of(ws, hid)) is not None:
+        # the exposure is a column the agent derived: its kind is the form, its formula the words
+        by, refs = made.get("by", "agent"), made.get("refs") or []
+        said = f"{made['into']} = {derived.formula(made)}: {_reason(made)}"
+        _part(ws, EXPOSURE_FORM, hid, made["kind"], by, said, refs)
+    elif chosen is not None:
         by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
         _part(ws, EXPOSURE_FORM, hid, value, by, f"{words}: {_reason(chosen)}", refs)
     else:

@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from logos_contract.handoff_decisions import EXPOSURE_FORM
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
@@ -287,3 +288,67 @@ def _all_families():
     from logos_experiment_design.families import _F
 
     return [f.value for f in _F]
+
+
+def _rate_world(tmp_path, claim_type="association"):
+    """H2 asks whether more satisfaction goes with more pay; the question is about satisfaction per
+    year of experience, which no column holds."""
+    body = world.set_dict()
+    for h in body["hypotheses"]:  # no hypothesis has JobSat as its outcome
+        h["outcome"] = ["ConvertedCompYearly"]
+        h["variables"] = [v if v != "JobSat" else "ConvertedCompYearly" for v in h["variables"]]
+    h2 = body["hypotheses"][1]
+    h2["exposure"] = ["JobSat"]
+    h2["variables"] = ["JobSat", *[v for v in h2["variables"] if v != "RemoteWork"]]
+    h2["claim_type"] = claim_type
+    if claim_type == "causal":
+        h2["covariates"] = ["OrgSize", "Age"]
+    pick = {"H1": "linear_regression", "H2": "linear_regression", "H3": "linear_regression"}
+    return _built(tmp_path, hypothesis_set=body, pick=pick)
+
+
+@pytest.mark.parametrize("claim_type", ["association", "causal"])
+def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as_the_agents(
+    tmp_path, claim_type
+):
+    """The agent derives the exposure of H2 as a ratio: the estimand, the program and the plan name
+    the derived column, the program holds the transform, and the lock question lists the choice as
+    the agent's, with its reason."""
+    from logos_contract.handoff_decisions import in_force
+
+    from logos_experiment_design.plan import lock_for
+
+    ctx, ws, _ = _rate_world(tmp_path, claim_type)
+    into, why = "JobSat_per_year", "the claim is about satisfaction for each year worked"
+    send = {"hypothesis_id": "H2", "kind": "ratio", "variables": ["JobSat", "WorkExp"]}
+    send["into"] = into
+    # positive control: a name the table already has is refused and nothing changes
+    refused = world.call(ctx, ws, "derive_variable", **{**send, "into": "WorkExp"}, reason=why)
+    assert "error" in refused and ws.get("derived_choices") is None
+    assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+    made = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    assert "error" not in made, made
+    program = ws.get("programs")["H2"]
+    assert program["exposure"] == [into]
+    assert ws.get("estimands")["H2"]["exposure"] == {"variable": into, "contrast": "per unit"}
+    assert {"kind": "ratio", "variables": ["JobSat", "WorkExp"], "into": into} in [
+        {k: t[k] for k in ("kind", "variables", "into")} for t in program["transforms"]
+    ]
+    assert ws.get(state.FIRST_ANSWERS)["H2"].get("estimate") is not None
+    assert not [g for g in state.stored_gaps(ws) if g["kind"] == "design_not_built"]
+    if claim_type == "causal":
+        dag = ws.get("dags")["H2"]
+        assert [into, "ConvertedCompYearly"] in [list(e) for e in dag["edges"]]
+        assert "WorkExp" not in dag["adjustment_set"] and "JobSat" not in dag["adjustment_set"]
+    with bound_workspace(ws):
+        record = in_force(ledger.records(ws), EXPOSURE_FORM, "H2")
+        listed = {r["id"]: r for r in ledger.plan_records(ws)}
+        plan = assemble(ws)
+        lock = lock_for(ws, plan, "researcher", "2026-01-01T00:00:00Z")
+    assert (record.by, record.value) == ("agent", "ratio") and why in record.reason
+    assert listed[record.id]["by"] == "agent" and listed[record.id]["subject"] == "H2"
+    item = next(h for h in plan.hypotheses if h["id"] == "H2")
+    assert item["program"]["exposure"] == [into] and lock.program_hash
+    # taking it away puts the raw column back
+    assert "error" not in world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
+    assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]

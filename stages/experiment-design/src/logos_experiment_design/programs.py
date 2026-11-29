@@ -15,6 +15,7 @@ from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.artifacts.experiment_design import PAIR_KINDS
 from logos_engine.harness import Workspace
 
+from logos_experiment_design import derived
 from logos_experiment_design.families import (
     ADJUSTING,
     CONVERGENCE_FAMILIES,
@@ -491,7 +492,7 @@ def problems(
                 say("reference_mismatch", hid=hid, reference=reference, expected=contrast[0])
             )
         found += _level_fields(
-            hid, program, known.get(estimand["exposure"]["variable"]) or {}, contrast
+            hid, program, derived.known_of(ws).get(estimand["exposure"]["variable"]) or {}, contrast
         )
         if isinstance(contrast, list):
             found += _relabelled(hid, program, estimand["exposure"]["variable"], contrast)

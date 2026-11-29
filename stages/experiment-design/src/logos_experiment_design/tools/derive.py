@@ -1,0 +1,144 @@
+"""derive_variable: the agent says that a hypothesis is tested through a column derived from the
+table's own (a rate, a difference, a product, a log or a z-score), with its reason. Code checks the
+sources, keeps the choice and builds the design again with the derived column as the exposure; the
+program holds the transform that makes it, and the lock question lists the choice as the agent's.
+Nothing here says that the derived column is the right reading of the hypothesis: that stays the
+reason the agent gave and the researcher's to object to."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff_decisions import EXPOSURE_FORM
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Actor, HarnessTool, current_workspace
+from logos_engine.harness.tool_rules import accepted
+from pydantic import BaseModel, Field
+
+from logos_experiment_design import derived, ledger
+from logos_experiment_design.tools.common import refuse, unknown_hypothesis
+from logos_experiment_design.workbench import build, state
+from logos_experiment_design.workspace import hypothesis_of, mapping
+
+DERIVE_VARIABLE = ActionType(
+    name="experiment_design.derive_variable", group=ActionGroup.object_drafting
+)
+
+#: The gaps that say a design was not built: a derived exposure that leaves one is refused.
+NOT_BUILT = ("design_not_built", "protocol_not_built")
+
+
+class DeriveArgs(BaseModel):
+    hypothesis_id: str
+    kind: Literal["ratio", "difference", "product", "log", "zscore"] = Field(
+        description="How the column is made: ratio (first over second), difference (first minus "
+        "second), product, log or zscore of one column."
+    )
+    variables: list[str] = Field(
+        description="The numeric columns it reads, in order: two for a ratio, difference or "
+        "product, one for log or zscore. One of them is the exposure of the hypothesis."
+    )
+    into: str = Field(
+        description="The name of the new column; it must not be a column of the table."
+    )
+    reason: str = Field(
+        "",
+        description="Why the hypothesis is about this derived quantity and not the raw column, in "
+        "one plain sentence the researcher reads in the lock question. Never a reason about the "
+        "size of an estimate.",
+    )
+    remove: bool = Field(
+        False, description="True takes the derived column away: the exposure is the raw column."
+    )
+
+
+def _gaps(ws: Any, hid: str) -> list[str]:
+    return [
+        g["text"]
+        for g in state.gaps_of(ws)
+        if g["field"] == hid or g["field"].startswith(f"{hid}.")
+    ]
+
+
+def _put(ws: Any, hid: str, value: dict[str, Any] | None) -> None:
+    held = {k: v for k, v in derived.choices_of(ws).items() if k != hid}
+    ws.put(derived.KEY, {**held, **({hid: value} if value is not None else {})}, Actor.code)
+
+
+def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    hid = args.hypothesis_id
+    if reason := unknown_hypothesis(ws, hid):
+        return refuse(reason)
+    hypothesis = hypothesis_of(ws, hid)
+    assert hypothesis is not None
+    before = derived.choice_of(ws, hid)
+    if args.remove:
+        if before is None:
+            return refuse(f"{hid} has no derived column to take away")
+        _put(ws, hid, None)
+    else:
+        reason = args.reason.strip()
+        if len(reason) < 20:
+            return refuse("reason is due: why the hypothesis is about this derived quantity")
+        if found := derived.problems(ws, hid, args.kind, args.variables, args.into.strip()):
+            return refuse("; ".join(found))
+        who = ledger.decider(ws, EXPOSURE_FORM, hid)
+        _put(
+            ws,
+            hid,
+            {
+                "kind": args.kind,
+                "variables": list(args.variables),
+                "into": args.into.strip(),
+                "reason": reason,
+                **who,
+            },
+        )
+    if mapping(ws, "programs").get(hid) is None:
+        _put(ws, hid, before)
+        return refuse(f"{hid} has no design yet; choose its family first")
+    build.rebuild(ctx, ws, hypothesis)
+    program = mapping(ws, "programs").get(hid) or {}
+    wanted = [args.into.strip()] if not args.remove else hypothesis["exposure"]
+    if program.get("exposure") != wanted:
+        # a design that does not hold is refused, and the design goes back to before
+        unheld = next(
+            (g["text"] for g in state.gaps_of(ws) if g["kind"] in NOT_BUILT and g["field"] == hid),
+            "the design does not hold with it",
+        )
+        _put(ws, hid, before)
+        build.rebuild(ctx, ws, hypothesis)
+        return refuse(unheld)
+    ledger.settle_objection(ws, EXPOSURE_FORM, hid)
+    return accepted(
+        hypothesis_id=hid,
+        exposure=program.get("exposure"),
+        derived=None if args.remove else derived.formula(derived.choice_of(ws, hid) or {}),
+        first_answer=(ws.get(state.FIRST_ANSWERS) or {}).get(hid),
+        gaps=_gaps(ws, hid),
+        note="the estimand, the protocol and the program now name this column as the exposure and "
+        "the program makes it from its sources; the lock question lists it with your reason",
+    )
+
+
+def derive_tools() -> list[HarnessTool]:
+    return [
+        HarnessTool(
+            Tool(
+                "derive_variable",
+                "Test a hypothesis through a column derived from the table's own, when the "
+                "hypothesis is about a quantity the table does not hold as a column (a rate such "
+                "as one column per another, a difference, a product, a log or a z-score). Give "
+                "its kind, the numeric columns it reads (one of them the hypothesis's exposure), "
+                "the new column's name and your reason. The design is built again with the "
+                "derived column as the exposure; the lock question lists it as your choice.",
+                DeriveArgs,
+                _derive,
+                mutates=True,
+            ),
+            DERIVE_VARIABLE.name,
+        )
+    ]

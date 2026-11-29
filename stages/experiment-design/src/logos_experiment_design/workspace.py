@@ -492,7 +492,8 @@ READABLE = (
     "outcome_floors", "floor_choices",
     "family_menu", "first_answers", "lock_reminded", "teach_back", "round",
     "tried_designs", "workbench", "research_ledger", "evidence_cards",
-    "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
+    "workbench_gaps", "derived_choices", "population_choices", "negative_control_choices",
+    "fork_choices",
     "rival_untested",
 )  # fmt: skip
 

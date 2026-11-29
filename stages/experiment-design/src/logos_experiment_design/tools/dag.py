@@ -11,7 +11,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import adjustment, ledger
+from logos_experiment_design import adjustment, derived, ledger
 from logos_experiment_design.science.dag import (
     backdoor_problems,
     dag_problems,
@@ -154,6 +154,11 @@ def barred_reason(
         return "it is a key"
     if name in adjustment.near_copies_of(ws, {outcome}):
         return "it is a near copy of the outcome"
+    if (made := derived.choice_of(ws, hid)) is not None and name in made["variables"]:
+        return (
+            f"the exposure {made['into']} is {derived.formula(made)}, so {name} is the exposure "
+            "under its own name"
+        )
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     if name in adjustment.exposure_copies_of(ws, exposure):
         return "it is a copy of the exposure: " + adjustment.COPY_REASON
@@ -280,7 +285,7 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
     exposure, outcome = _variables_of_claim(ws, hid, hypothesis)
     found = _answer_problems(ws, dag, exposure)
     if not found:
-        found = dag_problems(dag, exposure, outcome, set(variables_of(ws)))
+        found = dag_problems(dag, exposure, outcome, set(derived.known_of(ws)))
     barred = list(dag.get("barred_confounders") or [])
     if not found:
         found = [
