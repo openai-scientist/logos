@@ -346,6 +346,9 @@ async def _heal_inputs(db, app_state, run, stage, problem, limit: int) -> bool:
             else "A file the stage needs could not be found. Upload the dataset again."
         )
     stage.failure = {**stage.failure, "code": code, "message": message}
+    if kind == "missing_input":
+        # the stage that was accepted without it is the one to send back: the attention names it
+        stage.failure = {**stage.failure, "send_back_to": producer, "missing": schema}
     await _hand_over(db, app_state, run, stage, used, code)
     return False
 
