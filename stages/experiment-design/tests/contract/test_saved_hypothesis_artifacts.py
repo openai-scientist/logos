@@ -127,10 +127,12 @@ def test_a_secondary_hypothesis_with_no_exposure_is_left_out_and_a_broken_primar
     saved = _saved("hypothesis.set.v1.json")
     primary = next(e for e in saved["hypotheses"] if e["primary"])
     other = next(e for e in saved["hypotheses"] if not e["primary"])
+    held = other["exposure"]
     other["exposure"] = []
     kept = _prelude_of(tmp_path, saved).get("hypotheses")
     assert other["id"] not in [h["id"] for h in kept]  # left out
     assert [h["id"] for h in kept if h["primary"]] == [primary["id"]]  # the primary is unchanged
+    other["exposure"] = held  # the other one is fine: only the primary is broken now
     primary["exposure"] = []
     with pytest.raises(StepError, match=saved["id"]):  # the stage stops and names the set
         _prelude_of(tmp_path, saved)
