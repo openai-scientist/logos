@@ -15,6 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    or_,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -116,6 +117,16 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+def same_data_as(sha256: str, content_sha256: str | None):
+    """The one test of "the same data" between dataset versions: the same file bytes, or the same
+    content hash (the data saved again). Everything that asks whether a look at one file spent
+    another uses it."""
+    same = [DatasetVersion.sha256 == sha256]
+    if content_sha256:
+        same.append(DatasetVersion.content_sha256 == content_sha256)
+    return or_(*same)
 
 
 CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")

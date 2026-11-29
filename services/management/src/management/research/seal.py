@@ -208,11 +208,8 @@ async def seal_confirmatory(db, app_state, run, plan: RunArtifact) -> bool:
         if opened is not None:
             return False
         # the one place a confirmatory seal is decided: not on rows another run already opened
-        rows = await run_split_digest(db, app_state, run)
-        if rows is not None and (
-            spent := await partitions.spent_part(
-                db, run, snapshot_sha256=load(run).dataset.snapshot_sha256, rows=rows
-            )
+        if spent := await partitions.spent_part(
+            db, run, snapshot_sha256=load(run).dataset.snapshot_sha256
         ):
             raise spent.error()
         return True
@@ -290,14 +287,14 @@ async def write_seal(
     seal.receipt_id = receipt.id
     db.add(seal)
     await db.flush()
-    if seal.confirmatory and seal.split_mask_sha256 is not None:
+    if seal.confirmatory:
         await partitions.append(
             db,
             run,
             part=partitions.CONFIRMATION,
             state="sealed",
             snapshot_sha256=seal.snapshot_sha256,
-            rows=seal.split_mask_sha256,
+            rows=seal.split_mask_sha256 or partitions.UNKNOWN_ROWS,
         )
     return seal
 

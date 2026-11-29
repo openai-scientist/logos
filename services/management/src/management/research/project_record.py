@@ -445,7 +445,7 @@ _QUESTION_CHARS = 200
 
 
 #: Gate payload keys that describe the question, not the answer: a retry compares without them.
-QUESTION_KEYS = ("question", "topic")
+QUESTION_KEYS = ("question", "topic", "gate_action")
 #: The topic of the question that asks, column by column, what the exposure could have changed.
 TIMING_TOPIC = "timing"
 #: The topic of a smallest effect that matters the researcher stated.
@@ -454,9 +454,11 @@ MARGIN_TOPIC = "margin"
 
 def gate_question(gate: dict[str, Any] | None) -> dict[str, str]:
     """The decision a gate asks, to be kept with the answer: the first line of its prompt without
-    the frame label (``question``) and its header in lower case (``topic``); each is left out when
-    the gate has none."""
+    the frame label (``question``), its header in lower case (``topic``) and the name the engine
+    gave to what it decides (``gate_action``); each is left out when the gate has none."""
     found: dict[str, str] = {}
+    if isinstance((action := (gate or {}).get("action")), str) and action:
+        found["gate_action"] = action
     header = (gate or {}).get("header")
     if isinstance(header, str) and header.strip():
         found["topic"] = header.strip().lower()

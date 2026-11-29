@@ -12,14 +12,17 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from logos_contract.artifacts import PARTITION_SPENT, PartitionPart, PartitionState, PartitionView
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from management.core.errors import APIError
+from management.datasets.models import DatasetVersion, same_data_as
 from management.research.models import ProjectRecord, ResearchRun
 
 KIND = "partition"
 #: The part a confirmatory seal fixes and an unseal opens.
 CONFIRMATION: PartitionPart = "confirmation"
+#: The rows of a record written when the split of the run was not known.
+UNKNOWN_ROWS = "unknown"
 #: The reason sent with the refusal of a confirmatory seal on a spent part.
 REFUSED_REASON = "M05.PARTITION_SPENT"
 
@@ -83,20 +86,27 @@ async def append(
     return True
 
 
-async def _unsealed(db, snapshot_sha256: str, rows: str | None, part: str | None = None):
-    query = select(ProjectRecord).where(
-        ProjectRecord.kind == KIND,
-        ProjectRecord.snapshot_sha256 == snapshot_sha256,
+async def _records(db, snapshot_sha256: str) -> list[ProjectRecord]:
+    """The ledger records of the same data as ``snapshot_sha256``: a file whose bytes differ but
+    whose content is the same spends the same rows (the one test is ``same_data_as``)."""
+    content = await db.scalar(
+        select(DatasetVersion.content_sha256)
+        .where(DatasetVersion.sha256 == snapshot_sha256, DatasetVersion.content_sha256.is_not(None))
+        .limit(1)
     )
-    if rows is not None:
-        query = query.where(ProjectRecord.rows == rows)
-    found = (await db.scalars(query.order_by(ProjectRecord.recorded_at))).all()
-    return [
-        r
-        for r in found
-        if (r.payload or {}).get("status") == "unsealed"
-        and (part is None or (r.payload or {}).get("part") == part)
-    ]
+    files = select(DatasetVersion.sha256).where(same_data_as(snapshot_sha256, content))
+    found = await db.scalars(
+        select(ProjectRecord)
+        .where(
+            ProjectRecord.kind == KIND,
+            or_(
+                ProjectRecord.snapshot_sha256 == snapshot_sha256,
+                ProjectRecord.snapshot_sha256.in_(files),
+            ),
+        )
+        .order_by(ProjectRecord.recorded_at)
+    )
+    return list(found)
 
 
 async def spent_part(
@@ -104,16 +114,21 @@ async def spent_part(
     run: ResearchRun,
     *,
     snapshot_sha256: str,
-    rows: str,
     part: PartitionPart = CONFIRMATION,
     own: bool = False,
 ) -> Spent | None:
     """The refusal of a confirmatory seal for ``run`` on ``part``, or None when no other run
-    unsealed it. The run's own unseal is not counted for a seal: a lock after it is not
+    unsealed it. Any unseal of the same data spends it, whatever split drew the rows: a different
+    split of the same rows overlaps the opened part, and an unseal whose split is not known spent
+    some of them. The run's own unseal is not counted for a seal: a lock after it is not
     confirmatory. ``own`` counts it: code that is about to read the part confirms nothing once
     any run, this one included, opened it."""
     earlier = [
-        r for r in await _unsealed(db, snapshot_sha256, rows, part) if own or r.run_id != run.id
+        r
+        for r in await _records(db, snapshot_sha256)
+        if (r.payload or {}).get("status") == "unsealed"
+        and (r.payload or {}).get("part") == part
+        and (own or r.run_id != run.id)
     ]
     if not earlier:
         return None
@@ -126,13 +141,7 @@ async def partition_views(db, run: ResearchRun, snapshot_sha256: str | None) -> 
     that was sealed or unsealed, with the runs of the project that unsealed it."""
     if snapshot_sha256 is None:
         return []
-    found = (
-        await db.scalars(
-            select(ProjectRecord)
-            .where(ProjectRecord.kind == KIND, ProjectRecord.snapshot_sha256 == snapshot_sha256)
-            .order_by(ProjectRecord.recorded_at)
-        )
-    ).all()
+    found = await _records(db, snapshot_sha256)
     parts: dict[tuple[str, str], list[ProjectRecord]] = {}
     for record in found:
         part = (record.payload or {}).get("part")

@@ -29,10 +29,10 @@ async def stage(state):
         return await db.get(StageRun, UUID(state[4]["current_stage"]["stage_run_id"]))
 
 
-async def question(state):
+async def question(state, action=None):
     row = await stage(state)
     return await state[5]["hypothesis"].open_question_gate(
-        row.engine_run_id, step_key="scope", options=["a", "b"], default="a"
+        row.engine_run_id, step_key="scope", options=["a", "b"], default="a", action=action
     )
 
 
@@ -44,8 +44,9 @@ async def answer(state, gate, payload):
     )
 
 
-async def test_light_answers_question_gate(interaction):
-    gate = await question(interaction)
+@pytest.mark.parametrize("action", [None, "execution.unseal"])
+async def test_light_answers_question_gate(interaction, action):
+    gate = await question(interaction, action)
     response = await answer(interaction, gate, {"action": "answer", "option_id": "b"})
     assert response.status_code == 200, response.text
     assert (await stage(interaction)).open_gate is None
@@ -54,6 +55,8 @@ async def test_light_answers_question_gate(interaction):
         assert decision.action == "answer_gate" and decision.payload["option_id"] == "b"
         # the answer keeps the decision it answered, so the project record can say what was decided
         assert decision.payload["question"] == gate.prompt.splitlines()[0]
+        # and the name the engine gave it, which the unseal reads to know which gate was approved
+        assert decision.payload.get("gate_action") == action
 
 
 async def test_the_runs_open_gate_carries_the_data_of_its_question(interaction):
