@@ -138,10 +138,12 @@ def problems(ws: Workspace, hid: str, kind: str, variables: list[str], into: str
         elif row.get("type") != "numeric":
             found.append(f"{name} is of type {row.get('type')}; a derived column reads numbers")
     exposure = hypothesis.get("exposure") or []
-    if len(exposure) != 1 or not set(variables) & set(exposure):
+    # one exposure column, or the parts of the derived column named as the exposure (a rate the
+    # hypothesis stated as its two columns): the derived column replaces every one of them
+    if not exposure or not set(exposure) <= set(variables):
         found.append(
-            f"{hid} names {', '.join(exposure)} as its exposure; the "
-            "derived column is built from it, so name it among the variables"
+            f"{hid} names {', '.join(exposure)} as its exposure; the derived column is built "
+            "from it, so name every exposure column among the variables"
         )
     if not into.strip() or not _NAME.match(into.strip()):
         found.append("into is a new column name of letters, digits, underscore or space")
