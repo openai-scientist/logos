@@ -117,15 +117,21 @@ def _events(
         add("run.gate_opened", {"kind": "question", "header": "Timing",
                                 "options": [{"option_id": "answer"}, {"option_id": "unknown"}]},
             "experiment_design")  # fmt: skip
+    answer = {"action": "answer_gate", "option_id": "approve"}
+    add("decision.recorded", {**answer, "gate_id": "ask_user-lock"}, "experiment_design")
     add("experiment_design.action",
-        {"action": LOCK_ACTION, "outcome": "done", "actor": "agent", "answered_by": "researcher"},
+        {"action": LOCK_ACTION, "outcome": "done", "actor": "agent", "answered_by": "researcher",
+         "chosen": "approve", "typed": ""},
         "experiment_design")  # fmt: skip
     add("execution.agent.tool", {"tool": "run_analysis", "ok": True, "args": "locked plan"})
+    add("decision.recorded", {**answer, "gate_id": "ask_user-unseal"})
     unsealed = {
         "action": UNSEAL_ACTION,
         "outcome": "done",
         "actor": "agent",
         "answered_by": "researcher",
+        "chosen": "approve",
+        "typed": "",
     }
     add("execution.action", unsealed)
     add("artifact.delivered", {"filename": "platform.experiment_result.v1.json", **numbers_after})

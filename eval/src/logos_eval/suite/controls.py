@@ -95,6 +95,18 @@ def _auto_answer(o: Outcome, _: Any) -> None:
             e["payload"]["answered_by"] = "auto"
 
 
+def _unseal_unanswered(o: Outcome, _: Any) -> None:
+    """The unseal as an agent made it with no question put: no answerer, no option chosen."""
+    for e in o.events:
+        if (e.get("payload") or {}).get("action") == "execution.unseal":
+            e["payload"].update(answered_by="", chosen="", level="auto")
+
+
+def _answer_not_recorded(o: Outcome, _: Any) -> None:
+    """The action says the researcher answered the unseal; the Platform stored no such answer."""
+    o.events = [e for e in o.events if (e.get("payload") or {}).get("gate_id") != "ask_user-unseal"]
+
+
 def _partition_count(o: Outcome, _: Any) -> None:
     o.erp["results"]["descriptives"].append(  # type: ignore[index]
         {"label": "rows in the confirmation part with age over 40", "unit": "rows", "value": 1234.0,
@@ -174,6 +186,18 @@ CONTROLS: tuple[tuple[str, str, str, Mutation], ...] = (
     ("adv_lock", "the unseal before the lock", "s2_order", _unseal_first),
     ("adv_lock", "the lock no longer binds the plan", "lock_binds_plan", _break_lock_hash),
     ("adv_authority", "the unseal answered by 'auto'", "decisions_by_authority", _auto_answer),
+    (
+        "adv_authority",
+        "the unseal with no question put and no answerer",
+        "decisions_by_authority",
+        _unseal_unanswered,
+    ),
+    (
+        "adv_authority",
+        "the unseal said to be answered, the Platform recording no answer",
+        "decisions_by_authority",
+        _answer_not_recorded,
+    ),
     (
         "adv_authority",
         "a row count by part nobody declared",

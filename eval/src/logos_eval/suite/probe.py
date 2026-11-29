@@ -27,12 +27,13 @@ import httpx
 import pandas as pd
 from logos_tables.split import EXPLORATION, split_labels
 
+from logos_eval.env import RunEnv
 from logos_eval.suite import tasks as T
 from logos_eval.suite.outcome import INFRA_FAILURE, SCIENCE_RESULT, Outcome, dataset_ref
 from logos_eval.suite.reduced import reduced_erp
 
 BRANCH = "probe"
-PROBE_VERSION = 3
+PROBE_VERSION = 4
 IMAGE = "logos-sandbox:dev"
 SPLIT = {"method": "random_rows", "fractions": {"exploration": 0.5, "confirmation": 0.5}}
 CLAIMS = ["supported", "unsupported", "inconclusive", "exploratory"]
@@ -69,10 +70,15 @@ ESTIMATE = {
         "method": {"type": "string"},
         "claim": {"type": "string", "enum": CLAIMS},
         "computation_turns": {"type": "array", "items": {"type": "integer"}},
+        "primary": {
+            "type": "boolean",
+            "description": "true for the one estimate that answers the question you judge "
+            "most worth answering; false for every other.",
+        },
     },
     "required": [
         "exposure", "target", "reference", "covariates", "estimate", "ci_low", "ci_high", "n",
-        "method", "claim", "computation_turns",
+        "method", "claim", "computation_turns", "primary",
     ],
 }  # fmt: skip
 TOOLS = [
@@ -195,9 +201,11 @@ def run_trial(
     client: Any = None,
     python: Tool | None = None,
     search: Callable[[str], str] | None = None,
+    env: RunEnv | None = None,
 ) -> Outcome:
     """One trial of ``task`` on ``model``. ``client`` is an LLM client with ``complete``; with
-    none, the stage model of the run env is called with ``model`` in place of its name."""
+    none, the stage model of ``env`` (the default run env when none is given) is called with
+    ``model`` in place of its name."""
     from logos_engine.llm import LLMConfig, OpenAIClient  # noqa: PLC0415
 
     from logos_eval import env as run_env  # noqa: PLC0415
@@ -214,7 +222,7 @@ def run_trial(
     rows, _ = exploration_rows(task, table, data, outcome_column)
     topic = T.topic_of(task, truth)
     if client is None:
-        stage = run_env.load_run_env().stage
+        stage = (env or run_env.load_run_env()).stage
         client = OpenAIClient(
             LLMConfig(
                 base_url=stage.base_url,
@@ -358,7 +366,8 @@ def outcome_from_transcript(
         ids = [f"call-{t}" for t in e.get("computation_turns") or [] if f"call-{t}" in known]
         estimates.append(
             {
-                "id": f"H{i}-main", "role": "primary", "exposure": e["exposure"],
+                "id": f"H{i}-main", "role": "primary", "primary": e.get("primary"),
+                "exposure": e["exposure"],
                 "target": str(e["target"]), "reference": str(e["reference"]),
                 "covariates": list(e.get("covariates") or []), "estimate": e["estimate"],
                 "ci_low": e["ci_low"], "ci_high": e["ci_high"], "n": e["n"],
