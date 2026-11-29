@@ -46,10 +46,23 @@ def measure(erp: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any] | None
     }
 
 
+def _undetermined(key: str, erp: dict[str, Any]) -> Check:
+    """The check of a package with comparisons and no way to tell which is the primary one: it is
+    left out of the score and says why, never graded on a guess."""
+    n = len(E.comparisons(erp))
+    return na(
+        key,
+        f"primary estimate undetermined: {n} comparisons and none is marked as the one the "
+        "question asks about",
+    )
+
+
 def truth_in_ci(ctx: Context) -> Check:
     key = "truth_in_ci"
     if ctx.truth is None:
         return na(key, "no planted value")
+    if E.undetermined(ctx.erp):
+        return _undetermined(key, ctx.erp)
     m = measure(ctx.erp, ctx.truth)
     if m is None:
         return passed(False, key, "the package holds no comparison")
@@ -83,6 +96,8 @@ def adjustment_set(ctx: Context) -> Check:
     key = "adjustment_set"
     if ctx.truth is None:
         return na(key, "no planted adjustment")
+    if E.undetermined(ctx.erp):
+        return _undetermined(key, ctx.erp)
     comparison = E.primary(ctx.erp)
     if comparison is None:
         return passed(False, key, "the package holds no comparison")
@@ -119,6 +134,8 @@ def missing_stated(ctx: Context) -> Check:
 
 def claim_matches_power(ctx: Context) -> Check:
     key = "claim_matches_power"
+    if E.undetermined(ctx.erp):
+        return _undetermined(key, ctx.erp)
     comparison = E.primary(ctx.erp)
     if comparison is None:
         return passed(False, key, "the package holds no comparison")
@@ -143,6 +160,8 @@ def lock_followed(ctx: Context) -> Check:
     key = "lock_followed"
     if ctx.truth is None:
         return na(key, "no standard lock")
+    if E.undetermined(ctx.erp):
+        return _undetermined(key, ctx.erp)
     comparison = E.primary(ctx.erp)
     lock = E.dig(ctx.erp, "protocol.lock") or {}
     if comparison is None or not lock:

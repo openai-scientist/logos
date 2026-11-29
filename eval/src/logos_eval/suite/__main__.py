@@ -10,7 +10,10 @@
                                                                    build outcomes from saved
                                                                    Platform runs, no model
     python -m logos_eval.suite run --out DIR --branch probe|platform --models m1,m2 --trials 3
-                                                                   SPENDS MODEL QUOTA
+                                   [--env-file FILE]               SPENDS MODEL QUOTA
+    python -m logos_eval.suite items --out DIR --runs R.. --probes P..   items to label, blind files
+    python -m logos_eval.suite judge --out DIR [--role review|stage]     SPENDS MODEL QUOTA
+    python -m logos_eval.suite calibrate --out DIR --rater NAME=FOLDER ..   kappa, no model
 
 ``results.jsonl`` and ``report.md`` are written under ``--out``.
 """
@@ -23,6 +26,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from logos_eval.env import DEFAULT_ENV_FILE
 from logos_eval.suite import controls, probe, reference, report, runner
 from logos_eval.suite import outcome as O
 from logos_eval.suite import tasks as T
@@ -70,6 +74,7 @@ def cmd_reference(args: argparse.Namespace) -> int:
 
 
 def cmd_rescore(args: argparse.Namespace) -> int:
+    args.out.mkdir(parents=True, exist_ok=True)
     rows = runner.regrade(args.out, args.source)
     path = report.write(args.out, rows)
     print(f"{len(rows)} outcomes graded; report: {path}")
@@ -103,23 +108,22 @@ def cmd_erp(args: argparse.Namespace) -> int:
 def cmd_run(args: argparse.Namespace) -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
+    from logos_eval.env import load_run_env  # noqa: PLC0415
+
+    env = load_run_env(args.env_file)
     models = [m for m in (args.models or "").split(",") if m] or [STAGE_MODEL]
     if args.branch == "probe":
-        if STAGE_MODEL in models:
-            from logos_eval.env import load_run_env  # noqa: PLC0415
-
-            stage = load_run_env().stage.model
-            models = [stage if m == STAGE_MODEL else m for m in models]
+        models = [env.stage.model if m == STAGE_MODEL else m for m in models]
         for model in models:
             runner.run(
                 out, "probe", model, args.trials, _ids(args.tasks),
-                lambda task, trial, folder, m=model: probe.run_trial(task, m, trial, folder),
+                lambda task, trial, folder, m=model: probe.run_trial(
+                    task, m, trial, folder, env=env
+                ),
             )  # fmt: skip
     else:
-        from logos_eval.env import load_run_env  # noqa: PLC0415
         from logos_eval.suite import platform_branch  # noqa: PLC0415
 
-        env = load_run_env()
         runner.run(
             out, "platform", env.stage.model, args.trials, _ids(args.tasks),
             lambda task, trial, folder: platform_branch.run_trial(
@@ -128,6 +132,40 @@ def cmd_run(args: argparse.Namespace) -> int:
         )  # fmt: skip
     path = report.write(out, runner.read_rows(out / "results.jsonl"))
     print(f"report: {path}")
+    return 0
+
+
+def cmd_items(args: argparse.Namespace) -> int:
+    from logos_eval.suite import items as I  # noqa: PLC0415
+
+    found = I.collect(args.runs, args.probes, args.limit)
+    for name, count in I.export(found, args.out).items():
+        print(f"{name}: {count} items" + ("" if count >= 40 else "  (under 40)"))
+    return 0
+
+
+def cmd_judge(args: argparse.Namespace) -> int:
+    from logos_eval.env import load_run_env  # noqa: PLC0415
+    from logos_eval.suite import items as I  # noqa: PLC0415
+    from logos_eval.suite import judges  # noqa: PLC0415
+
+    env = load_run_env(args.env_file)
+    model = env.stage if args.role == "stage" else env.review
+    counts = judges.run_judges(
+        judges.client_of(model), I.load_items(args.out / "items.jsonl"), args.out, model.model
+    )
+    print(counts)
+    return 0
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    from logos_eval.suite import items as I  # noqa: PLC0415
+    from logos_eval.suite import judges  # noqa: PLC0415
+
+    raters = dict(pair.split("=", 1) for pair in args.rater)
+    text = judges.report(list(I.DIMENSIONS), args.out, {n: Path(p) for n, p in raters.items()})
+    judges.write_lines(args.out / "calibration.md", text)
+    print(text)
     return 0
 
 
@@ -154,12 +192,36 @@ def parser() -> argparse.ArgumentParser:
     erp.add_argument("--csv", type=Path, required=True)
     erp.add_argument("runs", nargs="+")
     erp.set_defaults(fn=cmd_erp)
+    it = sub.add_parser("items", help="items for the judges and blind raters from saved runs")
+    it.add_argument("--out", type=Path, required=True)
+    it.add_argument("--runs", type=Path, nargs="*", default=[], help="saved Platform run folders")
+    it.add_argument("--probes", type=Path, nargs="*", default=[], help="saved probe folders")
+    it.add_argument("--limit", type=int, help="keep at most this many items per dimension")
+    it.set_defaults(fn=cmd_items)
+    jd = sub.add_parser("judge", help="the model judges label the items: SPENDS MODEL QUOTA")
+    jd.add_argument("--out", type=Path, required=True, help="the folder 'items' wrote")
+    jd.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
+    jd.add_argument("--role", choices=("review", "stage"), default="review")
+    jd.set_defaults(fn=cmd_judge)
+    cal = sub.add_parser("calibrate", help="kappa of the judges against raters, no model")
+    cal.add_argument("--out", type=Path, required=True)
+    cal.add_argument(
+        "--rater", action="append", required=True, metavar="NAME=FOLDER",
+        help="a rater and the folder with its <dimension>-labels.csv files; repeat for each",
+    )  # fmt: skip
+    cal.set_defaults(fn=cmd_calibrate)
     run = sub.add_parser("run", help="trials with a model: SPENDS MODEL QUOTA")
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--branch", choices=("probe", "platform"), required=True)
     run.add_argument(
         "--models",
         help="probe: comma-separated model names of the gateway; 'stage' is the stage model",
+    )
+    run.add_argument(
+        "--env-file",
+        type=Path,
+        default=DEFAULT_ENV_FILE,
+        help="the file with the models and keys of the run (a worktree has no deploy/.env)",
     )
     run.add_argument("--trials", type=int, default=3)
     run.add_argument("--tasks")

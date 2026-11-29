@@ -46,12 +46,36 @@ def comparisons(erp: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def primary(erp: dict[str, Any]) -> dict[str, Any] | None:
-    """The comparison the question asks about: the one with the role ``primary``, else the first."""
+    """The comparison the question asks about, by what the package marks and never by its order.
+
+    A comparison with the role ``primary`` is the estimate of its hypothesis; when the package
+    holds one it is that one (a lone comparison with no role is the only one there is). When it
+    holds several, the hypothesis whose ``priority`` is ``primary`` says which; with none marked
+    (or several) there is no way to tell and the answer is ``None``: the primary estimate is
+    undetermined, and a grader that needs it says so instead of reading the first."""
     found = comparisons(erp)
-    for c in found:
-        if c.get("role") == "primary":
-            return c
-    return found[0] if found else None
+    mains = [c for c in found if c.get("role") == "primary"] or (
+        found if len(found) == 1 and "role" not in found[0] else []
+    )
+    if len(mains) <= 1:
+        return mains[0] if mains else None
+    marked = {
+        h.get("hypothesis_id")
+        for h in spec(erp).get("hypotheses") or []
+        if isinstance(h, dict) and h.get("priority") == "primary"
+    }
+    analyses = {
+        a.get("analysis_id"): set(a.get("hypothesis_ids") or [])
+        for a in spec(erp).get("analyses") or []
+        if isinstance(a, dict)
+    }
+    chosen = [c for c in mains if marked & analyses.get(c.get("analysis_id"), set())]
+    return chosen[0] if len(chosen) == 1 else None
+
+
+def undetermined(erp: dict[str, Any]) -> bool:
+    """The package holds comparisons and none of them can be called the primary one."""
+    return bool(comparisons(erp)) and primary(erp) is None
 
 
 def verdicts(erp: dict[str, Any]) -> list[dict[str, Any]]:

@@ -56,7 +56,9 @@ def reduced_erp(
     """The package. Each estimate: ``id``, ``exposure``, ``target``, ``reference``,
     ``covariates``, ``estimate``, ``ci_low``, ``ci_high``, ``n``, ``method``, ``run_ids``,
     ``claim`` (an assessment value), and optionally ``role``, ``second_path``, ``direction``,
-    ``min_effect``, ``why_adjusted`` and ``hypothesis_id``."""
+    ``min_effect``, ``why_adjusted``, ``hypothesis_id`` and ``primary`` (a bool: whether this is
+    the estimate the question asks about; the hypothesis gets the priority it says, and none when
+    the branch did not say)."""
     comparisons, observations, treatments, inputs, analyses, verdicts, findings, hyps = (
         [], [], [], [], [], [], [], [],
     )  # fmt: skip
@@ -94,7 +96,10 @@ def reduced_erp(
                 "hypothesis_ids": [hid],
             }
         )  # fmt: skip
-        hyps.append({"hypothesis_id": hid, "statement": e.get("statement") or question})
+        hyp = {"hypothesis_id": hid, "statement": e.get("statement") or question}
+        if isinstance(e.get("primary"), bool):  # left out where the branch did not say
+            hyp["priority"] = "primary" if e["primary"] else "secondary"
+        hyps.append(hyp)
         comparison_id = e["id"]
         comparisons.append(
             {

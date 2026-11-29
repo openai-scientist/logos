@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from logos_engine.provider import ProviderUnavailable
+
 from logos_eval.suite import graders
 from logos_eval.suite import tasks as T
 from logos_eval.suite.graders.base import FAIL, NA, PASS
@@ -127,7 +129,15 @@ def run(
             folder = (
                 out / "trials" / branch / (model or "none").replace("/", "_") / task.id / str(trial)
             )
-            rows.append(save(out, trial_fn(task, trial, folder), task))
+            try:
+                outcome = trial_fn(task, trial, folder)
+            except ProviderUnavailable as exc:
+                # the provider outlasted its retries: this trial could not be judged, the next can
+                outcome = Outcome(
+                    task_id=task.id, branch=branch, model=model, trial=trial, kind=INFRA_FAILURE,
+                    infra={"code": "PROVIDER_UNAVAILABLE", "message": str(exc)[:300]},
+                )  # fmt: skip
+            rows.append(save(out, outcome, task))
     return rows
 
 
