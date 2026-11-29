@@ -545,6 +545,7 @@ def test_the_agents_words_at_the_selection_gate_hold_no_number_the_workspace_lac
         assert guard("H1 and H3 read the two outcomes the question names.") is None  # control
         assert guard("The effect is 0.4217 for H1.") is not None
         assert guard("The effect is {{ref:analysis.h1}} for H1.") is None
-        assert guard("x" * 401) is not None
+        assert guard("x" * 401) is None  # a little over the asked length is kept
+        assert guard("x" * 801) is not None
     shown = _describe(ws, SelectArgs(**{**_select_args(ids), "explanation": "My own words."}))
     assert shown.startswith("My own words.")
