@@ -6,7 +6,12 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import HYPOTHESIS_HYPOTHESES, PLATFORM_DATASET, PLATFORM_EXPERIMENT_RESULT
+from logos_contract import (
+    HYPOTHESIS_HYPOTHESES,
+    PLATFORM_DATASET,
+    PLATFORM_EXPERIMENT_RESULT,
+    OutputDecl,
+)
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
@@ -320,6 +325,15 @@ def _flow_fakes(harness):
     fakes["experiment_design"].primary_content = blob(PLAN)
     fakes["execution"].primary_content = blob(BUNDLE)
     fakes["execution"].extra_artifacts = [(PLATFORM_EXPERIMENT_RESULT, blob({"results": []}))]
+    execution = fakes["execution"].capabilities
+    fakes["execution"].capabilities = execution.model_copy(
+        update={
+            "output_schemas": [
+                *execution.output_schemas,
+                OutputDecl(schema=PLATFORM_EXPERIMENT_RESULT),
+            ]
+        }
+    )
     return fakes
 
 
@@ -490,6 +504,31 @@ async def test_a_research_run_completes_at_execution_and_a_manuscript_reads_its_
     assert again.json()["data"]["run_id"] != manuscript
     assert await flow.run_status(source) == "completed"
     assert await flow.package(source) == package_hash
+
+
+async def handoff_stops(flow, run_id):
+    events = (await flow.client.get(flow.url(run_id, "/events"))).json()["data"]
+    return [
+        e["payload"]
+        for e in events
+        if e["type"] == "attention.required"
+        and e["payload"].get("reason") == "next_stage_input_missing"
+    ]
+
+
+async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can_still_be_accepted(
+    flow,
+):
+    handed = await flow.start("research")
+    await flow.through_execution(handed)
+    assert await handoff_stops(flow, handed) == []  # positive control: a package was made
+
+    flow.fakes["execution"].extra_artifacts = []
+    bare = await flow.start("research")
+    await flow.through_execution(bare)  # accepting still works
+    stops = await handoff_stops(flow, bare)
+    assert [s["missing"] for s in stops] == [[PLATFORM_EXPERIMENT_RESULT]]
+    assert await flow.run_status(bare) == "completed"
 
 
 async def test_a_manuscript_asked_on_a_package_that_changed_is_refused(flow):
