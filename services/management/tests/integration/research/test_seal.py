@@ -85,6 +85,7 @@ SPEC = {
             "controls": [],
             "plan_section": "## Experiment E1",
             "family": "mean_difference",
+            "outcome": ["score"],
             "reference_level": "control",
         }
     ],
@@ -381,6 +382,40 @@ async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken
         }
     else:
         assert [s.confirmatory for s in seals] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("unsealed", "bound"), [(False, ["score"]), (True, [])], ids=["sealed", "unsealed"]
+)
+async def test_a_table_job_of_a_sealed_run_carries_the_outcomes_the_lock_fixed(
+    env, unsealed, bound
+):
+    harness, _, _, _, version, _ = env
+    run = await _sealed_run(env)
+    if unsealed:  # positive control: the guard lets go with the unseal
+        async with harness.factory() as db:
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=UUID(run["id"]),
+                    lock_id="lock-1",
+                    unsealed_at=datetime.now(UTC),
+                    last_confirmatory_at=datetime.now(UTC),
+                    approved_by="user",
+                )
+            )
+            await db.commit()
+    stage = await _stage(harness, run["id"], "execution")
+    call = {"op": "marginals", "args": {"columns": ["score"]}}
+    async with harness.client() as engine:
+        sent = await engine.post(
+            f"/api/v1/internal/engines/execution/runs/{stage.id}/jobs",
+            json=_job(call, version["id"]),  # no outcome named: the stage claims nothing
+            headers=ENGINE_KEY,
+        )
+    assert sent.status_code == 201, sent.text
+    async with harness.factory() as db:
+        (job,) = (await db.scalars(select(RunnerJob))).all()
+    assert job.request["table"]["blind_outcomes"] == bound
 
 
 CODE = "def analyze(frame):\n    return {}\n"
