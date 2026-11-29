@@ -133,6 +133,9 @@ def reconcile(ctx: Context) -> Check:
             continue
         else:
             covs = E.adjustment_of(ctx.erp, c) or []
+        if any(name not in frame.columns for name in (out_col, shape[0], *covs)):
+            skipped += 1  # a derived term (a ratio, a square) is not a column to refit with
+            continue
         delta_of = {}
         recomputed = {}
         for name, code in PARTS:
