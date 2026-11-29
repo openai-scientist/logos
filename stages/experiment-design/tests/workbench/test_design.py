@@ -352,3 +352,63 @@ def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as
     # taking it away puts the raw column back
     assert "error" not in world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
     assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "rules", "built", "locked"),
+    [
+        # the researcher read the 0s of a covariate as missing: code sets the rule from the answer
+        # and the lock adds their own line; a column of words has no number to read
+        (
+            [{"column": "WorkExp", "codes": [0.0]}, {"column": "Age", "codes": [0.0]}],
+            [{"variable": "WorkExp", "codes": [0.0], "source": "suspect_code:WorkExp"}],
+            [("code", "standing")],
+            [("code", "standing"), ("researcher", "confirmed")],
+        ),
+        # control: no answer to read as missing, no rule and no record
+        ([], [], [], []),
+    ],
+)
+def test_a_code_the_researcher_read_as_missing_is_a_rule_of_the_locked_program(
+    tmp_path, answers, rules, built, locked
+):
+    from logos_contract.handoff_decisions import ROWS_KEPT
+
+    from logos_experiment_design.workspace import put
+
+    ctx, ws = world.world(tmp_path)
+    put(ws, "missing_code_answers", answers)
+
+    def lines():
+        return [
+            (r.by, r.status)
+            for r in ledger.records(ws)
+            if r.kind == ROWS_KEPT and r.subject == "H1:codes:WorkExp"
+        ]
+
+    world.fill(ctx, ws, until="levels")
+    assert ws.get("programs")["H1"].get("missing_codes", []) == rules
+    assert lines() == built
+    world.fill(ctx, ws, until="lock", resume="levels")
+    assert "error" not in world.lock(ctx, ws)
+    assert lines() == locked
+    with bound_workspace(ws):
+        held = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")["program"]
+    assert held.get("missing_codes", []) == rules
+
+
+def test_only_a_missing_answer_with_a_number_is_a_code_read_as_missing():
+    from logos_experiment_design.prelude import _missing_code_answers
+
+    def said(column, values):
+        return {"kind": "suspect_code", "column": column, "answer": {"values": values}}
+
+    body = {
+        "confirmations": [
+            said("bmi", {"0": "missing", "99": "keep"}),
+            said("age", {"0": "keep"}),
+            said("glucose", {"zero": "missing"}),
+            {"kind": "outcome_floor", "column": "g3", "answer": {"status": "exclude"}},
+        ]
+    }
+    assert _missing_code_answers(body) == [{"column": "bmi", "codes": [0.0]}]

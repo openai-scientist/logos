@@ -66,6 +66,7 @@ from .experiment_design import (
     ExperimentIndex,
     Fallback,
     IndexedExperiment,
+    MissingCodes,
     RowFilter,
     Transform,
 )
@@ -251,6 +252,7 @@ __all__ = [
     "Fallback",
     "IndexedExperiment",
     "DropRows",
+    "MissingCodes",
     "RowFilter",
     "Transform",
     "Quantity",

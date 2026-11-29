@@ -173,6 +173,26 @@ def _round(
     return kept or hypotheses
 
 
+def _missing_code_answers(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The codes the researcher read as missing at the data step, by column: the numbers of a
+    ``suspect_code`` answer marked ``missing``. A ``keep`` answer and no answer give nothing."""
+    found = []
+    for c in body.get("confirmations") or []:
+        if c["kind"] != "suspect_code":
+            continue
+        codes = []
+        for value, said in ((c.get("answer") or {}).get("values") or {}).items():
+            try:
+                number = float(value)
+            except ValueError:
+                continue
+            if said == "missing" and number not in codes:
+                codes.append(number)
+        if codes:
+            found.append({"column": c["column"], "codes": sorted(codes)})
+    return found
+
+
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot and the hypothesis set; write the objects built from them."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", "dataset")
@@ -315,6 +335,9 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         ],
         Actor.code,
     )
+    # the codes the researcher read as missing at the data step, by column: only an answer of
+    # "missing" is kept, so a "keep" answer and no answer change nothing
+    put(ws, "missing_code_answers", _missing_code_answers(body), Actor.code)
     # A scale_shift finding lists the column first, then the column whose levels mark the rows.
     put(
         ws,

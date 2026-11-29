@@ -545,6 +545,21 @@ def build_analysis(
                 if _rated(variable)
                 else card_levels(variable)
             )
+    for rule in row.missing_codes:
+        if rule.variable not in columns.series:
+            continue
+        # a code the researcher read as missing is a missing cell before any transform reads it
+        coded = columns.numeric(rule.variable).isin(rule.codes)
+        columns.series[rule.variable] = columns.series[rule.variable].mask(coded)
+        if steps is not None:
+            shown = ", ".join(number_text(c) for c in rule.codes)
+            steps.append(
+                {
+                    "step": f"read {rule.variable} = {shown} as missing",
+                    "rows": len(kept),
+                    "missing": {rule.variable: int(coded.sum())},
+                }
+            )
     binarized: set[str] = set()
     for transform in row.transforms:
         if lacking := tuple(n for n in transform.variables if n not in columns.series):

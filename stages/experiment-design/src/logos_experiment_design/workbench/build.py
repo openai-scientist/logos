@@ -1091,6 +1091,64 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
     return {**row, "drop_rows": rules} if rules else row
 
 
+def _missing_codes_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """The program with the rule that reads as missing the codes of its outcome, exposure and
+    covariates that the researcher read as missing at the Dataset stage (``suspect_code`` answers
+    of ``missing``). Code applies their answer as it is: it sets the rule before the lock, from
+    their answer alone, so it is fixed before any confirmation row is read. A ``keep`` answer and
+    a column the program does not read set no rule."""
+    known = variables_of(ws)
+    read = {*row["outcome"], *row["exposure"], *row.get("covariates", [])}
+    rules = []
+    for a in ws.get("missing_code_answers") or []:
+        column = a["column"]
+        variable = known.get(column) or {}
+        if column not in read or not (
+            variable.get("type") == "numeric" or variable.get("measure") in NUMERIC_MEASURES
+        ):
+            continue
+        rule = {"variable": column, "codes": list(a["codes"]), "source": f"suspect_code:{column}"}
+        rules.append(rule)
+        shown = ", ".join(f"{c:g}" for c in rule["codes"])
+        ledger.write(
+            ws,
+            kind=ROWS_KEPT,
+            subject=ledger.left_out_subject(h["id"], f"codes:{column}"),
+            value={"missing_codes": [rule]},
+            # their answer is a fact of the file they gave at the data step; code applies it, and
+            # they approve the rule shown at the lock (approve_floor_rules)
+            by="code",
+            derived=True,
+            reason=(
+                f"code set this rule from the researcher's answer at the data step: they read "
+                f"{shown} in {column} as missing, so the main program reads those cells as "
+                "missing"
+            ),
+            evidence_refs=[rule["source"], *ledger.pair_ref(h)],
+        )
+    return {**row, "missing_codes": rules} if rules else row
+
+
+def _missing_codes_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -> None:
+    """A decided line with the cells the missing-code rule takes out of the main program. It is
+    counted on the exploration rows: the confirmation rows are not read before the unseal."""
+    split = releases.rows_arg(ws)
+    first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
+    if not row.get("missing_codes") or split is None or "n_used" not in first:
+        return
+    without = explore_row(ctx, ws, hid, {**row, "missing_codes": []}, split)
+    if "n_used" not in without:
+        return
+    for rule in row["missing_codes"]:
+        shown = ", ".join(f"{c:g}" for c in rule["codes"])
+        ws.note_decided(
+            f"{hid}: reads {shown} in {rule['variable']} as missing (your answer at the data "
+            f"step): {without['n_used'] - first['n_used']} of {without['n_used']} exploration "
+            f"rows leave the main program, so n={first['n_used']}. The confirmation count is "
+            "shown after the unseal."
+        )
+
+
 def _floor_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -> None:
     """A decided line with the rows the floor rule leaves out of the main program. It is counted
     on the exploration rows: the confirmation rows are not read before the unseal."""
@@ -1256,6 +1314,7 @@ def build_hypothesis(
             )
             row = bare
     row = _floor_rule(ws, h, row)
+    row = _missing_codes_rule(ws, h, row)
     invalid, required = program_problems(ws, hid, row)
     for problem in required:
         state.add_gap(
@@ -1280,6 +1339,7 @@ def build_hypothesis(
     if made is not None:
         _first_answer(ctx, ws, hid, *made)
         _floor_line(ctx, ws, hid, row)
+        _missing_codes_line(ctx, ws, hid, row)
         if row["covariates"] and releases.rows_arg(ws) is not None:
             # the same design with no adjustment, so the researcher sees what adjusting changes
             try_adjustment(ctx, ws, hid, [], "code")

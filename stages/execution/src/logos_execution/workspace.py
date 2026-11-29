@@ -163,6 +163,7 @@ _SPEC_PROGRAM = (
     "population",
     "transforms",
     "drop_rows",
+    "missing_codes",
     "complete_on",
     "family",
     "method",

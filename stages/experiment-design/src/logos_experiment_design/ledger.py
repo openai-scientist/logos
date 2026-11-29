@@ -958,12 +958,17 @@ def approve_adjustments(ws: Workspace) -> None:
 
 
 def approve_floor_rules(ws: Workspace) -> None:
-    """The researcher locked a plan that shows each floor rule code drew from their data-step
-    answer: their approval is a record of its own, beside code's, with the same value."""
+    """The researcher locked a plan that shows each floor rule and each missing-code rule code drew
+    from their data-step answer: their approval is a record of its own, beside code's, with the
+    same value."""
     held = records(ws)
     for subject in dict.fromkeys(r.subject for r in held if r.kind == ROWS_KEPT):
         r = in_force(held, ROWS_KEPT, subject)
-        if r is not None and ":floor:" in subject and (r.by, r.stage) == ("code", STAGE):
+        if (
+            r is not None
+            and (":floor:" in subject or ":codes:" in subject)
+            and (r.by, r.stage) == ("code", STAGE)
+        ):
             write(
                 ws,
                 kind=ROWS_KEPT,

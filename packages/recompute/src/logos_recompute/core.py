@@ -675,6 +675,11 @@ def analysed_frame(
     as_number = adjusting | summed | scored
     cols = {n: release.column(kept, n, covariate=n in as_number) for n in sorted(needed)}
     unseen = {n: release.unseen(kept, n, covariate=n in as_number) for n in needed}
+    for rule in program.get("missing_codes") or []:
+        if rule["variable"] in cols:
+            # a code the researcher read as missing is a missing cell before any transform reads it
+            name = rule["variable"]
+            cols[name] = cols[name].mask(_numeric(cols[name], name).isin(rule["codes"]))
     binarized: set[str] = set()
     for t in transforms:
         if any(n not in cols for n in t["variables"]):
