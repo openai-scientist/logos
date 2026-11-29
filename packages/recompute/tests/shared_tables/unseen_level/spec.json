@@ -1,0 +1,18 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "rating"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [
+      "site"
+    ],
+    "reference_level": "a"
+  },
+  "release_rows": 60,
+  "dropped_unseen_level": 3,
+  "n_used": 97
+}

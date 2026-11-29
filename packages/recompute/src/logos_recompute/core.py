@@ -115,11 +115,14 @@ def file_sha256(path: Path) -> str:
 def read_table(path: Path) -> pd.DataFrame:
     """The file as text: every cell a string, an empty cell or a missing token set to NaN."""
     raw = path.read_bytes()
-    try:
-        raw.decode("utf-8-sig")
-        encoding = "utf-8-sig"
-    except UnicodeDecodeError:
-        encoding = "cp1252"
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        encoding = "latin-1"  # decodes every byte
     head = (raw[:65536].decode(encoding, errors="ignore").splitlines() or [""])[0]
     delimiter = max(",;\t|", key=head.count)
     frame = pd.read_csv(
@@ -167,8 +170,9 @@ def clean(
         if column not in out.columns:
             raise Unproven(f"a cleaning step names the column {column}, which the file lacks")
         if kind == "set_missing_codes":
-            codes = {str(c) for c in step.get("codes") or []}
-            out[column] = out[column].mask(out[column].astype(str).isin(codes))
+            out[column] = out[column].mask(
+                _code_cells(out[column], [str(c) for c in step.get("codes") or []])
+            )
         elif kind == "drop_duplicate_rows":
             # a row equal to an earlier row in every column goes; a row that shares an id but
             # differs in a value stays
@@ -386,6 +390,22 @@ def _cells(series: pd.Series) -> pd.Series:
     """Cells as stripped text with an empty cell missing."""
     text = series.map(lambda v: np.nan if pd.isna(v) else str(v).strip()).astype(object)
     return text.mask(text == "")
+
+
+def _code_cells(series: pd.Series, codes: list[str]) -> pd.Series:
+    """The cells that hold one of the codes however the file spells them: the code ``-99`` is also
+    the cell ``-99.0`` and ``" -99 "``."""
+    text = _cells(series)
+    coded = text.isin(codes)
+    numbers = []
+    for code in codes:
+        try:
+            numbers.append(float(code))
+        except ValueError:
+            continue
+    if numbers:
+        coded |= pd.to_numeric(text, errors="coerce").isin(numbers)
+    return coded
 
 
 def _in_population(frame: pd.DataFrame, population: list[dict[str, Any]]) -> pd.Series:

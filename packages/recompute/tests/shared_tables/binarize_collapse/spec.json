@@ -1,0 +1,38 @@
+{
+  "program": {
+    "family": "logistic_regression",
+    "outcome": [
+      "high"
+    ],
+    "exposure": [
+      "xx"
+    ],
+    "covariates": [],
+    "reference_level": "a+b",
+    "transforms": [
+      {
+        "kind": "binarize",
+        "variables": [
+          "rating"
+        ],
+        "levels": [
+          "4",
+          "5"
+        ],
+        "into": "high"
+      },
+      {
+        "kind": "collapse",
+        "variables": [
+          "x"
+        ],
+        "levels": [
+          "a",
+          "b"
+        ],
+        "into": "xx"
+      }
+    ]
+  },
+  "n_used": 90
+}
