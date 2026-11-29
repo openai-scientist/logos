@@ -196,6 +196,58 @@ def test_a_failed_import_names_its_module_only_from_the_closed_list(
         check(forged, ask_for(path, sha256))
 
 
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        # a row value, a quoted level and a number in the exception text never leave
+        (
+            "def analyze(frame):\n"
+            "    raise ValueError(f\"age {frame['age'].iloc[0]} not in 'Female' of col age_x1\")\n",
+            "age not in of col age_x1",
+        ),
+        # positive control: a text that holds no value leaves unchanged
+        ("def analyze(frame):\n    raise ValueError('column age_x1 has no levels')\n", None),
+    ],
+    ids=["values_scrubbed", "no_values_unchanged"],
+)
+def test_a_failure_text_leaves_without_a_value_and_keeps_the_identifiers(
+    dataset, tmp_path, code, message
+):
+    path, sha256, _ = dataset
+    found = _result(run_in_harness(code, tmp_path), 2)
+    error = found.bundle.error
+    assert (error.type, error.line, error.phase) == ("ValueError", 2, "analyze")
+    assert error.message == (message or "column age_x1 has no levels")
+    check(found, ask_for(path, sha256))
+    forged = found.model_copy(
+        update={
+            "bundle": found.bundle.model_copy(
+                update={"error": error.model_copy(update={"message": "age 1.0"})}
+            )
+        }
+    )
+    with pytest.raises(FirewallError):  # the firewall holds the text to what the scrub leaves
+        check(forged, ask_for(path, sha256))
+
+
+def test_a_fold_the_hooks_cannot_fit_returns_its_scrubbed_text_and_bundle_line(tmp_path):
+    code = (
+        "def fit_outcome(train):\n"
+        "    raise TypeError(f\"no fit for {train['age'].iloc[0]} in 'Female'\")\n"
+        "def predict_outcome(model, test):\n    return [model] * len(test)\n"
+    )
+    search = {"outcome": "age", "exposure": None, "folds": 2, "seed": 1, "overlap_bounds": [0, 1]}
+    found = _result(run_in_harness(code, tmp_path, {"search": search}), 2, "search")
+    folds = found.bundle.diagnostics
+    assert folds.fold_failures == 2 and not folds.converged
+    assert folds.fold_error.model_dump(exclude_none=True) == {
+        "type": "TypeError",
+        "line": 2,
+        "phase": "analyze",
+        "message": "no fit for in",
+    }
+
+
 HOOKS = (
     "def fit_outcome(train):\n    return float(train['age'].mean())\n"
     "def predict_outcome(model, test):\n    return [model] * len(test)\n"

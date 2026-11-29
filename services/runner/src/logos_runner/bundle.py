@@ -46,7 +46,7 @@ from pydantic import ValidationError
 
 from logos_runner import __version__
 from logos_runner.datasets import file_sha256
-from logos_runner.firewall import known_module
+from logos_runner.firewall import known_module, scrub_message
 
 _ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
 _HOOKS = frozenset(typing.get_args(BundleHook))
@@ -223,6 +223,10 @@ def _result(
             BundleResult(n_rows=n_rows, error=failure, derived_empty=derived_empty or {}),
         )
     searching = purpose == "search"
+    diagnostics = found.get("diagnostics") if searching else None
+    if isinstance(diagnostics, dict) and "fold_error" in diagnostics:
+        # the container's account of a failed fold is read as untrusted, like the run's failure
+        diagnostics = {**diagnostics, "fold_error": _failure(diagnostics["fold_error"])}
     try:
         result = BundleResult(
             n_rows=n_rows,
@@ -230,7 +234,7 @@ def _result(
             derived_empty=derived_empty or {},
             estimate=None if searching else found.get("estimate"),
             negative_control=None if searching else found.get("negative_control"),
-            diagnostics=found.get("diagnostics") if searching else None,
+            diagnostics=diagnostics,
         )
     except ValidationError:
         return _not_computed("error", "code_result_unusable")
@@ -260,6 +264,8 @@ def _failure(error: Any) -> dict[str, Any] | None:
         return None
     kind = kind if kind in _ERROR_TYPES else "Error"
     failure = {"type": kind, "line": line, "phase": phase}
+    if isinstance(error.get("message"), str) and (said := scrub_message(error["message"])):
+        failure["message"] = said
     if kind in ("ImportError", "ModuleNotFoundError") and isinstance(error.get("module"), str):
         failure["module"] = known_module(error["module"])
     if kind == "AttributeError" and error.get("hook") in _HOOKS:

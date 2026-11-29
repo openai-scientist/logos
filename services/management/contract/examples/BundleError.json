@@ -1,6 +1,7 @@
 {
   "hook": null,
   "line": 2,
+  "message": null,
   "module": null,
   "phase": "analyze",
   "type": "KeyError"

@@ -83,15 +83,20 @@ def _hypothesis(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _error_text(error: dict[str, Any], scoring: bool = False) -> str:
-    """The exception type, phase and line of the code of a failed node, with the module a failed
-    import named: the text the repair prompt shows, so the repair goes to the line that failed and
-    drops or replaces that module. A line is a place in the agent's own code, no value of the
+    """The exception type, phase and line of the code of a failed node, the exception's text with
+    its numbers and quoted values already taken out by the runner, and the module a failed import
+    named: the text the repair prompt shows, so the repair goes to the line that failed and drops
+    or replaces that module. A line is a place in the agent's own code, no value of the
     data. While the fit hooks are scored the harness calls no analyze, so the text names the
     hooks instead of the analyze phase."""
     phase = "fit hooks" if scoring and error.get("phase") == "analyze" else error.get("phase")
     text = f"{error.get('type')} in the {phase} phase"
     if isinstance(line := error.get("line"), int):
         text += f" at line {line} of the code"
+    elif error.get("message"):
+        text += " (raised outside the code's own lines)"
+    if message := error.get("message"):
+        text += f": {message}"
     if hook := error.get("hook"):
         return f"{text} (the code defines no {hook} function)"
     missing = error.get("type") == "ModuleNotFoundError"

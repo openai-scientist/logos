@@ -418,13 +418,15 @@ class BundleError(ContractModel):
     """Where a bundle failed: the exception type, the line of the bundle and the phase only. An
     import that failed adds the top-level module it named, when the runner's closed list of module
     names holds it; a search bundle that lacks a hook adds the hook's name from the closed list of
-    four; no other text of the bundle or the data leaves."""
+    four; the text of the exception leaves only after the runner dropped every number and quoted
+    literal from it, so a value of the data cannot ride on it."""
 
     type: BundleErrorType
     line: int | None = Field(default=None, ge=1)
     phase: Literal["load", "import", "analyze", "control"]
     module: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
     hook: BundleHook | None = None
+    message: str | None = Field(default=None, max_length=200)
 
 
 class BundleDiagnostics(ContractModel):
@@ -460,6 +462,8 @@ class BundleDiagnostics(ContractModel):
     ] = {}
     converged: bool
     fold_failures: int = Field(ge=0)
+    # The first fold whose hooks raised: its exception type, line in the bundle and scrubbed text.
+    fold_error: BundleError | None = None
     folds: int = Field(ge=2)
 
 
