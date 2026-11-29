@@ -1,6 +1,7 @@
 {
   "converged": true,
   "exposure_cv_loss": 0.6,
+  "fold_error": null,
   "fold_failures": 0,
   "folds": 5,
   "not_applicable": {},

@@ -47,6 +47,22 @@ KNOWN_MODULES = frozenset(sys.stdlib_module_names) | frozenset(
 )
 
 
+_QUOTED = re.compile(r"""(['"`]).*?\1""", re.S)
+_NUMBER = re.compile(r"(?<![\w.])\d[\w.]*")
+_ALLOWED = re.compile(r"[^A-Za-z0-9_ .,:;()\[\]{}<>=+*/%-]")
+MESSAGE_CHARS = 200
+
+
+def scrub_message(text: str) -> str:
+    """An exception's text with each quoted literal and each number taken out, so a value of the
+    data cannot ride on it; identifiers (``x1`` keeps its digit), the library's words and the
+    punctuation of a message stay. Only plain ASCII stays, and the text is cut to one line."""
+    text = _QUOTED.sub("", text)
+    text = _NUMBER.sub("", text)
+    text = _ALLOWED.sub("", text)
+    return " ".join(text.split())[:MESSAGE_CHARS]
+
+
 def known_module(name: str | None) -> str | None:
     """``name`` when it is on the closed list of module names, else None."""
     return name if name in KNOWN_MODULES else None
@@ -198,6 +214,10 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
             raise FirewallError("a bundle failure names a module that is not on the closed list")
     if found.error is not None and found.error.hook and found.error.type != "AttributeError":
         raise FirewallError("a bundle failure names a hook but is not a missing attribute")
+    shown = [found.error, found.diagnostics.fold_error if found.diagnostics else None]
+    for failure in shown:
+        if failure and failure.message and failure.message != scrub_message(failure.message):
+            raise FirewallError("a bundle failure's text holds a number or a quoted value")
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:

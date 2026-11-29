@@ -5,8 +5,9 @@ into the scratch folder (a tmpfs) and the result as JSON on stdout. While the bu
 output goes to stderr. The bundle defines ``analyze(frame) -> dict`` with the keys
 in ``ESTIMATE_KEYS``. It runs on the frame, and for the negative control on ``k`` frames whose
 exposure columns are permuted. The result holds the estimate, the control counts and, on a
-failure, only the exception type, the line in the bundle and the phase (and, for an import that
-failed, the name of the module): never a message.
+failure, the exception type, the line in the bundle, the phase and the exception's text (and, for
+an import that failed, the name of the module). The text can hold a value of the data; the runner
+scrubs it before it leaves.
 With ``search`` in the params the harness instead scores the bundle's fit hooks by k-fold
 (``diagnose``) and returns the diagnostics it computed, no estimate.
 
@@ -35,6 +36,7 @@ ESTIMATE_KEYS = ("value", "ci_low", "ci_high", "ci90_low", "ci90_high", "p_value
 UNDECLARED_COLUMN = "undeclared_column"
 BAD_OUTPUT = "BadOutput"
 _TYPE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
+_MESSAGE_CHARS = 600
 
 
 class BadOutput(Exception):
@@ -82,6 +84,8 @@ def _error(error: BaseException, bundle: Path, phase: str, frame: pd.DataFrame |
     if not _TYPE_NAME.match(name):
         name = "Error"
     found = {"type": name, "line": _line(error, bundle), "phase": phase}
+    if text := str(error).strip():
+        found["message"] = text[:_MESSAGE_CHARS]
     if isinstance(error, ImportError) and isinstance(error.name, str):
         # the top-level module the import named; the runner keeps it only when it is on its list
         found["module"] = error.name.split(".", 1)[0]
@@ -163,16 +167,17 @@ def _coded_exposure(values: pd.Series) -> np.ndarray | None:
     return coded.astype(float)
 
 
-def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
+def diagnose(module, frame: pd.DataFrame, search: dict, bundle: Path | None = None) -> dict:
     """Score the hooks of a bundle by k-fold over ``frame``; every number is computed here, from
     the predictions the hooks gave for rows they were not fitted on.
 
     The bundle defines ``fit_outcome(train) -> model`` and ``predict_outcome(model, test) ->
     array``; with an exposure it also defines ``fit_exposure`` and ``predict_exposure``. A fold
     whose hook raises or returns something that is not one finite number per row is a failure of
-    that fold; the others still count. A held-out exposure probability outside
-    ``search["overlap_bounds"]`` counts as lacking overlap; the bounds come with the run, and
-    the harness holds no default of its own."""
+    that fold; the others still count, and the first such failure is returned as ``fold_error``
+    (its type, its line in ``bundle`` and its text) so the code can be repaired. A held-out
+    exposure probability outside ``search["overlap_bounds"]`` counts as lacking overlap; the
+    bounds come with the run, and the harness holds no default of its own."""
     outcome, exposure, k = search["outcome"], search.get("exposure"), search["folds"]
     hooks = [(module.fit_outcome, module.predict_outcome)]
     if exposure is not None:
@@ -185,6 +190,7 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
     fold = fold_numbers(len(frame), k, search["seed"])
     predicted = [np.full(len(frame), np.nan) for _ in hooks]
     failures = 0
+    fold_error = None
     for number in range(k):
         test = np.flatnonzero(fold == number)
         train = frame.iloc[np.flatnonzero(fold != number)]
@@ -192,8 +198,10 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
             gave = [
                 _predictions(predict, fit(train.copy()), frame.iloc[test]) for fit, predict in hooks
             ]
-        except Exception:  # a fold the hooks cannot fit is counted, not hidden
+        except Exception as error:  # a fold the hooks cannot fit is counted, not hidden
             failures += 1
+            if fold_error is None:
+                fold_error = _error(error, bundle or Path(), "analyze", None)
             continue
         for column, values in zip(predicted, gave, strict=True):
             column[test] = values
@@ -276,6 +284,7 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
         "status_reason": unresolved,
         "converged": failures == 0 and outcome_loss is not None,
         "fold_failures": failures,
+        "fold_error": fold_error,
         "folds": k,
     }
 
@@ -320,7 +329,7 @@ def run(data: bytes, scratch: Path) -> dict:
                     }
                     break
             else:
-                result["diagnostics"] = diagnose(module, frame, search)
+                result["diagnostics"] = diagnose(module, frame, search, bundle)
             return result
         analyze = module.analyze
         phase = "analyze"

@@ -20,6 +20,17 @@
           "default": null,
           "title": "Exposure Cv Loss"
         },
+        "fold_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "fold_failures": {
           "minimum": 0,
           "title": "Fold Failures",
@@ -144,7 +155,7 @@
       "type": "object"
     },
     "BundleError": {
-      "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; a search bundle that lacks a hook adds the hook's name from the closed list of\nfour; no other text of the bundle or the data leaves.",
+      "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; a search bundle that lacks a hook adds the hook's name from the closed list of\nfour; the text of the exception leaves only after the runner dropped every number and quoted\nliteral from it, so a value of the data cannot ride on it.",
       "properties": {
         "hook": {
           "anyOf": [
@@ -176,6 +187,19 @@
           ],
           "default": null,
           "title": "Line"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
         },
         "module": {
           "anyOf": [
