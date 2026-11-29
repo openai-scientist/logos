@@ -25,6 +25,8 @@ class AgentTrace(BaseModel):
     charged_tokens: int = 0
     compactions: int = 0
     compaction_tokens: int = 0
+    #: Summaries that failed; the session went on without folding.
+    compaction_failures: int = 0
     resumes: int = 0
     #: ``None`` when the session has no end record (it is paused or was cut).
     stopped: str | None = None
@@ -62,6 +64,10 @@ def build_trace(records: list[dict[str, Any]]) -> AgentTrace:
                 trace.tools_ms += record.get("latency_ms", 0)
             case "compact":
                 trace.compactions += 1
+                trace.compaction_tokens += record.get("charged", 0)
+                trace.charged_tokens += record.get("charged", 0)
+            case "compact_failed":
+                trace.compaction_failures += 1
                 trace.compaction_tokens += record.get("charged", 0)
                 trace.charged_tokens += record.get("charged", 0)
             case "resume":

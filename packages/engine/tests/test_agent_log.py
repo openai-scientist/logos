@@ -133,6 +133,25 @@ async def test_a_resume_after_a_compaction_sends_the_messages_an_uninterrupted_r
     assert rest.main[0] == straight_llm.main[6]
 
 
+class BrokenFold(Folding):
+    """The call that summarises folded turns never gives a valid summary."""
+
+    def complete(self, messages, tools, **kwargs):
+        if "fold the earlier turns" in messages[0]["content"]:
+            return step(("finish", {"tried": "not a list"}))
+        return super().complete(messages, tools, **kwargs)
+
+
+@pytest.mark.parametrize(("llm_class", "failed"), [(BrokenFold, True), (Folding, False)])
+async def test_a_summary_that_fails_leaves_the_session_going_on_unfolded(llm_class, failed):
+    logs = MemoryLogStore()
+    result = await go(Host(llm_class([*searches(8), accept()]), logs), compaction=FOLD)
+    assert result.stopped == "finished" and result.output.answer == "ok"
+    assert ("compact_failed" in ops(logs)) is failed
+    assert ops(logs).count("compact_failed") <= 1  # no summary is tried again after a failure
+    assert (result.metrics["compactions"] == 0) is failed
+
+
 async def test_an_answered_ask_and_a_pause_at_the_done_event_replay_with_no_model_call():
     logs = MemoryLogStore()
     llm = ScriptLLM([searches(1)[0], ask_reply(), *searches(4, 1), accept()])

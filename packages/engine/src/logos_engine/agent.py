@@ -845,6 +845,7 @@ class _State:
     body: int = -1  # the messages before the turns: the opening, set from ``messages``
     summary: dict[str, Any] | None = None  # the folded turns' summary, after a compaction
     compactions: int = 0
+    compaction_failed: bool = False  # a summary failed: none is tried again in this run
     metrics: dict[str, int | None] = field(
         default_factory=lambda: {
             "tool_calls": 0,
@@ -920,6 +921,10 @@ class _Fold:
         s.tokens += record.get("charged", 0)
         # a pointer to a folded result would point at nothing
         s.memo = {k: ref for k, ref in s.memo.items() if _turn_of(ref) >= record["from_turn"]}
+
+    def _compact_failed(self, record: dict[str, Any]) -> None:
+        self.s.compaction_failed = True
+        self.s.tokens += record.get("charged", 0)
 
     def _call_failed(self, record: dict[str, Any]) -> None:
         self.s.tokens += record.get("charged", 0)
@@ -1187,7 +1192,7 @@ class _Agent[T: BaseModel]:
     async def _maybe_compact(self, budget: TokenBudget, turn: int) -> None:
         """Fold the old turns into a summary when the next prompt would pass the threshold."""
         c, s = self.compaction, self.state
-        if c is None or not self.by_name or self.kind != "agent":
+        if c is None or not self.by_name or self.kind != "agent" or s.compaction_failed:
             return
         before = self._projected(s.messages)
         if before <= c.window_tokens * c.threshold:
@@ -1223,9 +1228,23 @@ class _Agent[T: BaseModel]:
             llm=self.llm,
         )
         if result.output is None:
-            self.stopped, self.reason = "error", scrub(f"compaction failed: {result.reason}")
-            self.error = result.error
-            raise _Stop
+            # the session goes on with the turns it has: a failed summary is no reason to lose
+            # the work, and no further summary is tried in this run
+            failure = {
+                "op": "compact_failed",
+                "turn": turn,
+                "reason": scrub(f"compaction failed: {result.reason}"),
+                "tokens_before": before,
+                "charged": result.tokens,
+            }
+            self._write(failure)
+            budget.charge(result.tokens, ancestors=False)
+            self._note(
+                "agent.compact_failed",
+                {"agent": self.name, "turn": turn, "reason": failure["reason"]},
+                f"{self.name}: earlier turns not folded",
+            )
+            return
         record = {
             "op": "compact",
             "turn": turn,
