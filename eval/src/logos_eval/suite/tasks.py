@@ -98,13 +98,17 @@ def structure_of(data: Data) -> worlds.Structure:
     return worlds.Structure(*axes)
 
 
-def build(task: Task, data: Data | None = None) -> tuple[pd.DataFrame, dict[str, Any] | None]:
-    """The table of one dataset of the task, and its truth (``None`` for a real file)."""
+def build(
+    task: Task, data: Data | None = None, seed: int | None = None
+) -> tuple[pd.DataFrame, dict[str, Any] | None]:
+    """The table of one dataset of the task, and its truth (``None`` for a real file). ``seed``
+    draws another sample of the same world: a Platform trial needs its own rows, since the
+    confirmation rows of one file are opened once."""
     data = data or task.datasets[0]
     if data.path is not None:
         return pd.read_csv(data_root() / data.path), None
     assert data.seed is not None
-    return worlds.build(structure_of(data), data.seed, data.n, data.docs)
+    return worlds.build(structure_of(data), data.seed if seed is None else seed, data.n, data.docs)
 
 
 def topic_of(task: Task, truth: dict[str, Any] | None) -> str:
