@@ -642,6 +642,24 @@ def test_the_package_agrees_with_the_bundle_on_the_flow_figure_and_the_control(d
     assert flow
     assert "R13.1" in {i.item for i in package.quality.strobe.covered}
     plan, lock, snapshot, bundle, record = parts(ws)
+    # a derived column states the rows it could not define, from the steps the computation released
+    derive = {"step": "derive ratio_x (ratio)", "rows": 300, "missing": {"ratio_x": 7}}
+    figures = [
+        {
+            **f,
+            "data": {
+                **f["data"],
+                "programs": {e: [*s, derive] for e, s in f["data"]["programs"].items()},
+            },
+        }
+        if f.get("chart_key") == "flow_diagram"
+        else f
+        for f in bundle.tables_and_figures
+    ]
+    derived = built(ws, bundle=bundle.model_copy(update={"tables_and_figures": figures}))
+    steps = derived.protocol.specification.model_dump()["preprocessing"]
+    assert {s["rows_undefined"] for s in steps if s["step"].startswith("derive ratio_x")} == {7}
+    assert all("rows_undefined" not in s for s in steps if not s["step"].startswith("derive "))
     attempted = [
         {**e, "estimate": None, "not_computed": "levels"}
         if e.get("kind") == "negative_control"
@@ -1071,8 +1089,14 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
         ],
         "not_studied": [{"target": "sleep", "reason": "no column"}],
         "research_ideas": [
-            {"id": "I1", "idea": "Repeat in students.", "source": "gap", "refs": ["G1"], "why": "x",
-             "would_change": {"target": "H1", "reason": "weaken"}}
+            {
+                "id": "I1",
+                "idea": "Repeat in students.",
+                "source": "gap",
+                "refs": ["G1"],
+                "why": "x",
+                "would_change": {"target": "H1", "reason": "weaken"},
+            }
         ],
     }
     return hypothesis_set, literature
