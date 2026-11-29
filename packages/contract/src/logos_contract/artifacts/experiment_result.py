@@ -1029,6 +1029,10 @@ class Provenance(_Open):
     data_status: list[DataStatusItem] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The ``artifacts`` record of the trace of the session that made the results (turns, tools,
+    #: tokens, how it stopped); its ``sha256`` is the digest of the trace. Left out when the run
+    #: kept none.
+    trace_artifact_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # ---------- quality ----------
@@ -1269,6 +1273,7 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         if h.status == "planned" and h.priority == "primary" and h.hypothesis_id not in tested:
             problems.append(f"primary hypothesis {h.hypothesis_id} has no confirmatory analysis")
     known("specification", "artifact", [spec.document_artifact_id], artifacts)
+    known("provenance", "artifact", [pkg.provenance.trace_artifact_id], artifacts)
 
     if pkg.design.ees_version not in versions:
         problems.append(f"the matrix names unknown specification v{pkg.design.ees_version}")
