@@ -291,6 +291,20 @@
     },
     "BundleResult": {
       "properties": {
+        "derived_empty": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Derived Empty",
+          "type": "object"
+        },
         "diagnostics": {
           "anyOf": [
             {
