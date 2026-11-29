@@ -16,6 +16,7 @@ from logos_contract import (
     IntentKind,
     NextStepProposal,
     NoteDraft,
+    ObligationCheck,
     PIDecision,
 )
 from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
@@ -119,6 +120,18 @@ def _check_notebook(raw: Any, already: int, facts: PiFacts | None = None) -> lis
     return notes
 
 
+def _readable_checks(raw: Any) -> list[dict[str, Any]]:
+    """The obligation checks that read as one: a malformed check is dropped, never the decision,
+    and the obligation it named stays open."""
+    kept = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            kept.append(ObligationCheck.model_validate(item).model_dump())
+        except ValidationError:
+            continue
+    return kept
+
+
 async def check(
     raw: dict[str, Any],
     req: ConsultationRequest,
@@ -140,7 +153,7 @@ async def check(
     data: dict[str, Any] = {
         "action": action,
         "note": decision_raw.get("note"),
-        "obligation_checks": decision_raw.get("obligation_checks") or [],
+        "obligation_checks": _readable_checks(decision_raw.get("obligation_checks")),
     }
     if action == "accept":
         selection = decision_raw.get("selection") or {}
