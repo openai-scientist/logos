@@ -52,6 +52,26 @@ def test_pii_variable_lists_no_value_and_no_text_extreme(settings):
     assert v.summary.n_valid == 40 and v.summary.n_distinct == 4
 
 
+@pytest.mark.parametrize(
+    ("column", "levels", "hidden"),
+    [
+        ("treatment_name", 3, False),  # a category that has a name is no person's name
+        ("site_name", 4, False),
+        ("filename", 3, False),  # "name" inside another word
+        ("hostname", 3, False),
+        ("FirstName", 4, True),  # a person's name hides its values whatever its levels
+        ("username", 4, True),
+        ("name", 40, True),  # a bare name column of mostly distinct values
+        ("drug_name", 40, True),  # control: the same name with distinct values is hidden
+    ],
+)
+def test_a_name_hides_values_only_for_people_or_distinct_values(settings, column, levels, hidden):
+    frame = pd.DataFrame({column: [f"v{i % levels}" for i in range(40)]})
+    v = profile(frame, Loaded(frame=frame, source=source_frame()), settings)[0]
+    assert ("possible_pii" in v.flags) is hidden
+    assert (v.values == []) is hidden
+
+
 def test_a_numeric_pii_column_keeps_no_statistic_and_no_digit_in_the_card(settings):
     from logos_dataset.card import build_card, render_markdown
 

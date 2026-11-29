@@ -29,7 +29,16 @@ from logos_tables.scales import Scale, read_scale
 
 # id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
 _ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
-_PII_NAME = re.compile(r"(?i)e-?mail|phone|name|address|(?<![a-z])ip(?![a-z])")
+_PII_NAME = re.compile(r"(?i)e-?mail|phone|address|(?<![a-z])ip(?![a-z])")
+# a name is read as a word of its own ("name", "first_name", "FirstName"), never inside another
+# ("filename", "hostname"); a column of a person's name hides its values, one of a treatment's or a
+# site's name hides them only when most values differ, as a person's names do
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_PERSON = frozenset(
+    "first last full sur given family nick middle user patient customer person employee".split()
+)
+_PERSON_NAMES = frozenset(w + "name" for w in _PERSON)
+_NAME_DISTINCT_SHARE = 0.2
 _EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 _PHONE = r"^\+?[\d\s().-]{9,}$"
 _URL = r"^(?:https?://|www\.)\S+$"
@@ -197,8 +206,21 @@ def _open_ended(cells: Cells, n_distinct: int, settings: ProfileOptions) -> bool
     return bool((words * tail).sum() / tail.sum() >= _OPEN_WORDS)
 
 
-def _pii(name: str, cells: Cells) -> bool:
-    if _PII_NAME.search(name):
+def _name_column(name: str, cells: Cells, n_distinct: int | None) -> bool:
+    """Whether ``name`` says the column holds names of people: a word of a person before ``name``
+    or joined to it, or ``name`` with another word when most of its values differ."""
+    words = [w.lower() for w in _WORDS.findall(name)]
+    if any(w in _PERSON_NAMES for w in words):
+        return True
+    if "name" not in words:
+        return False
+    if any(a in _PERSON and b == "name" for a, b in zip(words, words[1:], strict=False)):
+        return True
+    return bool(n_distinct and cells.n_valid and n_distinct / cells.n_valid >= _NAME_DISTINCT_SHARE)
+
+
+def _pii(name: str, cells: Cells, n_distinct: int | None) -> bool:
+    if _PII_NAME.search(name) or _name_column(name, cells, n_distinct):
         return True
     if cells.vtype != "string" or cells.text_codes or cells.text is None or cells.text.empty:
         return False
@@ -363,7 +385,7 @@ def _variable(
         and n_distinct / cells.n_valid > _NEAR_UNIQUE
     ):
         flags.append("near_unique")
-    if _pii(name, cells):
+    if _pii(name, cells, n_distinct):
         flags.append("possible_pii")
     if cells.vtype == "numeric" and _possible_missing_code(cells.numbers):
         flags.append("possible_missing_code")
