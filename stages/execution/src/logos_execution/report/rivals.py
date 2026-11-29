@@ -1,6 +1,6 @@
-"""How the rival explanations of a claim read, in plain words: the name of a rival, why the design
-leaves it open, and what its test after the unseal shows (``rivals.py``). Every number is a number
-of an entry that code computed; the kind of a rival changes only the words."""
+"""How the rival explanations of a claim read, in plain words: the name of a rival and what its
+test after the unseal shows (``rivals.py``). Every number is a number of an entry that code
+computed; what it means for the claim is the agent's reading."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ _KIND_WORDS = {
     "selection": "selection",
     "measurement_error": "measurement error",
 }
-_ON_THE_WAY = ("mediator", "direct_effect")
 
 
 def _num(value: float) -> str:
@@ -50,21 +49,9 @@ def _movement(estimate: Mapping[str, Any], planned: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def _reading(kind: str, test: str, columns: str) -> str:
-    if kind in _ON_THE_WAY and test == "with":
-        return (
-            f"This is the part of the association that does not run through {columns}. Holding "
-            "a step on the way fixed can also open a path through a cause it shares with the "
-            "outcome, so this describes the split and does not prove it."
-        )
-    if kind in _ON_THE_WAY:
-        return (
-            f"The plan holds {columns} fixed, so its estimate already leaves out what runs "
-            "through it."
-        )
-    if test == "with":
-        return f"If {columns} is a cause of both, this is the estimate left once it is held fixed."
-    return f"The difference is what adjusting for {columns} removed from the estimate."
+def _reading(kind: str) -> str:
+    """The kind of the rival, as a fixed label; what the estimate means is the agent's reading."""
+    return f"Kind of rival: {_KIND_WORDS.get(kind, kind.replace('_', ' '))}."
 
 
 def finding(entry: Mapping[str, Any]) -> str:
@@ -75,7 +62,7 @@ def finding(entry: Mapping[str, Any]) -> str:
     if test == "gap":
         return f"not computed: {entry['reason']}."
     if test == "evalue":
-        return "no column measures it; the E-value of the main result says how strong it would be."
+        return "no column measures it."
     result = entry.get("result") or {}
     estimate, planned = result.get("estimate"), entry["planned"]
     if estimate is None:
@@ -93,6 +80,6 @@ def finding(entry: Mapping[str, Any]) -> str:
     )
     return (
         f"{head}, against {_with_interval(planned)} in the plan: {_movement(estimate, planned)}. "
-        f"{_reading(str(entry['rival'].get('kind')), test, columns)} Post hoc and computed "
+        f"{_reading(str(entry['rival'].get('kind')))} Post hoc and computed "
         f"once ({entry['computed_once']}); it changes no verdict."
     )

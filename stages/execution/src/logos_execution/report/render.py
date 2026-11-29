@@ -197,10 +197,10 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
     rv_q, rv_qa = found["rv_q"], found["rv_qa"]
     subject = "the association after adjustment" if association else "the exposure coefficient"
     lines = [
-        f"- Robustness value: an unmeasured confounder that explains {_share(rv_q)} of the "
-        f"remaining variance of both the exposure and the outcome would bring {subject} "
+        f"- Robustness value: {_share(rv_q)} of the remaining variance of both the exposure and "
+        f"the outcome brings {subject} "
         + (
-            f"to zero; {_share(rv_qa)} would make it insignificant at the 5% level."
+            f"to zero; {_share(rv_qa)} makes it insignificant at the 5% level."
             if rv_qa > 0
             else f"to zero. {subject[0].upper()}{subject[1:]} is already insignificant at the 5% "
             "level on this fit."
@@ -244,9 +244,9 @@ def _unmeasured_benchmark_lines(found: dict[str, Any]) -> list[str]:
         return []
     largest = found["largest"]
     return [
-        f"- Strongest measured covariate: an unmeasured confounder would need a risk ratio of "
-        f"{fmt(largest['evalue'])} with both the exposure and the outcome to move the estimate as "
-        f"far as leaving out {largest['covariate']} does.",
+        f"- Strongest measured covariate: {largest['covariate']}; leaving it out moves the "
+        f"estimate as much as a confounder of risk ratio {fmt(largest['evalue'])} with both the "
+        "exposure and the outcome.",
     ]
 
 
@@ -287,17 +287,17 @@ def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     if label.get("earlier_runs"):
         lines.append(
             f"Not fresh: {fmt(label['earlier_runs'])} earlier run(s) on this dataset file already "
-            "saw the result of this claim, so this run is not an independent test of it."
+            "saw the result of this claim."
         )
     elif label.get("seen_runs"):
         lines.append(
             f"Second look: {fmt(label['seen_runs'])} earlier run(s) on this dataset file already "
-            "saw these rows for another question, so this run is not a fresh test of them."
+            "saw these rows for another question."
         )
     if label.get("unreadable_run_ids"):
         lines.append(
             "Earlier run(s) on this dataset file unsealed results whose claims could not be read "
-            f"({fmt(label['unreadable_run_ids'])}), so this claim may not be fresh."
+            f"({fmt(label['unreadable_run_ids'])})."
         )
     return lines
 
@@ -448,11 +448,9 @@ def _range_tried(e: dict[str, Any]) -> str:
         f"{fmt(max(values))}, a spread of {fmt(moved / e['sesoi'])} of the margin "
         f"{fmt(e['sesoi'])}. "
         + (
-            f"The shift moves {SHIFTED_WHO}, so it moves the contrast itself; it does not rule "
-            "out a larger shift or other mechanisms"
+            f"The shift moves {SHIFTED_WHO}; larger shifts and other mechanisms were not tried"
             if e.get("shift") == "by_exposure"
-            else "Only the imputed outcome is shifted, so this check moves a slope little unless "
-            "missingness is linked to the exposure; it does not rule out other mechanisms"
+            else "Only the imputed outcome is shifted; other mechanisms were not tried"
         )
     )
 
@@ -669,9 +667,8 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
         lines.append(
             f"- Confounding E-value for {e['hypothesis_id']}: {fmt(e['point'])} for the estimate, "
             f"{fmt(e['interval'])} for the interval limit nearest zero. Contrast: "
-            f"{fmt(e.get('contrast'))} ({scale}). An unmeasured confounder would "
-            "need a risk ratio at least this large with both the exposure and the outcome, "
-            "beyond the measured covariates, to explain the estimate away."
+            f"{fmt(e.get('contrast'))} ({scale}). The risk ratio is the one with both the "
+            "exposure and the outcome, beyond the measured covariates."
         )
     lines += [
         f"- No confounding E-value for {e['hypothesis_id']}: {fmt(e['reason'])}."
@@ -805,10 +802,8 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
         )
     if later := found.get("outcome_side"):
         lines.append(
-            "Not tested, and never used to adjust a candidate, because the dictionary or the "
-            "timeline places them at or after the outcome, so each may be a consequence of it: "
-            + ", ".join(later)
-            + "."
+            "Not tested, and never used to adjust a candidate: the dictionary or the "
+            "timeline places them at or after the outcome: " + ", ".join(later) + "."
         )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
@@ -823,9 +818,7 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
         if weak := c.get("attenuated"):
             lines.append(
                 f"  Adjusting also for {', '.join(weak['columns'])} took the estimate from "
-                f"{fmt(weak['before'])} to {fmt(weak['after'])} on the same {fmt(weak['n'])} rows. "
-                "Such a column may be a common cause or a step on the way, so the tests of the "
-                "tier adjusted for it too."
+                f"{fmt(weak['before'])} to {fmt(weak['after'])} on the same {fmt(weak['n'])} rows."
             )
     return [*lines, ""]
 
@@ -994,8 +987,7 @@ def _method_lines(bundle: EvidenceBundle) -> list[str]:
     if clustered:
         lines += [
             "",
-            "Clustered means the table holds several rows of one unit. Those rows are not "
-            "independent, so treating them as independent would make the interval too narrow.",
+            "Clustered means the table holds several rows of one unit.",
         ]
     return ["## Standard errors", "", *lines, ""] if lines else []
 

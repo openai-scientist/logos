@@ -792,6 +792,28 @@ def test_a_run_that_stopped_before_the_unseal_still_has_a_package_that_says_so(t
     assert check_result_package(ExperimentResultPackage.model_validate(stopped)) == []
 
 
+def test_a_run_whose_package_cannot_be_built_still_publishes_a_blocked_package(done, monkeypatch):
+    from logos_execution.report import result_package as module
+
+    _, ws = done
+    assert module.assemble(ws)[0]["status"] == "partial"  # positive control
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the plan could not be read")
+
+    monkeypatch.setattr(module, "plan_of", broken)
+    package, _ = module.assemble(ws)
+    assert package["status"] == "blocked"
+    assert package["quality"]["gates"][-1]["status"] == "failed"
+    assert any(
+        c.startswith("assembly failed: RuntimeError")
+        for c in package["quality"]["assurance"]["conditions"]
+    )
+    assert package["results"]["verdicts"] == [] and package["results"]["comparisons"] == []
+    assert check_result_package(ExperimentResultPackage.model_validate(package)) == []
+    assert module.package_gaps(ws)
+
+
 def test_the_trace_of_the_session_is_listed_and_the_provenance_points_at_it(done):
     trace = {
         "artifact_id": f"ART-{names.TRACE_FILE}",
