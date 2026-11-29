@@ -218,6 +218,16 @@ class AnalysisPlan(_Open):
     #: ``stated`` (a value), ``asked_none`` (asked, and they gave none), ``not_asked`` (no answer
     #: of theirs). None: the plan does not say.
     sesoi_state: Literal["stated", "asked_none", "not_asked"] | None = None
+    #: How this analysis was made, apart from the reporting class above (which also weighs power
+    #: and the limits of the diagnosis): ``confirmatory`` when code established from the lock and
+    #: the run's receipts that it was fixed before any confirmation outcome was accessed and its
+    #: computation used the confirmation rows; ``exploratory`` when the records show it ran on
+    #: the exploration rows. None: not established (an analysis that was not computed, or whose
+    #: lock does not match). It says nothing about power, significance or a confirmed claim.
+    design_class: AnalysisClass | None = None
+    #: Why the plan gave this analysis its reporting class, as code wrote it at the lock; None
+    #: when the plan gave no reason.
+    analysis_class_reason: str | None = None
     #: The work the method and its interval are cited as ("Efron and Tibshirani (1993)"), first
     #: author and year as the references of the case give it; None when not given.
     reference: str | None = None
