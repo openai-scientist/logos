@@ -100,3 +100,32 @@ def test_a_missing_main_estimate_and_a_missing_locked_result_are_told_apart():
         run_rival_tests(held)
         reasons.append(held.objects[KEY][0]["reason"])
     assert reasons[0] != reasons[1]
+
+
+@pytest.mark.parametrize(
+    ("interval", "region"),
+    [((2.2, 5.0), "hypothesis"), ((-0.3, 0.4), "rival"), ((-0.3, 2.5), "unresolved")],
+)
+def test_a_locked_contrast_reads_the_region_the_interval_fell_in(interval, region):
+    contrast = {
+        "quantity": "estimate",
+        "unit": "points",
+        "rows": "confirmation",
+        "hypothesis": {"low": 2.0, "high": None, "expected": 4.0},
+        "rival": {"low": -0.5, "high": 0.5, "expected": 0.0},
+    }
+    told = {**DESIGNED, "contrast": contrast}
+    low, high = interval
+    fork = {"estimate": {**ESTIMATE, "ci_low": low, "ci_high": high}}
+    rival = {"kind": "mediator", "statement": "acts through z", "test": told}
+    held = Held(_plan(rival), results={"H1-main": {"estimate": ESTIMATE}, "H1-fork-1": fork})
+    run_rival_tests(held)
+    (entry,) = held.objects[KEY]
+    assert entry["test"] == "designed" and entry["region"] == region
+    # a plan that locked no regions reads none (positive control for the absence)
+    bare = Held(
+        _plan({**rival, "test": DESIGNED}),
+        results={"H1-main": {"estimate": ESTIMATE}, "H1-fork-1": fork},
+    )
+    run_rival_tests(bare)
+    assert "region" not in bare.objects[KEY][0]

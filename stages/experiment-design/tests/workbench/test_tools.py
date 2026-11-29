@@ -549,7 +549,13 @@ def test_a_rival_has_a_locked_design_with_its_predictions_or_the_agents_reason_o
         "predicts_hypothesis": "The estimate stays close to the planned one.",
         "predicts_rival": "The estimate shrinks toward zero.",
     }
+    overlapping = {
+        "unit": "points",
+        "hypothesis": {"expected": 1.0, "low": 0.5},
+        "rival": {"expected": 0.0, "low": -1.0, "high": 1.0},
+    }
     refused = [
+        {**design, "contrast": overlapping},
         {**design, "rival": "something else"},
         {**design, "predicts_rival": ""},
         {"hypothesis_id": "H1", "rival": "one site filled the table", "no_test_reason": "no"},
@@ -558,6 +564,16 @@ def test_a_rival_has_a_locked_design_with_its_predictions_or_the_agents_reason_o
         assert "error" in fork(send)
     assert ws.get(state.FORKS) is None and ws.get("rival_untested") is None
 
+    distinct = {
+        "unit": "points",
+        "hypothesis": {"expected": 1.0, "low": 0.5},
+        "rival": {"expected": 0.0, "low": -0.25, "high": 0.25},
+    }
+    told_contrast = fork({**design, "contrast": distinct})
+    assert "error" not in told_contrast
+    held = mapping(ws, "robustness")["H1"]["forks"][0]["rival"]["contrast"]
+    assert held["rows"] == "confirmation" and held["rival"]["high"] == 0.25
+    assert 0.5 < held["discrimination"]["power"] <= 1.0
     assert "error" not in fork(design)
     assert untested() == []
     said = "Rows of one table hold no column for the site that filled it."

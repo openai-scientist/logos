@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from logos_analysis import rival_contrast
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AnalysisFamily, RowFilter
 from logos_contract.handoff_decisions import ROWS_KEPT
@@ -23,7 +24,7 @@ from logos_experiment_design.tools.workbench_rules import (
     POPULATION_RULES,
     call_of,
 )
-from logos_experiment_design.workbench import build, choices, state
+from logos_experiment_design.workbench import build, choices, outlook, state
 from logos_experiment_design.workspace import (
     hypothesis_of,
     mapping,
@@ -168,6 +169,22 @@ def _control(ctx: RunContext, args: ControlArgs) -> dict[str, Any]:
     )
 
 
+class RegionArgs(BaseModel):
+    expected: float = Field(description="The estimate this explanation expects the design to give.")
+    low: float | None = Field(None, description="Lower end of the region it favours; none is open.")
+    high: float | None = Field(
+        None, description="Upper end of the region it favours; none is open."
+    )
+
+
+class ContrastArgs(BaseModel):
+    quantity: Literal["estimate"] = "estimate"
+    unit: str = Field(description="The unit of the estimate, as the outcome is measured.")
+    rows: Literal["exploration", "confirmation"] = "confirmation"
+    hypothesis: RegionArgs
+    rival: RegionArgs
+
+
 class ForkArgs(BaseModel):
     hypothesis_id: str
     name: str = Field(
@@ -208,6 +225,17 @@ class ForkArgs(BaseModel):
     )
     predicts_rival: str = Field(
         "", description="With rival: what the rival predicts this design will show instead."
+    )
+    contrast: ContrastArgs | None = Field(
+        None,
+        description="With rival: the results that favour each explanation, as numbers: the "
+        "region of the estimate of this design that favours the hypothesis and the region that "
+        "favours the rival (the two must not overlap; a result between them reads unresolved), "
+        "each with the estimate it expects. A result is read in a region only when its whole "
+        "interval lies in it, so a region narrower than the interval reads nothing; "
+        "rows=exploration is shown at the lock and is not read after the unseal. Code shows how "
+        "often each world would land in each region at the rows of the design; "
+        "the researcher reads that in the lock question.",
     )
     no_test_reason: str = Field(
         "",
@@ -253,6 +281,33 @@ def _unknown_rival(ws: Any, hid: str) -> str:
         if named
         else f"{hid} has no rival explanation"
     )
+
+
+def _contrast_of(
+    ctx: RunContext, ws: Any, args: ForkArgs, row: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The structured contrast of the rival test with how well the design tells the two worlds
+    apart at its rows (``logos_analysis.rival_contrast``), or the reason the regions cannot be
+    locked. When the design has no answer on the exploration rows, the plan says the power is not
+    computed and why; nothing here blocks the choice."""
+    assert args.contrast is not None
+    contrast = args.contrast.model_dump(mode="json")
+    if why := rival_contrast.problem(contrast):
+        return None, why
+    split = releases.rows_arg(ws)
+    answer = build.explore_row(ctx, ws, args.hypothesis_id, row, split) if split else None
+    if not answer or "error" in answer:
+        reason = (answer or {}).get("error", "the table has no exploration rows")
+        return {**contrast, "discrimination": {"not_computed": reason}}, None
+    if contrast["rows"] == "confirmation":
+        found = outlook.projected(ws, answer)
+        se = found["se"] if found else None
+    else:
+        width = answer["ci_high"] - answer["ci_low"]
+        se = width / (2 * 1.959964) if width > 0 else None
+    if se is None:
+        return {**contrast, "discrimination": {"not_computed": "the answer has no interval"}}, None
+    return {**contrast, "discrimination": rival_contrast.discrimination(contrast, se)}, None
 
 
 def _rival_design(ws: Any, args: ForkArgs) -> tuple[dict[str, Any] | None, str | None]:
@@ -313,6 +368,11 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         tells, why = _rival_design(ws, args)
         if why:
             return refuse(why)
+        if tells and args.contrast is not None:
+            contrast, why = _contrast_of(ctx, ws, args, row)
+            if why:
+                return refuse(why)
+            tells = {**tells, "contrast": contrast}
         purpose = adjustment.RIVAL_TEST if tells else args.purpose
         held[args.name] = {
             "change": args.change.strip(),
