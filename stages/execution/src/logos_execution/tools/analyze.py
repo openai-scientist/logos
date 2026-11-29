@@ -18,27 +18,9 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, Field
 
-from logos_execution import explore, programs, search, tree
+from logos_execution import explore, programs, rewrite, search, tree
 from logos_execution.tools.common import number_refusal, refuse
 from logos_execution.workspace import limits_of, mapping, plan_of, put, sealed
-
-_CODE = (
-    "Python that defines fit_outcome(train) -> model and predict_outcome(model, test) -> one "
-    "number per row of test; with an exposure in the main program also fit_exposure(train) -> "
-    "model and predict_exposure(model, test) -> the probability of exposure (or the expected "
-    "value of a continuous exposure) for each row of test; an exposure of two text levels is read "
-    'as 1 for the level that sorts last (case-folded) and 0 for the other, so "no" < "yes" '
-    "makes yes the exposed level. It also defines analyze(frame) -> dict "
-    "with the keys value, ci_low, ci_high, ci90_low, ci90_high, p_value and n_used: the estimate "
-    "of the effect of the exposure on the outcome that the committed code gives on the "
-    "confirmation rows. The frame holds the outcome, the exposure and the covariates of the main "
-    "program, nothing else, with the dataset's own values (no transform of the plan is applied). "
-    "The sandbox offers these modules and no others: numpy, pandas, scipy, statsmodels (with "
-    "patsy and formulaic), scikit-learn (import sklearn), pyarrow and the standard library. A "
-    "module outside this list fails the import (torch, tensorflow, xgboost, lightgbm, pygam, "
-    "matplotlib and seaborn are absent): write the method with the modules above. There is no "
-    "network and no other file."
-)
 
 
 class AnalyzeArgs(BaseModel):
@@ -46,8 +28,10 @@ class AnalyzeArgs(BaseModel):
     code: str | None = Field(
         None,
         max_length=200_000,
-        description="Analysis code. " + _CODE + " Leave it out, in an explore round only, to run "
-        "the plan's program of the hypothesis on the exploration rows through the registry.",
+        description="Analysis code. "
+        + search.CODE_CONTRACT
+        + " Leave it out, in an explore round only, to run the plan's program of the hypothesis "
+        "on the exploration rows through the registry.",
     )
     note: str = Field(
         "",
@@ -214,12 +198,18 @@ def _rerun(ctx: RunContext, ws: Workspace, entry_id: str) -> dict[str, Any]:
 def _commit(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     commit = search.guarded(ctx, ws, lambda: search.commit_node(ctx, ws, node_id))
     observe("computation", [commit["confirm"].get("entry_id") or commit["entry_id"]])
+    rewrite.second_computation(ctx, ws, commit["node_id"])
+    computation, _ = search.second_computation_of(
+        next(c for c in search.state(ws)["commits"] if c["node_id"] == commit["node_id"])
+    )
     return {
         "ok": commit["confirm"]["status"] == "held",
         "node_id": commit["node_id"],
         "confirm": {k: v for k, v in commit["confirm"].items() if k != "released"},
+        "second_computation": computation,
         "next": "the confirm result waits sealed in the envelope; the unseal releases it with the "
-        "locked results. It is computed once and never changes a verdict or a claim.",
+        "locked results and the second agent's, which are compared then. It never changes a "
+        "verdict or a claim.",
     }
 
 
