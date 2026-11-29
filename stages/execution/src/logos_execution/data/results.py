@@ -428,19 +428,27 @@ def same_rows_body(
     )
     if whole["estimate"] is None:
         return {"status": "gap", "gap": whole.get("not_computed")}
-    if whole["n_used"] == fork_result["n_used"]:
-        return None
-    analysis = prepare(
-        fork,
-        card,
-        frame,
-        seed,
-        keep,
-        unit_column=unit_column(frame),
-        merge_rare_below=merge_rare_below,
-    )
-    if isinstance(analysis, str):
-        return {"status": "gap", "gap": analysis}
+    if fork.outcome != main.outcome:
+        return {"status": "gap", "gap": "the fork changes the outcome, so no split is meaningful"}
+    prepared = [
+        prepare(
+            p,
+            card,
+            frame,
+            seed,
+            keep,
+            unit_column=unit_column(frame),
+            merge_rare_below=merge_rare_below,
+        )
+        for p in (main, fork)
+    ]
+    if any(isinstance(a, str) for a in prepared):
+        return {"status": "gap", "gap": next(a for a in prepared if isinstance(a, str))}
+    if prepared[0].frame.index.equals(prepared[1].frame.index) or set(
+        prepared[0].frame.index
+    ) == set(prepared[1].frame.index):
+        return None  # the same set of rows, whatever their count
+    analysis = prepared[1]
     rows = np.zeros(len(frame), dtype=bool)
     rows[frame.index.get_indexer(analysis.frame.index)] = True
     there = program_result(
@@ -458,5 +466,7 @@ def same_rows_body(
         "main_on_fork_rows": {"value": second, "n_used": there["n_used"]},
         "from_rows": significant(second - first),
         "from_model": significant(third - second),
+        # a fork that changes the family changes the model and the link together
+        "from_model_is": "model_and_link_together" if fork.family != main.family else "model",
         "sign_changes_with_rows": first * second < 0,
     }

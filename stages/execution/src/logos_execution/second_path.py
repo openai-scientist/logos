@@ -186,6 +186,7 @@ def compare_estimates(
         fields.append(
             {
                 "field": "unit",
+                "unit_basis": "inferred_from_counts",
                 "published": counted[0],
                 "recomputed": counted[1],
                 "status": MATCH if counted[0] == counted[1] else MISMATCH,
@@ -207,8 +208,9 @@ def compare_estimates(
         )
         if counted[0] != counted[1] and None not in counted:
             found["reason"] += (
-                f" (the first counts {counted[0]} and the second {counted[1]} in n_used, so the "
-                "two do not answer for the same unit)"
+                f" (n_used of the first matches the {counted[0]} and of the second the "
+                f"{counted[1]}, so they may not "
+                "answer for the same unit)"
             )
         value = fields[0]
         if (

@@ -162,6 +162,8 @@ def test_two_paths_with_one_coefficient_differ_when_one_counts_measurements_and_
     assert {f["field"]: f["status"] for f in found["fields"]}["unit"] == "mismatch"
     assert {f["field"]: f["status"] for f in found["fields"]}["value"] == "match"
     assert "unit" in found["reason"]
+    unit = [f for f in found["fields"] if f["field"] == "unit"][0]
+    assert unit["unit_basis"] == "inferred_from_counts"
     # control: both count persons
     same = compare_estimates(_estimate(40), _estimate(40), 1e-6, facts, facts)
     assert same["status"] == EQUAL
