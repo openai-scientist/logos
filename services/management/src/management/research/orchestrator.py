@@ -2074,6 +2074,20 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
         )
     except APIError:
         return None
+    if missing is None and (cause := _handoff_cause(artifact).strip()):
+        # the engine says it made no hand-off its own contract declares for the next stage (the
+        # lock of the design stage, say), though the next engine does not require it by schema:
+        # accepting the stage would only stop the next one, so the researcher is told now
+        repair, todo = _repair_offer(
+            await _revises(app_state, pipeline[index].engine),
+            await revise_already_failed(db, stage_run),
+        )
+        return MissingInput(
+            (),
+            f"The {stage_run.stage_key} stage ended without a hand-off the {next_config.stage_key} "
+            f"stage needs. Why: {cause} {todo}; accepting it now would only stop the next stage.",
+            repair,
+        )
     return missing
 
 
