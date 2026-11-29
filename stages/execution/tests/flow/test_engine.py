@@ -450,6 +450,34 @@ def test_a_node_whose_registry_fit_did_not_converge_is_not_offered_for_confirmat
             assert node["reason_code"] == f"unusable_estimate:{bad_check}"
 
 
+def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_design_stage(
+    tmp_path,
+):
+    """The Platform reads ``chosen_findings`` and the send-back at the top of records.json: the
+    researcher's choice reaches them as data, and a round with no choice sends nothing back."""
+    from logos_execution import explore, tree
+    from logos_execution.tools.choose import KEY, kept_nodes
+    from logos_execution.workspace import put
+
+    ctx, ws = world.prepared(world.build(tmp_path))
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    for hid in ("H1", "H2"):
+        world.call(ctx, ws, "analyze", hypothesis_id=hid)
+    assert "chosen_findings" not in explore.build_records(ws)  # control: nothing chosen yet
+    offered = [n["node_id"] for n in kept_nodes(ws)]
+    assert offered and tree.explore_round(ws)
+    ctx.reply = ("researcher", "proposal")
+    done = world.call(
+        ctx, ws, "choose_findings", findings=offered[:1], reasons="It answers the plan's question."
+    )
+    assert done["chosen"], done
+    records = explore.build_records(ws)
+    assert [f["node_id"] for f in records["chosen_findings"]] == offered[:1]
+    assert records["next_step"]["target_stage_key"] == "experiment_design"
+    assert ws.get(KEY)["chosen"]
+
+
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
     tmp_path,
 ):
