@@ -52,6 +52,9 @@ class ExecutionSettings(BaseModel):
     # relative gap within which the two estimates and their intervals count as the same number.
     second_agent_max_turns: int = Field(16, ge=1)
     second_agent_max_tokens: int = Field(120_000, ge=1)
+    # the least the stage budget must hold to start it; with less, the first computation stands
+    # as computed once
+    second_agent_min_tokens: int = Field(20_000, ge=1)
     second_agent_tolerance: float = Field(1e-3, gt=0, lt=1)
     search_max_overlap_outside: float = Field(0.10, ge=0, le=1)  # held-out exposure odds outside
     search_max_smd: float = Field(0.25, ge=0)  # weighted covariate imbalance

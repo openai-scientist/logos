@@ -42,7 +42,10 @@ from logos_execution.workspace import hypothesis_of, limits_of, plan_of, put, sp
 AGENT = "second_path"
 #: The node id of the second code is the first's, with this ending.
 SUFFIX = "-S5"
-_SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
+#: A pause or a provider outage ends the step as it ends any other; a spent budget ends only the
+#: second agent's session, and the first computation stands as computed once.
+_SUSPENDING = (RunInterrupted, ProviderUnavailable)
+_BUDGET = (BudgetExhausted, StageCapReached)
 
 SYSTEM_PROMPT = """\
 You are the second analyst of a locked analysis. Another analyst, whom you never see, wrote the
@@ -112,8 +115,6 @@ def _tools(ws: Workspace, node_id: str, program: dict[str, Any]) -> list[Tool[An
         if _second(ws, node_id).get("code_sha256"):
             return refuse("you committed already; commit once")
         digest = search.sha256_of(args.code)
-        if digest == first:
-            return refuse("this code is committed in this run already; write your own")
         extra = tuple(args.extra_columns)
         try:
             entry_id, receipt = search.post_commit(ctx, ws, node_id + SUFFIX, digest)
@@ -123,6 +124,7 @@ def _tools(ws: Workspace, node_id: str, program: dict[str, Any]) -> list[Tool[An
                 node_id=node_id + SUFFIX,
                 code=args.code,
                 code_sha256=digest,
+                same_code=digest == first,
                 extra_columns=list(extra),
                 entry_id=entry_id,
                 committed_at=receipt.received_at,
@@ -179,6 +181,8 @@ def _cause(ws: Workspace, node_id: str, stopped: str, note: str) -> str | None:
     """Why no second result is held, or None when one is."""
     second = _second(ws, node_id)
     confirm = second.get("confirm") or {}
+    if second.get("same_code"):
+        return "same code as the first computation: not independent"
     if confirm.get("status") == "held":
         return None
     if second.get("refusal"):
@@ -203,6 +207,14 @@ def second_computation(ctx: RunContext, ws: Workspace, node_id: str) -> None:
     node = search.node_of(ws, node_id)
     program = hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
     settings = limits_of(ws)
+    if ctx.budget.remaining < settings.second_agent_min_tokens:
+        _keep(
+            ws,
+            node_id,
+            ended=True,
+            cause="second_agent_failed: too little of the stage budget was left to run it",
+        )
+        return
     task = "Rewrite this analysis from its specification alone.\n\n" + json.dumps(
         specification_of(ws, node["hypothesis_id"]), default=str
     )
@@ -227,6 +239,8 @@ def second_computation(ctx: RunContext, ws: Workspace, node_id: str) -> None:
         note = result.output.note if result.output is not None else ""
     except _SUSPENDING:
         raise
+    except _BUDGET:
+        stopped = "budget"
     except Exception as error:  # noqa: BLE001  # a second agent that broke never fails the run
         stopped = f"error {type(error).__name__}"
     _keep(ws, node_id, ended=True, note=note, cause=_cause(ws, node_id, stopped, note))

@@ -145,8 +145,9 @@ def compare_estimates(
             if first is None
             else "the second computation gave no estimate to compare"
         )
+    both_p = first.get("p_value") is not None and second.get("p_value") is not None
     fields = []
-    for name in (*_ESTIMATE_FIELDS, "n_used"):
+    for name in (*_ESTIMATE_FIELDS, *(("p_value",) if both_p else ()), "n_used"):
         a, b = first.get(name), second.get(name)
         if name == "n_used":
             ok = a == b
@@ -167,6 +168,11 @@ def compare_estimates(
     if found["status"] == DIFFERS:
         found["reason"] = "the second computation differs in " + ", ".join(
             f["field"] for f in fields if f["status"] != MATCH
+        )
+        found["reason"] += (
+            "; a difference does not say whether another estimand, another kind of standard "
+            "error or simulation noise (a bootstrap or cross-fit without a shared seed) is "
+            "behind it"
         )
         value = fields[0]
         if (

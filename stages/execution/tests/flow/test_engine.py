@@ -717,23 +717,39 @@ def _second_agent(code: str | None) -> list:
 
 
 @pytest.mark.parametrize(
-    ("second_code", "computation", "cause"),
+    ("second_code", "computation", "cause", "mode"),
     [
         # two codes that give the same number agree
-        ("CODE_B", "agreed", None),
+        ("CODE_B", "agreed", None, ""),
         # a second code that gives another number: the two computations differ
-        ("CODE_C", "computations_differ", None),
+        ("CODE_C", "computations_differ", None, ""),
         # the second agent committed nothing: the result stays computed once, with the cause
         # (the control of the first row: the same run without a second result)
-        (None, "computed_once", "second_agent_failed"),
+        (None, "computed_once", "second_agent_failed", ""),
+        # the Platform refuses the second commit: computed once, with the Platform's code
+        ("CODE_B", "computed_once", "second_agent_failed: the Platform refused", "cap"),
+        # the second code is the first one: it is not independent, so it is computed once
+        ("CODE_A", "computed_once", "same code as the first computation", "same"),
     ],
 )
 async def test_a_free_code_result_is_compared_with_an_independent_rewrite_after_the_unseal(
-    tmp_path, second_code, computation, cause
+    tmp_path, second_code, computation, cause, mode
 ):
-    model = TwoAgents(_first_agent("CODE_A"), _second_agent(second_code))
+    script = _second_agent(second_code)
+    if mode == "cap":
+        script[-1] = turn(("finish", {"reason": "cannot", "note": "the commit was refused"}))
+    model = TwoAgents(_first_agent("CODE_A"), script)
     h, model, made = await start(tmp_path, model)
     h.platform.job_handler = runner(h)
+    if mode == "cap":
+        post = h.platform._envelope
+
+        def capped(request):
+            if json.loads(request.content)["entry_id"].endswith("-S5"):
+                return h.platform._refuse("COMMIT_CAP", "The lock holds the most commits.")
+            return post(request)
+
+        h.platform._envelope = capped
     async with h:
         state = await drive(h, made, params={"dataset": {"dataset_version_id": "dsv-1"}})
         assert state["phase"] == "published", state
@@ -749,7 +765,8 @@ async def test_a_free_code_result_is_compared_with_an_independent_rewrite_after_
             )
         else:
             assert record["status"] == "unproven" and record["reason"].startswith(cause)
-        if second_code is not None:
+            assert mode != "cap" or "COMMIT_CAP" in record["reason"]
+        if second_code is not None and mode != "cap":
             # both sealed results were named at the unseal, the second agent's with the first's
             released = {e.entry_id for e in h.platform.unseal_log[0].entries}
             assert {"confirm:commit:H1-N1", "confirm:commit:H1-N1-S5"} <= released
@@ -765,7 +782,8 @@ async def test_a_free_code_result_is_compared_with_an_independent_rewrite_after_
             if e.entry_id.startswith("confirm:")
         }
         shown = "\n".join(model.second_seen)
-        assert "CODE_A" not in shown and first not in shown
+        if mode != "same":  # the second agent wrote the first code's text itself
+            assert "CODE_A" not in shown and first not in shown
         assert not [n for n in sealed if _holds_number(shown, n)], sealed
         # the controls of those checks: the Engineer's own messages do hold what it wrote, and
         # the second agent was shown the exploration estimate its tool returned

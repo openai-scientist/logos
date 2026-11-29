@@ -904,6 +904,8 @@ def _s5_words(computation: str, found: dict[str, Any] | None) -> str:
         )
     if computation == COMPUTATIONS_DIFFER:
         return f"computations differ: {how}, and {reason}"
+    if computation == AWAITING:
+        return "second computation committed; its result is sealed until the unseal"
     return f"computed once: {reason or 'the second computation is not released'}"
 
 
