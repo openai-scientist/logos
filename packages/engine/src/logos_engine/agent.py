@@ -34,6 +34,7 @@ import traceback
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import httpx
@@ -440,10 +441,10 @@ _LOG = logging.getLogger(__name__)
 
 
 def _where(exc: Exception) -> str:
-    """The code path of an exception: the file, line and function of each frame, innermost last.
-    It holds no message and no source line, so no cell of the table can be in it."""
-    frames = traceback.extract_tb(exc.__traceback__)
-    return " > ".join(f"{f.filename.rsplit('logos_', 1)[-1]}:{f.lineno} {f.name}" for f in frames)
+    """The code path of an exception: the file, line and function of its last four frames,
+    innermost last. It holds no message and no source line, so no cell of the table is in it."""
+    frames = traceback.extract_tb(exc.__traceback__)[-4:]
+    return " > ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in frames)
 
 
 def _exception_failure(exc: Exception) -> tuple[str, str]:
@@ -1386,7 +1387,7 @@ class _Agent[T: BaseModel]:
         observed = _Observed()
         started = time.monotonic()
         tool = self.by_name.get(call.name)
-        cause, error = "", ""
+        cause, error, where = "", "", ""
         if index >= self.limits.max_calls_per_turn:
             result, ok = (
                 {"error": f"at most {self.limits.max_calls_per_turn} calls per turn"},
@@ -1467,9 +1468,8 @@ class _Agent[T: BaseModel]:
                 if not cause:
                     cause, error = _exception_failure(exc)
                 if cause == "tool_exception":
-                    _LOG.error(
-                        "tool %s raised %s at %s", call.name, type(exc).__name__, _where(exc)
-                    )
+                    where = _where(exc)
+                    _LOG.error("tool %s raised %s at %s", call.name, type(exc).__name__, where)
             if isinstance(result, dict) and "error" in result:
                 ok = False
                 cause = cause or "refused"
@@ -1513,6 +1513,9 @@ class _Agent[T: BaseModel]:
                     {
                         "cause": cause or "undetermined",
                         "error": error or _short(_error_text(result, record)),
+                        # the code path of an unexpected exception: files, lines and functions,
+                        # never its message
+                        **({"where": scrub(where)} if where else {}),
                     }
                     if not ok
                     else {}

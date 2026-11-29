@@ -578,3 +578,16 @@ def test_columns_made_in_different_ways_are_no_fact_about_when_one_was_fixed(
     attributes = {"design": design, "measurement_groups": [{"columns": ["Age", "WorkExp"]}]}
     ws.update("snapshot", lambda _: {"sources": [{"attributes": attributes}]}, Actor.code)
     assert len(ledger.order_facts(ws, "WorkExp")) == expected
+
+
+def test_an_open_order_of_an_exposure_and_its_outcome_is_asked_as_a_line_of_the_question(placed):
+    """The timeline places neither the exposure nor the outcome, so the order of the pair is a line
+    of the question: it is written, and the reply is recorded as an order."""
+    ctx, ws = placed
+    world.open_timeline(ws, "RemoteWork", "JobSat")
+    script(ctx, world.timing_reply(ws))
+
+    result = call(ctx, ws, "confirm_timing")
+
+    assert "error" not in result, result
+    assert any("RemoteWork before JobSat" in str(question) for question in ctx.asked)

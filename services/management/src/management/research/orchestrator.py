@@ -823,6 +823,21 @@ async def start_stage(
 
 
 async def _attention(db, run, stage_run) -> None:
+    failure = stage_run.failure or {}
+    # a stage that failed for an input an earlier, accepted stage never made names that stage, so
+    # the send-back that repairs it is offered as it is for any stage the next one cannot start from
+    send_back = (
+        {
+            "kind": "stage_outcome",
+            "reason": "next_stage_input_missing",
+            "missing": [failure["missing"]],
+            "text": failure.get("message"),
+            "repair": "redo",
+            "target_stage_key": failure["send_back_to"],
+        }
+        if stage_run.status == "FAILED" and failure.get("send_back_to") and failure.get("missing")
+        else {}
+    )
     append_run_event(
         db,
         run,
@@ -831,7 +846,8 @@ async def _attention(db, run, stage_run) -> None:
         {
             "stage_run_id": str(stage_run.id),
             "gate_id": (stage_run.open_gate or {}).get("gate_id"),
-        },
+        }
+        | send_back,
     )
     await notify_project_members(
         db,
@@ -2058,6 +2074,20 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
         )
     except APIError:
         return None
+    if missing is None and (cause := _handoff_cause(artifact).strip()):
+        # the engine says it made no hand-off its own contract declares for the next stage (the
+        # lock of the design stage, say), though the next engine does not require it by schema:
+        # accepting the stage would only stop the next one, so the researcher is told now
+        repair, todo = _repair_offer(
+            await _revises(app_state, pipeline[index].engine),
+            await revise_already_failed(db, stage_run),
+        )
+        return MissingInput(
+            (),
+            f"The {stage_run.stage_key} stage ended without a hand-off the {next_config.stage_key} "
+            f"stage needs. Why: {cause} {todo}; accepting it now would only stop the next stage.",
+            repair,
+        )
     return missing
 
 

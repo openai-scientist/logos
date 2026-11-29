@@ -260,7 +260,7 @@ def _order_row(ws: Workspace, item: Ranked, earlier: str = "") -> str:
     row = lines_words.line(
         "order_row",
         ws.ctx.language,
-        key=item.column,
+        column=item.column,
         outcome=outcome,
         exposure=exposure,
         hids=", ".join(item.hypotheses),
