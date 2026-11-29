@@ -953,7 +953,8 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
         if hid not in hypotheses:
             continue
         shape = sunk.pop(f"{hid} left_out", [])
-        findings += [f"{hid} reading: {problem}" for problem in shape]
+        # each problem already opens with the hypothesis it names
+        findings += [f"{hid} reading: {problem.removeprefix(f'{hid}: ')}" for problem in shape]
         dropped = []
         kept_units = {}
         for unit in _units(reading):
