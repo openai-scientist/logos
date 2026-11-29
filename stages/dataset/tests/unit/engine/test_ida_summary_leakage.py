@@ -21,7 +21,15 @@ def _leakage(ws) -> dict:
     [
         (None, "not_applicable", None),  # control: the outcome has not read the columns
         ({"outcome": "JobSat", "flags": [], "judged": True}, "none_found", None),
-        ({"outcome": "JobSat", "flags": [{"column": "Pay", "flag": "near_copy"}], "judged": True}, "found", 1),
+        (
+            {
+                "outcome": "JobSat",
+                "flags": [{"column": "Pay", "flag": "near_copy"}],
+                "judged": True,
+            },
+            "found",
+            1,
+        ),
         ({"outcome": "JobSat", "flags": [], "judged": False}, "not_applicable", None),
         ({"outcome": "Other", "flags": [], "judged": True}, "not_applicable", None),
     ],

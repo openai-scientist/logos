@@ -35,7 +35,8 @@ _PII_NAME = re.compile(r"(?i)e-?mail|phone|address|(?<![a-z])ip(?![a-z])")
 # site's name hides them only when most values differ, as a person's names do
 _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _PERSON = frozenset(
-    "first last full sur given family nick middle user patient customer person employee".split()
+    ("first", "last", "full", "sur", "given", "family", "nick", "middle", "user")
+    + ("patient", "customer", "person", "employee")
 )
 _PERSON_NAMES = frozenset(w + "name" for w in _PERSON)
 _NAME_DISTINCT_SHARE = 0.2
