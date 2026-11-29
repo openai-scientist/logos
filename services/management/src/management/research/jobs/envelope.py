@@ -248,6 +248,15 @@ async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
             "CONFIRM_SPENT",
             "A confirm bundle was already asked for this commit. A commit is confirmed once.",
         )
+    # the partition ledger spans runs: rows another run opened after this lock was sealed confirm
+    # nothing, whatever the commit says
+    rows = await run_split_digest(db, app_state, run)
+    if rows is not None and (
+        spent := await partitions.spent_part(
+            db, run, snapshot_sha256=load(run).dataset.snapshot_sha256, rows=rows, own=True
+        )
+    ):
+        raise spent.error()
     return code_sha256
 
 

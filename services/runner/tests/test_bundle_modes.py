@@ -88,6 +88,7 @@ def test_a_confirm_bundle_without_its_commit_reads_no_confirmation_row(dataset, 
     sandbox = Recording({"estimate": ESTIMATE})
     found = bundle(ask_for(path, sha256, purpose="confirm", commit_sha256=commit), path, sandbox)
     assert (found.status, found.not_computed) == ("not_computed", "bundle_mismatch")
+    assert found.cause.rule == "code_not_committed"
     assert found.bundle is None
     assert sandbox.rows is None
 
