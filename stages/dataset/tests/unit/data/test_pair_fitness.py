@@ -216,13 +216,13 @@ def test_a_small_count_is_not_written_in_a_reason():
     assert "fewer than 5 of 1000" in _one(_facts(complete={("x", "y"): 997})).missing.reason
 
 
-def _finding(check_id: str, columns: list[str], statistic: str) -> Finding:
+def _finding(check_id: str, columns: list[str], statistic: str, value: float = 0.3) -> Finding:
     return Finding(
         id=f"{check_id}:{columns}:{statistic}",
         check_id=check_id,
         category="plausibility",
         columns=columns,
-        statistic={"name": statistic, "value": 0.3},
+        statistic={"name": statistic, "value": value},
     )
 
 
@@ -250,9 +250,18 @@ def _finding(check_id: str, columns: list[str], statistic: str) -> Finding:
                 "check leakage reports a problem with y, x",
             ],
         ),
+        # a pile under floor_ceiling_share and the zeros an outcome is reported with are no defect
+        ([_finding("floor_ceiling", ["y"], "floor_share", 0.05)], []),
+        ([_finding("floor_ceiling", ["y"], "zero_share")], []),
+        (
+            [_finding("floor_ceiling", ["y"], "ceiling_share", 0.15)],
+            ["check floor_ceiling reports a problem with y"],
+        ),
     ],
-    ids=["both_ends", "distinct"],
+    ids=["both_ends", "distinct", "small_pile", "zeros", "at_the_share"],
 )
 def test_a_measurement_problem_is_one_reason_per_check_and_columns(findings, reasons):
-    said = _one(_facts(findings=findings)).measurement.reason
-    assert said.split("; ") == reasons
+    measurement = _one(_facts(findings=findings)).measurement
+    assert (measurement.status == "limited") is bool(reasons)
+    if reasons:
+        assert measurement.reason.split("; ") == reasons
