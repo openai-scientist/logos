@@ -6,6 +6,7 @@ that judges the design is the agent's own reason from the plan's records."""
 import hashlib
 from typing import Any
 
+from logos_contract.artifacts.experiment_design import PAIR_KINDS
 from logos_contract.handoff import AnalysisPlan
 from logos_contract.handoff_decisions import ADJUSTMENT_SET, EXPOSURE_FORM, FAMILY, in_force
 
@@ -79,6 +80,20 @@ def _filter_words(item: dict[str, Any]) -> str:
 
 
 def _transform_words(item: dict[str, Any]) -> str:
+    if (
+        item.get("kind") in PAIR_KINDS
+        and len(item.get("variables") or []) == 2
+        and item.get("into")
+    ):
+        first, second = item["variables"]
+        return t(
+            "transform_formula",
+            into=item["into"],
+            first=first,
+            op={"ratio": "/", "difference": "-", "product": "*"}[item["kind"]],
+            second=second,
+            rule=t("transform_ratio_rule", second=second) if item["kind"] == "ratio" else "",
+        )
     text = t(
         "transform_of", kind=item.get("kind"), variables=", ".join(item.get("variables") or [])
     )

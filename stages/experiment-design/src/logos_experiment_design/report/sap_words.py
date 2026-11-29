@@ -97,6 +97,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "filter_min": ("{variable} at least {low}", "{variable} ít nhất {low}"),
     "filter_max": ("{variable} at most {high}", "{variable} nhiều nhất {high}"),
     "transform_of": ("{kind} of {variables}", "{kind} của {variables}"),
+    "transform_formula": (
+        "{into} = {first} {op} {second}{rule}",
+        "{into} = {first} {op} {second}{rule}",
+    ),
+    "transform_ratio_rule": (
+        " (undefined where {second} is 0: those rows are left out and counted)",
+        " (không xác định khi {second} bằng 0: các dòng đó bị loại và được đếm)",
+    ),
     "transform_levels": (" (levels {levels})", " (các mức {levels})"),
     "transform_into": (" into {into}", " thành {into}"),
     # contrast, dag, protocol, estimand

@@ -140,6 +140,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "; {name} có mức đo {measure}: để phân tích nó như một điểm số, hãy thêm phép biến đổi "
         "{transform} và dùng {name}_score làm kết quả",
     ),
+    "derived_source": (
+        "{hid}: the {kind} transform into {into} reads {name}, which is {why}; a derived column "
+        "is made from columns of the data that are numbers",
+        "{hid}: phép biến đổi {kind} thành {into} đọc {name}, mà {why}; một cột dẫn xuất được "
+        "tạo từ các cột của dữ liệu là số",
+    ),
+    "derived_name_taken": (
+        "{hid}: the {kind} transform writes {into}, but the data already has a column of that "
+        "name; give the derived column a new name",
+        "{hid}: phép biến đổi {kind} ghi ra {into}, nhưng dữ liệu đã có cột tên đó; hãy đặt tên "
+        "mới cho cột dẫn xuất",
+    ),
     "word_scales": (
         "{hid}: {name} has word labels ({words}{more}); {kind} needs labels that are numbers; "
         "use a family that takes an ordinal outcome (ordinal_regression, log_odds_ratio) and "

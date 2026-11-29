@@ -12,6 +12,7 @@ from logos_analysis.registry.contract import version_of
 from logos_analysis.registry.regression import CLUSTER_FAMILIES
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.artifacts.experiment_design import PAIR_KINDS
 from logos_engine.harness import Workspace
 
 from logos_experiment_design.families import (
@@ -232,6 +233,39 @@ def _relabelled(hid: str, program: dict[str, Any], exposure: str, contrast: list
     return []
 
 
+def _derived_problems(
+    hid: str, program: dict[str, Any], known: dict[str, dict[str, Any]]
+) -> list[str]:
+    """A ratio, difference or product reads two columns of the data that are numbers and writes a
+    column the data does not have."""
+    found: list[str] = []
+    made: set[str] = set()
+    for t in program.get("transforms") or []:
+        if t["kind"] not in PAIR_KINDS:
+            continue
+        if t.get("into") in known:
+            found.append(say("derived_name_taken", hid=hid, kind=t["kind"], into=t["into"]))
+        for name in t["variables"]:
+            if name in made:
+                continue
+            row = known.get(name)
+            if row is None:
+                continue  # variables_unknown names it
+            if row.get("type") != "numeric":
+                found.append(
+                    say(
+                        "derived_source",
+                        hid=hid,
+                        kind=t["kind"],
+                        into=t["into"],
+                        name=name,
+                        why=f"of type {row.get('type')}",
+                    )
+                )
+        made.add(t["into"])
+    return found
+
+
 def _word_scales(
     hid: str, program: dict[str, Any], known: dict[str, dict[str, Any]], ws: Workspace
 ) -> list[str]:
@@ -423,6 +457,7 @@ def problems(
             )
         )
     found += _word_scales(hid, program, known, ws)
+    found += _derived_problems(hid, program, known)
     unknown = [n for n in read_columns(program, known) if n not in known]
     if unknown:
         found.append(say("variables_unknown", hid=hid, names=", ".join(unknown)))
