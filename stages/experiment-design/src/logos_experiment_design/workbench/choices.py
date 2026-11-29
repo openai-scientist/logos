@@ -361,7 +361,9 @@ def contrast_line(contrast: dict[str, Any]) -> str:
     return (
         f"{said} It reads the right world in {found['power']:.0%} of results "
         f"(hypothesis world {found['hypothesis_world']['hypothesis']:.0%}, rival world "
-        f"{found['rival_world']['rival']:.0%}); 50% is chance."
+        f"{found['rival_world']['rival']:.0%}); 50% is chance. This holds if the standard error is "
+        "the one the exploration rows give and the estimate is normal about the values you "
+        "expected; those values are your choice, so read it as an upper bound."
     )
 
 

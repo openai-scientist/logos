@@ -231,8 +231,11 @@ class ForkArgs(BaseModel):
         description="With rival: the results that favour each explanation, as numbers: the "
         "region of the estimate of this design that favours the hypothesis and the region that "
         "favours the rival (the two must not overlap; a result between them reads unresolved), "
-        "each with the estimate it expects. Code shows how often each world would land in each "
-        "region at the rows of the design; the researcher reads that in the lock question.",
+        "each with the estimate it expects. A result is read in a region only when its whole "
+        "interval lies in it, so a region narrower than the interval reads nothing; "
+        "rows=exploration is shown at the lock and is not read after the unseal. Code shows how "
+        "often each world would land in each region at the rows of the design; "
+        "the researcher reads that in the lock question.",
     )
     no_test_reason: str = Field(
         "",

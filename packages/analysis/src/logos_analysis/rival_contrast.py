@@ -19,7 +19,14 @@ from typing import Any
 QUANTITY = "estimate"
 ROWS = ("exploration", "confirmation")
 HYPOTHESIS, RIVAL, UNRESOLVED = "hypothesis", "rival", "unresolved"
+#: The level of the interval the execution stage reads against the regions (95%).
+Z95 = 1.959964
 METHOD = "estimate normal about the expected value, standard error of the design on those rows"
+ASSUMPTIONS = [
+    "the standard error is the exploration rows' own, narrowed to the rows read",
+    "the estimate is normal about the value the agent expected for each explanation",
+    "the expected values are the agent's choice, so the power is an upper bound",
+]
 
 
 def _bounds(region: dict[str, Any]) -> tuple[float, float]:
@@ -39,6 +46,8 @@ def problem(contrast: dict[str, Any]) -> str | None:
         low, high = _bounds(contrast.get(name) or {})
         if not low < high:
             return f"the region of the {name} has no width"
+        if not math.isfinite(float(contrast[name].get("expected", math.nan))):
+            return f"the value the {name} expects must be a finite number"
         spans[name] = (low, high)
     (h_low, h_high), (r_low, r_high) = spans[HYPOTHESIS], spans[RIVAL]
     if not (h_high < r_low or r_high < h_low):
@@ -53,10 +62,14 @@ def _cdf(x: float, mean: float, se: float) -> float:
 
 
 def _shares(contrast: dict[str, Any], mean: float, se: float) -> dict[str, float]:
+    """The share of estimates whose whole interval ``reading`` puts in each region: the estimate
+    must lie ``Z95`` standard errors inside the ends, so a region narrower than the interval
+    holds none."""
     found = {}
     for name in (HYPOTHESIS, RIVAL):
         low, high = _bounds(contrast[name])
-        found[name] = _cdf(high, mean, se) - _cdf(low, mean, se)
+        low, high = low + Z95 * se, high - Z95 * se
+        found[name] = max(0.0, _cdf(high, mean, se) - _cdf(low, mean, se)) if low < high else 0.0
     found[UNRESOLVED] = max(0.0, 1.0 - found[HYPOTHESIS] - found[RIVAL])
     return found
 
@@ -64,7 +77,10 @@ def _shares(contrast: dict[str, Any], mean: float, se: float) -> dict[str, float
 def discrimination(contrast: dict[str, Any], se: float) -> dict[str, Any]:
     """How often each world puts the estimate in each region at standard error ``se``. ``power`` is
     the mean over the two worlds of the share that reads the world right; a result in neither region
-    counts as wrong, so a contrast whose two worlds give the same estimate is at 0.5, chance."""
+    counts as wrong, so a contrast whose two worlds give the same estimate is at 0.5, chance. A
+    result reads in a region only when its whole 95% interval lies in it (``reading``)."""
+    if not se > 0 or not math.isfinite(se):
+        raise ValueError("the standard error must be above zero")
     in_hypothesis_world = _shares(contrast, float(contrast[HYPOTHESIS]["expected"]), se)
     in_rival_world = _shares(contrast, float(contrast[RIVAL]["expected"]), se)
     return {
@@ -73,6 +89,7 @@ def discrimination(contrast: dict[str, Any], se: float) -> dict[str, Any]:
         "rival_world": in_rival_world,
         "power": (in_hypothesis_world[HYPOTHESIS] + in_rival_world[RIVAL]) / 2,
         "method": METHOD,
+        "assumptions": ASSUMPTIONS,
     }
 
 
