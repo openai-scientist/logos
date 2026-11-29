@@ -18,7 +18,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from logos_contract.artifacts import STATED_LIMITS_FILE, StatedLimit
+from logos_contract.handoff_decisions import Decision
 from logos_engine import RunContext, StepResult
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
 from logos_execution import explore, handoff, names, prelude, story, tree
@@ -109,6 +111,22 @@ def open_claims(ws: Workspace) -> list[str]:
     ]
 
 
+def kept_blocking_points(records: list[Decision]) -> list[StatedLimit]:
+    """The points this stage's review called blocking that the agent answered by keeping its
+    record: the run goes on, and the package says the review did not clear them."""
+    return [
+        StatedLimit(
+            stage=names.ENGINE_KEY,
+            item="review",
+            label="the review",
+            reason=f"a blocking review point was kept by the agent: {' '.join(c.issue.split())}",
+        )
+        for r in records
+        for c in r.challenges
+        if c.stage == names.ENGINE_KEY and c.severity == "blocking" and c.state == "kept"
+    ]
+
+
 def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
     """Write the files of the package from the workspace as it stands and return the gaps."""
     put(ws, KEY, asdict(end), Actor.code)
@@ -120,6 +138,7 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
         StatedLimit(stage=names.ENGINE_KEY, item="session", label="the session", reason=gap)
         for gap in gaps
     ]
+    limits += kept_blocking_points(of_workspace(ws))
     ctx.write(STATED_LIMITS_FILE, [x.model_dump(mode="json") for x in limits])
     name, _, build = PRIMARY
     ctx.write(name, _body(build(ws)))

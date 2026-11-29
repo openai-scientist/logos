@@ -54,6 +54,7 @@ from logos_execution.report.grade import (
     identification,
     identification_reason,
     imprecision_reason,
+    limiting_codes,
 )
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
@@ -475,8 +476,8 @@ def judge_results(
             declared_plan,
             [*verdicts, *forks, *validations],
             results,
-            listing(ws, "deviations"),
-            ws.get("blind_end") or [],
+            [],  # a deviation or a stop changes the run status, not the codes read here
+            [],
             evalues,
         )
         if v["experiment_id"] in mains and "assessment" in v
@@ -533,7 +534,9 @@ def judge_results(
             }
             or None,
             weaknesses=weaknesses,
-            claim_codes=(assessments.get(verdict["experiment_id"]) or {}).get("codes") or (),
+            claim_codes=limiting_codes(
+                assessments.get(verdict["experiment_id"]) or {}, hypothesis.get("claim_type", "")
+            ),
         )
         if margin is not None:
             verdict["certainty_cell"] = cell_key(

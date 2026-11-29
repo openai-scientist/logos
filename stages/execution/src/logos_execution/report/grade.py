@@ -61,6 +61,24 @@ CLAIM_LIMITS = {
     "not confirmed",
 }
 
+#: The codes that limit a causal claim only: an association claim is not held to an association,
+#: and a claim that needs no diagram has none to miss.
+_CAUSAL_ONLY = ("rivals_open", "no_diagram")
+
+
+def limiting_codes(assessment: Mapping[str, Any], claim_type: str) -> list[str]:
+    """The codes of ``assessment`` that hold the claim it states below what the verdict reads: none
+    for an ``unsupported`` claim (a result that did not support the claim has no confirmed effect
+    for a code to lower), and the causal-only codes only for a causal claim."""
+    if assessment.get("value") == "unsupported":
+        return []
+    return [
+        code
+        for code in assessment.get("codes") or []
+        if code in CLAIM_LIMITS and (claim_type == _IDENTIFIED_CLAIM or code not in _CAUSAL_ONLY)
+    ]
+
+
 #: Said once among the notes of a grade on observational data; it bears on no claim alone.
 OBSERVATIONAL_NOTE = "observational data: the exposure was not assigned by the researcher"
 
@@ -101,12 +119,13 @@ def identification(
     """Whether an unmeasured confounder as strong as the strongest measured covariate could
     remove the main effect, read from the sensitivity block of the verdict.
 
-    Cinelli and Hazlett (2020): a confounder whose partial R2 with the exposure and with the
-    outcome are both below the robustness value RV_q,alpha (q = 1) cannot bring the estimate to
-    insignificance at alpha. The benchmark is each measured covariate's bound (kd = ky = 1); the
-    strongest is the one with the largest of its two partial R2. ``robust`` when the robustness
-    value is larger than that bound, ``fragile`` when it is not, ``not_assessed`` when the block
-    gives no robustness value, no covariate bound, or a classical interval that already holds zero.
+    Cinelli and Hazlett (2020): the benchmark is each measured covariate's bound (kd = ky = 1), a
+    confounder with that covariate's partial R2 with the exposure and with the outcome together,
+    and the calculator states the adjusted estimate and interval it gives. ``fragile`` when any
+    bound reaches zero or its adjusted interval includes zero, ``robust`` when none does,
+    ``not_assessed`` when the block gives no robustness value, no covariate bound, or a classical
+    interval that already holds zero. One partial R2 alone, large on the outcome and tiny on the
+    exposure, is no such confounder.
 
     The robustness value is derived from the classical least-squares t (sensemakr), while the
     estimate of a linear regression carries an HC3 interval; ``estimate`` and ``se_method`` let the
@@ -140,15 +159,33 @@ def identification(
     bounds = [b for b in robustness.get("bounds") or [] if "gap" not in b]
     if not bounds:
         return _not_assessed("no measured covariate gives a benchmark bound")
-    strongest = max(bounds, key=lambda b: max(b["r2dz_x"], b["r2yz_dx"]))
-    bound = max(strongest["r2dz_x"], strongest["r2yz_dx"])
+    # the calculator holds each bound at once: a confounder as strong as the covariate on the
+    # exposure and on the outcome together moves the estimate to the adjusted interval it states
+    reaching = [b for b in bounds if b.get("reaches_zero") or b.get("ci_includes_zero")]
+    named = robustness.get("largest")
+    strongest = (
+        reaching[0]
+        if reaching
+        else next((b for b in bounds if b["covariate"] == named), None) or bounds[0]
+    )
     name = strongest["covariate"]
     exposure, outcome = _percent(strongest["r2dz_x"]), _percent(strongest["r2yz_dx"])
-    status = ROBUST if rv > bound else FRAGILE
+    adjusted = (
+        f"[{strongest['adjusted_lower']:.3g}, {strongest['adjusted_upper']:.3g}]"
+        if "adjusted_lower" in strongest
+        else "its adjusted interval"
+    )
+    status = FRAGILE if reaching else ROBUST
     reason = (
-        f"{status}: robustness value {rv:.3g} ({_percent(rv)} of the remaining variance of both "
-        f"the exposure and the outcome); the strongest adjusted column, {name}, has partial R2 "
-        f"{exposure} with the exposure and {outcome} with the outcome"
+        f"{status}: a hidden cause would have to explain {_percent(rv)} of what the adjustment "
+        f"leaves of both the exposure and the outcome to take the estimate below significance "
+        f"(robustness value {rv:.3g}); an unmeasured confounder as strong as {name} (partial R2 "
+        f"{exposure} with the exposure and {outcome} with the outcome) "
+        + (
+            f"brings the adjusted interval {adjusted} to include zero"
+            if reaching
+            else f"leaves the adjusted interval {adjusted} away from zero"
+        )
     ) + basis
     low, high = (estimate or {}).get("ci_low"), (estimate or {}).get("ci_high")
     if hc3 and low is not None and high is not None and low <= 0 <= high:
@@ -161,7 +198,7 @@ def identification(
         "reason": reason,
         "covariate": name,
         "robustness_value": rv,
-        "benchmark_r2": bound,
+        "benchmark_r2": max(strongest["r2dz_x"], strongest["r2yz_dx"]),
     }
 
 
@@ -171,8 +208,9 @@ def identification_reason(found: Mapping[str, Any] | None, claim_type: str) -> s
     if claim_type != _IDENTIFIED_CLAIM or not found or found.get("status") != FRAGILE:
         return None
     return (
-        f"fragile identification: robustness value {found['robustness_value']:.3g}, not larger "
-        f"than the partial R2 bound {found['benchmark_r2']:.3g} of {found['covariate']}"
+        f"fragile identification: an unmeasured confounder as strong as {found['covariate']} "
+        "brings the adjusted interval to include zero "
+        f"(robustness value {found['robustness_value']:.3g})"
     )
 
 
