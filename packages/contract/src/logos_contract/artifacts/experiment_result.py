@@ -513,6 +513,7 @@ class ProgramConfig(_Open):
     population: list[dict[str, Any]] = Field(default_factory=list)
     transforms: list[ProgramTransform] = Field(default_factory=list)
     drop_rows: list[dict[str, Any]] = Field(default_factory=list)
+    missing_codes: list[dict[str, Any]] = Field(default_factory=list)
     complete_on: list[str] = Field(default_factory=list)
     alpha: float | None = None
     sesoi: float | None = None

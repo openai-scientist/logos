@@ -26,6 +26,7 @@ __all__ = [
     "Fallback",
     "IndexedExperiment",
     "DropRows",
+    "MissingCodes",
     "RowFilter",
     "Transform",
 ]
@@ -134,6 +135,17 @@ class DropRows(_Strict):
     source: str = Field(min_length=1)
 
 
+class MissingCodes(_Strict):
+    """Values of one column a program reads as missing, not as numbers: the researcher's reading
+    of a code that stands for a measure nobody took (a 0 of a glucose reading). The cells of
+    ``variable`` equal to any of ``codes`` are set to missing before the complete cases are
+    taken; ``source`` names the answer it rests on."""
+
+    variable: str = Field(min_length=1)
+    codes: list[float] = Field(min_length=1)
+    source: str = Field(min_length=1)
+
+
 class IndexedExperiment(_Strict):
     experiment_id: str
     type: Literal["base", "comparative_benchmark", "controlled_experiment", "ablation", "analysis"]
@@ -175,6 +187,9 @@ class IndexedExperiment(_Strict):
     # Rows left out because the researcher read a code as an unmeasured value (after the
     # population filters, before the complete cases).
     drop_rows: list[DropRows] = Field(default_factory=list)
+    # Codes of a column the researcher read as missing (after the population filters and the
+    # rows left out, before the complete cases).
+    missing_codes: list[MissingCodes] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _drop_absent_fields(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -184,7 +199,7 @@ class IndexedExperiment(_Strict):
         if isinstance(data, dict):
             if data.get("method_version") is None:
                 data.pop("method_version", None)
-            for name in ("complete_on", "drop_rows"):
+            for name in ("complete_on", "drop_rows", "missing_codes"):
                 if not data.get(name):
                     data.pop(name, None)
         return data
