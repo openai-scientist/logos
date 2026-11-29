@@ -237,9 +237,11 @@ def _label(hypothesis: Mapping[str, Any]) -> str:
     return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
 
 
-def _lock_holds(plan: AnalysisPlan, lock: Lock) -> bool:
+def _lock_holds(plan: AnalysisPlan, lock: Lock | None) -> bool:
     """Whether the plan in hand is the plan the lock fixed: its hash, its pin and its programs
-    are the ones the lock records."""
+    are the ones the lock records. With no lock (an exploration round) nothing was fixed."""
+    if lock is None:
+        return False
     try:
         return (
             content_hash(plan) == lock.spec_hash
@@ -870,7 +872,8 @@ def _factors(hypotheses: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 def _specification(
     plan: AnalysisPlan,
-    lock: Lock,
+    lock: Lock | None,
+    sha256: str,
     snapshot: DatasetSnapshot,
     question: str | None,
     missing: _Missing,
@@ -1087,7 +1090,7 @@ def _specification(
     return {
         "ees_id": plan.id,
         "version": plan.version,
-        "sha256": lock.spec_hash,
+        "sha256": sha256,
         "document_artifact_id": None,
         "title": question,
         "question": question,
@@ -1650,7 +1653,7 @@ def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str
 
 def result_package(
     plan: AnalysisPlan,
-    lock: Lock,
+    lock: Lock | None,
     snapshot: DatasetSnapshot,
     bundle: EvidenceBundle,
     run_record: Mapping[str, Any] | None,
@@ -1674,12 +1677,22 @@ def result_package(
     they hold and names what is absent."""
     if not plan.hypotheses:
         return None
+    # what the plan in hand hashes to, and the digest of its programs: the lock's when there is one
+    spec_sha = lock.spec_hash if lock else content_hash(plan)
+    programs_sha = lock.program_hash if lock else program_hash(plan)
+    if plan.row_mode == "explore" and lock is None:
+        # an exploration round with no lock fixed nothing and held nothing sealed: every analysis
+        # of it is exploratory, whatever label the plan gave a hypothesis for the confirm round
+        plan = plan.model_copy(
+            update={"hypotheses": [{**h, "label": "exploratory"} for h in plan.hypotheses]}
+        )
     lang = language
     missing, warnings = _Missing(lang), []
     record = dict(run_record or {})
     spec = _specification(
         plan,
         lock,
+        spec_sha,
         snapshot,
         question,
         missing,
@@ -1697,7 +1710,7 @@ def result_package(
         results={r["experiment_id"]: r for r in bundle.confirmatory_results},
         receipts=bundle.replication_package.get("envelope_result_sha256") or {},
     )
-    hid_of ={s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
+    hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)
     spec["preprocessing"] += filter_steps(
         [s.entry_id for s in slots(plan) if s.kind == MAIN],
@@ -1723,7 +1736,7 @@ def result_package(
     started = _when(record.get("started_at"))
     if started is None:
         missing.note("missing_start", "execution.started_at", "missing_start_action")
-        started = _when(lock.locked_at) or clock
+        started = (_when(lock.locked_at) if lock else None) or clock
     kept = {r["run_id"]: r for r in record.get("runs") or []}
     runs: list[dict[str, Any]] = []
     jobs: list[dict[str, Any]] = []
@@ -1778,11 +1791,13 @@ def result_package(
     # The draw counts from the digest of the primary file. Without one the seed field (an integer
     # in the contract) holds the run's base seed and the digest is already named missing.
     primary_sha = str(primary_source(snapshot).get("sha256"))
-    draw_seed = split_seed(primary_sha) if _SHA.match(primary_sha) else base_seed(lock)
+    draw_seed = (
+        split_seed(primary_sha) if _SHA.match(primary_sha) else (base_seed(lock) if lock else 0)
+    )
     design = {
-        "matrix_id": f"MX-{lock.program_hash[:8]}",
+        "matrix_id": f"MX-{programs_sha[:8]}",
         "ees_version": plan.version,
-        "sha256": lock.program_hash,
+        "sha256": programs_sha,
         "generation_mode": "full",
         "jobs": jobs,
         "randomization": {
@@ -1794,7 +1809,9 @@ def result_package(
                     "split_id": _SPLIT_ID,
                     "seed": draw_seed,
                     "method": str(split_method or _NOT_PROVIDED),
-                    "hash": lock.split_digest,
+                    "hash": lock.split_digest
+                    if lock
+                    else str(snapshot.split.get("mask_digest") or _NOT_PROVIDED),
                     # the exploration rows searched before the lock, and the confirmation rows
                     # held sealed until it; facts holds every part by name
                     "n_train": int(parts.get("exploration") or 0),
@@ -2233,7 +2250,7 @@ def result_package(
         main_source: Mapping[str, Any] | None = primary_source(snapshot)
     except ValueError:
         main_source = None
-    code = replication_code(lock, main_source)
+    code = replication_code(programs_sha, main_source)
     if environments:
         library_versions = bundle.replication_package.get("library_versions")
         environments = [
@@ -2285,7 +2302,7 @@ def result_package(
 
     package: dict[str, Any] = {
         "schema": PACKAGE_SCHEMA,
-        "erp_id": f"ERP-{lock.spec_hash[:8]}",
+        "erp_id": f"ERP-{spec_sha[:8]}",
         "version": bundle.version,
         "supersedes_version": bundle.version - 1 if bundle.version > 1 else None,
         "status": "partial" if verdicts else "blocked",
@@ -2300,13 +2317,17 @@ def result_package(
         },
         "protocol": {
             "specification": spec,
-            "lock": {
-                "ees_version": plan.version,
-                "ees_sha256": lock.spec_hash,
-                "matrix_sha256": lock.program_hash,
-                "frozen_at": (_when(lock.locked_at) or clock).isoformat(),
-                "frozen_by": lock.locked_by,
-            },
+            "lock": (
+                {
+                    "ees_version": plan.version,
+                    "ees_sha256": lock.spec_hash,
+                    "matrix_sha256": lock.program_hash,
+                    "frozen_at": (_when(lock.locked_at) or clock).isoformat(),
+                    "frozen_by": lock.locked_by,
+                }
+                if lock
+                else None
+            ),
             "amendments": [],
             "deviations": deviations,
         },
@@ -2335,7 +2356,7 @@ def result_package(
             "verdicts": verdicts,
             "evidence_states": evidence_states,
             "confounding_sensitivity": confounding_sensitivity(plan, bundle, compared),
-            "forecast_scores": forecast_scores(plan, lock, bundle),
+            "forecast_scores": forecast_scores(plan, lock, bundle) if lock else [],
             "next_study": next_study(plan, snapshot, bundle),
             "findings": [f.model_dump(mode="json") for f in bundle.findings],
             "claim_acceptances": [a.model_dump(mode="json") for a in bundle.claim_acceptances],
@@ -2963,7 +2984,9 @@ def minimal_package(ws: Workspace, reason: str) -> dict[str, Any]:
     return ExperimentResultPackage.model_validate(package).model_dump(mode="json", by_alias=True)
 
 
-def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | None]:
+def assemble(
+    ws: Workspace, bundle: EvidenceBundle | None = None
+) -> tuple[dict[str, Any] | None, EvidenceBundle | None]:
     """The package and the bundle of the run, built together from the records of the workspace;
     the one entry the engine calls to publish the result.
 
@@ -2974,15 +2997,15 @@ def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | Non
     says what is missing (``blocked`` with no verdict, never ``complete`` after a ``STOP``), and a
     package that fails its own check is ``blocked`` with the problems stated. The package is never
     None: when it cannot be built, ``minimal_package`` is published, ``blocked`` with the reason as
-    a condition, and ``package_gaps`` says why. The bundle is None when it could not be built."""
+    a condition, and ``package_gaps`` says why. The bundle is None when it could not be built.
+    ``bundle`` is the bundle of the round when the caller built it (an exploration round's)."""
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
-    bundle = None
     try:
-        bundle = handoff.build_bundle(ws)
+        bundle = bundle or handoff.build_bundle(ws)
         built = result_package(
             plan_of(ws),
-            lock_of(ws),
+            lock_of(ws) if ws.get("lock") is not None else None,
             snapshot_of(ws),
             bundle,
             mapping(ws, "run_record") or None,

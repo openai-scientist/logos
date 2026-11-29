@@ -26,7 +26,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_execution import explore, handoff, names, prelude, story, tree
 from logos_execution.report import result_package
 from logos_execution.tools.acceptance import open_hypotheses
-from logos_execution.workspace import put, sealed
+from logos_execution.workspace import mapping, put, sealed
 
 logger = logging.getLogger(__name__)
 
@@ -151,10 +151,15 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
             continue
         if built is not None:
             ctx.write(out_name, _body(built))
-    if not tree.explore_round(ws):
-        # the package is built last: it lists the files written before it and points at the trace
+    if not tree.explore_round(ws) or not mapping(ws, "finding_choice").get("chosen"):
+        # the package is built last: it lists the files written before it and points at the trace.
+        # An explore round whose researcher chose findings hands over none: the round that tests
+        # them makes it. An explore round that chose none ends with this one, every analysis in it
+        # exploratory.
         try:
-            package, _ = result_package.assemble(ws)
+            package, _ = result_package.assemble(
+                ws, explore.build_bundle(ws) if tree.explore_round(ws) else None
+            )
         except Exception as error:  # noqa: BLE001  # the package that fails is a gap; the rest stands
             logger.exception("the result package was not made")
             package = None
@@ -163,5 +168,6 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
             )
         if package is not None:
             ctx.write(result_package.PACKAGE_FILE, package)
-    gaps = list(dict.fromkeys([*gaps, *explore.gaps_for(_gaps)(ws)]))
+    own = result_package.package_gaps(ws) if tree.explore_round(ws) else []
+    gaps = list(dict.fromkeys([*gaps, *own, *explore.gaps_for(_gaps)(ws)]))
     return StepResult(gaps=gaps)
