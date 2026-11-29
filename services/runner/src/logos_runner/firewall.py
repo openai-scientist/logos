@@ -23,7 +23,7 @@ from logos_tables.firewall import (
 from pydantic import ValidationError
 
 from logos_runner import __version__
-from logos_runner.environment import runtime
+from logos_runner.environment import computation_id, runtime
 
 __all__ = ["TABLE_WORDS", "FirewallError", "TableNames", "check"]
 
@@ -75,6 +75,8 @@ def _check_strings(result: JobResult, request: JobRequest) -> None:
     if result.runner_version != __version__:
         raise FirewallError("the runner version is not this runner's version")
     _check_environment(result.environment)
+    if result.computation_id is not None and result.computation_id != computation_id(request):
+        raise FirewallError("the computation id is not that of this request")
 
 
 def _check_cause(cause: RefusalCause, status: str, request: JobRequest) -> None:

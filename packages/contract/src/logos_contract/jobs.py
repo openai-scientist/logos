@@ -507,6 +507,9 @@ class JobResult(ContractModel):
     # What computed the job: the runner build, the Python and library versions it imported.
     # Absent on results of older runners.
     environment: dict[str, str] | None = None
+    # The id of this computation: the SHA-256 of the request it answered and the runner build that
+    # answered it. The Platform keeps it with the result, so a number traces to its computation.
+    computation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     # A confirm bundle's result goes into the envelope and never stays in the job: the job holds
     # this receipt instead, set by the Platform.
     receipt: EnvelopeReceipt | None = None

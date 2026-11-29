@@ -6,6 +6,7 @@ import pytest
 from logos_contract import paths as wire
 
 from logos_runner.datasets import DatasetList, LocalDataset
+from logos_runner.environment import computation_id
 from logos_runner.worker import Worker
 from tests.test_table import make_request
 
@@ -62,6 +63,7 @@ def test_the_worker_claims_opens_the_registered_file_computes_and_posts(job, tmp
     (posted,) = platform.results
     assert posted["status"] == "done"
     assert posted["table"]
+    assert posted["computation_id"] == computation_id(request)
     assert platform.auth == {f"Bearer {TOKEN}"}
     assert path.exists()  # the registered file is never removed
     assert runner.run_once() is False  # the next claim finds no job (204)
