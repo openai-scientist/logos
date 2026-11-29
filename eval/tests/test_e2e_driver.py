@@ -860,3 +860,36 @@ def test_the_unseal_gate_is_answered_only_in_a_project_the_platform_reports_as_e
     config = e2e.Config(unseal=e2e.UNSEAL_APPROVE)
     body, _ = e2e.answer_unseal(Tagged(), "p1", gate, config)  # type: ignore[arg-type]
     assert body == ({"action": "answer", "option_id": e2e.UNSEAL_APPROVE} if answers else None)
+
+
+@pytest.mark.parametrize(
+    ("result", "takes"),
+    [
+        ({"decision": {"action": "accept"}}, True),  # control: advice with no escalation is taken
+        (
+            {"decision": {"action": "accept"}, "escalate": {"reason_code": "out_of_scope"}},
+            False,
+        ),
+    ],
+)
+def test_the_scripted_researcher_does_not_take_an_escalated_advice(
+    result: dict[str, Any], takes: bool
+) -> None:
+    row = {"stage_key": "experiment_design", "result": result}
+    assert e2e.endorses(row, [])[0] is takes
+
+
+def test_the_simulated_researcher_gives_no_answer_when_the_question_declares_no_usable_default() -> (
+    None
+):
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={}, columns=[], knowledge=Knowledge(), origin="", outcome_sd=1.0, exposure_sd=1.0
+    )
+    options = [{"option_id": "object"}, {"option_id": "approve"}]
+    gate = {"kind": "question", "prompt": "Pick", "options": options, "default_option_id": "gone"}
+    assert researcher.answer(gate, "dataset") is None  # never the first option
+    assert researcher.log[-1]["could_not"]
+    declared = researcher.answer({**gate, "default_option_id": "approve"}, "dataset")
+    assert declared == {"action": "answer", "option_id": "approve"}

@@ -153,9 +153,13 @@ class Researcher:
 
     # -- answering -----------------------------------------------------------------------------
 
-    def answer(self, gate: dict[str, Any], stage: str) -> dict[str, Any]:
-        """The body of the answer to ``gate`` of ``stage``; the answer is logged."""
+    def answer(self, gate: dict[str, Any], stage: str) -> dict[str, Any] | None:
+        """The body of the answer to ``gate`` of ``stage``, or ``None`` when it holds none; the
+        answer is logged."""
         body, knowledge, could_not = self._decide(gate, stage)
+        if body is None:
+            knowledge = "no answer from what it knows and the question declares no usable default"
+            could_not = could_not or knowledge
         options = [o.get("option_id") for o in gate.get("options") or []]
         self.log.append(
             {
@@ -171,7 +175,9 @@ class Researcher:
         )
         return body
 
-    def _decide(self, gate: dict[str, Any], stage: str) -> tuple[dict[str, Any], str, str | None]:
+    def _decide(
+        self, gate: dict[str, Any], stage: str
+    ) -> tuple[dict[str, Any] | None, str, str | None]:
         if gate.get("kind") != "question":
             return {"action": "approve"}, "a review of the stage's work: approved", None
         header = gate.get("header") or ""
@@ -366,9 +372,10 @@ class Researcher:
             for q in finding.get("questions") or []
         }
 
-    def _recommended(self, gate: dict[str, Any]) -> dict[str, Any]:
+    def _recommended(self, gate: dict[str, Any]) -> dict[str, Any] | None:
+        """The option the question declares as its default; ``None`` (no answer, the question
+        stays open and the log says so) when it declares none that it offers. The first option is
+        never a stand-in: at the lock it is the objection."""
         options = [o.get("option_id") for o in gate.get("options") or []]
         choice = gate.get("default_option_id")
-        if choice not in options:
-            choice = options[0]
-        return {"action": "answer", "option_id": choice}
+        return {"action": "answer", "option_id": choice} if choice in options else None

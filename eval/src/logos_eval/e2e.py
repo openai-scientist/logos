@@ -407,6 +407,10 @@ def endorses(row: dict[str, Any], answers: Sequence[dict[str, Any]]) -> tuple[bo
     if not action:
         return True, "endorse PI (action not readable)"
     decision = {"action": action}
+    # the PI says the matter is not its own (the lock, a blocking risk): the scripted researcher
+    # does not take its word and leaves the matter to the stage's own gate
+    if reason := ((row.get("result") or {}).get("escalate") or {}).get("reason_code"):
+        return False, f"PI escalated ({reason}): not endorsed; the stage's own gate decides"
     stage = row.get("stage_key")
     locked = any(
         a.get("stage") == stage and str(a.get("rule", "")).startswith(f"{LOCK_PLAN}: approve")
