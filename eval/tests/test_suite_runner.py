@@ -59,6 +59,9 @@ def test_a_trial_that_left_nothing_to_judge_keeps_its_place_in_the_denominator()
     assert row["coverage"]["stage_execution"] == [1, 3]
     assert row["metrics"]["stage_execution"] == pytest.approx(1 / 3)
     assert row["coverage"]["detect"] == [1, 1]
+    # a branch with no stages (the probe) owes no stage object: the same package, only what judged
+    other = runner.row_of(Outcome(task_id="planted", branch="probe", model="m", erp=erp), task)
+    assert other["coverage"]["stage_execution"] == [1, 1]
 
 
 def test_an_infrastructure_failure_scores_zero_and_stays_counted():

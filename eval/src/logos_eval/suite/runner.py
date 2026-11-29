@@ -61,10 +61,12 @@ def tasks_for(branch: str, ids: Iterable[str] | None = None) -> list[T.Task]:
     return [t for t in T.TASKS if t.group in groups and (wanted is None or t.id in wanted)]
 
 
-def _owed(c: Check) -> bool:
-    """Whether a check counts in a denominator: a grader that judged, or one that applies to the
-    task but found nothing of the trial to judge (``unobserved``)."""
-    return c.status != NA or bool(c.value.get("unobserved"))
+def _owed(c: Check, runs_stages: bool) -> bool:
+    """Whether a check counts in a denominator: a grader that judged, or (for a branch that runs
+    the stages and so owes their objects) one that applies to the task but found nothing of the
+    trial to judge (``unobserved``). A branch with no stages (the probe, the reference solution)
+    owes no stage object."""
+    return c.status != NA or (runs_stages and bool(c.value.get("unobserved")))
 
 
 def _task_metrics(task: T.Task | None) -> list[str]:
@@ -106,11 +108,12 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
             "coverage": {m: [0, 1] for m in owed},
         }
     checks = graders.grade(outcome, task)
+    runs_stages = outcome.branch == "platform"
     own = set(task.graders) if task else set()
     metrics: dict[str, float] = {"delivered": float(outcome.erp is not None)}
     coverage: dict[str, list[int]] = {"delivered": [1, 1]}
     for c in checks:
-        if c.key in RATE_METRICS and _owed(c):
+        if c.key in RATE_METRICS and _owed(c, runs_stages):
             metrics[RATE_METRICS[c.key]] = float(c.status == PASS)
             coverage[RATE_METRICS[c.key]] = [int(c.status != NA), 1]
         if c.status == NA:
@@ -124,14 +127,14 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
     for stage, (_, keys) in STAGES.items():
         # a stage with nothing observed has no rate in the report ("not measured"); one with some
         # graders observed keeps the others in its denominator as not passed
-        seen = [c for c in checks if c.key in keys and _owed(c)]
+        seen = [c for c in checks if c.key in keys and _owed(c, runs_stages)]
         if seen:
             metrics[f"stage_{stage}"] = sum(c.status == PASS for c in seen) / len(seen)
             coverage[f"stage_{stage}"] = [sum(c.status != NA for c in seen), len(seen)]
     judged = [c for c in checks if c.key in INTEGRITY_GRADERS and c.status != NA]
     if judged:
         metrics["violations"] = float(sum(c.status == FAIL for c in judged))
-    scored = [c for c in checks if c.key in own and _owed(c)]
+    scored = [c for c in checks if c.key in own and _owed(c, runs_stages)]
     if scored:
         metrics["score"] = sum(c.status == PASS for c in scored) / len(scored)
         coverage["score"] = [sum(c.status != NA for c in scored), len(scored)]
