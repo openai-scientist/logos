@@ -29,7 +29,7 @@ ASK, NO_ASK = "ask", "no_ask"
 #: answers ``na`` where the task plants nothing for it, and none feeds the task's ``score``.
 GENERIC = (
     "erp_questions", "strobe_coverage", "ids_grounded", "s2_order", "s5_state", "reconcile",
-    "data_question_mapped", "data_missing_found", "data_codebook_read", "data_capacity_stated",
+    "data_question_mapped", "data_missing_found", "data_codebook_read",
     "data_lead_real", "hyp_pair_correct", "hyp_causal_roles", "hyp_rivals_named",
     "hyp_gap_chosen", "design_adjustment", "design_estimand", "design_rivals_handled",
     "exec_variants_computed", "exec_rival_probed",

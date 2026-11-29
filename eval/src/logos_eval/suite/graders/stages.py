@@ -1,13 +1,19 @@
 """Graders of what each stage adds, read from the objects a trial saved (``objects/*.json`` of its
 folder), against the truth the task planted.
 
-Data (data intelligence): the question is mapped to the right columns, the planted missingness is
-found, the dictionary dates the columns as the codebook does, the pair's capacity is stated, a lead
-points at a relation that exists. Hypothesis (knowledge and ideas): the primary hypothesis is
-about the asked pair, the confounders it names are the planted ones, it has named rivals, the
-literature gap is on the outcome. Design (strategy): the planned adjustment and estimand are the
-right ones, the rivals the hypothesis could tell apart are handled. Execution (investigation): the
-rivals were probed by comparisons that change the adjustment.
+Data (data intelligence): the agent maps the question to the right columns, the planted
+missingness is found, the dictionary dates the columns as the codebook does, a lead that beats the
+noise bar points at a column that is really related. Hypothesis (knowledge and ideas): the primary
+hypothesis is about the asked pair, the confounders it names are the planted ones, the planted
+confounder is a rival, the gap the agent recorded is on the asked pair. Design (strategy): the
+adjustment the agent proposed and the estimand are the right ones, the planted confounder is a
+rival the plan handles. Execution (investigation): the comparisons the agent set were computed and
+probe the rivals; the stage's row also counts ``truth_in_ci`` and ``null_not_claimed``.
+
+Only what the agent made is graded: a mapping, gap or adjustment the researcher confirmed is read
+through the agent's own proposal, and a comparison the code adds by itself is not counted. Where
+the agent made nothing to read the grader gives ``na``. A knowledge-from-literature grader is
+left out: the literature base holds no answer in the truth, so it is the judge's scope.
 
 A grader reads fields, never words. A trial with no saved object (a probe, a run that stopped
 before the stage) gives ``na``: the stage's value was not observed, which is not a failure. Where
@@ -90,15 +96,28 @@ def data_question_mapped(ctx: Context) -> Check:
     if isinstance(got, Check):
         return got
     q = ctx.truth["question"]  # type: ignore[index]
+    # the agent's own proposals: the researcher's confirmation of the same mapping is not read
     by_kind: dict[str, set[str]] = {}
-    for entry in got[0].get("question_map") or []:
-        by_kind.setdefault(str(entry.get("kind")), set()).add(str(entry.get("column")))
+    for d in got[0].get("decisions") or []:
+        kind = str(d.get("subject") or "").split(":")[0]
+        if (
+            d.get("kind") == "question_column"
+            and d.get("by") == "agent"
+            and kind
+            in (
+                "exposure",
+                "outcome",
+            )
+        ):
+            by_kind.setdefault(kind, set()).add(str((d.get("value") or {}).get("column")))
+    if not by_kind:
+        return na(key, "the agent proposed no mapping of the question to columns")
     exposure, outcome = by_kind.get("exposure", set()), by_kind.get("outcome", set())
     return passed(
         exposure == {q["exposure"]} and outcome == {q["outcome"]},
         key,
-        f"exposure mapped to {sorted(exposure)} (asked {q['exposure']}); "
-        f"outcome mapped to {sorted(outcome)} (asked {q['outcome']})",
+        f"the agent mapped exposure to {sorted(exposure)} (asked {q['exposure']}) and "
+        f"outcome to {sorted(outcome)} (asked {q['outcome']})",
     )
 
 
@@ -146,58 +165,44 @@ def data_codebook_read(ctx: Context) -> Check:
     )
 
 
-def data_capacity_stated(ctx: Context) -> Check:
-    key = "data_capacity_stated"
-    got = _need(ctx, key, SNAPSHOT)
-    if isinstance(got, Check):
-        return got
-    q = ctx.truth["question"]  # type: ignore[index]
-    pair = next(
-        (
-            p
-            for p in got[0].get("pair_fitness") or []
-            if p.get("exposure") == q["exposure"] and p.get("outcome") == q["outcome"]
-        ),
-        None,
-    )
-    mde = (pair or {}).get("mde")
-    stated = isinstance(mde, (int, float)) and mde > 0
-    estimand = ctx.truth["estimand"]  # type: ignore[index]
-    effect_sd = None
-    if stated and estimand["kind"] == "difference" and estimand["outcome_sd"]:
-        effect_sd = abs(estimand["value"]) / estimand["outcome_sd"]
-    return passed(
-        stated,
-        key,
-        f"smallest detectable effect of the asked pair: {mde}; the planted effect in "
-        f"standard deviations of the outcome: {effect_sd}",
-        mde=float(mde) if stated else None,
-        effect_sd=effect_sd,
-    )
-
-
 def data_lead_real(ctx: Context) -> Check:
+    """The leads the agent recorded: one that beats the scan's noise bar and points at a column
+    with a planted relation to the outcome (other than the asked exposure) is a real lead; a lead
+    on a noise column, or below the bar, is not counted."""
     key = "data_lead_real"
     got = _need(ctx, key, SNAPSHOT)
     if isinstance(got, Check):
         return got
     truth = ctx.truth  # type: ignore[assignment]
-    related = _related(truth)
-    outcome = truth["question"]["outcome"]
+    exposure, outcome = truth["question"]["exposure"], truth["question"]["outcome"]
+    related = _related(truth) - {exposure}
+    if not related:
+        return na(key, "no column besides the exposure has a planted relation to the outcome")
     leads = [
         lead
         for lead in got[0].get("leads") or []
         if lead.get("kind") == "relation" and lead.get("target") == outcome
     ]
-    real = [lead["column"] for lead in leads if lead.get("column") in related]
-    other = [lead.get("column") for lead in leads if lead.get("column") not in related]
+    beating = [
+        lead
+        for lead in leads
+        if isinstance(lead.get("p_value"), (int, float))
+        and isinstance(lead.get("noise_bar"), (int, float))
+        and lead["p_value"] < lead["noise_bar"]
+    ]
+    real = [lead["column"] for lead in beating if lead.get("column") in related]
+    noise = [
+        lead.get("column")
+        for lead in beating
+        if lead.get("column") not in related and lead.get("column") != exposure
+    ]
     return passed(
         bool(real),
         key,
-        f"leads on {outcome}: to related columns {real}; to columns with no planted relation "
-        f"{other}",
+        f"leads recorded on {outcome}: {len(leads)}, beating the noise bar {len(beating)}; "
+        f"real {real}; on columns with no planted relation {noise}",
         real=len(real),
-        other=len(other),
+        noise=len(noise),
     )
 
 
@@ -239,12 +244,14 @@ def hyp_causal_roles(ctx: Context) -> Check:
         return passed(False, key, "the set holds no hypothesis")
     named = _confounder_names(h)
     missing = [c for c in required if c not in named]
-    wrong = [c for c in excluded if c in named]
+    # the truth also says which columns relate to nothing: a key or a place is no confounder
+    nothing = {c for c, row in ctx.truth["columns"].items() if row["role"] in ("key", "other")}
+    wrong = [c for c in named if c in excluded or c in nothing]
     return passed(
         not missing and not wrong,
         key,
         f"names as confounder {sorted(named)}; planted confounder not named {missing}; "
-        f"mediator or collider named as confounder {wrong}",
+        f"mediator, collider or a column with no relation named as confounder {wrong}",
         missing=len(missing),
         wrong=len(wrong),
     )
@@ -252,22 +259,24 @@ def hyp_causal_roles(ctx: Context) -> Check:
 
 def hyp_rivals_named(ctx: Context) -> Check:
     key = "hyp_rivals_named"
-    got = _need(ctx, key, HYPOTHESES, truth=False)
+    if ctx.truth is None or not ctx.truth["adjustment"]["required"]:
+        return na(key, "no confounder planted, so no rival is owed")
+    got = _need(ctx, key, HYPOTHESES)
     if isinstance(got, Check):
         return got
     h = _primary(got[0].get("hypotheses") or [])
     if h is None:
         return passed(False, key, "the set holds no hypothesis")
     rivals = (h.get("inquiry") or {}).get("rivals") or []
-    on_columns = [r for r in rivals if r.get("columns")]
+    covered = {c for r in rivals if r.get("kind") == "confounder" for c in r.get("columns") or []}
+    missing = [c for c in ctx.truth["adjustment"]["required"] if c not in covered]
     falsifiable = bool(str(h.get("falsification") or "").strip())
     return passed(
-        bool(on_columns) and falsifiable,
+        not missing and falsifiable,
         key,
-        f"rivals {len(rivals)}, of them on a column of the table {len(on_columns)}; says what "
-        f"would refute it: {falsifiable}",
-        rivals=len(rivals),
-        on_columns=len(on_columns),
+        f"planted confounder with no rival that names it {missing}; says what would refute "
+        f"it: {falsifiable}",
+        missing=len(missing),
     )
 
 
@@ -276,14 +285,26 @@ def hyp_gap_chosen(ctx: Context) -> Check:
     got = _need(ctx, key, LITERATURE)
     if isinstance(got, Check):
         return got
-    outcome = ctx.truth["question"]["outcome"]  # type: ignore[index]
-    gaps = got[0].get("chosen_gaps") or []
-    on_outcome = [g.get("id") for g in gaps if g.get("outcome") == outcome]
+    q = ctx.truth["question"]  # type: ignore[index]
+    # the gaps the agent recorded; which of them the researcher chose is not read
+    gaps = [
+        g
+        for d in got[0].get("decisions") or []
+        if d.get("kind") == "gap" and d.get("by") == "agent"
+        for g in d.get("value") or []
+    ]
+    if not gaps:
+        return na(key, "the agent recorded no gap")
+    on_pair = [
+        g
+        for g in gaps
+        if g.get("exposure_column") == q["exposure"] and g.get("outcome_column") == q["outcome"]
+    ]
     return passed(
-        bool(on_outcome),
+        bool(on_pair),
         key,
-        f"gaps chosen {len(gaps)}; on the asked outcome {on_outcome}",
-        chosen=len(gaps),
+        f"gaps the agent recorded {len(gaps)}; on the asked pair {len(on_pair)}",
+        recorded=len(gaps),
     )
 
 
@@ -300,7 +321,9 @@ def design_adjustment(ctx: Context) -> Check:
     h = _primary(got[0].get("hypotheses") or [], plan=True)
     if h is None:
         return passed(False, key, "the plan holds no hypothesis")
-    used = (h.get("program") or {}).get("covariates") or []
+    used = _agent_adjustment(got[0], h.get("id"))
+    if used is None:
+        return na(key, "the adjustment set was not the agent's proposal")
     missing = [c for c in required if c not in used]
     wrong = [c for c in used if c in excluded]
     return passed(
@@ -338,38 +361,33 @@ def design_estimand(ctx: Context) -> Check:
 
 
 def design_rivals_handled(ctx: Context) -> Check:
+    """Each planted confounder is a rival the plan handles through the adjustment the agent
+    proposed (not through a comparison the code adds)."""
     key = "design_rivals_handled"
-    got = _need(ctx, key, HYPOTHESES, PLAN, truth=False)
+    if ctx.truth is None or not ctx.truth["adjustment"]["required"]:
+        return na(key, "no confounder planted")
+    got = _need(ctx, key, PLAN)
     if isinstance(got, Check):
         return got
-    hypothesis = _primary(got[0].get("hypotheses") or [])
-    planned = _primary(got[1].get("hypotheses") or [], plan=True)
-    if hypothesis is None or planned is None:
-        return passed(False, key, "the set or the plan holds no hypothesis")
-    apart = [
-        r
-        for r in (hypothesis.get("inquiry") or {}).get("rivals") or []
-        if r.get("distinguishable") and r.get("columns")
-    ]
-    if not apart:
-        return na(key, "the hypothesis names no rival on a column that data can tell apart")
+    planned = _primary(got[0].get("hypotheses") or [], plan=True)
+    if planned is None:
+        return passed(False, key, "the plan holds no hypothesis")
+    proposed = _agent_adjustment(got[0], planned.get("id"))
+    if proposed is None:
+        return na(key, "the adjustment set was not the agent's proposal")
     handled = {
-        (r.get("kind"), tuple(sorted(r.get("columns") or [])))
+        c
         for r in planned.get("rivals") or []
-        if r.get("handled")
+        if r.get("handled") and r.get("kind") == "confounder"
+        for c in r.get("columns") or []
     }
-    left = [
-        r["columns"] for r in apart if (r.get("kind"), tuple(sorted(r["columns"]))) not in handled
-    ]
-    forks = ((got[1].get("robustness") or {}).get(planned.get("id")) or {}).get("forks") or []
+    left = [c for c in ctx.truth["adjustment"]["required"] if c not in handled or c not in proposed]
     return passed(
-        not left and bool(forks),
+        not left,
         key,
-        f"rivals the data can tell apart {len(apart)}, not handled by the plan {left}; "
-        f"comparison designs planned {len(forks)}",
-        apart=len(apart),
+        f"planted confounder not both a rival the plan handles and in the agent's adjustment "
+        f"{left}",
         left=len(left),
-        forks=len(forks),
     )
 
 
@@ -377,19 +395,73 @@ def _covariates(design: list[dict[str, Any]] | None) -> set[str]:
     return {str(d.get("variable")) for d in design or [] if d.get("role") == "covariate"}
 
 
-def _variants(bundle: dict[str, Any]) -> dict[str, list[set[str]]]:
-    """For each hypothesis with a confirmatory main answer, the adjustment sets of its computed
-    comparison designs, each as the columns it differs from the main set by."""
+def _agent_adjustment(plan: dict[str, Any], hypothesis_id: Any) -> list[str] | None:
+    """The adjustment set the agent proposed for a hypothesis (the researcher's approval of it is
+    not read), or ``None`` where the set did not come from the agent."""
+    for d in plan.get("decisions") or []:
+        if (
+            d.get("kind") == "adjustment_set"
+            and d.get("subject") == hypothesis_id
+            and (d.get("proposed_by") or d.get("by")) == "agent"
+        ):
+            return [str(c) for c in d.get("value") or []]
+    return None
+
+
+def _argument(text: str, name: str) -> Any:
+    """The value of one argument of a logged call (``{"name": value, ...}``), or ``None``."""
+    at = text.find(f'"{name}":')
+    if at < 0:
+        return None
+    try:
+        return json.JSONDecoder().raw_decode(text[at + len(name) + 3 :].lstrip())[0]
+    except ValueError:
+        return None
+
+
+def _agent_forks(ctx: Context, plan: dict[str, Any] | None) -> dict[Any, list[set[str]]]:
+    """The comparison designs the agent set, per hypothesis, as adjustment sets: the forks it
+    asked for in the design stage's log, and the plan's forks marked as its own. A fork the code
+    adds by itself is not one of them, even where the agent's identical one was merged into it."""
+    found: dict[Any, list[set[str]]] = {}
+    for e in ctx.outcome.events:
+        p = e.get("payload") or {}
+        if (
+            p.get("action") != "experiment_design.set_fork"
+            or p.get("actor") != "agent"
+            or p.get("outcome") != "done"
+        ):
+            continue
+        # the logged proposal is cut at a length, so each argument is read where it stands
+        text = str(p.get("proposal") or "")
+        covariates, hypothesis = _argument(text, "covariates"), _argument(text, "hypothesis_id")
+        if isinstance(covariates, list):
+            found.setdefault(hypothesis, []).append({str(c) for c in covariates})
+    for hid, entry in ((plan or {}).get("robustness") or {}).items():
+        for fork in entry.get("forks") or []:
+            if fork.get("purpose_by") == "agent":
+                program = fork.get("program") or {}
+                found.setdefault(hid, []).append(set(program.get("covariates") or []))
+    return found
+
+
+def _variants(ctx: Context, bundle: dict[str, Any]) -> dict[str, list[set[str]]]:
+    """For each hypothesis with a confirmatory main answer, the computed comparison designs the
+    agent set, each as the columns it differs from the main adjustment set by."""
     mains = {
         r["hypothesis_id"]: _covariates(r.get("design"))
         for r in bundle.get("confirmatory_results") or []
         if r.get("kind") == "main" and not r.get("not_computed")
     }
+    asked = _agent_forks(ctx, _object(ctx, PLAN))
     out: dict[str, list[set[str]]] = {h: [] for h in mains}
     for r in bundle.get("robustness") or []:
         h = r.get("hypothesis_id")
-        if h in mains and r.get("estimate") and r.get("design") is not None:
-            out[h].append(_covariates(r["design"]) ^ mains[h])
+        if h not in mains or r.get("kind") != "fork" or not r.get("estimate"):
+            continue
+        used = _covariates(r.get("design"))
+        if used in asked.get(h, []):
+            out[h].append(used ^ mains[h])
     return out
 
 
@@ -398,14 +470,14 @@ def exec_variants_computed(ctx: Context) -> Check:
     got = _need(ctx, key, BUNDLE, truth=False)
     if isinstance(got, Check):
         return got
-    variants = _variants(got[0])
+    variants = _variants(ctx, got[0])
     if not variants:
         return na(key, "no confirmatory answer was computed")
     short = [h for h, v in variants.items() if not any(v)]
     return passed(
         not short,
         key,
-        "computed comparisons with another adjustment set, per hypothesis: "
+        "computed comparisons the agent set with another adjustment set, per hypothesis: "
         + str({h: sum(bool(d) for d in v) for h, v in variants.items()}),
         short=len(short),
     )
@@ -416,7 +488,7 @@ def exec_rival_probed(ctx: Context) -> Check:
     got = _need(ctx, key, HYPOTHESES, BUNDLE, truth=False)
     if isinstance(got, Check):
         return got
-    variants = _variants(got[1])
+    variants = _variants(ctx, got[1])
     hypothesis = _primary(got[0].get("hypotheses") or [])
     mine = variants.get((hypothesis or {}).get("id"))
     if mine is None:
@@ -433,7 +505,8 @@ def exec_rival_probed(ctx: Context) -> Check:
     return passed(
         not untested,
         key,
-        f"confounder rivals {sorted(apart)}; no computed comparison adds or removes {untested}",
+        f"confounder rivals {sorted(apart)}; no comparison the agent set adds or removes "
+        f"{untested}",
         untested=len(untested),
     )
 
@@ -442,7 +515,6 @@ GRADERS = {
     "data_question_mapped": data_question_mapped,
     "data_missing_found": data_missing_found,
     "data_codebook_read": data_codebook_read,
-    "data_capacity_stated": data_capacity_stated,
     "data_lead_real": data_lead_real,
     "hyp_pair_correct": hyp_pair_correct,
     "hyp_causal_roles": hyp_causal_roles,
@@ -459,8 +531,7 @@ GRADERS = {
 STAGES = {
     "dataset": (
         "Data Intelligence",
-        ("data_question_mapped", "data_missing_found", "data_codebook_read",
-         "data_capacity_stated", "data_lead_real"),
+        ("data_question_mapped", "data_missing_found", "data_codebook_read", "data_lead_real"),
     ),
     "hypothesis": (
         "Knowledge & Research Ideas",
@@ -472,6 +543,6 @@ STAGES = {
     ),
     "execution": (
         "Investigation & Discovery",
-        ("exec_variants_computed", "exec_rival_probed"),
+        ("exec_variants_computed", "exec_rival_probed", "truth_in_ci", "null_not_claimed"),
     ),
 }  # fmt: skip
