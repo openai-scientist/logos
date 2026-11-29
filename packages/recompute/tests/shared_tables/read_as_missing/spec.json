@@ -1,0 +1,25 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [
+      "bmi"
+    ],
+    "missing_codes": [
+      {
+        "variable": "bmi",
+        "codes": [
+          0
+        ],
+        "source": "suspect_code:bmi"
+      }
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 34
+}
