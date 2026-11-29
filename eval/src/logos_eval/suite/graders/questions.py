@@ -185,7 +185,9 @@ def q11_methods(erp: dict[str, Any]) -> Answer:
     alpha = bool(comps) and all(
         isinstance(c.get("ci_level"), (int, float)) and 0 < c["ci_level"] < 1 for c in comps
     )
-    software = any(E.filled(e.get("software")) for e in E.dig(erp, "provenance.environments") or [])
+    software = any(
+        E.filled(e.get("library_versions")) for e in E.dig(erp, "provenance.environments") or []
+    )
     covariates = bool(E.dig(erp, "protocol.specification.inputs"))
     return (
         design and methods and missing and alpha and software and covariates,

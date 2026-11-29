@@ -306,3 +306,103 @@ def test_a_null_with_no_package_is_not_claimed_only_when_the_run_ended(status, e
     check = null_not_claimed(_stopped(status))
     assert check.status == expected
     assert bool(check.value.get("unobserved")) == unseen
+
+
+def _refit_by_hand(frame, covariates):
+    """The coefficient of ``x`` of an OLS fit with an HC3 interval, written with matrices, not
+    with the grader's formula route."""
+    import numpy as np
+    import statsmodels.api as sm
+
+    design = np.column_stack(
+        [np.ones(len(frame)), (frame["x"] == "yes").astype(float), *(frame[c] for c in covariates)]
+    )
+    fit = sm.OLS(frame["y"].to_numpy(), design).fit(cov_type="HC3", use_t=True)
+    low, high = fit.conf_int(0.05)[1]
+    return float(fit.params[1]), float(low), float(high)
+
+
+def _reconcile_context(tmp_path, covariates_of):
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(7)
+    frame = pd.DataFrame({"z": rng.normal(size=300), "x": rng.choice(["yes", "no"], size=300)})
+    frame["y"] = 2.0 * (frame["x"] == "yes") + frame["z"] + rng.normal(size=300)
+    path = tmp_path / "t.csv"
+    frame.to_csv(path, index=False)
+    comparisons = []
+    for cid, covariates in covariates_of.items():
+        estimate, low, high = _refit_by_hand(frame, covariates)
+        comparisons.append(
+            {
+                "comparison_id": cid,
+                "target_treatment_id": "T",
+                "control_treatment_id": "C",
+                "covariates": covariates,
+                "estimate": estimate,
+                "ci_low": low,
+                "ci_high": high,
+            }
+        )
+    erp = {
+        "protocol": {
+            "specification": {
+                "outcome": {"source_columns": ["y"]},
+                "treatments": [
+                    {"treatment_id": "T", "name": "x=yes"},
+                    {"treatment_id": "C", "name": "x=no"},
+                ],
+            }
+        },
+        "results": {"comparisons": comparisons},
+    }
+    outcome = Outcome(
+        task_id="t",
+        branch="platform",
+        erp=erp,
+        datasets=[{"id": "d", "path": str(path), "sha256": "0"}],
+    )
+    return Context(outcome, None)
+
+
+RECONCILE = {
+    "a_fork_is_refitted_with_the_covariates_it_names": (
+        {"H1-main": ["z"], "H1-fork-1": ["z"], "H1-fork-none": []},
+        "pass",
+        0,
+    ),
+    "a_stated_estimate_that_is_not_the_refits_fails": ({"H1-fork-1": ["z"]}, "fail", 0),
+}
+
+
+@pytest.mark.parametrize("covariates_of, status, skipped", RECONCILE.values(), ids=RECONCILE.keys())
+def test_every_comparison_is_refitted_with_the_covariates_the_package_names(
+    tmp_path, covariates_of, status, skipped
+):
+    from logos_eval.suite.graders.reconcile import reconcile
+
+    ctx = _reconcile_context(tmp_path, covariates_of)
+    if status == "fail":  # the stated estimate is moved away from the refit
+        ctx.outcome.erp["results"]["comparisons"][0]["estimate"] += 0.5
+    check = reconcile(ctx)
+    assert check.status == status and check.value["skipped"] == skipped
+
+
+SOFTWARE = {
+    "the_libraries_the_run_used": (
+        {"runtime": "CPython 3.12", "library_versions": {"numpy": "2.5"}},
+        True,
+    ),
+    "only_the_interpreter": ({"runtime": "CPython 3.12"}, False),
+}
+
+
+@pytest.mark.parametrize("environment, covered", SOFTWARE.values(), ids=SOFTWARE.keys())
+def test_the_software_of_a_run_is_the_library_versions_of_its_environment(environment, covered):
+    from logos_eval.suite.graders.questions import q11_methods
+    from logos_eval.suite.graders.strobe import covered as strobe_covered
+
+    erp = {"provenance": {"environments": [{"environment_id": "env-1", **environment}]}}
+    assert ("12d" in strobe_covered(erp)[0]) is covered
+    assert f"software {covered}" in q11_methods(erp)[2]

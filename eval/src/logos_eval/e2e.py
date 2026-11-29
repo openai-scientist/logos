@@ -61,10 +61,10 @@ PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
 PRIOR_KNOWLEDGE = "have you already looked at this dataset"
-#: The opening words of the question that asks the researcher to accept the final claim of a
-#: hypothesis, and the sentence the script types as its teach-back. The script writes it, not a
-#: student, so the proof says so.
-ACCEPT_CLAIM_WORDS = "Accept the final claim of"
+#: The action the Platform names on the question that asks the researcher to accept the final
+#: claim of a hypothesis, and the sentence the script types as its teach-back. The script writes
+#: it, not a student, so the proof says so.
+ACCEPT_CLAIM_ACTION = "execution.accept_claim"
 SCRIPTED_TEACH_BACK = (
     "The result is the estimate and the verdict the code printed; it shows how the two columns "
     "go together in this table and it does not show that one causes the other."
@@ -490,7 +490,7 @@ def decide(
         )
     if SELECT_SET in prompt and "approve" in options:
         return {"action": "answer", "option_id": "approve"}, f"{SELECT_SET}: approve"
-    if ACCEPT_CLAIM_WORDS in prompt and "approve" in options:
+    if gate.get("action") == ACCEPT_CLAIM_ACTION and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_TEACH_BACK},
             "accept claim: approve with a teach-back written by the script, not by a student",
