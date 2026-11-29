@@ -10,13 +10,14 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, Seal, SplitKind
+from logos_contract import Seal, SplitKind
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     DataCard,
     ExperimentIndex,
 )
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan
 from sqlalchemy import select
 
 from management.authority.models import AuthorityReceipt
@@ -236,7 +237,7 @@ async def plan_explores(db, app_state, stage_run) -> bool:
     """Whether the plan this stage published is an exploration round: it reads the exploration
     rows only and fixes nothing for the confirmation part. A plan with no ``row_mode`` (or any
     other value) is a confirmation plan, so only the word ``explore`` opts out of the lock."""
-    plan = await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXP_PLAN)
+    plan = await latest_artifact(db, stage_run, HANDOFF_SCHEMAS[AnalysisPlan])
     if plan is None:
         return False
     body = b"".join([chunk async for chunk in app_state.file_store.open(plan.storage_key)])

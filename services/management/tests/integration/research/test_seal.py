@@ -17,7 +17,7 @@ from logos_contract.base import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     REVIEW_FINDINGS,
 )
-from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, Lock
 from logos_contract.jobs import JobResult
 from sqlalchemy import select
 
@@ -237,6 +237,20 @@ async def test_the_seal_holds_the_hashes_of_the_plan_the_index_the_card_and_the_
         "fetched_at": None,
         "selection": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("row_mode", "sealed"), [("confirm", True), ("explore", False)]
+)  # confirm is the positive control
+async def test_an_exploration_round_is_accepted_without_a_seal_and_a_confirming_plan_with_one(
+    env, row_mode, sealed
+):
+    harness, _, _, _, _, fakes = env
+    plan = json.dumps({"row_mode": row_mode}).encode()
+    fakes["experiment_design"].extra_artifacts.append((HANDOFF_SCHEMAS[AnalysisPlan], plan))
+    await _sealed_run(env)
+
+    assert len(await _seals(harness)) == int(sealed)
 
 
 LOCK = Lock(
