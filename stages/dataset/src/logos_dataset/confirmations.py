@@ -376,9 +376,10 @@ def apply_early(ws: Workspace, early: Early) -> None:
         # writes only that it was asked, which no screening reads
         wait_for_derived((screen.DERIVED,))
     if early.reused:
+        # recorded first: the record of an applied answer cites the run it was given at
+        _record(ws, early.reused, early.now, earlier=True)
         for item in early.reused:
             _apply(ws, item)
-        _record(ws, early.reused, early.now, earlier=True)
     for card, answer in early.cards:
         left = [m for _, members in card for m in members]
         _mark_asked(ws, left)
@@ -1162,8 +1163,8 @@ def ask_timing(ctx: Any, ws: Workspace, said: str = "") -> None:
         if found is not None and found["answer"].get("tier") in TIME_WORDS:
             reused.append(found)
     if reused:
-        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
         _record(ws, reused, now, earlier=True)
+        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
     done = {r["column"] for r in reused}
     left = [i for i in items if i["column"] not in done]
     decided: list[dict[str, Any]] = []

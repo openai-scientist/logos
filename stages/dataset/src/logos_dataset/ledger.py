@@ -196,6 +196,19 @@ def _row_fact(row: Mapping[str, Any], attr: str) -> tuple[Any, ...]:
     return (row.get(attr), marks.get(attr), reason, repr(claim))
 
 
+def _earlier_run_reason(ws: Workspace, column: str) -> str:
+    """Why an answer applied again stands as the agent's record: the researcher gave it at an
+    earlier run, and no answer of theirs at this run backs it."""
+    answers = (ws.get("confirmations") or {}).get("answers") or []
+    runs = sorted(
+        {a["from_run_id"] for a in answers if a.get("column") == column and a.get("from_run_id")}
+    )
+    where = f"at run {', '.join(runs)}" if runs else "at an earlier run on the same file"
+    return (
+        f"the researcher answered this {where}; no answer of theirs at this run backs it"
+    )
+
+
 def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
     value = row.get(attr)
     if value is None:
@@ -210,6 +223,8 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
     reasons = row.get("reasons") or {}
     stated = row.get("measure_reason") if attr == "measure" else reasons.get(attr)
     reason = str(stated or "") if by == "agent" else ""
+    if mark == EARLIER_RUN_MARK:
+        reason = _earlier_run_reason(ws, row["column"])
     refs: list[str] = []
     claim = row.get("time_claim") if attr == "time_axis" else None
     if claim and claim.get("evidence"):
