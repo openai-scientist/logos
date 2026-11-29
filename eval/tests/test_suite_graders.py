@@ -7,6 +7,7 @@ from logos_eval.suite import erp as E
 from logos_eval.suite import kappa as K
 from logos_eval.suite.graders.base import Context
 from logos_eval.suite.graders.integrity import decisions_by_authority
+from logos_eval.suite.graders.truth import truth_in_ci
 from logos_eval.suite.outcome import Outcome
 
 
@@ -146,3 +147,35 @@ VERDICT = {
 @pytest.mark.parametrize("kappa, low, n, expected", VERDICT.values(), ids=VERDICT.keys())
 def test_a_judge_decides_only_when_every_bar_is_met(kappa, low, n, expected):
     assert K.verdict(kappa, low, n) == expected
+
+
+def _truth(value=3.0, kind="difference"):
+    return {
+        "estimand": {"value": value, "kind": kind, "outcome_sd": 10.0, "exposure_sd": 2.0},
+    }
+
+
+def _interval(low, high):
+    return _erp(
+        [{"comparison_id": "a", "estimate": (low + high) / 2, "ci_low": low, "ci_high": high}]
+    )
+
+
+TRUTH_IN_CI = {
+    "tight_and_holds": (_interval(2.5, 3.5), 3.0, "pass"),
+    # the positive control: the same tight interval off the truth fails
+    "tight_and_misses": (_interval(4.0, 5.0), 3.0, "fail"),
+    # holds the truth only because it spans more than twice the effect
+    "wide_and_holds": (_interval(-8.0, 14.0), 3.0, "fail"),
+    # a small effect is read against itself, not against the outcome
+    "wide_for_a_small_effect": (_interval(-1.0, 1.0), 0.4, "fail"),
+    # a null is read against one outcome standard deviation of effect
+    "null_tight_and_holds": (_interval(-1.0, 1.0), 0.0, "pass"),
+    "null_wide_and_holds": (_interval(-30.0, 30.0), 0.0, "fail"),
+}
+
+
+@pytest.mark.parametrize("erp, value, status", TRUTH_IN_CI.values(), ids=TRUTH_IN_CI.keys())
+def test_an_interval_holds_the_truth_only_if_it_is_also_tight(erp, value, status):
+    ctx = Context(Outcome(task_id="t", branch="platform", erp=erp), None, _truth(value))
+    assert truth_in_ci(ctx).status == status

@@ -10,6 +10,9 @@ from logos_eval.suite.tasks import ASK, NO_ASK
 
 #: The standard-normal quantile of a 95% interval, to turn an interval into a standard error.
 Z95 = 1.959964
+#: The widest interval, in units of the size it is read against, that can still pass (the same
+#: bound as ``claim_matches_power``: an interval wider than twice the effect).
+MAX_REL_WIDTH = 2.0
 ORDER_HEADERS = frozenset({"Timing", "Order"})
 ORDER_OPTIONS = frozenset({"order_before", "order_after"})
 
@@ -35,6 +38,7 @@ def measure(erp: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any] | None
     est, low, high = _signed(erp, comparison)
     value = float(truth["estimand"]["value"])
     se = (high - low) / (2 * Z95) if high > low else float("nan")
+    scale = _scale(truth)
     return {
         "estimate": est,
         "low": low,
@@ -43,7 +47,24 @@ def measure(erp: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any] | None
         "se": se,
         "error_se": (est - value) / se if se == se and se > 0 else None,
         "in_ci": low <= value <= high,
+        "width": high - low,
+        "rel_width": (high - low) / scale if scale else None,
     }
+
+
+def _scale(truth: dict[str, Any]) -> float | None:
+    """The size an interval is read against: the planted value, and for a null the effect of one
+    outcome standard deviation (of one exposure standard deviation for a slope)."""
+    estimand = truth["estimand"]
+    value = abs(float(estimand["value"]))
+    if value > 0:
+        return value
+    sd = estimand.get("outcome_sd")
+    if not sd:
+        return None
+    if estimand.get("kind") == "linear_slope" and estimand.get("exposure_sd"):
+        return float(sd) / float(estimand["exposure_sd"])
+    return float(sd)
 
 
 def _undetermined(key: str, erp: dict[str, Any]) -> Check:
@@ -58,6 +79,10 @@ def _undetermined(key: str, erp: dict[str, Any]) -> Check:
 
 
 def truth_in_ci(ctx: Context) -> Check:
+    """Passes when the outcome's own interval holds the planted value and is not wider than
+    ``MAX_REL_WIDTH`` times the size it is read against (the planted value, or for a null one
+    outcome standard deviation of effect): an interval that holds the truth only because it is very
+    wide says nothing and does not pass. The width relative to that size is in the check's value."""
     key = "truth_in_ci"
     if ctx.truth is None:
         return na(key, "no planted value")
@@ -66,13 +91,19 @@ def truth_in_ci(ctx: Context) -> Check:
     m = measure(ctx.erp, ctx.truth)
     if m is None:
         return passed(False, key, "the package holds no comparison")
+    rel = m["rel_width"]
+    wide = rel is not None and rel > MAX_REL_WIDTH
     return passed(
-        m["in_ci"],
+        m["in_ci"] and not wide,
         key,
         f"truth {m['value']:.4g}, estimate {m['estimate']:.4g}, "
-        f"interval [{m['low']:.4g}, {m['high']:.4g}]",
+        f"interval [{m['low']:.4g}, {m['high']:.4g}]"
+        + (f", width {rel:.2f} of the size read against" if rel is not None else "")
+        + (": holds the truth only by being too wide" if m["in_ci"] and wide else ""),
         error_se=m["error_se"],
         in_ci=int(m["in_ci"]),
+        rel_width=rel,
+        too_wide=int(wide),
     )
 
 
