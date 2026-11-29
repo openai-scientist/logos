@@ -115,6 +115,28 @@ def refused(code: str) -> dict:
             "supported",
             "supported",
         ),
+        # the planned test reads supported, the claim is assessed inconclusive (no margin)
+        (
+            {
+                "status": COMPUTED,
+                "verdict": "supported",
+                "computation": "agreed",
+                "assessment": {"value": "inconclusive", "codes": ["no_margin", "rivals_open"]},
+            },
+            "not_enough_evidence",
+            "no_margin",
+        ),
+        # control: the claim assessed as supported keeps the state of the verdict
+        (
+            {
+                "status": COMPUTED,
+                "verdict": "supported",
+                "computation": "agreed",
+                "assessment": {"value": "supported", "codes": []},
+            },
+            "supported",
+            "supported",
+        ),
     ],
 )
 def test_the_state_and_cause_follow_the_facts_of_the_program(facts, state, code):

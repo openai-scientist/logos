@@ -53,6 +53,7 @@ def evidence_state(
     power: Mapping[str, Any] | None = None,
     unsealed: bool = False,
     experiment_id: str = "",
+    assessment: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``{"state", "cause": {"code", "facts"}}`` of one hypothesis, from facts of its main program.
 
@@ -62,7 +63,10 @@ def evidence_state(
     result. ``bad_diagnostics`` are the checks of the result that are bad and that its estimate
     does not already allow for. ``power`` is the realised power at the margin
     (``{"realised": ...}``), when the plan states a margin. ``unsealed`` says that an earlier run
-    already unsealed the confirmation rows (``unsealed_before``).
+    already unsealed the confirmation rows (``unsealed_before``). ``assessment`` is the claim
+    assessment (``value`` and ``codes``): a supported verdict whose claim is assessed as anything
+    but supported (no margin, a weak confirmation, an order nobody confirmed) is not supported
+    evidence of the claim, and the verdict stays in the facts.
 
     The first that holds:
 
@@ -75,7 +79,9 @@ def evidence_state(
     5. the confirmation rows were unsealed by an earlier run and the verdict is not inconclusive:
        ``not_enough_evidence`` with the cause ``confirmation_rows_unsealed``, the verdict kept in
        its facts: the rows are no longer a fresh test of the claim.
-    6. by the verdict: ``supported``; ``contradicted``; ``not_supported`` for equivalent, trivial
+    6. a supported verdict whose claim assessment is not supported: ``not_enough_evidence`` with
+       the first code of the assessment as its cause.
+    7. by the verdict: ``supported``; ``contradicted``; ``not_supported`` for equivalent, trivial
        and size_ruled_out; ``not_enough_evidence`` for inconclusive, with the cause ``underpowered``
        when the realised power is under ``POWER_FLOOR``."""
     state = (status or {}).get("state") or (
@@ -108,6 +114,10 @@ def evidence_state(
         return _state("computed_once", "second_path_not_run", verdict=verdict, **where)
     if unsealed and (verdict in ("supported", "contradicted") or verdict in _NOT_SUPPORTED):
         return _state("not_enough_evidence", "confirmation_rows_unsealed", verdict=verdict, **where)
+    held = (assessment or {}).get("value")
+    if verdict == "supported" and held not in (None, "supported"):
+        cause = ((assessment or {}).get("codes") or [held])[0]
+        return _state("not_enough_evidence", str(cause), verdict=verdict, claim=held, **where)
     if verdict == "supported":
         return _state("supported", "supported", **where)
     if verdict == "contradicted":

@@ -411,6 +411,22 @@ def test_rows_dropped_for_an_unseen_level_are_a_weakness_of_the_grade_only_when_
     assert len(weaknesses(1)) == len(weaknesses(0)) + 1
 
 
+def test_a_code_of_the_claim_that_holds_it_below_an_effect_bears_on_the_grade_as_well(monkeypatch):
+    raw = s.plan_json()
+    rival = {"kind": "confounder", "statement": "a common cause", "columns": [], "handled": False}
+    first = next(h for h in raw["hypotheses"] if h["id"] == "H1")
+    first["rivals"] = [rival]
+    verdicts, ws = assessed(monkeypatch, AnalysisPlan.model_validate(raw), mains(None))
+    codes = verdicts["H1-main"]["assessment"]["codes"]
+    grade = ws["grades"]["H1-main"]
+    assert "rivals_open" in codes
+    assert "claim" in {b["kind"] for b in grade["bearing"]} and grade["grade"] != "A"
+    # positive control: the same plan with no rival has no such code and no such limit
+    clear, ws = assessed(monkeypatch, AnalysisPlan.model_validate(s.plan_json()), mains(None))
+    assert "rivals_open" not in clear["H1-main"]["assessment"]["codes"]
+    assert "claim" not in {b["kind"] for b in ws["grades"]["H1-main"]["bearing"]}
+
+
 def test_a_main_result_with_an_estimate_and_no_second_computation_counts_as_computed_once(
     monkeypatch,
 ):

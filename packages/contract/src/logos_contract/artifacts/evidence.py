@@ -179,9 +179,11 @@ class EvidenceRecord(ContractModel):
     # a point only when its interval places the effect elsewhere against the margin; under
     # ``grade/6`` so does the scale the researcher stated a converted margin in
     # (``scales_disagree``); under ``grade/7`` no weakness costs a point: the letter is read from
-    # the computation and whether any limit bears on the claim (``grade_reasons`` lists them)
+    # the computation and whether any limit bears on the claim (``grade_reasons`` lists them);
+    # under ``grade/8`` the codes of the claim assessment that hold the claim below a confirmed
+    # effect (an open rival, no margin, no diagram, a seen claim, weak confirmation) bear too
     grade_rule: Literal[
-        "grade/1", "grade/2", "grade/3", "grade/4", "grade/5", "grade/6", "grade/7"
+        "grade/1", "grade/2", "grade/3", "grade/4", "grade/5", "grade/6", "grade/7", "grade/8"
     ] = "grade/1"
     grade_reasons: list[str] = []
     seal_id: str
