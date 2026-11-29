@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 from logos_contract import (
@@ -127,18 +128,45 @@ async def _blocking_scope(db, app_state, stage_run) -> tuple[str | None, dict[st
     return None, blocked
 
 
+def _token(value):
+    # Ids like "F1-1" are real: a hyphen or word character next to the id is another id.
+    return re.compile(rf"(?<![\w-]){re.escape(value)}(?![\w-])")
+
+
 def _risk_stated(handoff, hypothesis_id, finding_ids) -> bool:
     """A handoff line names the hypothesis as a whole word and one of its blocking findings."""
-
-    def token(value):
-        # Ids like "F1-1" are real: a hyphen or word character next to the id is another id.
-        return re.compile(rf"(?<![\w-]){re.escape(value)}(?![\w-])")
-
-    hypothesis = token(hypothesis_id)
-    findings = [token(f) for f in finding_ids]
+    hypothesis = _token(hypothesis_id)
+    findings = [_token(f) for f in finding_ids]
     return any(
         hypothesis.search(line) and any(f.search(line) for f in findings) for line in handoff
     )
+
+
+async def _cited_findings(db, app_state, stage_run, result) -> list:
+    """The open findings of the stage's latest review that the decision names as a whole word in
+    its evidence refs, note, handoff lines or obligation checks, as the review stored them."""
+    decision = result.decision
+    texts = [
+        decision.note or "",
+        *result.handoff,
+        *(point.ref for point in result.evidence),
+        *(f"{c.locator or ''} {c.note or ''}" for c in decision.obligation_checks),
+    ]
+    try:
+        review = await latest_review(db, app_state, stage_run)
+    except ReviewUnreadable:
+        return []
+    return [
+        SimpleNamespace(
+            locator=f.anchor.locator,
+            issue=f.issue,
+            suggestion=f.suggestion,
+            severity=f.severity,
+            category=f.category,
+        )
+        for f in (review.findings if review else [])
+        if f.open and any(_token(f.finding_id).search(text) for text in texts)
+    ]
 
 
 async def check_decision(db, app_state, consultation, stage_run, result) -> Escalation | None:
@@ -370,6 +398,11 @@ async def apply_decision(
                 ).engine,
             )
             mode = "revise" if caps.revises and stage_run.engine_run_id else "redo"
+        # A revision carries the reviewer's own findings the decision names, as a researcher's
+        # send-back carries its findings, so the repairing agent reads the exact words.
+        cited = (
+            await _cited_findings(db, app_state, stage_run, result) if mode == "revise" else []
+        )
         row = await send_back(
             db,
             app_state,
@@ -378,6 +411,7 @@ async def apply_decision(
             note=note,
             artifact_ids=[primary] if primary else [],
             mode=mode,
+            findings=cited,
             **common,
         )
         return row.id

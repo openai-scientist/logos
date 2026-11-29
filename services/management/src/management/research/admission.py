@@ -125,6 +125,12 @@ async def run_settings(db: AsyncSession, run_id: UUID, project_id: UUID):
     return platform, snapshot.values["project"]
 
 
+def loops_exhausted(run, admitted) -> bool:
+    """Whether the run used all its loops: a send-back that starts no evidence round (a stage done
+    again, a revision) counts the iterations less the rounds, which only max_rounds holds."""
+    return run.iteration - (run.round - 1) >= admitted.max_iterations
+
+
 async def run_language(db: AsyncSession, run) -> str:
     """The language the researcher reads, as the run was admitted with it."""
     _, sections = await run_settings(db, run.id, run.project_id)

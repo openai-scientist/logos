@@ -25,7 +25,7 @@ from logos_contract.artifacts import PROJECT_VIEWS
 from sqlalchemy import func, select
 
 from management.research import explorations
-from management.research.admission import run_settings
+from management.research.admission import loops_exhausted, run_settings
 from management.research.case import load as load_case
 from management.research.case import profile_domain
 from management.research.explorations import DATASET_ENGINE_KEY
@@ -79,13 +79,15 @@ async def outcome_options(db, app_state, run, stage_run) -> tuple[list[str], boo
     config = next(c for c in stages if c.stage_key == stage_run.stage_key)
     admitted, _ = await run_settings(db, run.id, run.project_id)
     earlier = [key for key in config.loop_back_to if key != stage_run.stage_key]
-    if run.iteration >= admitted.max_iterations:
-        earlier = []
-    elif run.round >= admitted.max_rounds and await has_evidence_records(db, stage_run):
+    if await has_evidence_records(db, stage_run):
+        # A send-back out of a stage with evidence records starts a round: only max_rounds holds it.
+        if run.round >= admitted.max_rounds:
+            earlier = []
+    elif loops_exhausted(run, admitted):
         earlier = []
     # The dataset is the researcher's own start: no path leads back to it.
     own = [] if config.engine == DATASET_ENGINE_KEY else [stage_run.stage_key]
-    if run.iteration - (run.round - 1) >= admitted.max_iterations:
+    if loops_exhausted(run, admitted):
         own = []
     targets = [*earlier, *own]
     settings = app_state.settings

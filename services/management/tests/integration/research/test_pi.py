@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 
 import pytest
-from logos_contract import ConsultationResult, TokenUsage
+from logos_contract import Anchor, ConsultationResult, Finding, ReviewFindings, TokenUsage
 from sqlalchemy import select
 
 from management.research import explorations, orchestrator
@@ -407,6 +407,26 @@ async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path
 
 async def test_auto_pi_sends_a_stage_back_to_itself_to_repair_its_own_plan(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
+        review = ReviewFindings(
+            round=1,
+            reviewed_artifact_id="x",
+            reviewer_model="review",
+            findings=[
+                Finding(
+                    finding_id=finding_id,
+                    anchor=Anchor(locator=locator),
+                    severity="major",
+                    issue=issue,
+                    author="reviewer",
+                )
+                for finding_id, locator, issue in (
+                    ("F1-1", "plan:margin", "No smallest effect of interest"),
+                    ("F1-2", "plan:power", "Power not stated"),
+                )
+            ],
+            passed=True,
+        )
+        env.fakes["experiment_design"].script_findings = review
         outcome = await _design_outcome(env)
         await env.pi.respond(
             outcome,
@@ -417,6 +437,7 @@ async def test_auto_pi_sends_a_stage_back_to_itself_to_repair_its_own_plan(tmp_p
                     "target_stage_key": "experiment_design",
                     "note": "State the smallest effect of interest",
                 },
+                handoff=["Repair the margin the reviewer flagged in F1-1"],
             ),
         )
         (decision,) = await env.rows(StageDecision, StageDecision.action == "send_back")
@@ -431,7 +452,12 @@ async def test_auto_pi_sends_a_stage_back_to_itself_to_repair_its_own_plan(tmp_p
         assert started.payload["mode"] == "revise"
         sent = env.fakes["experiment_design"].requests[-1].inputs
         assert sent.revision is True
-        assert [f.note for f in sent.feedback] == ["State the smallest effect of interest"]
+        (feedback,) = sent.feedback
+        assert feedback.note.startswith("State the smallest effect of interest")
+        # Only the finding the decision names reaches the revision, in the reviewer's words.
+        assert [(f.anchor.locator, f.issue, f.author) for f in feedback.findings] == [
+            ("plan:margin", "No smallest effect of interest", "pi")
+        ]
 
 
 async def test_auto_pi_send_back_to_an_undeclared_stage_is_refused(tmp_path):
