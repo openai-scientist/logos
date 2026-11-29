@@ -89,12 +89,6 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
             f"{hid} has claim type {entry['claim_type']!r}; "
             f"the plan knows {', '.join(CLAIM_TYPES)}.",
         )
-    for field in ("exposure", "outcome"):
-        if not entry[field]:
-            raise StepError(
-                INVALID_PARAMS,
-                f"{hid} names no {field} variable. Run the hypothesis stage again to fill it.",
-            )
     return {
         "id": hid,
         **{field: entry[field] for field in _HYPOTHESIS_FIELDS},
@@ -103,6 +97,35 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
         # absent when no card covers the claim
         **({"prior_art_summary": found} if (found := entry.get("prior_art_summary")) else {}),
     }
+
+
+def _testable(
+    ws: Workspace, hypothesis_set: HypothesisSet, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The hypotheses of the set the plan can design, with ids by position in the set. One that
+    names no exposure or no outcome variable cannot be designed: it is left out and the plan says
+    so (a decision the researcher can reverse by sending the set back), and when it was the primary
+    the first one left takes the role. The stage stops only when none is left."""
+    built = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    usable = [h for h in built if h["exposure"] and h["outcome"]]
+    if not usable:
+        raise StepError(
+            INVALID_PARAMS,
+            f"No hypothesis of the set {hypothesis_set.id} (version {hypothesis_set.version}) "
+            "names both an exposure and an outcome variable, so there is nothing to design. "
+            "Run the hypothesis stage again to fill them.",
+        )
+    for h in built:
+        if h not in usable:
+            missing = " and ".join(f for f in ("exposure", "outcome") if not h[f])
+            ws.note_decided(
+                f"{h['id']} is left out of the plan: the hypothesis set "
+                f"{hypothesis_set.id} gives it no {missing} variable. To reverse: run the "
+                "hypothesis stage again so it names its columns."
+            )
+    if usable and not any(h.get("primary") for h in usable):
+        usable[0] = {**usable[0], "primary": True}
+    return usable
 
 
 def _tried(ctx: RunContext) -> int | None:
@@ -155,7 +178,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     body = snapshot.model_dump(mode="json")
     entries = [h.model_dump(mode="json") for h in hypothesis_set.hypotheses]
-    hypotheses = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    hypotheses = _testable(ws, hypothesis_set, entries)
     hypotheses = _round(ctx, ws, hypotheses)
     rows = {r["column"]: r for r in body["dictionary"]}
     unknown = sorted(

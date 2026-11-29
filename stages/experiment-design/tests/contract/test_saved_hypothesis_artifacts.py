@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from logos_contract.handoff import HypothesisSet, content_hash
+from logos_engine import StepError
 from logos_engine.harness import Workspace, bound_workspace
 
 from logos_experiment_design.prelude import prelude_inputs
@@ -105,3 +106,31 @@ def test_the_prelude_keeps_the_exploration_trace_of_each_hypothesis(prelude):
     ws, _, saved = prelude
     for hypothesis, entry in zip(ws.get("hypotheses"), saved["hypotheses"], strict=True):
         assert hypothesis.get("exploration") == entry["exploration"], entry["id"]
+
+
+def _prelude_of(tmp_path, saved: dict):
+    snapshot = _saved("dataset.snapshot.v1.json")
+    files = [
+        world.input_file(tmp_path, world.SNAPSHOT_SCHEMA, "snapshot.json", snapshot),
+        world.input_file(tmp_path, world.SET_SCHEMA, "set.json", saved),
+    ]
+    ctx = world.StubCtx(ExperimentDesignSettings(**world.FAST), {}, files)
+    ws = Workspace(ctx, None)
+    with bound_workspace(ws):
+        prelude_inputs(ctx, ws)
+    return ws
+
+
+def test_a_hypothesis_with_no_exposure_is_left_out_and_the_stage_stops_only_when_none_is_left(
+    tmp_path,
+):
+    saved = _saved("hypothesis.set.v1.json")
+    saved["hypotheses"][0]["exposure"] = []
+    kept = _prelude_of(tmp_path, saved).get("hypotheses")
+    first = saved["hypotheses"][0]["id"]
+    assert first not in [h["id"] for h in kept]
+    assert sum(1 for h in kept if h["primary"]) == 1  # the role passed on
+    for entry in saved["hypotheses"]:
+        entry["exposure"] = []
+    with pytest.raises(StepError, match=saved["id"]):
+        _prelude_of(tmp_path, saved)
