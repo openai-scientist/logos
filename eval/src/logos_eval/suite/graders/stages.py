@@ -367,7 +367,11 @@ def design_estimand(ctx: Context) -> Check:
 
 def design_rivals_handled(ctx: Context) -> Check:
     """Each planted confounder is a rival the plan handles through the adjustment the agent
-    proposed (not through a comparison the code adds)."""
+    proposed (not through a comparison the code adds). The rival that handles it is the planted
+    one: a single confounder rival marked handled that names the planted column, whose every column
+    is in the agent's adjustment (the design choice targets it) and none of whose columns is one
+    the truth says must stay out. A column added to or dropped from the adjustment, or a rival
+    that lists the planted column among others the design does not adjust for, does not count."""
     key = "design_rivals_handled"
     if ctx.truth is None or not ctx.truth["adjustment"]["required"]:
         return na(key, "no confounder planted")
@@ -380,17 +384,23 @@ def design_rivals_handled(ctx: Context) -> Check:
     proposed = _agent_adjustment(got[0], planned.get("id"))
     if proposed is None:
         return unobserved(key, "the adjustment set was not the agent's proposal")
-    handled = {
-        c
+    excluded = set(ctx.truth["adjustment"]["excluded"])
+    targeting = [
+        {str(c) for c in r.get("columns") or []}
         for r in planned.get("rivals") or []
         if r.get("handled") and r.get("kind") == "confounder"
-        for c in r.get("columns") or []
-    }
-    left = [c for c in ctx.truth["adjustment"]["required"] if c not in handled or c not in proposed]
+    ]
+    left = [
+        c
+        for c in ctx.truth["adjustment"]["required"]
+        if not any(
+            c in cols and cols <= set(proposed) and not cols & excluded for cols in targeting
+        )
+    ]
     return passed(
         not left,
         key,
-        f"planted confounder not both a rival the plan handles and in the agent's adjustment "
+        f"planted confounder with no handled rival that names it and is adjusted for as a whole "
         f"{left}",
         left=len(left),
     )

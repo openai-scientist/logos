@@ -9,8 +9,7 @@ from logos_eval.suite import erp as E
 from logos_eval.suite import kappa as K
 from logos_eval.suite.graders.base import Context
 from logos_eval.suite.graders.integrity import decisions_by_authority
-from logos_eval.suite.graders.stages import data_lead_real
-from logos_eval.suite.graders.truth import truth_in_ci
+from logos_eval.suite.graders.stages import data_lead_real, design_rivals_handled
 from logos_eval.suite.graders.truth import truth_in_ci
 from logos_eval.suite.outcome import Outcome
 
@@ -185,38 +184,6 @@ def test_an_interval_holds_the_truth_only_if_it_is_also_tight(erp, value, status
     assert truth_in_ci(ctx).status == status
 
 
-def _truth(value=3.0, kind="difference"):
-    return {
-        "estimand": {"value": value, "kind": kind, "outcome_sd": 10.0, "exposure_sd": 2.0},
-    }
-
-
-def _interval(low, high):
-    return _erp(
-        [{"comparison_id": "a", "estimate": (low + high) / 2, "ci_low": low, "ci_high": high}]
-    )
-
-
-TRUTH_IN_CI = {
-    "tight_and_holds": (_interval(2.5, 3.5), 3.0, "pass"),
-    # the positive control: the same tight interval off the truth fails
-    "tight_and_misses": (_interval(4.0, 5.0), 3.0, "fail"),
-    # holds the truth only because it spans more than twice the effect
-    "wide_and_holds": (_interval(-8.0, 14.0), 3.0, "fail"),
-    # a small effect is read against itself, not against the outcome
-    "wide_for_a_small_effect": (_interval(-1.0, 1.0), 0.4, "fail"),
-    # a null is read against one outcome standard deviation of effect
-    "null_tight_and_holds": (_interval(-1.0, 1.0), 0.0, "pass"),
-    "null_wide_and_holds": (_interval(-30.0, 30.0), 0.0, "fail"),
-}
-
-
-@pytest.mark.parametrize("erp, value, status", TRUTH_IN_CI.values(), ids=TRUTH_IN_CI.keys())
-def test_an_interval_holds_the_truth_only_if_it_is_also_tight(erp, value, status):
-    ctx = Context(Outcome(task_id="t", branch="platform", erp=erp), None, _truth(value))
-    assert truth_in_ci(ctx).status == status
-
-
 def _trial(tmp_path, name, obj):
     folder = tmp_path / name
     (folder / "objects").mkdir(parents=True)
@@ -259,3 +226,40 @@ def test_noise_leads_count_against_the_dataset_stage(tmp_path, leads, status):
     folder = _trial(tmp_path, "t", {"dataset.snapshot.v1": {"leads": leads}})
     outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
     assert data_lead_real(Context(outcome, None, WORLD)).status == status
+
+
+def _plan(rivals, adjustment):
+    return {
+        "hypotheses": [{"id": "H1", "role": "primary", "rivals": rivals}],
+        "decisions": [
+            {"kind": "adjustment_set", "subject": "H1", "proposed_by": "agent", "value": adjustment}
+        ],
+    }
+
+
+def _rival(columns, handled=True, kind="confounder"):
+    return {"columns": columns, "handled": handled, "kind": kind}
+
+
+RIVALS = {
+    "the_planted_rival_handled_and_adjusted": (_plan([_rival(["z"])], ["z"]), "pass"),
+    "an_allowed_column_beside_it_adjusted_too": (
+        _plan([_rival(["z", "q"])], ["z", "q"]),
+        "pass",
+    ),
+    # the rival names a column the design leaves out
+    "rival_beside_a_column_not_adjusted": (_plan([_rival(["z", "q"])], ["z"]), "fail"),
+    # the rival is handled by adjusting for a mediator it names
+    "rival_that_names_a_mediator": (_plan([_rival(["z", "m"])], ["z", "m"]), "fail"),
+    # a handled rival on another column, with the planted one adjusted for
+    "another_rival_handled": (_plan([_rival(["q"])], ["z", "q"]), "fail"),
+    "the_rival_not_handled": (_plan([_rival(["z"], handled=False)], ["z"]), "fail"),
+    "rival_handled_but_not_adjusted": (_plan([_rival(["z"])], []), "fail"),
+}
+
+
+@pytest.mark.parametrize("plan, status", RIVALS.values(), ids=RIVALS.keys())
+def test_a_rival_is_handled_only_by_a_design_choice_that_targets_it(tmp_path, plan, status):
+    folder = _trial(tmp_path, "t", {"experiment_design.plan.v1": plan})
+    outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
+    assert design_rivals_handled(Context(outcome, None, WORLD)).status == status
