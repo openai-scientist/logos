@@ -81,6 +81,7 @@ from logos_execution.report.paper_facts import (
     row_counts,
     timing_item,
     timing_words,
+    undefined_rows,
 )
 from logos_execution.report.plain_names import PlainNames
 from logos_execution.report.references import METHODS, methods_used
@@ -1636,7 +1637,9 @@ def result_package(
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)
     spec["preprocessing"] += filter_steps(
-        [s.entry_id for s in slots(plan) if s.kind == MAIN], flows
+        [s.entry_id for s in slots(plan) if s.kind == MAIN],
+        flows,
+        undefined_rows(bundle.tables_and_figures),
     )
     labels = {h["id"]: _label(h) for h in plan.hypotheses}
     seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}

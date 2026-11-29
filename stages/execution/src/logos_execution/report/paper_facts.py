@@ -24,6 +24,8 @@ _PART_WORDS = {
 _TABLE_WORDS = "rows of the whole table, before any split or filter"
 #: The step a flow starts on: the rows of the part, before any filter of the program.
 _PART_STEP = "part"
+#: The start of the step name a derived column records (``derive <into> (<kind>)``).
+_DERIVE_STEP = "derive "
 _SOURCE_FIELDS = (
     ("licence", "license"),
     ("citation", "citation"),
@@ -97,22 +99,44 @@ def comparison_rows(
     return found
 
 
+def undefined_rows(figures: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """From the flow figure: for each program, the rows a derived column could not define (a zero
+    divisor, a non-positive log), by the name of its step. A count under the disclosure floor
+    stays the bound the computation released."""
+    found: dict[str, dict[str, Any]] = {}
+    for figure in figures:
+        if figure.get("chart_key") != "flow_diagram":
+            continue
+        for entry, steps in ((figure.get("data") or {}).get("programs") or {}).items():
+            for step in steps:
+                name = str(step.get("step"))
+                counts = step.get("missing")
+                if name.startswith(_DERIVE_STEP) and isinstance(counts, Mapping) and counts:
+                    found.setdefault(entry, {})[name] = next(iter(counts.values()))
+    return found
+
+
 def filter_steps(
-    entries: Sequence[str], flows: Mapping[str, Sequence[tuple[str, int]]]
-) -> list[dict[str, str]]:
+    entries: Sequence[str],
+    flows: Mapping[str, Sequence[tuple[str, int]]],
+    undefined: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """The filters the programs of ``entries`` ran on the rows, in order, from the steps their
-    computations recorded. No value is learned from the rows by a filter."""
-    found: list[dict[str, str]] = []
+    computations recorded. No value is learned from the rows by a filter. A derived column adds
+    ``rows_undefined``: the rows it could not define, which the complete-case step then drops."""
+    found: list[dict[str, Any]] = []
     for entry in entries:
         for name, _ in flows.get(entry, ()):
             if name != _PART_STEP:
-                found.append(
-                    {
-                        "step": f"{name} (program {entry})",
-                        "fitted_on": "no value is learned from the rows",
-                        "applied_on": "the confirmation part, before the estimate",
-                    }
-                )
+                step: dict[str, Any] = {
+                    "step": f"{name} (program {entry})",
+                    "fitted_on": "no value is learned from the rows",
+                    "applied_on": "the confirmation part, before the estimate",
+                }
+                count = (undefined or {}).get(entry, {}).get(name)
+                if count is not None:
+                    step["rows_undefined"] = count
+                found.append(step)
     return found
 
 
