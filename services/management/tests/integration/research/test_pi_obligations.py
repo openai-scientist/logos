@@ -121,7 +121,10 @@ async def test_a_blocking_finding_on_the_whole_artifact_is_a_known_risk_not_a_se
     async with pi_env(tmp_path, "auto", scripted=False) as env:
         findings = blocking("greeting.text", "F1", "A reader sees no sign the greeting was chosen")
         outcome = await blocked_outcome(env, findings)
-        assert [a.action for a in outcome.allowed] == ["accept"]
+        assert {a.action: a.targets for a in outcome.allowed} == {
+            "accept": [],
+            "send_back": [outcome.situation.stage_key],
+        }
         await env.pi.respond(
             outcome,
             decided(outcome, {"action": "accept", "selection": {"hypothesis_ids": ["H1", "H2"]}}),
