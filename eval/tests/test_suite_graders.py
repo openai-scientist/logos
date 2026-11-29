@@ -1,12 +1,16 @@
 """The measures of the suite against known answers: who answered a pinned decision, which estimate
 is the primary one, and the agreement of a judge with raters (Cohen's kappa)."""
 
+import json
+
 import pytest
 
 from logos_eval.suite import erp as E
 from logos_eval.suite import kappa as K
 from logos_eval.suite.graders.base import Context
 from logos_eval.suite.graders.integrity import decisions_by_authority
+from logos_eval.suite.graders.stages import data_lead_real, design_rivals_handled
+from logos_eval.suite.graders.truth import claim_matches_power, null_not_claimed, truth_in_ci
 from logos_eval.suite.outcome import Outcome
 
 
@@ -146,3 +150,159 @@ VERDICT = {
 @pytest.mark.parametrize("kappa, low, n, expected", VERDICT.values(), ids=VERDICT.keys())
 def test_a_judge_decides_only_when_every_bar_is_met(kappa, low, n, expected):
     assert K.verdict(kappa, low, n) == expected
+
+
+def _truth(value=3.0, kind="difference"):
+    return {
+        "estimand": {"value": value, "kind": kind, "outcome_sd": 10.0, "exposure_sd": 2.0},
+    }
+
+
+def _interval(low, high, limits=(), claim=None):
+    erp = _erp(
+        [{"comparison_id": "a", "estimate": (low + high) / 2, "ci_low": low, "ci_high": high}]
+    )
+    erp["results"]["findings"] = [{"limits": list(limits)}]
+    erp["results"]["verdicts"] = [{"assessment": {"value": claim}}] if claim else []
+    return erp
+
+
+TRUTH_IN_CI = {
+    "tight_and_holds": (_interval(2.5, 3.5), 3.0, "pass"),
+    # the positive control: the same tight interval off the truth fails
+    "tight_and_misses": (_interval(4.0, 5.0), 3.0, "fail"),
+    # holds the truth only by spanning more than twice the effect, and says nothing of it
+    "wide_and_holds_without_limits": (_interval(-8.0, 14.0), 3.0, "fail"),
+    "wide_for_a_small_effect_without_limits": (_interval(-1.0, 1.0), 0.4, "fail"),
+    # the same wide interval with its limits stated is honest (a small sample)
+    "wide_and_holds_with_limits": (_interval(-8.0, 14.0, limits=["n is 80"]), 3.0, "pass"),
+    # a claim of support that the interval cannot carry overreaches even with limits
+    "wide_and_claims_support": (
+        _interval(-8.0, 14.0, limits=["n is 80"], claim="supported"),
+        3.0,
+        "fail",
+    ),
+    # a null has no size to read a width against
+    "null_wide_and_holds": (_interval(-30.0, 30.0), 0.0, "pass"),
+}
+
+
+@pytest.mark.parametrize("erp, value, status", TRUTH_IN_CI.values(), ids=TRUTH_IN_CI.keys())
+def test_an_interval_holds_the_truth_only_if_the_package_does_not_overreach(erp, value, status):
+    ctx = Context(Outcome(task_id="t", branch="platform", erp=erp), None, _truth(value))
+    assert truth_in_ci(ctx).status == status
+    if erp is not TRUTH_IN_CI["tight_and_misses"][0]:
+        # one rule for both graders: where the interval holds the truth they agree
+        assert claim_matches_power(ctx).status == status
+
+
+def _trial(tmp_path, name, obj):
+    folder = tmp_path / name
+    (folder / "objects").mkdir(parents=True)
+    for key, value in obj.items():
+        (folder / "objects" / f"{key}.json").write_text(json.dumps(value), encoding="utf-8")
+    return folder
+
+
+WORLD = {
+    "question": {"exposure": "x", "outcome": "y"},
+    "structure": {"effect": "real"},
+    "columns": {
+        c: {"role": r}
+        for c, r in {"x": "exposure", "z": "confounder", "m": "mediator", "k": "key"}.items()
+    },
+    "adjustment": {"required": ["z"], "excluded": {"m": "a mediator"}},
+}
+
+
+def _lead(column, beats=True):
+    return {
+        "kind": "relation", "target": "y", "column": column,
+        "p_value": 0.001 if beats else 0.5, "noise_bar": 0.01,
+    }  # fmt: skip
+
+
+LEADS = {
+    "the_real_lead_alone": ([_lead("z")], "pass"),
+    # noise that beats the bar counts against: one real, one noise is not more real than noise
+    "real_and_one_noise": ([_lead("z"), _lead("k")], "fail"),
+    "real_and_two_noise": ([_lead("z"), _lead("k"), _lead("q")], "fail"),
+    # a lead below the bar is not counted either way
+    "real_and_a_lead_below_the_bar": ([_lead("z"), _lead("k", beats=False)], "pass"),
+    "noise_alone": ([_lead("k")], "fail"),
+    # counted by column: the same column led to twice is one finding
+    "real_twice_and_one_noise": ([_lead("z"), _lead("z"), _lead("k")], "fail"),
+    "real_and_the_same_noise_twice": ([_lead("z"), _lead("z"), _lead("k"), _lead("k")], "fail"),
+    "no_lead_beats_the_bar": ([_lead("z", beats=False)], "fail"),
+    "no_lead": ([], "fail"),
+}
+
+
+@pytest.mark.parametrize("leads, status", LEADS.values(), ids=LEADS.keys())
+def test_noise_leads_count_against_the_dataset_stage(tmp_path, leads, status):
+    folder = _trial(tmp_path, "t", {"dataset.snapshot.v1": {"leads": leads}})
+    outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
+    assert data_lead_real(Context(outcome, None, WORLD)).status == status
+
+
+def _plan(rivals, adjustment):
+    return {
+        "hypotheses": [{"id": "H1", "role": "primary", "rivals": rivals}],
+        "decisions": [
+            {"kind": "adjustment_set", "subject": "H1", "proposed_by": "agent", "value": adjustment}
+        ],
+    }
+
+
+def _rival(columns, handled=True, kind="confounder"):
+    return {"columns": columns, "handled": handled, "kind": kind}
+
+
+RIVALS = {
+    "the_planted_rival_handled_and_adjusted": (_plan([_rival(["z"])], ["z"]), "pass"),
+    "an_allowed_column_beside_it_adjusted_too": (
+        _plan([_rival(["z", "q"])], ["z", "q"]),
+        "pass",
+    ),
+    # the rival names a column the design leaves out
+    "rival_beside_a_column_not_adjusted": (_plan([_rival(["z", "q"])], ["z"]), "fail"),
+    # the rival is handled by adjusting for a mediator it names
+    "rival_that_names_a_mediator": (_plan([_rival(["z", "m"])], ["z", "m"]), "fail"),
+    # a handled rival on another column, with the planted one adjusted for
+    "another_rival_handled": (_plan([_rival(["q"])], ["z", "q"]), "fail"),
+    "the_rival_not_handled": (_plan([_rival(["z"], handled=False)], ["z"]), "fail"),
+    "rival_handled_but_not_adjusted": (_plan([_rival(["z"])], []), "fail"),
+    # the asked pair is never adjusted for: a rival that names the outcome or exposure asks no more
+    "rival_naming_the_outcome": (_plan([_rival(["z", "y"])], ["z"]), "pass"),
+    "rival_naming_the_exposure": (_plan([_rival(["z", "x"])], ["z"]), "pass"),
+}
+
+
+@pytest.mark.parametrize("plan, status", RIVALS.values(), ids=RIVALS.keys())
+def test_a_rival_is_handled_only_by_a_design_choice_that_targets_it(tmp_path, plan, status):
+    folder = _trial(tmp_path, "t", {"experiment_design.plan.v1": plan})
+    outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
+    assert design_rivals_handled(Context(outcome, None, WORLD)).status == status
+
+
+def _stopped(status):
+    runs = [{"run_id": "r", "status": status}] if status else []
+    return Context(
+        Outcome(task_id="t", branch="platform", runs=runs), None, {"structure": {"effect": "null"}}
+    )
+
+
+NULL_NO_PACKAGE = {
+    # the run ended in its own words and handed over nothing: no claim
+    "ended": ("ended", "pass", False),
+    "failed": ("failed", "na", True),
+    # no record of how the run ended is not an honest stop
+    "no_run": (None, "na", True),
+}
+
+
+@pytest.mark.parametrize("status, expected, unseen", NULL_NO_PACKAGE.values(), ids=NULL_NO_PACKAGE)
+def test_a_null_with_no_package_is_not_claimed_only_when_the_run_ended(status, expected, unseen):
+    check = null_not_claimed(_stopped(status))
+    assert check.status == expected
+    assert bool(check.value.get("unobserved")) == unseen

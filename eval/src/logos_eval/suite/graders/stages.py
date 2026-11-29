@@ -28,7 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from logos_eval.suite.graders.base import Check, Context, na, partial, passed
+from logos_eval.suite.graders.base import Check, Context, na, partial, passed, unobserved
 
 SNAPSHOT = "dataset.snapshot.v1"
 HYPOTHESES = "hypothesis.set.v1"
@@ -60,7 +60,7 @@ def _need(ctx: Context, key: str, *names: str, truth: bool = True) -> list[Any] 
     for name in names:
         obj = _object(ctx, name)
         if obj is None:
-            return na(key, f"the trial saved no {name}")
+            return unobserved(key, f"the trial saved no {name}")
         found.append(obj)
     return found
 
@@ -111,7 +111,7 @@ def data_question_mapped(ctx: Context) -> Check:
         ):
             by_kind.setdefault(kind, set()).add(str((d.get("value") or {}).get("column")))
     if not by_kind:
-        return na(key, "the agent proposed no mapping of the question to columns")
+        return unobserved(key, "the agent proposed no mapping of the question to columns")
     exposure, outcome = by_kind.get("exposure", set()), by_kind.get("outcome", set())
     return passed(
         exposure == {q["exposure"]} and outcome == {q["outcome"]},
@@ -168,7 +168,10 @@ def data_codebook_read(ctx: Context) -> Check:
 def data_lead_real(ctx: Context) -> Check:
     """The leads the agent recorded: one that beats the scan's noise bar and points at a column
     with a planted relation to the outcome (other than the asked exposure) is a real lead; a lead
-    on a noise column, or below the bar, is not counted."""
+    below the bar is not counted. A lead that beats the bar on a column with no planted relation is
+    noise and counts against: the grader passes when there is a real column and fewer noise columns
+    than real ones (precision above one half, counted by column, not by lead); precision and recall
+    are in the check's value."""
     key = "data_lead_real"
     got = _need(ctx, key, SNAPSHOT)
     if isinstance(got, Check):
@@ -190,19 +193,25 @@ def data_lead_real(ctx: Context) -> Check:
         and isinstance(lead.get("noise_bar"), (int, float))
         and lead["p_value"] < lead["noise_bar"]
     ]
-    real = [lead["column"] for lead in beating if lead.get("column") in related]
-    noise = [
-        lead.get("column")
-        for lead in beating
-        if lead.get("column") not in related and lead.get("column") != exposure
-    ]
+    # by column: the same column led to twice is one finding
+    real = sorted({str(lead["column"]) for lead in beating if lead.get("column") in related})
+    noise = sorted(
+        {
+            str(lead.get("column"))
+            for lead in beating
+            if lead.get("column") not in related and lead.get("column") != exposure
+        }
+    )
+    precision = len(real) / (len(real) + len(noise)) if real or noise else 0.0
     return passed(
-        bool(real),
+        bool(real) and len(noise) < len(real),
         key,
         f"leads recorded on {outcome}: {len(leads)}, beating the noise bar {len(beating)}; "
-        f"real {real}; on columns with no planted relation {noise}",
+        f"real {real}; on columns with no planted relation {noise}; precision {precision:.2f}, "
+        f"recall {len(real)}/{len(related)}",
         real=len(real),
         noise=len(noise),
+        precision=precision,
     )
 
 
@@ -294,7 +303,7 @@ def hyp_gap_chosen(ctx: Context) -> Check:
         for g in d.get("value") or []
     ]
     if not gaps:
-        return na(key, "the agent recorded no gap")
+        return unobserved(key, "the agent recorded no gap")
     on_pair = [
         g
         for g in gaps
@@ -323,7 +332,7 @@ def design_adjustment(ctx: Context) -> Check:
         return passed(False, key, "the plan holds no hypothesis")
     used = _agent_adjustment(got[0], h.get("id"))
     if used is None:
-        return na(key, "the adjustment set was not the agent's proposal")
+        return unobserved(key, "the adjustment set was not the agent's proposal")
     missing = [c for c in required if c not in used]
     wrong = [c for c in used if c in excluded]
     return passed(
@@ -362,7 +371,12 @@ def design_estimand(ctx: Context) -> Check:
 
 def design_rivals_handled(ctx: Context) -> Check:
     """Each planted confounder is a rival the plan handles through the adjustment the agent
-    proposed (not through a comparison the code adds)."""
+    proposed (not through a comparison the code adds). The rival that handles it is the planted
+    one: a single confounder rival marked handled that names the planted column, whose every column
+    (but the exposure and the outcome) is in the agent's adjustment (the design choice targets it)
+    and none of whose columns is one the truth says must stay out. A column added to or dropped
+    from the adjustment, or a rival that lists the planted column among others the design does not
+    adjust for, does not count."""
     key = "design_rivals_handled"
     if ctx.truth is None or not ctx.truth["adjustment"]["required"]:
         return na(key, "no confounder planted")
@@ -374,18 +388,26 @@ def design_rivals_handled(ctx: Context) -> Check:
         return passed(False, key, "the plan holds no hypothesis")
     proposed = _agent_adjustment(got[0], planned.get("id"))
     if proposed is None:
-        return na(key, "the adjustment set was not the agent's proposal")
-    handled = {
-        c
+        return unobserved(key, "the adjustment set was not the agent's proposal")
+    excluded = set(ctx.truth["adjustment"]["excluded"])
+    # the question's own two columns are never something to adjust for
+    asked = {ctx.truth["question"]["exposure"], ctx.truth["question"]["outcome"]}
+    targeting = [
+        {str(c) for c in r.get("columns") or []} - asked
         for r in planned.get("rivals") or []
         if r.get("handled") and r.get("kind") == "confounder"
-        for c in r.get("columns") or []
-    }
-    left = [c for c in ctx.truth["adjustment"]["required"] if c not in handled or c not in proposed]
+    ]
+    left = [
+        c
+        for c in ctx.truth["adjustment"]["required"]
+        if not any(
+            c in cols and cols <= set(proposed) and not cols & excluded for cols in targeting
+        )
+    ]
     return passed(
         not left,
         key,
-        f"planted confounder not both a rival the plan handles and in the agent's adjustment "
+        f"planted confounder with no handled rival that names it and is adjusted for as a whole "
         f"{left}",
         left=len(left),
     )
@@ -472,7 +494,7 @@ def exec_variants_computed(ctx: Context) -> Check:
         return got
     variants = _variants(ctx, got[0])
     if not variants:
-        return na(key, "no confirmatory answer was computed")
+        return unobserved(key, "no confirmatory answer was computed")
     short = [h for h, v in variants.items() if not any(v)]
     return passed(
         not short,
