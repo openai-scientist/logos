@@ -41,6 +41,7 @@ INFRA_CODES = frozenset(
         "RATE_LIMITED",
         "SANDBOX_UNAVAILABLE",
         "TURN_LIMIT_INFRA",
+        "CODE_REQUIRED",
     }
 )
 

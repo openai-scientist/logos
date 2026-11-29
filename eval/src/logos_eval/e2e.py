@@ -481,7 +481,9 @@ def decide(
                 "margin: the script types the value it was given, not a student",
             )
     # the question opens with the decision words; an approval gate names the action instead
-    if (LOCK_PLAN in prompt or DISSENT["lock"][0] in prompt) and "approve" in options:
+    # the lock question carries the plan's records as data, in whatever language the run writes
+    holds_plan = bool((gate.get("data") or {}).get("records"))
+    if (holds_plan or LOCK_PLAN in prompt or DISSENT["lock"][0] in prompt) and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_LOCK_TEACH_BACK},
             f"{LOCK_PLAN}: approve with a teach-back written by the script, not by a student",
@@ -968,7 +970,10 @@ def _logged_code(container: str, email: str, label: str) -> str | None:
         encoding="utf-8",
         errors="replace",
     )
-    lines = [x for x in (log.stdout + log.stderr).splitlines() if f"to {email}" in x]
+    # another driver may sign in with the same address meanwhile: keep this label's mail only
+    lines = [
+        x for x in (log.stdout + log.stderr).splitlines() if f"to {email}" in x and f"{label}:" in x
+    ]
     found = re.findall(rf"{label}: (\d{{6}})", lines[-1]) if lines else []
     return found[0] if found else None
 
