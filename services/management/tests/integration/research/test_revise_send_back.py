@@ -132,13 +132,27 @@ async def test_a_finding_needs_a_locator_and_an_issue(api):
     assert response.status_code == 422
 
 
-async def test_a_stop_offers_redo_once_going_on_ended_the_same_way(api):
+@pytest.mark.parametrize("how", ["required_schema", "engine_signal"])
+async def test_a_stop_offers_redo_once_going_on_ended_the_same_way(api, how):
     harness, client, session, project, fakes = api
-    # The next stage needs an object the hypothesis stage never makes.
-    needs = ["hypothesis.hypotheses/v2", "hypothesis.extra/v1"]
-    fakes["experiment_design"].capabilities = fakes["experiment_design"].capabilities.model_copy(
-        update={"input_schemas": needs, "required_input_schemas": needs}
-    )
+    if how == "required_schema":
+        # The next stage needs an object the hypothesis stage never makes.
+        needs = ["hypothesis.hypotheses/v2", "hypothesis.extra/v1"]
+        fakes["experiment_design"].capabilities = fakes[
+            "experiment_design"
+        ].capabilities.model_copy(update={"input_schemas": needs, "required_input_schemas": needs})
+    else:
+        # The next engine requires nothing more, but the hypothesis engine says it made no
+        # hand-off its contract declares: the same stop, from the engine's own signal.
+        fakes["hypothesis"].primary_metadata = {
+            "signals": [
+                {
+                    "kind": "stage_gap",
+                    "refs": {"object": "next_stage_input"},
+                    "detail": "hypothesis.extra/v1 was not made. The set is not met: no reason.",
+                }
+            ]
+        }
     created = await client.post(
         f"{PROJECTS}/{project['id']}/runs",
         json={

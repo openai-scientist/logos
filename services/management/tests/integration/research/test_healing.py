@@ -15,6 +15,7 @@ from management.research.models import RunEvent, StageDecision, StageRun
 from management.research.orchestrator import (
     start_scheduled_stages,
 )
+from tests.helpers.identity import mutation_headers
 from tests.helpers.projects import PROJECTS
 from tests.helpers.research import make_scheduled_stages_due, open_pipeline_api
 
@@ -136,6 +137,43 @@ async def test_an_output_check_failure_is_not_healed_and_names_the_code_and_step
     assert "STEP_OUTPUT_INVALID" in reason and "work" in reason
     assert data["recovery"]["action"] == "rerun"
     assert await events(harness, run, "attention.required")
+
+
+# --- a missing input names the stage to send back ---------------------------------------------
+
+NEEDS = "The run needs the hypothesis set as an input (hypothesis.hypotheses/v2). Go back."
+
+
+async def stop_attention(harness, run):
+    return (await events(harness, run, "attention.required"))[-1].payload
+
+
+async def test_a_stage_that_lacks_what_an_accepted_stage_never_made_offers_the_send_back(api):
+    harness, client, session, project, run, fakes = api
+    stage = (await run_data(client, project, run))["current_stage"]
+    base = run_url(project, run, f"/stages/{stage['stage_run_id']}")
+    headers = mutation_headers(session["csrf_token"])
+    gate = stage["open_gate"]["gate_id"]
+    await client.post(f"{base}/gates/{gate}", json={"action": "approve"}, headers=headers)
+    body = {"selection": {"hypothesis_ids": ["H1"]}}
+    accepted = await client.post(f"{base}/accept", json=body, headers=headers)
+    assert accepted.status_code == 200, accepted.text
+
+    latest = (await stages(harness, run))[-1]
+    await fakes["experiment_design"].fail(latest.engine_run_id, "INVALID_PARAMS", NEEDS)
+
+    stop = await stop_attention(harness, run)
+    assert stop["reason"] == "next_stage_input_missing"
+    assert (stop["target_stage_key"], stop["repair"]) == ("hypothesis", "redo")
+    assert stop["missing"] == ["hypothesis.hypotheses/v2"]
+
+
+async def test_no_send_back_is_offered_when_no_earlier_stage_makes_the_missing_input(api):
+    harness, _, _, _, run, fakes = api
+    await fail_latest(harness, fakes, run, "INVALID_PARAMS", NEEDS)  # the first stage: none before
+
+    stop = await stop_attention(harness, run)
+    assert "target_stage_key" not in stop and "repair" not in stop
 
 
 # --- the watchdog ----------------------------------------------------------------------------
