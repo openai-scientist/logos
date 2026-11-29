@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_analysis import rival_contrast
 from logos_engine.harness import Workspace
 
 from logos_execution import programs
@@ -50,12 +51,23 @@ def _rival_test(
         result = results.get(told["experiment_id"])
         if result is None:
             return {**entry, "test": GAP, "reason": "the locked test has no result to read"}
+        contrast = told.get("contrast")
+        interval = (result.get("estimate") or {}) if contrast else {}
+        # a contrast read on the exploration rows is not this result's to judge
+        read = (
+            rival_contrast.reading(contrast, interval["ci_low"], interval["ci_high"])
+            if contrast and contrast["rows"] == "confirmation" and "ci_low" in interval
+            else None
+        )
         return {
             **entry,
             "test": DESIGNED,
             "fork": told["fork"],
             "experiment_id": told["experiment_id"],
             "predicts": told["predicts"],
+            # the region of the locked contrast the interval fell in; a reading of this test only,
+            # apart from the verdict and the claim, and absent when the plan locked no regions
+            **({"contrast": contrast, "region": read} if read else {}),
             "planned": planned,
             "result": {k: result[k] for k in ("estimate", "not_computed") if k in result},
             # a fork has the second path only when it ran one; otherwise it is computed once
