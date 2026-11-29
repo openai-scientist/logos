@@ -156,9 +156,11 @@ def problems(
     named = {r["target"] for r in resolved}
     found: list[str] = []
     if unknown:
+        valid = [t.name for t in targets if not t.selected]
         found.append(
             f"not_studied names things that are not targets: {_listed(unknown)}; name a cell "
-            "as 'exposure label x outcome label' or a dataset column"
+            "as 'exposure label x outcome label' or a dataset column. The targets you may name "
+            f"are: {_listed(valid) or 'none'}"
         )
     if empty := [r["target"] for r in resolved if not r["reason"].strip()]:
         found.append(f"not_studied gives no reason for: {_listed(empty)}")

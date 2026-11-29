@@ -162,3 +162,13 @@ def test_an_auto_run_that_hands_over_an_unapproved_set_says_so_once(mode, accept
     assume_handed_set(ctx, ws)  # type: ignore[arg-type]
     assert said == [SET_BY_POLICY] * assumed
     assert not check_selected_set(ws).ok or accepted  # the gap stays: nothing was approved
+
+
+def test_a_name_that_is_no_target_is_refused_with_the_targets_that_may_be_named():
+    from logos_hypothesis import coverage
+
+    ws = workspace()
+    found = coverage.problems(ws, [{"target": "walking group x mobility", "reason": "r"}], ["H1"])
+    [refusal] = [f for f in found if f.startswith("not_studied names things")]
+    assert "walking group x mobility" in refusal
+    assert CELL in refusal and "coffee_cups" in refusal  # the targets that may be named
