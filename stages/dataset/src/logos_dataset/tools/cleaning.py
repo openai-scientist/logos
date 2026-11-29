@@ -472,10 +472,22 @@ def _propose_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
         min_cell = limits_of(ws).min_cell
         for check in added:
             run = runs[check.id]
+            taken = derived.bounds_from_data(ws, check.model_dump())
             stored.append(
                 {
                     "check_id": check.id,
                     **shown_run(run, min_cell),
+                    **(
+                        {
+                            "bound_from_data": taken,
+                            "note_bound": "the bound equals the lowest or highest value the file "
+                            "holds, so it rules out no row: it is read off the data and is no "
+                            "test of the column; give the bound the documentation or the "
+                            "researcher states",
+                        }
+                        if taken
+                        else {}
+                    ),
                     **({"note": notes[check.id]} if check.id in notes else {}),
                 }
             )

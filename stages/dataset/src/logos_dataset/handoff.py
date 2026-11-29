@@ -50,6 +50,7 @@ from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.card_words import in_language
 from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
+    bounds_from_data,
     cleaned_card,
     pair_fitness_of,
     sensitivity_requests,
@@ -365,7 +366,12 @@ def _scrub(node: Any, min_cell: int) -> Any:
 def _data_checks(ws: Workspace) -> list[dict]:
     stored = ws.get("data_checks") or {"checks": [], "runs": {}}
     listed: list[dict[str, Any]] = [
-        {**c, "run": stored["runs"].get(c["id"])} for c in stored["checks"]
+        {
+            **c,
+            "run": stored["runs"].get(c["id"]),
+            **({"bound_from_data": taken} if (taken := bounds_from_data(ws, c)) else {}),
+        }
+        for c in stored["checks"]
     ]
     listed += [
         {
