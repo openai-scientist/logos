@@ -85,3 +85,7 @@ class CallMemo:
     @staticmethod
     def pointer(turn: int) -> dict[str, str]:
         return {"repeated": f"same call as turn {turn}; its result is above"}
+
+    @staticmethod
+    def unchanged(turn: int) -> dict[str, str]:
+        return {"unchanged": f"the object is as the reply of turn {turn} showed it; read it there"}

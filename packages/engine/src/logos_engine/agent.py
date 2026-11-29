@@ -156,6 +156,10 @@ class Tool[A: BaseModel]:
     parameters: dict[str, Any] | None = None
     #: False: an identical repeat runs again (its result depends on what was read since).
     memo: bool = True
+    #: True: an identical repeat runs again, and when its result is the very text the earlier
+    #: one gave, the model is shown a pointer to that earlier reply instead of the text again.
+    #: A result that differs is always shown whole.
+    unchanged_pointer: bool = False
     #: True: the tool changes what other tools return, so earlier calls may run again; a call
     #: cut by a crash is not run again on resume (its outcome is unknown).
     mutates: bool = False
@@ -841,6 +845,7 @@ class _State:
     accepted: Any = None  # the accepted output as logged (JSON); None until one is accepted
     open: _Turn | None = None
     memo: dict[str, str] = field(default_factory=dict)  # call key -> result ref
+    seen: dict[str, tuple[str, str]] = field(default_factory=dict)  # call key -> (digest, ref)
     begun: set[tuple[int, int]] = field(default_factory=set)  # mutating calls started
     last_prompt: tuple[int, int] | None = None  # (prompt tokens, prompt chars) of the last call
     body: int = -1  # the messages before the turns: the opening, set from ``messages``
@@ -922,6 +927,7 @@ class _Fold:
         s.tokens += record.get("charged", 0)
         # a pointer to a folded result would point at nothing
         s.memo = {k: ref for k, ref in s.memo.items() if _turn_of(ref) >= record["from_turn"]}
+        s.seen = {k: v for k, v in s.seen.items() if _turn_of(v[1]) >= record["from_turn"]}
 
     def _compact_failed(self, record: dict[str, Any]) -> None:
         self.s.compaction_failed = True
@@ -975,6 +981,8 @@ class _Fold:
                 s.memo.clear()
             if record.get("memo_key"):
                 s.memo.setdefault(record["memo_key"], ref)
+            if record.get("seen_key"):
+                s.seen[record["seen_key"]] = (record["seen_digest"], ref)
         content = record["content"]
         s.messages.append({"role": "tool", "tool_call_id": record["call_id"], "content": content})
 
@@ -1448,6 +1456,14 @@ class _Agent[T: BaseModel]:
                             if call.name == ASK_USER_TOOL:  # what a resume restores
                                 record["asks_used"] = getattr(self.host, "asks_used", 0)
                         failed = isinstance(result, dict) and "error" in result
+                        if tool.unchanged_pointer and not failed:
+                            key = rules.CallMemo.key(call.name, args)
+                            digest = hashlib.sha256(_dumps(result).encode()).hexdigest()
+                            held = s.seen.get(key)
+                            if held is not None and held[0] == digest:
+                                result = rules.CallMemo.unchanged(_turn_of(held[1]))
+                            else:
+                                record["seen_key"], record["seen_digest"] = key, digest
                         if tool.mutates:
                             record["memo_reset"] = True
                         elif memo_key and not failed:  # a retry of a failure runs again

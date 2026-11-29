@@ -867,6 +867,7 @@ def _builtins(
             _ReadArgs,
             read_object,
             memo=False,
+            unchanged_pointer=True,
             read_only=spec.settle is None,  # two settles must never run at once
         ),
         Tool(
