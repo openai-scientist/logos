@@ -148,24 +148,28 @@ async def stop_attention(harness, run):
     return (await events(harness, run, "attention.required"))[-1].payload
 
 
-async def test_a_stage_that_lacks_what_an_accepted_stage_never_made_offers_the_send_back(api):
-    harness, client, session, project, run, fakes = api
-    stage = (await run_data(client, project, run))["current_stage"]
-    base = run_url(project, run, f"/stages/{stage['stage_run_id']}")
-    headers = mutation_headers(session["csrf_token"])
-    gate = stage["open_gate"]["gate_id"]
-    await client.post(f"{base}/gates/{gate}", json={"action": "approve"}, headers=headers)
-    body = {"selection": {"hypothesis_ids": ["H1"]}}
-    accepted = await client.post(f"{base}/accept", json=body, headers=headers)
-    assert accepted.status_code == 200, accepted.text
+async def test_a_stage_that_lacks_what_an_accepted_stage_never_made_offers_the_send_back(tmp_path):
+    async with open_pipeline_api(tmp_path, scripted=True) as state:
+        harness, client, session, project, run, fakes = state
+        stage = (await run_data(client, project, run))["current_stage"]
+        base = run_url(project, run, f"/stages/{stage['stage_run_id']}")
+        headers = mutation_headers(session["csrf_token"])
+        gate = stage["open_gate"]["gate_id"]
+        approved = await client.post(
+            f"{base}/gates/{gate}", json={"action": "approve"}, headers=headers
+        )
+        assert approved.status_code == 200, approved.text
+        body = {"selection": {"hypothesis_ids": ["H1"]}}
+        accepted = await client.post(f"{base}/accept", json=body, headers=headers)
+        assert accepted.status_code == 200, accepted.text
 
-    latest = (await stages(harness, run))[-1]
-    await fakes["experiment_design"].fail(latest.engine_run_id, "INVALID_PARAMS", NEEDS)
+        latest = (await stages(harness, run))[-1]
+        await fakes["experiment_design"].fail(latest.engine_run_id, "INVALID_PARAMS", NEEDS)
 
-    stop = await stop_attention(harness, run)
-    assert stop["reason"] == "next_stage_input_missing"
-    assert (stop["target_stage_key"], stop["repair"]) == ("hypothesis", "redo")
-    assert stop["missing"] == ["hypothesis.hypotheses/v2"]
+        stop = await stop_attention(harness, run)
+        assert stop["reason"] == "next_stage_input_missing"
+        assert (stop["target_stage_key"], stop["repair"]) == ("hypothesis", "redo")
+        assert stop["missing"] == ["hypothesis.hypotheses/v2"]
 
 
 async def test_no_send_back_is_offered_when_no_earlier_stage_makes_the_missing_input(api):
