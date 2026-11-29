@@ -462,6 +462,61 @@ def test_a_node_whose_registry_fit_did_not_converge_is_not_offered_for_confirmat
             assert node["reason_code"] == f"unusable_estimate:{bad_check}"
 
 
+def test_an_explore_round_runs_a_named_comparison_of_the_plan_beside_the_main_result(tmp_path):
+    """A fork the plan holds runs on the same exploration rows as the main program, joins the tree
+    as a sensitivity node under the main node with an estimate, and counts in the adjusted p; a
+    name the plan does not hold and a repeat are refused."""
+    from logos_execution import explore, tree
+    from logos_execution.workspace import plan_of, put
+
+    ctx, ws = world.prepared(world.build(tmp_path))
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    forks = plan_of(ws).robustness["H1"]["forks"]
+    named = forks[0]["name"]
+    main = world.call(ctx, ws, "analyze", hypothesis_id="H1")
+    assert "error" not in main, main  # a baseline that ran is no failed call
+    assert "error" in world.call(ctx, ws, "analyze", hypothesis_id="H1", fork="no-such-fork")
+    ran = world.call(ctx, ws, "analyze", hypothesis_id="H1", fork=named)
+    assert "error" not in ran, ran
+    assert "error" in world.call(ctx, ws, "analyze", hypothesis_id="H1", fork=named)
+    nodes = {n["node_id"]: n for n in tree.resolved(ws)}
+    fork_node = nodes[ran["node_id"]]
+    assert (fork_node["stage"], fork_node["kind"]) == ("robust", "robustness")
+    assert fork_node["parent_id"] == main["node_id"]
+    assert fork_node["status"] == "good" and fork_node["estimate"]["n_used"] > 0
+    assert fork_node["reason_code"] == f"sensitivity_of:{main['node_id']}"
+    assert nodes[main["node_id"]]["estimate"]["n_used"] >= fork_node["estimate"]["n_used"]
+    assert tree.research_tree(ws)["multiplicity"]["tests"] == 2  # the comparison is a test too
+    assert fork_node["node_id"] not in {n["node_id"] for n in tree.tree_summary(ws)["kept"]}
+
+
+def test_describe_reads_exploration_rows_only_and_leaves_out_small_cells(tmp_path):
+    """Groups and a level's estimate come from the exploration part alone, a level under the
+    minimum cell is refused, and an estimate read inside a level is stated as a limit of the tree
+    (it has no p-value, so the adjusted p does not count it)."""
+    from logos_execution import explore, tree
+    from logos_execution.tools.describe import LEVEL_LIMIT
+    from logos_execution.workspace import put
+
+    built = world.build(tmp_path)
+    ctx, ws = world.prepared(built)
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    rows = tree.state(ws)["rows"]["n"]
+    assert rows < len(built.frame), "control: the table has rows beyond the exploration part"
+    by_site = world.call(ctx, ws, "describe", hypothesis_id="H1", by="site")
+    assert "error" not in by_site, by_site
+    assert by_site["rows"] <= rows
+    assert sum(g["n"] for g in by_site["table_one"]["groups"]) == by_site["rows"]
+    level = world.call(ctx, ws, "describe", hypothesis_id="H1", view="level", by="site", level="n")
+    assert "error" not in level, level
+    assert 0 < level["estimate"]["n_used"] <= level["rows_in_level"] < by_site["rows"]
+    assert LEVEL_LIMIT in tree.state(ws)["limits"]
+    small = world.call(ctx, ws, "describe", hypothesis_id="H1", view="level", by="site", level="?")
+    assert "error" in small
+
+
 def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_design_stage(
     tmp_path,
 ):

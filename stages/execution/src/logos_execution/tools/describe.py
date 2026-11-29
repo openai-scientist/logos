@@ -1,0 +1,200 @@
+"""describe: the Engineer looks at the exploration rows of a hypothesis's program through the
+output firewall, without writing code: counts and means by group (a binned exposure-outcome table
+when the groups are the exposure's), or the estimate of the program inside one level of a column.
+
+The rows are the ones the tree reads (``tree.state(ws)['rows']``), so a confirmation row is never
+in a look, and the tool is offered in an explore round only. A table is ``logos_tables``'
+``table_one`` through ``screened_call``: a group or a level under ``min_cell`` rows is left out and
+an answer that breaks a rule of the firewall is withheld. A level's estimate is the registry's, on
+the program's own rows narrowed to that level; it is read as a description and has no p-value, so
+the tree's adjusted p does not count it, and the tree states that once."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from logos_analysis.program import prepare
+from logos_contract.artifacts import IndexedExperiment, RowFilter
+from logos_engine import Tool
+from logos_engine.context import RunContext
+from logos_engine.harness import Workspace
+from logos_tables.firewall import WITHHELD, screened_call
+from pydantic import BaseModel, Field
+
+from logos_execution import explore, tree
+from logos_execution.data.results import FORK, program_result
+from logos_execution.data.subgroups import unit_column
+from logos_execution.data.tables import part_rows
+from logos_execution.tools.common import refuse
+from logos_execution.workspace import (
+    DataUnavailable,
+    card_for,
+    held,
+    hypothesis_of,
+    limits_of,
+    plan_of,
+)
+
+#: What the tree states once when a level's estimate was read: it has no test, so no adjusted p.
+LEVEL_LIMIT = (
+    "estimates read inside one level of a column (describe) are descriptions of the exploration "
+    "rows: they carry no p-value and the adjusted p of the tree does not count them"
+)
+
+
+class DescribeArgs(BaseModel):
+    hypothesis_id: str = Field(description="A hypothesis of the plan; its main program's rows.")
+    view: Literal["groups", "level"] = Field(
+        "groups",
+        description="groups: the rows, and the mean and spread (or the share of each level) of "
+        "columns, in each group of by. level: the program's estimate on the rows inside one "
+        "level of by.",
+    )
+    by: str | None = Field(
+        None,
+        description="The column that makes the groups, or the column whose level is read. Leave "
+        "it out for the program's exposure: a number with more than two values is cut into "
+        "tertiles, which gives a binned exposure-outcome table.",
+    )
+    columns: list[str] = Field(
+        default_factory=list,
+        description="groups only: the columns described in each group. Leave it out for the "
+        "program's outcome.",
+    )
+    level: str | None = Field(
+        None, description="level only: the level of by whose rows the estimate is read on."
+    )
+
+
+def _prepared(
+    ctx: RunContext, ws: Workspace, program: IndexedExperiment, hid: str, extra: list[str]
+) -> tuple[Any, Any] | str:
+    """The program's analysed exploration rows with the columns ``extra`` also read, and the
+    table's frame and the rows kept; or the reason they cannot be had."""
+    found = held(ctx, ws)
+    keep = part_rows(found.labels, tree.state(ws)["rows"]["part"])
+    wide = program.model_copy(update={"covariates": [*program.covariates, *extra]})
+    card = card_for(ctx, ws, hid, extra)
+    analysis = prepare(
+        wide,
+        card,
+        found.primary,
+        explore._seed(f"describe:{hid}"),
+        keep,
+        unit_column(found.primary),
+    )
+    if isinstance(analysis, str):
+        return f"the program's rows cannot be read ({analysis})"
+    return analysis, (found, keep, card)
+
+
+def _groups(analysis: Any, program: IndexedExperiment, args: DescribeArgs, by: str, min_cell: int):
+    listed = args.columns or list(program.outcome)
+    missing = [c for c in [by, *listed] if c not in analysis.frame.columns]
+    if missing:
+        return refuse(f"{', '.join(missing)} is not a column of the program's rows")
+    answer = screened_call(
+        analysis.frame[list(dict.fromkeys([by, *listed]))],
+        "table_one",
+        {"exposure": by, "covariates": listed, "min_cell": min_cell},
+    )
+    if answer == {"error": WITHHELD}:
+        return refuse(WITHHELD)
+    return {"hypothesis_id": args.hypothesis_id, "rows": len(analysis.frame), **answer}
+
+
+def _level(
+    ws: Workspace,
+    analysis: Any,
+    program: IndexedExperiment,
+    context: tuple[Any, Any, Any],
+    args: DescribeArgs,
+    by: str,
+    min_cell: int,
+) -> dict[str, Any]:
+    if args.level is None:
+        return refuse("level needs the level of by to read")
+    if by in (*program.exposure, *program.outcome):
+        return refuse(f"{by} is the exposure or the outcome of the program; name another column")
+    if by not in analysis.frame.columns:
+        return refuse(f"{by} is not a column of the program's rows")
+    inside = int((analysis.frame[by].astype(str) == args.level).sum())
+    if inside < min_cell:
+        return refuse(f"fewer than {min_cell} rows are in that level; nothing is read inside it")
+    found, keep, card = context
+    narrowed = program.model_copy(
+        update={
+            "covariates": [c for c in program.covariates if c != by],
+            "population": [*program.population, RowFilter(variable=by, levels=[args.level])],
+        }
+    )
+    result = program_result(
+        narrowed,
+        card,
+        found.primary,
+        keep,
+        explore._seed(f"describe:{by}:{args.level}"),
+        0,
+        kind=FORK,
+    )
+    estimate = result.get("estimate")
+    if estimate is None:
+        return {
+            "hypothesis_id": args.hypothesis_id,
+            "rows_in_level": inside,
+            "estimate": None,
+            "not_computed": result.get("not_computed"),
+        }
+    state = tree.state(ws)
+    if LEVEL_LIMIT not in state["limits"]:
+        state["limits"].append(LEVEL_LIMIT)
+        tree.save(ws, state)
+    kept = {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
+    return {
+        "hypothesis_id": args.hypothesis_id,
+        "rows_in_level": inside,
+        "estimate": kept,
+        "next": "a description of these rows with no p-value; analyze runs a test the tree counts",
+    }
+
+
+def describe_tool(ws: Workspace) -> Tool[Any]:
+    def run(ctx: RunContext, args: DescribeArgs) -> dict[str, Any]:
+        if not tree.explore_round(ws) or tree.ended(ws):
+            return refuse("describe reads the exploration rows of an explore round")
+        if not tree.state(ws)["rows"]:
+            return refuse("the tree reads no rows: the table could not be read")
+        hypothesis = hypothesis_of(plan_of(ws), args.hypothesis_id)
+        if hypothesis is None:
+            return refuse(f"{args.hypothesis_id} is not a hypothesis of the plan")
+        program = IndexedExperiment.model_validate(hypothesis["program"])
+        by = args.by or (program.exposure[0] if program.exposure else None)
+        if by is None:
+            return refuse("the program has no exposure: name the column in by")
+        own = {*program.exposure, *program.outcome, *program.covariates}
+        extra = [c for c in dict.fromkeys([by, *args.columns]) if c not in own]
+        try:
+            prepared = _prepared(ctx, ws, program, args.hypothesis_id, extra)
+        except DataUnavailable as error:
+            return refuse(str(error))
+        if isinstance(prepared, str):
+            return refuse(prepared)
+        analysis, context = prepared
+        min_cell = limits_of(ws).min_cell
+        if args.view == "groups":
+            return _groups(analysis, program, args, by, min_cell)
+        return _level(ws, analysis, program, context, args, by, min_cell)
+
+    return Tool(
+        "describe",
+        "Look at the exploration rows of a hypothesis's program without writing code: the rows "
+        "and the mean and spread of columns in each group of a column (view groups; by the "
+        "exposure and the outcome it is a binned exposure-outcome table), or the program's "
+        "estimate inside one level of a column (view level). Only the exploration rows are read, "
+        "a group or level under the minimum cell size is left out, and a look is a description: it "
+        "has no p-value and decides nothing.",
+        DescribeArgs,
+        run,
+        memo=False,
+        mutates=True,
+    )

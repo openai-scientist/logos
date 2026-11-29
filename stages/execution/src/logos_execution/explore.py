@@ -29,7 +29,7 @@ from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace
 from logos_engine.jobs import NO_RUNNER
 
-from logos_execution import handoff, search, tree
+from logos_execution import handoff, rivals, search, tree
 from logos_execution.data.results import FORK, program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.names import ENGINE_KEY, TREE
@@ -43,6 +43,8 @@ from logos_execution.tree import (
     IMPROVE,
     INITIAL,
     REGISTRY,
+    ROBUST,
+    ROBUSTNESS,
     TUNE,
     explore_round,
 )
@@ -318,6 +320,35 @@ def _parses(code: str) -> bool:
     return True
 
 
+def plan_fork(plan: Any, hid: str, name: str) -> dict[str, Any]:
+    """The comparison design of ``hid`` that ``name`` names: a fork by its name, any other name it
+    answers to or its experiment id, or the id of a rival whose test the plan locked as a fork
+    (``H1.rival1``). ``search.Refused`` lists what the plan holds when ``name`` names none."""
+    forks = (plan.robustness.get(hid) or {}).get("forks") or []
+    rival = next((r for rid, h, r in rivals.numbered(plan) if rid == name and h["id"] == hid), None)
+    if rival is not None:
+        told = rival.get("test") or {}
+        if "fork" not in told:
+            said = told.get("none") or "the plan holds no test that tells it from the hypothesis"
+            raise search.Refused(f"{name} has no comparison design in the plan: {said}")
+        name = told["fork"]
+    found = next(
+        (
+            f
+            for f in forks
+            if name in (f["name"], *(f.get("also") or []), f["program"].get("experiment_id"))
+        ),
+        None,
+    )
+    if found is None:
+        held_here = [f["name"] for f in forks] + [
+            rid for rid, h, _ in rivals.numbered(plan) if h["id"] == hid
+        ]
+        listed = ", ".join(held_here) or "no comparison design"
+        raise search.Refused(f"{hid} has no comparison named {name}; the plan holds: {listed}")
+    return found
+
+
 def analyze_node(
     ctx: RunContext,
     ws: Workspace,
@@ -327,12 +358,16 @@ def analyze_node(
     note: str = "",
     parent_id: str | None = None,
     extra_columns: tuple[str, ...] = (),
+    fork: str | None = None,
 ) -> dict[str, Any]:
     """One analysis of the Engineer on the exploration rows as a node of the tree, run at once:
-    the plan's program through the registry when ``code`` is None, else its own code. A node with
-    a parent repairs it (the parent failed) or improves it. ``search.Refused`` says why no node
-    was made; a node that fails is data, not a refusal. Returns the node as the tree states it."""
-    if hypothesis_of(plan_of(ws), hid) is None:
+    the plan's program through the registry when ``code`` is None, else its own code. With
+    ``fork`` it is a comparison design the plan holds (see ``plan_fork``), run through the registry
+    on the same rows as the main program and linked to that program's node. A node with a parent
+    repairs it (the parent failed) or improves it. ``search.Refused`` says why no node was made; a
+    node that fails is data, not a refusal. Returns the node as the tree states it."""
+    plan = plan_of(ws)
+    if hypothesis_of(plan, hid) is None:
         raise search.Refused(f"{hid} is not a hypothesis of the plan")
     if tree.ended(ws):
         raise search.Refused("the tree has ended; no node is added to it")
@@ -342,9 +377,44 @@ def analyze_node(
     parent = tree.node_of(found, parent_id) if parent_id else None
     if parent_id and (parent is None or parent["hypothesis_id"] != hid):
         raise search.Refused(f"{parent_id} is not a node of {hid}")
-    if code is None:
+    if fork is not None:
+        if code is not None or parent_id:
+            raise search.Refused("a comparison of the plan runs as the plan locked it: no code")
+        named = plan_fork(plan, hid, fork)
         again = next(
-            (n for n in found["nodes"] if n["approach"] == REGISTRY and n["hypothesis_id"] == hid),
+            (
+                n
+                for n in found["nodes"]
+                if n["hypothesis_id"] == hid and n.get("fork") == named["name"]
+            ),
+            None,
+        )
+        if again is not None:
+            raise search.Refused(f"{named['name']} ran for {hid} already, as {again['node_id']}")
+        main = next(
+            (
+                n
+                for n in found["nodes"]
+                if n["hypothesis_id"] == hid and n["approach"] == REGISTRY and not n.get("fork")
+            ),
+            None,
+        )
+        node = tree.new_node(
+            found,
+            stage=ROBUST,
+            kind=ROBUSTNESS,
+            hypothesis_id=hid,
+            parent_id=main["node_id"] if main else None,
+            approach=REGISTRY,
+        )
+        node.update(program=dict(named["program"]), fork=named["name"], note=note)
+    elif code is None:
+        again = next(
+            (
+                n
+                for n in found["nodes"]
+                if n["approach"] == REGISTRY and n["hypothesis_id"] == hid and not n.get("fork")
+            ),
             None,
         )
         if again is not None:
