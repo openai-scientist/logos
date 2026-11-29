@@ -167,8 +167,10 @@ def _by(answer: Any | None) -> tuple[Actor, dict[str, Any]]:
 
 
 def _apply(ws: Workspace, item: dict[str, Any], answer: Any | None = None) -> None:
-    """What the researcher's yes does, the same as the tool that asks it alone."""
+    """What the researcher's yes does, the same as the tool that asks it alone. An answer applied
+    with no answer of theirs now is one an earlier run gave: its mark says so."""
     who, given = _by(answer)
+    mark = "researcher" if answer is not None else ledger.EARLIER_RUN_MARK
     if item["kind"] == "na_word":
         held = next(
             (
@@ -188,7 +190,7 @@ def _apply(ws: Workspace, item: dict[str, Any], answer: Any | None = None) -> No
                     **row,
                     "meaning": item["answer"]["meaning"],
                     "key_confirmed": True,
-                    "source_marks": {**row["source_marks"], "meaning": "researcher"},
+                    "source_marks": {**row["source_marks"], "meaning": mark},
                 }
             rows.append(row)
         put(ws, "dictionary", rows, who, **given)
@@ -199,7 +201,7 @@ def _apply(ws: Workspace, item: dict[str, Any], answer: Any | None = None) -> No
         for row in dictionary_of(ws):
             tier = tiers.get(row["column"])
             if tier is not None:
-                marks = {**(row.get("source_marks") or {}), "time_axis": "researcher"}
+                marks = {**(row.get("source_marks") or {}), "time_axis": mark}
                 row = {**row, "time_axis": tier, "source_marks": marks}
                 if row["column"] in edited:
                     row.pop("time_claim", None)  # the passage shown backed another tier
@@ -223,6 +225,7 @@ def _record(
             sha256=sha,
             at=i.get("at") or at,
             earlier=earlier,
+            from_run_id=i.get("from_run_id") if earlier else None,
         ).model_dump(mode="json")
         for i in items
     ]
@@ -247,8 +250,15 @@ def _reusable(item: dict[str, Any], given: dict[str, Any] | None) -> dict[str, A
     if given is None:
         return None
     if item["kind"] in ("key_meaning", TIME_KIND):
-        return {**item, "answer": given["answer"], "at": given["at"]}
-    return {**item, "at": given["at"]} if given["answer"] == item["answer"] else None
+        return {**item, "answer": given["answer"], "at": given["at"], **_from(given)}
+    return (
+        {**item, "at": given["at"], **_from(given)} if given["answer"] == item["answer"] else None
+    )
+
+
+def _from(given: dict[str, Any]) -> dict[str, Any]:
+    """The run an earlier answer was given at, when it is known."""
+    return {"from_run_id": given["from_run_id"]} if given.get("from_run_id") else {}
 
 
 def _cards(items: list[dict[str, Any]]) -> list[list[tuple[str, list[dict[str, Any]]]]]:
@@ -371,7 +381,8 @@ def lines(ws: Workspace) -> list[str]:
     """One line per answer for the data card, naming an answer an earlier run gave."""
     out = []
     for a in snapshot(ws):
-        where = f"confirmed at an earlier run on the same file, {a.at}" if a.earlier else a.at
+        run = f" (run {a.from_run_id})" if a.from_run_id else ""
+        where = f"confirmed at an earlier run on the same file{run}, {a.at}" if a.earlier else a.at
         out.append(f"- {a.kind.replace('_', ' ')} of {a.column}: {where}")
     return out
 
@@ -537,7 +548,7 @@ def ask_orders(ctx: Any, ws: Workspace) -> None:
         asked = [*held["asked"], f"{ORDER_KIND}:{column}"]
         put(ws, OBJECT, {**held, "asked": asked}, Actor.code)
         if kept is not None:
-            entry = [{"kind": ORDER_KIND, "column": column, "answer": kept}]
+            entry = [{"kind": ORDER_KIND, "column": column, "answer": kept, **_from(prior or {})}]
             if reused:
                 _record(ws, entry, at, reused)
             else:
@@ -665,7 +676,9 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
         held = recorded(ws)
         put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
         if kept is not None:
-            entry = [{"kind": outcome_floor.KIND, "column": column, "answer": kept}]
+            entry = [
+                {"kind": outcome_floor.KIND, "column": column, "answer": kept, **_from(prior or {})}
+            ]
             if reused:
                 _record(ws, entry, at, reused)
             else:

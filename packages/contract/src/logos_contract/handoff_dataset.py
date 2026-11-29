@@ -272,6 +272,9 @@ class Confirmation(_Fact):
     at: str = Field(min_length=1)  # the day it was given, ISO 8601
     #: True when this run reused the answer an earlier run on the same file recorded.
     earlier: bool = False
+    #: The run where the researcher gave the answer, kept on every later reuse of it; None when
+    #: this run asked it or the run is not known.
+    from_run_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Lead(_Fact):

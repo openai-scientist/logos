@@ -10,12 +10,13 @@ from logos_engine.harness import StoryBuilder, Workspace
 from logos_tables.quality import suppress_counts
 
 from logos_dataset.handoff import build_data_card
+from logos_dataset.ledger import EARLIER_RUN_MARK
 from logos_dataset.names import ENGINE_KEY
 from logos_dataset.workspace import dictionary_of, question_columns
 
 CARD = "data_card"
 #: Where a label came from, in the order of how much a reader can trust it.
-CONFIRMING = ("file", "codebook", "researcher")
+CONFIRMING = ("file", "codebook", "researcher", EARLIER_RUN_MARK)
 
 
 def build_story(ws: Workspace) -> StageStory:

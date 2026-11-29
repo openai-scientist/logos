@@ -27,7 +27,7 @@ from logos_dataset.settings import DatasetSettings
 PRIMARY = "primary"
 
 ROLES = ("key", "exposure", "outcome", "covariate", "filter", "other")
-MARKS = ("file", "codebook", "code", "model", "researcher")
+MARKS = ("file", "codebook", "code", "model", "researcher", ledger.EARLIER_RUN_MARK)
 TIME_AXES = ("before", "concurrent", "after", "unknown")
 REQUIREMENT_KINDS = ("population", "exposure", "outcome", "covariate")
 COVERAGES = ("exact", "proxy", "derived", "gap")
