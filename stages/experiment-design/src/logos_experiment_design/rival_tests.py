@@ -79,6 +79,8 @@ def test_of(
                     "hypothesis": made["predicts_hypothesis"],
                     "rival": made["predicts_rival"],
                 },
+                # absent when the agent gave no regions, so such a plan keeps its hash
+                **({"contrast": made["contrast"]} if made.get("contrast") else {}),
             }
     if (said := said_untested.get(key)) is not None:
         return {"none": said["reason"]}

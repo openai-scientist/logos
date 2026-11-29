@@ -332,12 +332,37 @@ def choice_lines(ws: Workspace) -> list[str]:
                     f"hypothesis predicts: {made['predicts_hypothesis']} The rival predicts: "
                     f"{made['predicts_rival']}"
                 )
+                if contrast := made.get("contrast"):
+                    lines.append(f"{hid} {contrast_line(contrast)}")
         lines += [
             f"{hid} the table cannot tell the rival '{said['statement']}' from the hypothesis. "
             f"Reason: {said['reason']}"
             for said in rival_tests.untested(ws, hid).values()
         ]
     return lines
+
+
+def contrast_line(contrast: dict[str, Any]) -> str:
+    """The sentence that says what each explanation's results are and how often the design tells
+    them apart (``logos_analysis.rival_contrast``); a weak contrast is shown, never refused."""
+    h, r = contrast["hypothesis"], contrast["rival"]
+
+    def span(region: dict[str, Any]) -> str:
+        low, high = region.get("low"), region.get("high")
+        return f"{'-inf' if low is None else low} to {'inf' if high is None else high}"
+
+    said = (
+        f"the {contrast['quantity']} ({contrast['unit']}, {contrast['rows']} rows) favours the "
+        f"hypothesis from {span(h)} and the rival from {span(r)}; between them it is unresolved."
+    )
+    found = contrast.get("discrimination") or {}
+    if "power" not in found:
+        return f"{said} How often it tells them apart is not computed: {found.get('not_computed')}."
+    return (
+        f"{said} It reads the right world in {found['power']:.0%} of results "
+        f"(hypothesis world {found['hypothesis_world']['hypothesis']:.0%}, rival world "
+        f"{found['rival_world']['rival']:.0%}); 50% is chance."
+    )
 
 
 def _robustness_made(ws: Workspace) -> bool:
