@@ -1343,6 +1343,9 @@ class FoundationHypothesis(_Open):
     falsification: str = ""
     approved_by: str | None = None
     prior_support: dict[str, Any] | None = None
+    #: The decision on pooling for the claim's cell, as the hypothesis stage put it beside the
+    #: hypothesis: the id of the full entry, the decision, and the estimate or why not pooled.
+    synthesis: dict[str, Any] | None = None
     difference: dict[str, Any] | None = None
     card_ids: list[str] = Field(default_factory=list)
     rivals: list[FoundationRival] = Field(default_factory=list)
@@ -1362,6 +1365,36 @@ class FoundationGap(_Open):
     confirmed: bool | None = None
 
 
+class CellSynthesis(_Open):
+    """What the agent decided about pooling the effects of one evidence-map cell: the studies, the
+    results code could not put on the common scale, and either the random-effects estimate with
+    its heterogeneity (``pooled``: estimate, interval, ``tau2``, ``i2``, prediction interval) or
+    why the cell was not pooled. The numbers are code's; ``reason`` is the agent's."""
+
+    synthesis_id: str = Field(min_length=1)
+    exposure: str
+    outcome: str
+    decision: str
+    scale: str | None = None
+    reason: str = ""
+    not_pooled_because: str | None = None
+    studies: list[dict[str, Any]] = Field(default_factory=list)
+    excluded: list[dict[str, Any]] = Field(default_factory=list)
+    pooled: dict[str, Any] | None = None
+    warnings: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class FoundationIdea(_Open):
+    """A study worth doing next, in the agent's words, and what it comes from (``gap``, ``rival``
+    or ``conflict``, with the ids in ``refs``)."""
+
+    idea_id: str = Field(min_length=1)
+    idea: str
+    source: str
+    refs: list[str] = Field(default_factory=list)
+    why: str = ""
+
+
 class ScientificFoundation(_Open):
     """What the hypothesis stage knew: the studies a claim rests on (citable), the evidence of each
     tested pair, the hypotheses with their rivals and grounds, the gaps chosen and what was not
@@ -1373,6 +1406,11 @@ class ScientificFoundation(_Open):
     literature_base_version: int | None = None
     hypotheses: list[FoundationHypothesis] = Field(default_factory=list)
     pair_evidence: list[PairEvidence] = Field(default_factory=list)
+    #: The agent's decision on pooling for each cell it looked at.
+    syntheses: list[CellSynthesis] = Field(default_factory=list)
+    #: Studies worth doing next, from the gaps not taken, the rivals the table cannot tell apart
+    #: and the conflicts of the literature.
+    research_ideas: list[FoundationIdea] = Field(default_factory=list)
     references: list[StudyReference] = Field(default_factory=list)
     gaps: list[FoundationGap] = Field(default_factory=list)
     not_studied: list[dict[str, Any]] = Field(default_factory=list)

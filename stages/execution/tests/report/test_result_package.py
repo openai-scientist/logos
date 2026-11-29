@@ -943,6 +943,17 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
             {"key": "r1", "card_id": "c1", "title": "A cohort", "authors": ["Ng, A."], "year": 2019}
         ],
         "chosen_gaps": [{"id": "G1", "kind": "population", "sentences": ["Not in students."]}],
+        "syntheses": [
+            {
+                "id": "syn-1",
+                "exposure": exposure,
+                "outcome": outcome,
+                "decision": "pooled",
+                "scale": "log_or",
+                "reason": "alike",
+                "pooled": {"k": 2, "estimate": 0.3, "tau2": 0.01, "i2": 12.0},
+            }
+        ],
     }
     hypothesis_set = {
         "id": "hypothesis_set",
@@ -952,6 +963,7 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
                 "id": h["id"],
                 "statement": h["statement"],
                 "primary": True,
+                "literature_summary": {"synthesis": {"id": "syn-1", "decision": "pooled"}},
                 "prior_support": {
                     "facts": {"studies": 1, "card_ids": ["c1"]},
                     "judgement": "mixed",
@@ -970,16 +982,23 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
             }
         ],
         "not_studied": [{"target": "sleep", "reason": "no column"}],
+        "research_ideas": [
+            {"id": "I1", "idea": "Repeat in students.", "source": "gap", "refs": ["G1"], "why": "x"}
+        ],
     }
     return hypothesis_set, literature
 
 
-@pytest.mark.parametrize("case", ["full", "none", "missing_card", "by_columns", "other_columns"])
+@pytest.mark.parametrize(
+    "case", ["full", "none", "missing_card", "by_columns", "other_columns", "no_synthesis"]
+)
 def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_not_get(done, case):
     _, ws = done
     plan, _, snapshot, _, _ = parts(ws)
     given = dict(zip(("hypothesis_set", "literature"), earlier_stages(plan), strict=True))
     received = case != "none"
+    if case == "no_synthesis":
+        del given["literature"]["syntheses"], given["hypothesis_set"]["research_ideas"]
     [cell_in] = [c for c in given["literature"]["evidence_map"]["cells"] if c["exposure"] != "x"]
     if case == "missing_card":
         cell_in["card_ids"] = ["c1", "c9"]
@@ -1025,10 +1044,22 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
     [cell] = found.pair_evidence
     assert cell.hypothesis_ids == [hid] and cell.certainty == "low"
     assert cell.matched_by == {hid: "columns" if case == "by_columns" else "claim_key"}
+    if case == "no_synthesis":
+        assert set(found.not_available) == {"syntheses", "research_ideas"}
+        assert (found.syntheses, found.research_ideas) == ([], [])
+    else:
+        # the agent's decision on pooling and its next-study ideas are carried as recorded
+        assert [(x.synthesis_id, x.decision, x.pooled["i2"]) for x in found.syntheses] == [
+            ("syn-1", "pooled", 12.0)
+        ]
+        assert [(i.idea_id, i.source, i.refs) for i in found.research_ideas] == [
+            ("I1", "gap", ["G1"])
+        ]
+        assert found.hypotheses[0].synthesis == {"id": "syn-1", "decision": "pooled"}
     if case == "missing_card":
         # the cell counts a card the run could not read: said, not dropped
         assert cell.unread_card_ids == ["c9"] and set(found.not_available) == {"cards_unread"}
-    else:
+    elif case != "no_synthesis":
         assert found.not_available == {}
     # only the effects of the tested pair are carried, with the study's appraisal and its source
     [study] = cell.studies

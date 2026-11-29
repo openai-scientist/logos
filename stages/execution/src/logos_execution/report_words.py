@@ -462,6 +462,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "the evidence map has no cell for the pairs this plan tests",
         "bản đồ bằng chứng không có ô nào cho các cặp biến mà kế hoạch này kiểm định",
     ),
+    "know_no_syntheses": (
+        "the literature base holds no decision on pooling the effects of a cell",
+        "cơ sở tài liệu không có quyết định gộp hiệu ứng nào của một ô",
+    ),
+    "know_no_research_ideas": (
+        "the hypothesis set holds no idea for a next study",
+        "tập giả thuyết không có ý tưởng nào cho nghiên cứu tiếp theo",
+    ),
     "know_cards_unread": (
         "the evidence map names cards the run could not read ({ids}); the study count of their "
         "cell includes them and its studies do not",
