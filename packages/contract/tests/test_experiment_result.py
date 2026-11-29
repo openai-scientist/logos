@@ -94,3 +94,14 @@ def test_verdicts_round_trip_and_resolve():
     pkg = ExperimentResultPackage.model_validate(doc)
     assert check_result_package(pkg) == []
     assert pkg.model_dump(mode="json", by_alias=True, exclude_unset=True) == doc
+
+
+def test_the_trace_of_the_session_must_name_an_artifact_of_the_package():
+    def names(artifact_id: str) -> Callable[[Doc], None]:
+        def change(doc: Doc) -> None:
+            doc["provenance"]["trace_artifact_id"] = artifact_id
+
+        return change
+
+    assert _problems(names("trace-t01")) == []  # positive control: the id resolves
+    assert _problems(names("trace-none")) == ["provenance names unknown artifact: trace-none"]

@@ -48,6 +48,9 @@ RESULTS_FILE = "results.md"
 FINDING = f"{ENGINE_KEY}.finding_markdown/v1"
 FINDING_FILE = "finding.md"
 STORY_FILE = "story.json"
+#: The trace of the agent's session (``logos_engine.agent_trace``): the result package lists it
+#: and its provenance points at it, so it is written before the package.
+TRACE_FILE = "execution_trace.json"
 
 #: The parts of the split a program or a procedure runs on.
 CONFIRMATION = "confirmation"

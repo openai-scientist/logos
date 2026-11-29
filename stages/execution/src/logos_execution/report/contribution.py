@@ -1,63 +1,17 @@
-"""What an inconclusive result still contributes, stated by code from the estimate and the rule.
-
-An interval that settles nothing still excludes sizes: the end on the side of the predicted
-direction is a bound the data rule out. Every number is printed from the result; no model text
-and no causal verb enters the sentence."""
+"""How the run differs from the prior work of its gap, from the plan's prior-art summary: one line
+per difference and the line that states what the run speaks for. No number is printed."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
 
-from logos_analysis.finding import bound_from
-from logos_analysis.verdict import rules_out
-from logos_contract.handoff_finding import bound_words
 from logos_contract.words import CONTRIBUTION_NAMES
-
-from logos_execution.report.judge import (
-    _NO_INTERVAL,
-    _direction,
-    _sign_fact,
-    below_margin,
-    metric_mismatch,
-)
 
 #: The start of the sentence that states what a run speaks for.
 SCOPE_PREFIX = "Scope:"
 _NEEDS_DIFFERENCES = ("replication", "extension")
 _TRUE_GAP_MARGINS = ("researcher", "instrument")
-
-
-def contribution(
-    verdict: str, estimate: Mapping[str, Any] | None, rule: Mapping[str, Any]
-) -> str | None:
-    """The sentence an ``inconclusive`` main verdict carries, or None for any other verdict and
-    for a result whose interval cannot be held against the rule."""
-    if verdict != "inconclusive" or estimate is None:
-        return None
-    low, high = estimate.get("ci_low"), estimate.get("ci_high")
-    if (
-        low is None
-        or high is None
-        or not low <= estimate["value"] <= high
-        or estimate["metric"] == _NO_INTERVAL
-        or metric_mismatch(estimate, rule) is not None
-    ):
-        return None
-    direction = _direction(rule)
-    found = rules_out(
-        direction, rule.get("sesoi"), (estimate.get("ci90_low"), estimate.get("ci90_high"))
-    )
-    if found is None:
-        return None
-    text = bound_words(bound_from(found))
-    if below_margin(estimate, rule) and _sign_fact(estimate["value"], direction) == "predicted":
-        text += (
-            f" The estimate {estimate['value']:.3g} lies in the predicted direction but is "
-            f"smaller than the margin {rule['sesoi']:.3g}, and the interval "
-            f"[{low:.3g}, {high:.3g}] does not exclude sizes below it."
-        )
-    return text
 
 
 def _some_or_all(differs: int, studies: int) -> str:

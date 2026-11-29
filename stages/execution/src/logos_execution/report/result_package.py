@@ -33,7 +33,6 @@ from logos_contract.artifacts import (
 from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
-from logos_contract.handoff_finding import answer_words, next_step_words
 from logos_engine.ask_text import show_marks
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
@@ -55,7 +54,7 @@ from logos_execution.report.claims import (
     every_row_words,
     held_claim_of,
 )
-from logos_execution.report.contribution import contribution, contribution_findings, differences
+from logos_execution.report.contribution import contribution_findings, differences
 from logos_execution.report.evidence import evidence_of
 from logos_execution.report.figure_rows import (
     estimate_figures,
@@ -1921,32 +1920,20 @@ def result_package(
         a.hypothesis_id: a.model_dump(mode="json", exclude={"hypothesis_id"})
         for a in bundle.claim_acceptances
     }
-    rules = {h["id"]: h.get("decision_rule") for h in plan.hypotheses}
     by_id = {h["id"]: h for h in plan.hypotheses}
-    findings = {f.hypothesis_id: f for f in bundle.findings}
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
             continue
         said = v["verdict"] if v["verdict"] in _KEPT_VERDICTS else "not_shown"
         why = v["reason"] if v.get("unresolved") else (v.get("statement") or v["reason"])
-        gained = contribution(
-            v["verdict"],
-            (estimates.get(v["experiment_id"]) or {}).get("estimate"),
-            rules.get(hid) or {},
-        )
-        if gained:
-            why = f"{why} {gained}"
         found = v.get("assessment") or {}
-        finding = findings.get(hid)
-        if (
-            finding is not None
-            and found.get("value") in (*_WITHHELD, "conditional", "exploratory")
-            and v["verdict"] in _KEPT_VERDICTS
+        if found.get("value") in (*_WITHHELD, "conditional", "exploratory") and (
+            v["verdict"] in _KEPT_VERDICTS
         ):
             # the reason is the field a reader of the package is sure to read: a claim withheld
             # or conditional must not travel as the bare verdict of the planned test, so it opens
-            # with the finding's own answer
+            # with the state of the claim assessment
             withheld = (
                 say("verdict_why_prefix", lang, reason=str(found["reason"]).rstrip("."))
                 if found["value"] in _WITHHELD
@@ -1955,9 +1942,8 @@ def result_package(
             why = say(
                 "verdict_planned_alone",
                 lang,
-                answer=answer_words(finding),
+                assessment=say(f"assess_{found['value']}", lang),
                 withheld=withheld,
-                next_step=next_step_words(finding),
                 why=why,
             )
         if note := v.get("adjustment_note"):
@@ -2309,6 +2295,9 @@ def result_package(
                 snapshot.timeline.model_dump(mode="json") if snapshot.timeline else None,
                 NOT_ESTABLISHED,
             ),
+            "trace_artifact_id": next(
+                (a["artifact_id"] for a in artifacts if a.get("kind") == "trace"), None
+            ),
         },
     }
     if not artifacts:
@@ -2624,14 +2613,20 @@ def _gate(
 
 def _finish(package: ExperimentResultPackage, lang: str = "en") -> ExperimentResultPackage:
     """Set the last gate from the check of the package itself, then list the gates not passed. A
-    package that fails its own check is not published: the error is recorded as a gap by
-    ``build_package``."""
+    package that fails its own check is still the package of the run: it is ``blocked``, its last
+    gate fails with the problems and the problems are in the validation warnings, so the failure
+    is stated and no result is lost."""
     problems = check_result_package(package)
-    if problems:
-        raise ValueError("; ".join(problems[:5]))
     gates = list(package.quality.gates)
     gates[-1] = gates[-1].model_copy(
-        update={"status": "passed", "rationale": say("gate_10_passed", lang)}
+        update=(
+            {
+                "status": "failed",
+                "rationale": say("gate_10_failed", lang, problems="; ".join(problems[:5])),
+            }
+            if problems
+            else {"status": "passed", "rationale": say("gate_10_passed", lang)}
+        )
     )
     assurance = package.quality.assurance.model_copy(
         update={
@@ -2642,8 +2637,15 @@ def _finish(package: ExperimentResultPackage, lang: str = "en") -> ExperimentRes
             ]
         }
     )
-    quality = package.quality.model_copy(update={"gates": gates, "assurance": assurance})
-    finished = package.model_copy(update={"quality": quality})
+    validation = package.quality.validation.model_copy(
+        update={"warnings": [*package.quality.validation.warnings, *problems]}
+    )
+    quality = package.quality.model_copy(
+        update={"gates": gates, "assurance": assurance, "validation": validation}
+    )
+    finished = package.model_copy(
+        update={"quality": quality, **({"status": "blocked"} if problems else {})}
+    )
     # the status is the contract's own rule: complete when the check of a complete package holds
     if finished.status == "partial":
         complete = finished.model_copy(update={"status": "complete"})
@@ -2753,12 +2755,28 @@ def _with_tree(built: ExperimentResultPackage, tree: Mapping[str, Any]) -> Exper
         return built
 
 
-def build_package(ws: Workspace) -> dict[str, Any] | None:
-    """The package of the run as the engine publishes it, or None when the plan has nothing to
-    state results for. A package that fails its own shape is not published and is recorded as a
-    gap: the computed results of the run stand without it."""
+#: The workspace record of a run that stopped before it finished (a budget, an error, a finish with
+#: no answer): ``{"kind": ..., "reason": ...}``, written by whoever stopped it. The package states
+#: it as a condition of the assurance and is never ``complete``.
+STOP = "stop"
+
+
+def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | None]:
+    """The package and the bundle of the run, built together from the records of the workspace;
+    the one entry the engine calls to publish the result.
+
+    The numbers are the records' (the unsealed results, the exploration results, the diagnostics,
+    the second computation, the trace of the session); the verdict of a program is the locked
+    rule's; the readings and the claim acceptances are the agent's and the researcher's own. A
+    run that stopped before the unseal, or before it finished, still has a package: its status
+    says what is missing (``blocked`` with no verdict, never ``complete`` after a ``STOP``), and a
+    package that fails its own check is ``blocked`` with the problems stated. The package is None
+    only when the plan has no hypothesis to state results for, or when it could not be built; the
+    gap says why (``package_gaps``) and the computed results of the run stand without it. The
+    bundle is None when it could not be built."""
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
+    bundle = None
     try:
         bundle = handoff.build_bundle(ws)
         built = result_package(
@@ -2784,9 +2802,9 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
     except (KeyError, TypeError, ValueError) as exc:
         reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
         ws.put(_PACKAGE_GAP, reason, Actor.code)
-        return None
+        return None, bundle
     if built is None:
-        return None
+        return None, bundle
     package = published(built, ws)
     if bundle.research_tree is not None:
         # the writing stage reads the tree's counts from the package, not from the bundle
@@ -2794,7 +2812,22 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
     package["quality"]["readiness"] = readiness(
         package, snapshot_of(ws).dictionary, say("se_not_recorded", ws.ctx.language)
     )
-    return package
+    if stop := ws.get(STOP):
+        line = say(
+            "condition_stopped",
+            ws.ctx.language,
+            kind=stop.get("kind") or "unknown",
+            reason=stop.get("reason") or say("run_no_reason", ws.ctx.language),
+        )
+        package["quality"]["assurance"]["conditions"].append(line)
+        if package["status"] == "complete":
+            package["status"] = "partial"
+    return package, bundle
+
+
+def build_package(ws: Workspace) -> dict[str, Any] | None:
+    """The package of ``assemble`` alone, for an output that publishes only the package."""
+    return assemble(ws)[0]
 
 
 def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:

@@ -25,7 +25,6 @@ from logos_analysis.verdict import (
     row_index,
     ruled_out_p_value,
     same_margin_claim,
-    sign_fact,
     tost_p_value,
 )
 from logos_contract.artifacts import claim_id
@@ -36,9 +35,6 @@ from scipy.stats import beta
 from logos_execution.report.claims import FailedMust
 from logos_execution.report.flags import NEXT_STEP_FLAGS
 
-#: The names other report modules import; the rule itself lives in ``logos_analysis.verdict``.
-_direction = direction_of
-_sign_fact = sign_fact
 _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 #: A p value below this reads as "< 0.001" wherever a person reads it; the stored number is kept.
 P_FLOOR = 0.001
@@ -90,10 +86,6 @@ def both_inside_margin(
 
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
-NO_COMPARISON = (
-    "This comparison set gave no estimate, so it says nothing either way; the verdict of the "
-    "planned set stands."
-)
 
 #: The level of the second interval of an estimate (``ci90_low``, ``ci90_high``).
 _LEVEL_90 = 0.90
@@ -253,29 +245,6 @@ def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str
     return None
 
 
-def below_margin(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> bool:
-    """Whether the rule has a margin that the estimate does not reach, for a hypothesis that
-    predicts an effect beyond the margin (not one that predicts none)."""
-    sesoi = rule.get("sesoi")
-    return sesoi is not None and direction_of(rule) != "≈0" and abs(estimate["value"]) < sesoi
-
-
-def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
-    """The sentence a ``supported`` verdict carries when the estimate is smaller than the margin:
-    the interval then still holds sizes below the margin, so the data show a difference from zero
-    and not that it reaches the margin. Empty when the rule has no margin or the estimate reaches
-    it, or when the hypothesis predicts no effect beyond the margin, whose ``supported`` is
-    equivalence. The verdict word is the plan's; only this clause is added."""
-    if not below_margin(estimate, rule):
-        return ""
-    sesoi = rule["sesoi"]
-    return (
-        f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "
-        f"{_level()} interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds "
-        "sizes below it: the data show a difference from zero, not that it reaches the margin."
-    )
-
-
 def _claim_id(hypothesis: Mapping[str, Any]) -> str:
     estimand, program = hypothesis.get("estimand") or {}, hypothesis.get("program") or {}
     return claim_id(
@@ -324,8 +293,6 @@ def _verdict(
     row = table[index] if index is not None else {}
     if row.get("statement"):
         statement, unresolved = _fill(row["statement"], hypothesis["id"], estimate, rule)
-        if verdict == "supported" and estimate is not None:
-            statement += _below_margin_clause(estimate, rule)
     else:
         statement, unresolved = reason, []
     return {
@@ -624,7 +591,6 @@ def fork_verdict(
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
         if verdict["verdict"] == "not_computed":
-            verdict["statement"] = NO_COMPARISON
             verdict["next_step"] = "write_paper"
     if own_scale:
         verdict["own_scale"] = True
@@ -806,8 +772,7 @@ def scale_disagreement(rule: Mapping[str, Any], result: Mapping[str, Any] | None
         f"{_place_words(planned, sesoi)}; on the scale the researcher stated the margin in "
         f"({other['said']}), the average marginal effect is {other['value']:.3g} points, "
         f"{CI_LEVEL:.0%} interval [{other['ci_low']:.3g}, {other['ci_high']:.3g}] (computed once), "
-        f"and it lies {_place_words(stated, other['margin'])} points. The two scales disagree "
-        "about the size, so the claim does not say where the effect lies against the margin."
+        f"and it lies {_place_words(stated, other['margin'])} points."
     )
 
 
@@ -849,10 +814,9 @@ def adjustment_flip_note(
     """The sentence for a hypothesis whose comparison fork places the effect elsewhere against the
     margin than the planned set (``margin_place`` of the two intervals; against zero when the plan
     states no margin or the fork is on another scale): the planned set and each such fork with
-    their covariates, estimates, intervals and places, and the advice that the planned result may
-    not hold. None when every comparison leaves the claim where it was. The ``no_adjustment``
-    fork is left out: it shows the confounding the planned set removes. Every number comes from
-    the results."""
+    their covariates, estimates, intervals and places. None when every comparison leaves the claim
+    where it was. The ``no_adjustment`` fork is left out: it shows the confounding the planned set
+    removes. Every number comes from the results."""
     compared = _compared(plan, hid, results)
     if compared is None:
         return None
@@ -874,11 +838,6 @@ def adjustment_flip_note(
             f"{_interval(estimate)}{side}, {where}: it places the effect elsewhere than the "
             "planned set."
         )
-    exposure = ", ".join(program.get("exposure") or [])
-    parts.append(
-        "The planned result may not hold. Decide which of these variables were measured before "
-        f"{exposure}; the verdict of the planned set stands as the locked table gave it."
-    )
     return " ".join(parts)
 
 
@@ -887,7 +846,7 @@ def adjustment_move_note(
 ) -> str | None:
     """The sentence for a hypothesis whose comparison fork moves the estimate out of the planned
     interval (``depends_on_adjustment``) but leaves the effect where the planned set places it:
-    both estimates, where the effect stays, and that the move costs nothing. None when no fork
+    both estimates and where the effect stays. None when no fork
     moves, or when one changes the claim (``adjustment_flip_note`` speaks then). Two intervals
     inside the margin are no move, as before. ``no_adjustment`` is left out."""
     compared = _compared(plan, hid, results)
@@ -917,7 +876,6 @@ def adjustment_move_note(
             f"{_interval(estimate)}: the estimate moves from {planned['value']:.4g} to "
             f"{estimate['value']:.4g} and stays {where}."
         )
-    parts.append("The claim does not change with the adjustment, so the move bears on no claim.")
     return " ".join(parts)
 
 

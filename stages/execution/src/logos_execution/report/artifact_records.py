@@ -10,7 +10,7 @@ from logos_engine import RunContext
 
 from logos_execution import names
 
-_KIND = {names.RECORDS_FILE: "log"}
+_KIND = {names.RECORDS_FILE: "log", names.TRACE_FILE: "trace"}
 #: The bundle and the records hold aggregates of confirmatory rows, no rows.
 _RESTRICTED = frozenset({names.BUNDLE_FILE, names.RECORDS_FILE})
 #: The outputs the stage publishes beside the package; the step also writes working files.
@@ -21,9 +21,10 @@ _PUBLISHED = frozenset(
         names.RESULTS_FILE,
         names.FINDING_FILE,
         names.STORY_FILE,
+        names.TRACE_FILE,
     }
 )
-_MEDIA ={".json": "application/json", ".md": "text/markdown"}
+_MEDIA = {".json": "application/json", ".md": "text/markdown"}
 
 
 def artifact_records(ctx: RunContext, own_file: str) -> list[dict[str, Any]]:

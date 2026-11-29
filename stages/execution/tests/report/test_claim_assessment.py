@@ -13,7 +13,6 @@ from logos_contract.runs import Inputs
 
 from logos_execution import judging
 from logos_execution.report.assessment import assess, execution_status, with_layers
-from logos_execution.report.headline import column_meanings, forks_words
 from logos_execution.report.judge import judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
@@ -495,38 +494,3 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     # the fields round-trip through the wire model
     again = EvidenceRecord.model_validate(main.model_dump(mode="json"))
     assert again.assessment == main.assessment
-
-
-# -- the gate words: a column's meaning and what the forks show ----------------------------------
-
-MEANING = "Whether the student receives paid extra classes in the subject."
-
-
-def test_a_meaning_the_researcher_did_not_confirm_is_a_suggestion():
-    model = {"column": "paid", "meaning": MEANING, "source_marks": {"meaning": "model"}}
-    meanings = column_meanings([model, {"column": "G3"}])
-    assert meanings["paid"] == {"text": MEANING.rstrip("."), "state": "suggested"}
-    assert meanings["G3"]["state"] == "none"
-    # positive control: the researcher's own meaning is confirmed
-    own = column_meanings([{**model, "source_marks": {"meaning": "researcher"}}])
-    assert own["paid"]["state"] == "confirmed"
-
-
-def test_the_forks_sentence_counts_the_planted_intervals_against_the_margin():
-    rule = {"sesoi": 1.0, "direction": "> 0", "metric": "linear_coefficient"}
-
-    def fork(low, high):
-        return {
-            "metric": "linear_coefficient",
-            "value": (low + high) / 2,
-            "ci_low": low,
-            "ci_high": high,
-        }
-
-    none = forks_words(rule, [fork(0.2, 0.9), fork(-0.5, 2.0)])
-    assert "Of 2 sensitivity runs, none has" in none and "margin of 1" in none
-    one = forks_words(rule, [fork(1.2, 2.0), fork(0.2, 0.9)])
-    assert "Of 2 sensitivity runs, 1 has" in one
-    # a fork on another metric, or a rule with no margin, is left out
-    assert forks_words(rule, [{**fork(1.2, 2.0), "metric": "log_odds_ratio"}]) == ""
-    assert forks_words({**rule, "sesoi": None}, [fork(1.2, 2.0)]) == ""
