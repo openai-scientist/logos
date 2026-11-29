@@ -99,11 +99,20 @@ def _rival_test(
     }
 
 
+def numbered(plan: Any):
+    """Each rival of the plan with the id its test carries, in plan order: ``(id, hypothesis,
+    rival)``."""
+    number = 0
+    for hypothesis in plan.hypotheses:
+        for rival in hypothesis.get("rivals") or []:
+            number += 1
+            yield f"{hypothesis['id']}.rival{number}", hypothesis, rival
+
+
 def run_rival_tests(ws: Workspace) -> None:
     """Write the object ``rival_tests``: one entry for each rival of each hypothesis of the plan,
     in plan order. A plan that names no rival gives an empty list."""
     found: list[dict[str, Any]] = []
-    for hypothesis in plan_of(ws).hypotheses:
-        for rival in hypothesis.get("rivals") or []:
-            found.append(_rival_test(ws, hypothesis, dict(rival), len(found) + 1))
+    for _, hypothesis, rival in numbered(plan_of(ws)):
+        found.append(_rival_test(ws, hypothesis, dict(rival), len(found) + 1))
     put(ws, KEY, found)

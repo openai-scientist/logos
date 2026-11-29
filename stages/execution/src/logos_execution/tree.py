@@ -429,6 +429,8 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                     held = _held_back_by(node, settings)
                     held = _held_back_by(node, settings)
                     reason = f"{OUTSIDE_BOUNDS}:{held}" if held else NO_FIT
+            elif node["stage"] == ROBUST:
+                reason = f"sensitivity_of:{node['parent_id']}" if node["parent_id"] else None
             elif node["approach"] == REGISTRY:
                 reason = "baseline"
             elif node["stage"] == EXPLORE:
@@ -465,6 +467,14 @@ def _number(value: Any) -> str:
     return f"{value:.3g}" if isinstance(value, float) else str(value)
 
 
+def _how(node: dict[str, Any], w: dict[str, Any]) -> str:
+    """How a node computes, in words; a comparison the plan names (``fork``) adds its name."""
+    if node.get("direction"):
+        return node["direction"]["title"]
+    how = w[ROBUSTNESS if node["kind"] == ROBUSTNESS else node["approach"]]
+    return f"{how} {node['fork']}" if node.get("fork") else how
+
+
 def line_of(
     public: dict[str, Any],
     node: dict[str, Any],
@@ -474,11 +484,7 @@ def line_of(
     """The one plain sentence of a node: its hypothesis, how it computes and what it found. Every
     number in it is a computed value; the model's note joins it only when it holds no digit."""
     w = words(language)
-    how = (
-        node["direction"]["title"]
-        if node.get("direction")
-        else w[ROBUSTNESS if node["kind"] == ROBUSTNESS else node["approach"]]
-    )
+    how = _how(node, w)
     head = f"{public['hypothesis_id'] or '-'} · {how}"
     if public["status"] == OPEN:
         return f"{head}: {w['idea']}"
@@ -542,11 +548,7 @@ def narration_of(public: dict[str, Any], node: dict[str, Any], found: dict[str, 
     is, how it computes, whether it ran and whether its held-out fit beat the earlier tries. A
     comparison is made only when both fits were computed; no estimate or p-value is in it."""
     language = found["language"]
-    how = (
-        node["direction"]["title"]
-        if node.get("direction")
-        else words(language)[ROBUSTNESS if node["kind"] == ROBUSTNESS else node["approach"]]
-    )
+    how = _how(node, words(language))
     head = narrate(
         language,
         f"execution.node.{node['kind']}",
@@ -714,7 +716,9 @@ def inquiries(ws: Workspace) -> list[dict[str, Any]]:
                     "code_sha256": raw.get("code_sha256"),
                     "direction": direction.get("title"),
                 },
-                "role": "baseline" if raw["approach"] == REGISTRY else n["stage"],
+                "role": "baseline"
+                if raw["approach"] == REGISTRY and not raw.get("fork")
+                else n["stage"],
                 "status": n["status"],
                 "result": n["estimate"],
                 "p_bh": n["p_bh"],

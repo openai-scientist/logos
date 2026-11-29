@@ -33,6 +33,14 @@ class AnalyzeArgs(BaseModel):
         + " Leave it out, in an explore round only, to run the plan's program of the hypothesis "
         "on the exploration rows through the registry.",
     )
+    fork: str | None = Field(
+        None,
+        description="Explore round only: the name of a comparison the plan holds for this "
+        "hypothesis (a fork of the design stage, such as the unadjusted or the adjusted contrast) "
+        "or the id of a rival whose test is a fork (H1.rival1). It runs as the plan locked it, on "
+        "the same exploration rows as the plan's program, and joins the tree beside the program's "
+        "node. Give no code.",
+    )
     note: str = Field(
         "",
         max_length=400,
@@ -74,6 +82,11 @@ def _before_unseal(ws: Workspace) -> str | None:
 def _in_search(ctx: RunContext, ws: Workspace, args: AnalyzeArgs) -> dict[str, Any]:
     """The analysis of a confirm round: a node of the approach table, with its estimate on the
     exploration rows."""
+    if args.fork is not None:
+        raise search.Refused(
+            "a comparison of the plan runs on the exploration rows in an explore round only; in "
+            "this round the locked comparisons run with the other programs"
+        )
     if args.code is None:
         raise search.Refused(
             "write code: the plan's program already runs on the confirmation rows, and only an "
@@ -132,13 +145,18 @@ def _in_tree(ctx: RunContext, ws: Workspace, args: AnalyzeArgs) -> dict[str, Any
         note=args.note,
         parent_id=args.parent_id,
         extra_columns=tuple(args.extra_columns),
+        fork=args.fork,
     )
     observe("analysis", [shown["node_id"]])
+    # an ``error`` key marks a failed call, so a node that ran carries none
     return {
-        k: shown.get(k)
+        k: shown[k]
         for k in ("node_id", "kind", "status", "estimate", "p_raw", "p_bh", "diagnostics", "error")
-        if k in shown
-    } | {"next": "read the object tree; the adjusted p counts every analysis tried"}
+        if k in shown and not (k == "error" and shown[k] is None)
+    } | {
+        **({"comparison_of": shown["parent_id"]} if args.fork and shown.get("parent_id") else {}),
+        "next": "read the object tree; the adjusted p counts every analysis tried",
+    }
 
 
 def analyze_tool(ws: Workspace) -> Tool[Any]:
@@ -164,7 +182,9 @@ def analyze_tool(ws: Workspace) -> Tool[Any]:
         "verdict and no claim, and the choice of what to confirm is yours. An error comes back as "
         "its type, line and phase: debug it with parent_id. Try analyses that differ in kind (the "
         "model class, the handling of the covariates), compare them in the object search or tree, "
-        "and say in your note what each does differently. In a confirm round the locked programs "
+        "and say in your note what each does differently. In an explore round fork names a "
+        "comparison the plan holds, which runs on the same rows as the plan's program. In a "
+        "confirm round the locked programs "
         "run on the confirmation rows as planned; run_locked puts an analysis of yours there too.",
         AnalyzeArgs,
         run,
