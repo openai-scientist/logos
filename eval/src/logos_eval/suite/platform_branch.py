@@ -138,7 +138,9 @@ def run_trial(
 ) -> O.Outcome:
     """One trial of ``task``: a new tagged project, the run driven to the end of execution, the
     outcome read from ``out``. ``args`` carries the Platform flags (``add_platform_flags``)."""
-    frame, truth = T.build(task)
+    base = task.datasets[0].seed
+    seed = None if base is None else base + getattr(args, "seed_offset", 0) + trial
+    frame, truth = T.build(task, seed=seed)
     out.mkdir(parents=True, exist_ok=True)
     table = out / "source" / "table.csv"
     table.parent.mkdir(exist_ok=True)
@@ -205,6 +207,8 @@ def run_trial(
     result = O.from_saved_run(
         out, [table], task_id=task.id, branch=BRANCH, model=env.stage.model, trial=trial
     )
+    if seed is not None:
+        result.aux["data_seed"] = seed
     result.cost = {"seconds": round(time.time() - started)}
     result.notes["project_tags"] = tags
     if (record.close or {}).get("status") == "open":

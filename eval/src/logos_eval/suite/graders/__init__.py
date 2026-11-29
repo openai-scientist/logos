@@ -28,7 +28,7 @@ def context(outcome: Outcome, task: Task | None) -> Context:
     """The grading context of a trial: the task's truth and table are rebuilt from its seed."""
     if task is None or task.datasets[0].path is not None:
         return Context(outcome, task)
-    frame, planted = task_module.build(task)
+    frame, planted = task_module.build(task, seed=outcome.aux.get("data_seed"))
     return Context(outcome, task, planted, frame)
 
 
