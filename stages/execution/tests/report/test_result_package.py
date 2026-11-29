@@ -10,7 +10,13 @@ import logos_recompute.core as recompute_core
 import pytest
 from logos_contract import StageModelUse
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff import (
+    AnalysisPlan,
+    DatasetSnapshot,
+    EvidenceBundle,
+    Lock,
+    content_hash,
+)
 from logos_contract.handoff_dataset import Finding
 from logos_engine.harness import Actor, bound_workspace
 
@@ -913,6 +919,69 @@ def test_a_chosen_finding_never_lifts_an_exploratory_plan_to_a_confirmatory_anal
     assert classes("confirmatory", True)[0] == {"confirmatory"}
     # the plan said exploratory: the package says so too, and no hypothesis is primary
     assert classes("exploratory", True) == ({"exploratory"}, {"secondary"})
+
+
+def with_label(plan: AnalysisPlan, lock: Lock, label: str) -> dict[str, Any]:
+    """The plan with another label and the lock of that plan, as if the researcher locked it."""
+    why = "power was not measured"
+    held = [{**h, "label": label, "label_reason": why} for h in plan.hypotheses]
+    changed = plan.model_copy(update={"hypotheses": held})
+    digest = content_hash(changed)
+    pinned = {**lock.pinned, changed.id: digest}
+    return {
+        "plan": changed,
+        "lock": lock.model_copy(update={"spec_hash": digest, "pinned": pinned}),
+    }
+
+
+def not_computed(bundle: EvidenceBundle) -> dict[str, Any]:
+    results = [
+        {**r, "estimate": None, "not_computed": "no rows"} for r in bundle.confirmatory_results
+    ]
+    return {"bundle": bundle.model_copy(update={"confirmatory_results": results})}
+
+
+# case: (what changes in the run, the label the package keeps, the design it states)
+DESIGN_CLASS = {
+    "confirmation_round": (lambda plan, lock, bundle: {}, "confirmatory", "confirmatory"),
+    # positive control: the design is code's reading of the lock and the run, not the label
+    "labelled_exploratory_lock_holds": (
+        lambda plan, lock, bundle: with_label(plan, lock, "exploratory"),
+        "exploratory",
+        "confirmatory",
+    ),
+    "exploration_round": (
+        lambda plan, lock, bundle: {"plan": plan.model_copy(update={"row_mode": "explore"})},
+        "confirmatory",
+        "exploratory",
+    ),
+    "not_computed": (lambda plan, lock, bundle: not_computed(bundle), "confirmatory", None),
+    # the plan no longer hashes to what the lock fixed
+    "plan_changed_after_the_lock": (
+        lambda plan, lock, bundle: {"plan": with_label(plan, lock, "exploratory")["plan"]},
+        "exploratory",
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("change, label, design", DESIGN_CLASS.values(), ids=DESIGN_CLASS.keys())
+def test_each_analysis_says_how_it_was_made_apart_from_its_reporting_class(
+    done, change, label, design
+):
+    _, ws = done
+    plan, lock, _, bundle, _ = parts(ws)
+    body = built(ws, **change(plan, lock, bundle)).model_dump(mode="json")
+    analyses = [
+        a
+        for a in body["protocol"]["specification"]["analyses"]
+        if a["analysis_id"].endswith("-analysis")
+    ]
+    assert analyses
+    assert {a["design_class"] for a in analyses} == {design}
+    assert {a["analysis_class"] for a in analyses} == {label}
+    if label == "exploratory":
+        assert {a["analysis_class_reason"] for a in analyses} == {"power was not measured"}
 
 
 def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:

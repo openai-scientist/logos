@@ -76,6 +76,10 @@ only when an earlier stage must repair something and it can still be repaired. A
 confirmatory results a send-back finds exploratory results only, so prefer to accept and mark the
 risk unresolved.
 
+An analysis labelled exploratory is not therefore post hoc: `analysis_class` also weighs power and
+the limits of the diagnosis. Read `design_class` (how it was made) and `analysis_class_reason`
+(why the label) on each analysis of the package before you call a result exploratory.
+
 If the engine sent a recommendation (role=recommendation), weigh it as one expert opinion.
 
 Decision format (the `decision` argument of `decide`):

@@ -277,6 +277,34 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid} is exploratory: {reason}",
         "{hid} mang tính khám phá: {reason}",
     ),
+    "condition_design_fixed": (
+        "{hid}: the analysis was fixed in the lock before any confirmation outcome was accessed, "
+        "and it was tested on the confirmation rows.",
+        "{hid}: phân tích đã được cố định trong khóa trước khi truy cập bất kỳ kết cục xác nhận "
+        "nào, và được kiểm định trên các dòng xác nhận.",
+    ),
+    "condition_design_legacy_class": (
+        "Its reporting class stays exploratory because {reason}.",
+        "Phân loại báo cáo của nó vẫn là khám phá vì {reason}.",
+    ),
+    "condition_design_second_agreed": (
+        "Two independent computations agreed.",
+        "Hai phép tính độc lập cho cùng kết quả.",
+    ),
+    "condition_design_second_differs": (
+        "Its two independent computations gave different numbers.",
+        "Hai phép tính độc lập của nó cho hai số khác nhau.",
+    ),
+    "condition_design_second_once": (
+        "It was computed once.",
+        "Nó chỉ được tính một lần.",
+    ),
+    "condition_design_not_confirmed": (
+        "This says how the analysis was made; it does not show that the claim is confirmed or "
+        "that the power was adequate.",
+        "Điều này nói cách phân tích được thực hiện; nó không cho thấy tuyên bố đã được xác nhận "
+        "hay công suất đã đủ.",
+    ),
     # added analyses
     "added_estimand_redesign": (
         "{exposure} on {outcome}, redesigned",
