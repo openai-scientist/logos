@@ -769,6 +769,7 @@ async def start_stage(
     row.config_snapshot = {
         **row.config_snapshot,
         "inputs": inputs.model_dump(mode="json", by_alias=True),
+        INPUT_MANIFEST: input_manifest(inputs),
     }
     models = await lease_models(db, settings, row, run, models)
     callback_base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
@@ -817,7 +818,13 @@ async def start_stage(
     if row.status == "PENDING":
         row.status = "RUNNING"
         row.phase = response.phase
-        append_run_event(db, run, row, "stage.status_changed", {"status": "RUNNING"})
+        append_run_event(
+            db,
+            run,
+            row,
+            "stage.status_changed",
+            {"status": "RUNNING", INPUT_MANIFEST: row.config_snapshot.get(INPUT_MANIFEST, [])},
+        )
     await sync_run_status(db, run, stage=row)
     await db.flush()
     return row
@@ -1386,6 +1393,24 @@ def artifact_ref(app_state, engine_key, artifact, *, primary=True):
     )
 
 
+#: The key of the stage run's snapshot (and of its RUNNING event) that pins the input artifacts.
+INPUT_MANIFEST = "input_manifest"
+
+
+def input_manifest(inputs: Inputs) -> list[dict]:
+    """Which input artifact versions a stage run was handed: schema, artifact id, version and
+    content hash of each, so a later reader can tell which bytes the stage read."""
+    return [
+        {
+            "schema": ref.schema_id,
+            "artifact_id": ref.artifact_id,
+            "version": ref.version,
+            "sha256": ref.sha256,
+        }
+        for ref in inputs.artifacts
+    ]
+
+
 async def _with_run_seal(db, app_state, run, stage, inputs: Inputs) -> Inputs:
     """The run's latest seal goes to every stage after the one that sealed."""
     seal = await latest_seal(db, run)
@@ -1912,12 +1937,14 @@ async def find_missing_input(
     if missing and accepting is not None:
         cause = f" Why: {why.strip()}" if why.strip() else ""
         repair, todo = _repair_offer(resumes, revise_failed)
+        held = "; ".join(f"{r.schema_id} {r.artifact_id} v{r.version}" for r in refs)
+        handed = f" It would be handed: {held}." if held else ""
         return MissingInput(
             tuple(missing),
             f"The {stage_key} stage cannot start: this stage did not produce "
-            f"{', '.join(missing)}.{cause} {todo}; accepting it now would only stop the next "
-            "stage at once. If the cause is the data itself (too few rows, say), no send-back "
-            "repairs it: start a run on a table that has what the cause names.",
+            f"{', '.join(missing)}.{cause}{handed} {todo}; accepting it now would only stop the "
+            "next stage at once. If the cause is the data itself (too few rows, say), no "
+            "send-back repairs it: start a run on a table that has what the cause names.",
             repair,
         )
     if missing:
@@ -1928,7 +1955,9 @@ async def find_missing_input(
         )
     for schema in needed:
         producer = accepting
+        gone = ""
         for ref in by_schema[parse_schema_id(schema)]:
+            gone = f" ({ref.artifact_id} v{ref.version})"
             artifact = await db.get(RunArtifact, UUID(ref.artifact_id))
             if artifact is not None and await store.exists(artifact.storage_key):
                 break
@@ -1940,7 +1969,7 @@ async def find_missing_input(
             back = f"the {producer} stage" if producer else "the stage that made it"
             return MissingInput(
                 (schema,),
-                f"The {stage_key} stage cannot start: {schema}{made} is no longer stored. "
+                f"The {stage_key} stage cannot start: {schema}{gone}{made} is no longer stored. "
                 f"Send {back} back so it makes the file again.",
             )
     return None
