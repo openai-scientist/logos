@@ -4,6 +4,7 @@ import pytest
 from logos_contract import ProfileOptions
 from logos_contract.artifacts import (
     DropRows,
+    MissingCodes,
     RowFilter,
     Summary,
     SurveyDesign,
@@ -655,6 +656,26 @@ def test_a_zero_read_as_unmeasured_goes_only_where_an_earlier_column_is_above_ze
     # zeros of age all have y above 0 and go
     assert zeros and set(kept.index) - set(left.index) == set(zeros)
     assert {s["step"]: s["rows"] for s in steps}["drop age read as missing"] > len(left)
+
+
+def test_a_code_read_as_missing_leaves_the_cells_of_that_column_and_no_other(frame, card):
+    frame.loc[:29, "age"] = "0"
+    frame.loc[30:39, "y"] = "0"
+    row = experiment(covariates=["age"])
+    base = build_analysis(frame, card, row, keep_all(), 1).frame
+    steps: list[dict] = []
+    read = row.model_copy(
+        update={
+            "missing_codes": [MissingCodes(variable="age", codes=[0.0], source="suspect_code:age")]
+        }
+    )
+    left = build_analysis(frame, card, read, keep_all(), 1, steps).frame
+    zeros = {i for i in base.index if i < 30}
+    # the zeros of age go; the zeros of y, which the rule does not name, stay
+    assert zeros and set(base.index) - set(left.index) == zeros
+    assert {i for i in left.index if 30 <= i < 40} == {i for i in base.index if 30 <= i < 40}
+    (counted,) = [s for s in steps if s["step"].startswith("read age")]
+    assert counted["missing"] == {"age": len(zeros)}
 
 
 def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
