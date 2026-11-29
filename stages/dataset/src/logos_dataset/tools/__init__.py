@@ -15,6 +15,7 @@ from logos_dataset.tools.cleaning import (
     cleaning_tools,
 )
 from logos_dataset.tools.confirm import (
+    CONFIRM_CODES,
     CONFIRM_FLOOR,
     CONFIRM_PROVENANCE,
     CONFIRM_TIMING,
@@ -75,6 +76,7 @@ ACTIONS = {
         PROPOSE_VARIANT,
         ASK_POPULATION,
         CONFIRM_TIMING,
+        CONFIRM_CODES,
         CONFIRM_FLOOR,
         CONFIRM_PROVENANCE,
         HARMONISE_PAIR,

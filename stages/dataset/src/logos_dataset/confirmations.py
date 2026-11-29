@@ -36,9 +36,14 @@ from logos_engine.i18n import add_words
 from logos_dataset import derived, ledger, orders, outcome_floor, screen, time_reading, words
 from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
 from logos_dataset.workspace import (
+    CODE_KEEP,
+    CODE_KIND,
+    CODE_MISSING,
     PRIMARY,
     agent_question,
     agent_words,
+    anomalies_of,
+    code_answers,
     dictionary_of,
     limits_of,
     put,
@@ -704,6 +709,187 @@ def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[st
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
         **words,
     )
+
+
+# -- the codes that may stand for a missing value -----------------------------------------------
+
+
+CODES_HEADER = "Codes"
+#: The question of the codes when the agent did not write one: a fixed question, then the facts.
+_CODES_ASK = "Do these values stand for a missing answer, or are they real values?"
+_CODES_ASK_VI = "Các giá trị này là câu trả lời bị thiếu, hay là giá trị thật?"
+_CODES_MISSING = "Missing: read them as missing values"
+_CODES_MISSING_WHY = (
+    "Every value listed is read as no measure; the values stay in the table and a later stage "
+    "analyses the column both ways."
+)
+_CODES_KEEP = "Keep: they are real values"
+_CODES_KEEP_WHY = "Every value listed counts as a real value and nothing more is asked about it."
+_CODES_EACH = "One by one"
+_CODES_EACH_WHY = "Each value is asked on its own, so you can read some as missing."
+_CODES_WHY = (
+    "only you know whether a recorded value such as 0 stands for a measure nobody took; without "
+    "an answer the values stay in the table, with their limit, and the analysis is also run "
+    "without them"
+)
+add_words(
+    "vi",
+    phrases={
+        _CODES_ASK: _CODES_ASK_VI,
+        _CODES_MISSING: "Thiếu: đọc chúng là giá trị thiếu",
+        _CODES_MISSING_WHY: (
+            "Mọi giá trị được nêu được đọc là chưa đo; giá trị vẫn nằm trong bảng và một giai "
+            "đoạn sau phân tích cột theo cả hai cách."
+        ),
+        _CODES_KEEP: "Giữ: đó là giá trị thật",
+        _CODES_KEEP_WHY: "Mọi giá trị được nêu được tính là giá trị thật và không hỏi thêm.",
+        _CODES_EACH: "Từng giá trị một",
+        _CODES_EACH_WHY: "Mỗi giá trị được hỏi riêng, để bạn đọc một số là thiếu.",
+        _CODES_WHY: (
+            "chỉ bạn biết một giá trị đã ghi như 0 có nghĩa là phép đo chưa ai thực hiện hay "
+            "không; nếu không có câu trả lời, các giá trị vẫn nằm trong bảng kèm giới hạn của "
+            "chúng và phân tích cũng được chạy thêm không có chúng"
+        ),
+    },
+    headers={CODES_HEADER: "Mã"},
+)
+
+
+def codes_due(ws: Workspace) -> list[dict[str, Any]]:
+    """The suspect codes on a column of the question that nobody ruled on: a value far from the
+    rest of the column, held by enough rows to name, that no recipe step answers and no rule the
+    researcher confirmed rules out. Each has its ``anomaly_id``, ``column``, ``value`` and the
+    ``n_rows`` that hold it."""
+    asked = set(question_columns(ws))
+    cut = {step.cites for step in derived.recipe_steps(ws)}
+    return [
+        {
+            "anomaly_id": a["id"],
+            "column": a["columns"][0],
+            "value": str(a["value"]),
+            "n_rows": a["counts"]["n_rows"],
+        }
+        for a in anomalies_of(ws)
+        if a["kind"] == CODE_KIND
+        and a["columns"][0] in asked
+        and a["id"] not in cut
+        and not derived.rule_backs(ws, a["columns"][0], str(a["value"]))
+    ]
+
+
+def _code_key(item: dict[str, Any]) -> str:
+    return f"{CODE_KIND}:{item['column']}:{item['value']}"
+
+
+def codes_open(ws: Workspace) -> list[dict[str, Any]]:
+    """The suspect codes of the question the researcher has not been asked about yet."""
+    asked = set(recorded(ws)["asked"])
+    said = code_answers(ws)
+    return [i for i in codes_due(ws) if i["anomaly_id"] not in said and _code_key(i) not in asked]
+
+
+def _code_facts(items: list[dict[str, Any]]) -> str:
+    """The facts of the codes as fields, one line each: the column, the value and its rows."""
+    return "\n".join(f"{i['column']} = {i['value']} | {i['n_rows']} rows" for i in items)
+
+
+def _codes_options(each: bool = True) -> list[AskOption]:
+    options = [
+        AskOption(id=CODE_MISSING, label=_CODES_MISSING, description=_CODES_MISSING_WHY),
+        AskOption(id=CODE_KEEP, label=_CODES_KEEP, description=_CODES_KEEP_WHY),
+    ]
+    if each:
+        options.append(AskOption(id=ONE_BY_ONE, label=_CODES_EACH, description=_CODES_EACH_WHY))
+    return options
+
+
+def _put_codes(ctx: Any, question: str, words: dict[str, Any], each: bool = True) -> Any:
+    return ctx.ask(
+        question,
+        _codes_options(each),
+        CODE_KEEP,
+        _CODES_WHY,
+        header=CODES_HEADER,
+        counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+        **words,
+    )
+
+
+def _record_codes(
+    ws: Workspace,
+    said: dict[tuple[str, str], str],
+    at: str,
+    earlier: bool,
+    from_run: dict[str, dict[str, Any]],
+    answer: Any | None = None,
+) -> None:
+    """Record what was said about each code, one confirmation per column."""
+    columns: dict[str, dict[str, str]] = {}
+    for (column, value), status in said.items():
+        columns.setdefault(column, {})[value] = status
+    entries = [
+        {"kind": CODE_KIND, "column": c, "answer": {"values": v}, **from_run.get(c, {})}
+        for c, v in columns.items()
+    ]
+    _record(ws, entries, at, earlier, answer)
+
+
+def _answered_codes(answer: Any) -> bool:
+    return (
+        answer is not None
+        and answer.by == "researcher"
+        and answer.option_id in (CODE_MISSING, CODE_KEEP)
+    )
+
+
+def _finish_codes(ws: Workspace, items: list[dict[str, Any]], answer: Any, now: str) -> None:
+    if _answered_codes(answer):
+        said = {(i["column"], i["value"]): answer.option_id for i in items}
+        with under_answer(answer.ref("codes")):
+            _record_codes(ws, said, now, False, {}, answer)
+
+
+def _ask_codes(ctx: Any, ws: Workspace, items: list[dict[str, Any]], said: str, now: str) -> None:
+    facts = _code_facts(items)
+    question = agent_question(said, facts) if said else f"{_CODES_ASK}\n\n{facts}"
+    answer = _put_codes(ctx, question, agent_words(ws, said, facts))
+    if answer is not None and answer.by == "researcher" and answer.option_id == ONE_BY_ONE:
+        for item in items:
+            one = f"{_CODES_ASK}\n\n{_code_facts([item])}"
+            _finish_codes(ws, [item], _put_codes(ctx, one, {}, each=False), now)
+        return
+    _finish_codes(ws, items, answer, now)
+    if not _answered_codes(answer):
+        why = "no answer" if answer is None else "the answer was not the researcher's"
+        ctx.assume(question, [o.label for o in _codes_options()], "keep the values", why)
+
+
+def ask_codes(ctx: Any, ws: Workspace, said: str = "") -> None:
+    """Ask once, for the suspect codes of the question, whether they stand for a missing answer:
+    reuse what an earlier run said on the same file about the same value, else put one card for all
+    of them, or one card each when the researcher asks for it. A researcher who is away, an answer
+    an agent gave in an auto run and a reply that picks neither reading confirm nothing: the values
+    stay with their limit and a later stage analyses the column both ways. The values never change
+    here: the answer is the researcher's reading, kept with the file."""
+    items = codes_open(ws)
+    if not items:
+        return
+    earlier: dict[tuple[str, str], dict[str, Any]] = {}
+    for given in _prior(ctx, ws).values():
+        if given["kind"] == CODE_KIND:
+            for value, status in (given["answer"].get("values") or {}).items():
+                if status in (CODE_MISSING, CODE_KEEP):
+                    earlier[(given["column"], str(value))] = {**given, "status": status}
+    for (column, value), given in earlier.items():
+        if any((i["column"], i["value"]) == (column, value) for i in items):
+            _record_codes(
+                ws, {(column, value): given["status"]}, given["at"], True, {column: _from(given)}
+            )
+    left = [i for i in items if (i["column"], i["value"]) not in earlier]
+    if left and policy_for(ctx.request).presence is not Presence.away:
+        _ask_codes(ctx, ws, left, said, datetime.now(UTC).date().isoformat())
+    held = recorded(ws)
+    put(ws, OBJECT, {**held, "asked": [*held["asked"], *(_code_key(i) for i in items)]}, Actor.code)
 
 
 # -- when each column was recorded ------------------------------------------------------------

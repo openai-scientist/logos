@@ -127,6 +127,8 @@ and writes the card of each question from the workspace. Ask with these tools on
 mapped: define_outcome (the outcome and the exposure together; the researcher's approval confirms
 both), ask_population (who the question is about), confirm_timing (when each column was
 recorded against the exposure), confirm_floor (whether the 0s of an outcome are real scores),
+confirm_codes (whether a value far from the rest of a column of the question, such as a 0 where 0
+cannot be measured, stands for a missing answer),
 confirm_provenance or set_provenance (where the data came from), confirm_sensitive,
 set_survey_design, confirm_rule, answer_word and confirm_key_meaning. A question you do not ask
 is published as the limit an away researcher leaves, so ask each one the contract names; only
@@ -254,8 +256,8 @@ def _meaning_task(ws: Workspace) -> str:
         "from knowledge as an assumption, with the mark model, or cite the source you rely on "
         "(a passage you read, a paper you found); a statement of a meaning or a unit that no "
         "document makes is yours, not the documentation's. When you ask the researcher "
-        "(confirm_timing, confirm_floor, confirm_provenance), write the question yourself from "
-        "what you found. Record each structure "
+        "(confirm_timing, confirm_floor, confirm_codes, confirm_provenance), write the question "
+        "yourself from what you found. Record each structure "
         "you find with record_leads: code computes the numbers on the exploration rows, you "
         "write why it matters and what is uncertain. A lead never changes the question. "
         "Recording no lead is a valid result when the data show none. The records of the "
@@ -430,18 +432,21 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     the passages the tiers cite independently, so a tier stands only on a passage whose reading
     allows it; read the uploaded documentation for where the data came from; and phrase the
     consequences. The questions to the researcher about the times, the 0s and the source are the
-    agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_provenance``): the agent picks
-    when to ask them. The times are owed: they set whether the pair may claim an order or only an
-    association, so a present researcher is asked here, once and with the same question, when the
-    agent did not. So are the 0s of an outcome that may be missing values: a stage that ended on
-    its time, its turns or its tokens before the agent asked still puts that question, which only
-    the researcher can answer and code builds alone. An away researcher is asked nothing and the 0s
-    and the source nobody asked are published as the limit."""
+    agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_codes``,
+    ``confirm_provenance``): the agent picks when to ask them. The times are owed: they set whether
+    the pair may claim an order or only an association, so a present researcher is asked here, once
+    and with the same question, when the agent did not. So are the 0s of an outcome that may be
+    missing values and the values of a column of the question that may be a code for a missing
+    answer: a stage that ended on its time, its turns or its tokens before the agent asked still
+    puts that question, which only the researcher can answer and code builds alone. An away
+    researcher is asked nothing and the 0s, the codes and the source nobody asked are published as
+    the limit."""
     dating.date(ctx, ws)
     time_reading.read(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # nothing for an away researcher or a column asked
     if policy_for(ctx.request).presence is not Presence.away:
         confirmations.ask_floor(ctx, ws)  # nothing for a column asked
+        confirmations.ask_codes(ctx, ws)  # nothing for a value asked
     provenance_words.read_documents(ctx, ws)
     consequences.phrase(ctx, ws)
 

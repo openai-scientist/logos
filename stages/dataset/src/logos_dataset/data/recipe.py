@@ -97,7 +97,8 @@ def no_authority(anomaly_id: str, kind: object) -> str:
     """Why an anomaly of ``kind`` cannot justify changing a value."""
     return (
         f"anomaly {anomaly_id} is of kind {kind}, a doubt no researcher has confirmed: the values "
-        "stay. Only a failing rule the researcher confirmed with confirm_rule can change them"
+        "stay. Only a failing rule the researcher confirmed with confirm_rule, or their answer to "
+        "confirm_codes, can change them"
     )
 
 

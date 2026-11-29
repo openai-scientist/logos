@@ -412,12 +412,41 @@ DOUBTS_ON_VALUES = ("suspect_code", "extreme_values")
 LEAVE_AS_IS = "leave_as_is"
 
 
+#: The kind of the researcher's answer about a suspect code, and what it can say: read the value as
+#: missing, or keep it as a real value.
+CODE_KIND = "suspect_code"
+CODE_MISSING = "missing"
+CODE_KEEP = "keep"
+
+
+def code_answers(ws: Workspace) -> dict[str, str]:
+    """What the researcher said about each suspect code, by the id of its anomaly: ``missing`` or
+    ``keep``; the last answer wins."""
+    held = (ws.get("confirmations") or {}).get("answers") or []
+    said = {
+        (a["column"], str(value)): status
+        for a in held
+        if a["kind"] == CODE_KIND
+        for value, status in (a["answer"].get("values") or {}).items()
+    }
+    return {
+        a["id"]: said[(a["columns"][0], str(a["value"]))]
+        for a in anomalies_of(ws)
+        if a["kind"] == CODE_KIND and (a["columns"][0], str(a["value"])) in said
+    }
+
+
 def left_as_is(ws: Workspace) -> set[str]:
-    """The anomalies the agent chose to leave as they are, with a reason."""
+    """The anomalies the agent chose to leave as they are, with a reason. A suspect code the
+    researcher reads as missing is not left: their answer settles it, whatever was said before."""
+    read_missing = {i for i, status in code_answers(ws).items() if status == CODE_MISSING}
     return {
         str(w["cites"])
         for w in ws.get("check_waivers") or []
-        if w.get("kind") == LEAVE_AS_IS and w.get("cites") and str(w.get("reason", "")).strip()
+        if w.get("kind") == LEAVE_AS_IS
+        and w.get("cites")
+        and str(w.get("reason", "")).strip()
+        and str(w["cites"]) not in read_missing
     }
 
 
@@ -427,7 +456,8 @@ def undecided_on_question(ws: Workspace, answered: set[str]) -> list[dict[str, A
     validity outcome is met."""
     asked = set(question_columns(ws))
     found = anomalies_of(ws)
-    decided = answered | left_as_is(ws)
+    kept = {i for i, status in code_answers(ws).items() if status == CODE_KEEP}
+    decided = answered | left_as_is(ws) | kept
     checked = {c for a in found if str(a["id"]).startswith("check:") for c in a.get("columns", [])}
     return [
         a
@@ -442,12 +472,14 @@ def stated_limits(ws: Workspace) -> list[str]:
     """The limits the agent states for the question's columns: an anomaly left as it is, with its
     reason, and a suspect code held by too few rows to name, which stays a gap and a limit."""
     by_id = {a["id"]: a for a in anomalies_of(ws)}
+    left = left_as_is(ws)
     limits = [
         f"{by_id[w['cites']]['text']}; left as it is: {str(w['reason']).strip()}"
         for w in ws.get("check_waivers") or []
         if w.get("kind") == LEAVE_AS_IS
         and w.get("cites") in by_id
         and str(w.get("reason", "")).strip()
+        and w["cites"] in left
     ]
     gaps = (ws.get("data_card") or {}).get("gaps") or []
     limits += [g for c in question_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]

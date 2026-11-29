@@ -247,7 +247,13 @@ class PairFitness(_Fact):
 
 
 ConfirmationKind = Literal[
-    "na_word", "key_meaning", "order_coding", "column_order", "column_time", "outcome_floor"
+    "na_word",
+    "key_meaning",
+    "order_coding",
+    "column_order",
+    "column_time",
+    "outcome_floor",
+    "suspect_code",
 ]
 
 
@@ -266,7 +272,9 @@ class Confirmation(_Fact):
     #: ``{"status": "not_ordered"}``; for a ``column_time``, ``{"tier": ...}``, one of the tiers
     #: of the timeline or ``unknown``; for an ``outcome_floor``, ``{"status": "keep" | "exclude",
     #: "earlier": [...]}``: whether the 0s of an outcome that an earlier column of its group
-    #: measured above 0 are real scores (keep) or missing values (exclude).
+    #: measured above 0 are real scores (keep) or missing values (exclude); for a ``suspect_code``,
+    #: ``{"values": {"0": "keep" | "missing"}}``: whether each value far from the rest of the
+    #: column, on a column of the question, is a real value or a code for a missing one.
     answer: dict[str, Any] = Field(default_factory=dict)
     sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
     at: str = Field(min_length=1)  # the day it was given, ISO 8601
