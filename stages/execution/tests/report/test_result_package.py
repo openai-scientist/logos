@@ -983,7 +983,8 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
         ],
         "not_studied": [{"target": "sleep", "reason": "no column"}],
         "research_ideas": [
-            {"id": "I1", "idea": "Repeat in students.", "source": "gap", "refs": ["G1"], "why": "x"}
+            {"id": "I1", "idea": "Repeat in students.", "source": "gap", "refs": ["G1"], "why": "x",
+             "would_change": {"target": "H1", "reason": "weaken"}}
         ],
     }
     return hypothesis_set, literature
@@ -1055,6 +1056,7 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
         assert [(i.idea_id, i.source, i.refs) for i in found.research_ideas] == [
             ("I1", "gap", ["G1"])
         ]
+        assert found.research_ideas[0].would_change == {"target": "H1", "reason": "weaken"}
         assert found.hypotheses[0].synthesis == {"id": "syn-1", "decision": "pooled"}
     if case == "missing_card":
         # the cell counts a card the run could not read: said, not dropped

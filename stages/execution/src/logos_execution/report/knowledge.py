@@ -282,6 +282,11 @@ def _idea(i: Mapping[str, Any]) -> dict[str, Any]:
         "source": str(i.get("source") or ""),
         "refs": [str(r) for r in i.get("refs") or []],
         "why": str(i.get("why") or ""),
+        "would_change": (
+            {"target": str(c.get("target") or ""), "reason": str(c.get("reason") or "")}
+            if isinstance(c := i.get("would_change"), Mapping)
+            else None
+        ),
     }
 
 

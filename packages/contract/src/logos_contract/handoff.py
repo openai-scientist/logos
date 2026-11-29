@@ -509,6 +509,17 @@ class HypothesisEntry(ContractModel):
         return self
 
 
+class IdeaChange(ContractModel):
+    """The conclusion a study would change: what it is aimed at and why."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    #: A hypothesis id, a rival as ``<hypothesis id>#<position>``, or ``none`` when the study would
+    #: change no present conclusion.
+    target: str = Field(min_length=1)
+    #: Which way the result would move that conclusion, in the agent's words.
+    reason: str = Field(min_length=1)
+
+
 class ResearchIdea(ContractModel):
     """A study worth doing next that this review did not do, in the agent's words, and what it
     comes from."""
@@ -526,6 +537,9 @@ class ResearchIdea(ContractModel):
     refs: list[str] = Field(min_length=1)
     #: Why this study would add what the hypotheses of the set do not.
     why: str = Field(min_length=1)
+    #: The claim or open rival the result would change, and which way. Absent when the agent did
+    #: not say; left out then, so an idea saved without it keeps its hash.
+    would_change: IdeaChange | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HypothesisSet(HandoffObject):
