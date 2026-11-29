@@ -234,3 +234,24 @@ def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_pa
     assert len(programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]})) == (
         len(clean) + 1
     )
+
+
+def test_a_confounder_role_stands_only_on_a_confirmed_order_and_every_adjusted_column_has_a_ground(
+    tmp_path,
+):
+    """An agent's role confounder is a proposed one while nobody confirmed the column came before
+    the exposure; each column the plan adjusts for states its role, who gave it, its ground and
+    whether its order is confirmed."""
+    from logos_experiment_design import timing
+
+    ctx, ws, _ = _built(tmp_path)
+    grounds = timing.covariate_grounds(ws, "H1")
+    assert grounds  # positive control: the default set adjusts for some column
+    for column, row in grounds.items():
+        assert {"role", "by", "ground", "timing"} <= set(row)
+        if row["role"] == "confounder":
+            assert row["timing"] == "confirmed"
+    opened = next(iter(grounds))
+    world.open_timeline(ws, opened)
+    assert ledger.role_words(ws, "H1", opened, "confounder") == ledger.PROPOSED_CONFOUNDER
+    assert timing.covariate_grounds(ws, "H1")[opened]["timing"] != "confirmed"

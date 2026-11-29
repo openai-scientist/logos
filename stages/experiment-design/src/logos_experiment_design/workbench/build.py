@@ -1328,45 +1328,11 @@ def clear(ws: Workspace, hid: str) -> None:
 
 def build_all(ctx: RunContext, ws: Workspace, chosen: dict[str, str]) -> None:
     """Build every hypothesis that has a family. A family that does not adjust, for an exposure
-    the screen found related to columns the timeline does not place, would fail the plan's own
-    timing rule: the menu of that hypothesis keeps only the families that adjust, as it does for
-    a claim with default covariates, and the design is built with the first of them."""
+    the screen found related to columns the timeline does not place, stays: the plan states the
+    columns it leaves unadjusted and proposes a family that adjusts (``unadjusted_notes``)."""
     for h in hypotheses_of(ws):
-        hid = h["id"]
-        if hid not in chosen:
-            continue
-        build_hypothesis(ctx, ws, h, chosen[hid])
-        if not any(p.startswith(f"{hid}:") for p in timing.unplaced_problems(ws)):
-            continue
-        menus = dict(ws.get(state.MENU) or {})
-        adjusting = [o for o in menus.get(hid, []) if o["adjusts_for_covariates"]]
-        if not adjusting:
-            continue
-        ws.put(state.MENU, {**menus, hid: adjusting}, Actor.code)
-        picked, chosen[hid] = chosen[hid], adjusting[0]["family"]
-        # the event label stays unchosen whatever the family; the old family's gap does not
-        event = [
-            g
-            for g in state.stored_gaps(ws)
-            if g["field"] == hid and g["kind"] == state.EVENT_NOT_CHOSEN
-        ]
-        clear(ws, hid)
-        build_hypothesis(ctx, ws, h, chosen[hid])
-        for g in event:
-            state.add_gap(ws, g["kind"], g["field"], g["text"])
-        related = ", ".join(sorted(timing.impact_of(ws, hid)))
-        state.add_gap(
-            ws,
-            state.FAMILY_REPLACED,
-            hid,
-            say(
-                "family_replaced",
-                hid=hid,
-                family=chosen[hid],
-                picked=picked,
-                related=related or "columns",
-            ),
-        )
+        if h["id"] in chosen:
+            build_hypothesis(ctx, ws, h, chosen[h["id"]])
 
 
 def rebuild_after_timing(ctx: RunContext, ws: Workspace) -> None:

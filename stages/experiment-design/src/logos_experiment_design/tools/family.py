@@ -212,7 +212,10 @@ def describe_adjustment(args: SetArgs) -> str:
     )
     ws = current_workspace()
     for column, ground in args.roles.items():
-        said += f" {column} is {ground.role}: {ground.reason.strip()}"
+        said += (
+            f" {column} is {ledger.role_words(ws, args.hypothesis_id, column, ground.role)}: "
+            f"{ground.reason.strip()}"
+        )
     given = order_reasons(args.order_parts)
     for column, why in _open_reasons(ws, args.hypothesis_id, columns, given).items():
         said += f" {column} rests on the agent's reason for its order, not confirmed: {why}"
