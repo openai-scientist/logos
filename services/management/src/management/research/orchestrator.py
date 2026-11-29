@@ -71,6 +71,7 @@ from management.research import credits, gateway
 from management.research.admission import (
     admit,
     engine_overrides_of_run,
+    loops_exhausted,
     run_language,
     run_settings,
 )
@@ -2749,7 +2750,7 @@ async def send_back(
             "The run has used all its evidence rounds. Accept the stage, or raise max_rounds "
             "in the platform settings.",
         )
-    if not starts_round and run.iteration - (run.round - 1) >= admitted.max_iterations:
+    if not starts_round and loops_exhausted(run, admitted):
         raise APIError(409, "MAX_ITERATIONS_REACHED", "The run reached its maximum iterations")
     reopen = run.status in {"completed", "failed", "stopped"}
     if reopen:
