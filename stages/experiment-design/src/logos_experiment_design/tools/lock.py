@@ -746,6 +746,26 @@ def partition_lines(ws: Workspace) -> list[str]:
     return lines
 
 
+def partition_facts(ws: Workspace) -> dict[str, Any] | None:
+    """The state of the confirmation rows for a confirmation round, read from the project views
+    before any question is asked: ``unseen`` (no earlier lock fixed them), ``sealed`` (a lock
+    did, nothing opened), or ``spent`` (earlier runs opened the results held for them), with the
+    runs that did, the reserve rows and the words the lock question will use. None in the first
+    round, and when the views or the split's mask are not known."""
+    if exploring(ws) or not partition_lines(ws):
+        return None
+    found = _confirmation_part(ws)
+    state = "unseen" if found is None else ("spent" if found.state == "unsealed" else "sealed")
+    return {
+        "confirmation": state,
+        "earlier_runs": found.count if found else 0,
+        "own_runs": len(found.run_ids) if found else 0,
+        "reserve_rows": (split_of(ws).get("sizes") or {}).get("reserve") or 0,
+        "every_row_choice": split_kind(ws) == ALL_ROWS,
+        "words": partition_lines(ws),
+    }
+
+
 def _detect_words(ws: Workspace, hid: str) -> str:
     lang = ws.ctx.language
     rule = mapping(ws, "decision_rules").get(hid)

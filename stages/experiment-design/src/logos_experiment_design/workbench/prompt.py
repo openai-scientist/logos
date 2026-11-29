@@ -55,6 +55,12 @@ what the researcher answered, and the researcher may decline any of it. What is 
 Questions only the researcher can answer: which columns were measured before the exposure
 (confirm_timing), the smallest effect that would matter (ask_margin, the primary hypothesis
 first; you pass no value and never suggest one), and their forecasts (record_student_forecasts).
+In a confirmation round, read "partition" before you ask anything: it states whether earlier runs
+already opened the results held for the confirmation rows, and how many reserve rows exist. When
+they are spent, a test on them confirms nothing and the Platform refuses to lock one; lock_plan
+puts the researcher's choices (a plan on every row, exploratory, or a new version of the file), so
+ask it first and do not spend their answers on a plan that cannot confirm. The reserve rows are
+not a confirmation part: the execution stage may test one changed design on them as a candidate.
 A researcher who does not know gives a fair answer, and the plan says so. A rival explanation of
 a hypothesis that the researcher asks for, in their words, goes in with add_rival, naming the
 request it answers. Another decision that is theirs and that

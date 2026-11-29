@@ -152,9 +152,11 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "analysis_method_code": (
         "own analysis code of the chosen finding (SHA-256 {sha}, imports {modules}), run once in "
-        "the sandbox: computed once, no second computation",
+        "the sandbox: computed once, no second computation. It is not the method of the plan's "
+        "analysis {main}, which the verdict reads.",
         "mã phân tích tự viết của phát hiện đã chọn (SHA-256 {sha}, dùng {modules}), chạy một "
-        "lần trong sandbox: chỉ tính một lần, không có lần tính thứ hai",
+        "lần trong sandbox: chỉ tính một lần, không có lần tính thứ hai. Đây không phải phương "
+        "pháp của phân tích {main} trong kế hoạch, là phân tích mà kết luận dựa vào.",
     ),
     "nothing": ("nothing", "không có gì"),
     "multiplicity": (
