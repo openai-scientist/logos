@@ -2283,7 +2283,8 @@ async def _explored_tree(db, run) -> dict[str, RunArtifact]:
         if not decision.payload.get("chosen_findings"):
             continue
         found = await _latest_by_schema(db, decision.stage_run_id)
-        return {k: a for k, a in found.items() if k == EXECUTION_RESEARCH_TREE}
+        if tree := {k: a for k, a in found.items() if k == EXECUTION_RESEARCH_TREE}:
+            return tree
     return {}
 
 
@@ -2827,6 +2828,12 @@ async def send_back(
         if target_stage_key != stage_run.stage_key
         else []
     )
+    # A send-back that chooses nothing new, out of a round that confirmed findings, goes on with
+    # those findings: the target's last run holds them, and only a send-back to an earlier stage
+    # (the question reopened) lets the round start again from exploration.
+    carried = not chosen and target_stage_key != stage_run.stage_key
+    if carried:
+        chosen = list(Inputs.model_validate(last.config_snapshot["inputs"]).chosen_findings)
     decision = StageDecision(
         stage_run_id=stage_run.id,
         action="send_back",
@@ -2842,6 +2849,7 @@ async def send_back(
         | ({"repairs_missing": repairs_missing} if repairs_missing else {})
         | ({"findings": findings_json} if revision_findings else {})
         | ({"chosen_findings": [c.model_dump(mode="json") for c in chosen]} if chosen else {})
+        | ({"chosen_findings_carried": True} if carried and chosen else {})
         | ({"decided_by": decided_by} if decided_by else {})
         | _consultation_payload(consultation_id),
     )

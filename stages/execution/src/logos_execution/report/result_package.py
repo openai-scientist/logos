@@ -302,6 +302,7 @@ def _chosen_rows(
                     lang,
                     sha=str(method.get("code_sha256") or "")[:12],
                     modules=", ".join(method.get("imports") or []) or say("nothing", lang),
+                    main=main["analysis_id"],
                 ),
                 "multiplicity": None,
                 "decision": None,

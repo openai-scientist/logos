@@ -47,7 +47,9 @@ _WORDS = {
         "code": "- {nid} ({line}): its own analysis code (SHA-256 {sha}, imports {mods}) runs "
         "once on the confirmation rows ({aid}). With one computation its result is reported as "
         "computed once and cannot confirm the claim.",
-        "plan_too": "  The plan's own analysis of {hid} also runs, twice: the verdict reads it.",
+        "plan_too": "  The plan's own analysis of {hid} also runs, twice: the verdict reads it. "
+        "It is {family}, adjusting for {covs}, not the own code of the finding, so its "
+        "confirmation is not a confirmation of that code.",
         "nothing": "no column",
         "no_module": "no module",
         "intent": "{hid}: in the first round you said this analysis is {intent}. This round "
@@ -65,7 +67,9 @@ _WORDS = {
         "code": "- {nid} ({line}): mã phân tích tự viết của nút (SHA-256 {sha}, dùng {mods}) chạy "
         "một lần trên các hàng xác nhận ({aid}). Chỉ có một lần tính nên kết quả được báo là "
         "chỉ tính một lần và không thể xác nhận nhận định.",
-        "plan_too": "  Phân tích của kế hoạch cho {hid} cũng chạy, hai lần: kết luận dựa trên nó.",
+        "plan_too": "  Phân tích của kế hoạch cho {hid} cũng chạy, hai lần: kết luận dựa trên "
+        "nó. Đó là {family}, hiệu chỉnh cho {covs}, không phải mã tự viết của phát hiện, nên "
+        "xác nhận của nó không phải là xác nhận mã đó.",
         "nothing": "không cột nào",
         "no_module": "không mô-đun nào",
         "intent": "{hid}: ở vòng đầu bạn nói phân tích này là {intent}. Vòng này kiểm định một "
@@ -115,7 +119,13 @@ def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[s
             "method": method,
         }
         if method and method.get("approach") == CODE:
-            entry |= {"approach": CODE, "analysis_id": f"{hid}-{found['node_id']}"}
+            # the plan's program is a registry family and the node ran its own code: they are not
+            # the same method, and no field comparison could make them one
+            entry |= {
+                "approach": CODE,
+                "analysis_id": f"{hid}-{found['node_id']}",
+                "differs": [CODE],
+            }
         else:
             differs = method_differs((method or {}).get("program") or {}, program) if method else []
             entry |= {"approach": REGISTRY, "analysis_id": main_id, "differs": differs}
@@ -157,7 +167,13 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
             )
         )
     if not any(a["approach"] == REGISTRY for a in found):
-        lines.append(w["plan_too"].format(hid=hid))
+        lines.append(
+            w["plan_too"].format(
+                hid=hid,
+                family=str(program.get("family") or "").replace("_", " "),
+                covs=", ".join(program.get("covariates") or []) or w["nothing"],
+            )
+        )
     return lines
 
 

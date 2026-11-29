@@ -303,6 +303,12 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         },
         Actor.code,
     )
+    # In a confirmation round the researcher meets the state of the confirmation rows before any
+    # question: the agent reads it here, and the lock question offers the plan on every row.
+    from logos_experiment_design.tools.lock import partition_facts  # noqa: PLC0415
+
+    if (facts := partition_facts(ws)) is not None:
+        put(ws, "partition", facts, Actor.code)
     put(
         ws,
         "validation_sources",
