@@ -25,7 +25,6 @@ from logos_analysis.verdict import (
     row_index,
     ruled_out_p_value,
     same_margin_claim,
-    sign_fact,
     tost_p_value,
 )
 from logos_contract.artifacts import claim_id
@@ -36,9 +35,6 @@ from scipy.stats import beta
 from logos_execution.report.claims import FailedMust
 from logos_execution.report.flags import NEXT_STEP_FLAGS
 
-#: The names other report modules import; the rule itself lives in ``logos_analysis.verdict``.
-_direction = direction_of
-_sign_fact = sign_fact
 _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 #: A p value below this reads as "< 0.001" wherever a person reads it; the stored number is kept.
 P_FLOOR = 0.001
@@ -247,13 +243,6 @@ def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str
     if own in _NON_NEGATIVE and direction_of(rule) in (">0", "<0"):
         return f"{own} is never negative, so the predicted sign cannot be read on it"
     return None
-
-
-def below_margin(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> bool:
-    """Whether the rule has a margin that the estimate does not reach, for a hypothesis that
-    predicts an effect beyond the margin (not one that predicts none)."""
-    sesoi = rule.get("sesoi")
-    return sesoi is not None and direction_of(rule) != "≈0" and abs(estimate["value"]) < sesoi
 
 
 def _claim_id(hypothesis: Mapping[str, Any]) -> str:

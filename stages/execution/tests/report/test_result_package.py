@@ -12,7 +12,7 @@ from logos_contract import StageModelUse
 from logos_contract.artifacts import ExperimentResultPackage, check_result_package
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
 from logos_contract.handoff_dataset import Finding
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 
 from logos_execution import handoff, names
 from logos_execution.report.result_package import build_package, result_package
@@ -760,14 +760,59 @@ def test_the_code_row_replays_the_locked_programs_and_pins_the_second_computatio
         assert files[flag] == schema.replace("/", ".") + ".json"
 
 
-def test_a_package_that_fails_its_own_check_is_not_published_and_is_a_gap(done, monkeypatch):
+def test_a_package_that_fails_its_own_check_is_published_blocked_with_the_problems(
+    done, monkeypatch
+):
     from logos_execution.report import result_package as module
 
     _, ws = done
+    package, bundle = module.assemble(ws)
+    assert package["status"] == "partial" and bundle.verdicts  # positive control
     monkeypatch.setattr(module, "check_result_package", lambda _package: ["id X does not resolve"])
-    assert module.build_package(ws) is None
-    (gap,) = module.package_gaps(ws)
-    assert "id X does not resolve" in gap
+    broken, _ = module.assemble(ws)
+    assert broken["status"] == "blocked"
+    assert broken["quality"]["gates"][-1]["status"] == "failed"
+    assert "id X does not resolve" in broken["quality"]["validation"]["warnings"]
+    assert broken["results"]["verdicts"] == package["results"]["verdicts"]  # no result is lost
+
+
+def test_a_run_that_stopped_before_the_unseal_still_has_a_package_that_says_so(tmp_path):
+    from logos_execution.report import result_package as module
+
+    _, ws = world.prepared(world.build(tmp_path))
+    package, bundle = module.assemble(ws)
+    assert package["status"] == "blocked" and bundle.verdicts == []
+    assert not any("stopped" in c for c in package["quality"]["assurance"]["conditions"])
+    ws.put(module.STOP, {"kind": "budget", "reason": "the token budget was used"}, Actor.code)
+    stopped, _ = module.assemble(ws)
+    assert stopped["status"] == "blocked"
+    assert any(
+        "budget" in c and "token budget" in c for c in stopped["quality"]["assurance"]["conditions"]
+    )
+    assert check_result_package(ExperimentResultPackage.model_validate(stopped)) == []
+
+
+def test_the_trace_of_the_session_is_listed_and_the_provenance_points_at_it(done):
+    trace = {
+        "artifact_id": f"ART-{names.TRACE_FILE}",
+        "kind": "trace",
+        "uri": names.TRACE_FILE,
+        "sha256": "a" * 64,
+        "size_bytes": 10,
+        "media_type": "application/json",
+        "run_id": None,
+        "deviation_id": None,
+        "access": "open",
+        "included": True,
+        "withheld_reason": None,
+        "checksum_verified": True,
+    }
+    _, ws = done
+    plan, lock, snapshot, bundle, record = parts(ws)
+    kept = result_package(plan, lock, snapshot, bundle, record, artifacts=[trace])
+    assert kept.provenance.trace_artifact_id == trace["artifact_id"]
+    assert check_result_package(kept) == []
+    assert built(ws).provenance.trace_artifact_id is None  # positive control: none, none named
 
 
 @pytest.mark.parametrize(

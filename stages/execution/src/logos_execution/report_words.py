@@ -236,8 +236,9 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     # verdict reasons
     "verdict_why_prefix": (" Why: {reason}.", " Vì sao: {reason}."),
     "verdict_planned_alone": (
-        "{answer}{withheld} {next_step} The planned test alone reads: {why}",
-        "{answer}{withheld} {next_step} Riêng phép kiểm định đã lên kế hoạch cho thấy: {why}",
+        "Claim assessment: {assessment}.{withheld} The planned test alone reads: {why}",
+        "Đánh giá claim: {assessment}.{withheld} Riêng phép kiểm định đã lên kế hoạch cho thấy: "
+        "{why}",
     ),
     "verdict_contribution_missing": (
         "contribution of {hid}: {finding}",
@@ -418,6 +419,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "gate_9_fail": ("a planned hypothesis has no verdict", "có giả thuyết chưa có phán quyết"),
     "gate_10": ("the package is being checked", "gói kết quả đang được kiểm tra"),
     "gate_10_passed": ("every id of the package resolves", "mọi mã định danh của gói đều tra được"),
+    "gate_10_failed": (
+        "the package fails its own check: {problems}",
+        "gói kết quả không qua kiểm tra của chính nó: {problems}",
+    ),
+    "condition_stopped": (
+        "the run stopped before it finished ({kind}): {reason}",
+        "lần chạy dừng trước khi xong ({kind}): {reason}",
+    ),
     "fork_crosses_zero": (
         "the fork {label} has an interval [{low}, {high}] that holds zero, which the main "
         "interval does not",

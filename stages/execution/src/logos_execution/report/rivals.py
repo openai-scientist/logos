@@ -38,19 +38,6 @@ def name_of(rival: Mapping[str, Any]) -> str:
     return f"{statement} ({_KIND_WORDS.get(kind, kind.replace('_', ' '))})"
 
 
-def evalue_words(evalue: Mapping[str, Any] | None) -> str | None:
-    """What the E-value of a main result says about a cause no column measures, or None when the
-    result has no E-value."""
-    if not evalue or "gap" in evalue:
-        return None
-    return (
-        "to explain the estimate away, such a cause would need a risk ratio of at least "
-        f"{_num(evalue['point'])} with both the exposure and the outcome, and "
-        f"{_num(evalue['interval'])} to bring the interval to no effect (contrast: "
-        f"{evalue.get('contrast')})"
-    )
-
-
 def _movement(estimate: Mapping[str, Any], planned: Mapping[str, Any]) -> str:
     parts = []
     if planned["value"] != 0:
@@ -109,12 +96,3 @@ def finding(entry: Mapping[str, Any]) -> str:
         f"{_reading(str(entry['rival'].get('kind')), test, columns)} Post hoc and computed "
         f"once ({entry['computed_once']}); it changes no verdict."
     )
-
-
-def rival_lines(entries: list[Mapping[str, Any]], hid: str) -> list[str]:
-    """One line for each rival of ``hid``: its name and what its test shows."""
-    return [
-        f"- Rival: {name_of(e['rival'])}. Test: {finding(e)}"
-        for e in entries
-        if e.get("hypothesis_id") == hid
-    ]
