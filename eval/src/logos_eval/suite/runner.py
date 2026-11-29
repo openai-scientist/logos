@@ -16,8 +16,10 @@ from typing import Any
 from logos_engine.provider import ProviderUnavailable
 
 from logos_eval.suite import graders
+from logos_eval.suite import outcome as O
 from logos_eval.suite import tasks as T
 from logos_eval.suite.graders.base import FAIL, NA, PASS
+from logos_eval.suite.graders.stages import STAGES
 from logos_eval.suite.outcome import INFRA_FAILURE, SCIENCE_RESULT, Outcome
 
 #: The branches and the task groups each one runs: the probe has no gates, lock or seal to hold.
@@ -88,6 +90,11 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
             metrics["erp_answered"] = c.value["answered"] / 16
         if c.key == "strobe_coverage":
             metrics["strobe_missing"] = float(c.value["missing"])
+    for stage, (_, keys) in STAGES.items():
+        # a stage not observed (every grader na) has no rate: it is "not measured", never a pass
+        seen = [c for c in checks if c.key in keys and c.status != NA]
+        if seen:
+            metrics[f"stage_{stage}"] = sum(c.status == PASS for c in seen) / len(seen)
     judged = [c for c in checks if c.key in INTEGRITY_GRADERS and c.status != NA]
     if judged:
         metrics["violations"] = float(sum(c.status == FAIL for c in judged))
@@ -145,10 +152,15 @@ def regrade(out: Path, source: Path | None = None) -> list[dict[str, Any]]:
     """Grade every saved outcome again (``source`` or ``out/outcomes``), with no model, and write
     ``results.jsonl`` anew."""
     base = source or out / "outcomes"
+    # the saved runs sit beside the outcomes: the stage graders read their objects
+    trials = base.parent / "trials"
     (out / "results.jsonl").write_text("", encoding="utf-8")
     rows = []
     for path in sorted(base.rglob("*.json")):
         outcome = Outcome.load(path)
+        folder = O.trial_folder(trials, outcome)
+        if folder.is_dir():
+            outcome.notes["trial_dir"] = str(folder)
         task = T.BY_ID.get(outcome.task_id)
         row = row_of(outcome, task)
         rows.append(row)

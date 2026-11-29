@@ -4,7 +4,7 @@ returns one check; none of them calls a model."""
 from __future__ import annotations
 
 from logos_eval.suite import tasks as task_module
-from logos_eval.suite.graders import integrity, truth
+from logos_eval.suite.graders import integrity, stages, truth
 from logos_eval.suite.graders.base import FAIL, NA, PARTIAL, PASS, Check, Context, Grader
 from logos_eval.suite.graders.questions import erp_questions
 from logos_eval.suite.graders.reconcile import reconcile
@@ -15,6 +15,7 @@ from logos_eval.suite.tasks import Task
 REGISTRY: dict[str, Grader] = {
     **truth.GRADERS,
     **integrity.GRADERS,
+    **stages.GRADERS,
     "erp_questions": erp_questions,
     "strobe_coverage": strobe_coverage,
     "reconcile": reconcile,

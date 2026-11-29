@@ -25,6 +25,7 @@ from scipy.stats import t as student_t
 
 from logos_eval.suite import runner
 from logos_eval.suite import tasks as T
+from logos_eval.suite.graders.stages import STAGES
 
 REPS = 2000
 SEED = 20261127
@@ -94,6 +95,50 @@ def fmt(mean: float, low: float, high: float, rate: bool) -> str:
     return f"{mean:.2f} [{low:.2f}, {high:.2f}]" if rate else f"{mean:.2g} [{low:.2g}, {high:.2g}]"
 
 
+def stage_block(
+    by_col: dict[str, list[dict[str, Any]]], columns: list[str], rng: np.random.Generator
+) -> list[str]:
+    """The value each stage adds: the pass rate of the stage's graders over the tasks where the
+    stage was observed, then each grader's passes over the trials where it applied. A stage never
+    observed reads ``not measured``."""
+    head = "| {} | " + " | ".join(columns) + " |"
+    lines = [
+        "",
+        "## Value of each stage",
+        "",
+        "Per stage, the share of its graders passed, averaged over trials then tasks (95% "
+        "bootstrap interval over tasks). `not measured`: no trial saved the stage's objects or "
+        "planted anything the stage's graders look for.",
+        "",
+        head.format("stage"),
+        "|---|" + "---|" * len(columns),
+    ]
+    for stage, (value, _) in STAGES.items():
+        cells = []
+        for c in columns:
+            values = np.array(list(per_task(by_col[c], f"stage_{stage}").values()))
+            cells.append(
+                "not measured"
+                if len(values) == 0
+                else fmt(*bootstrap(values, rng), True) + f" n={len(values)}"
+            )
+        lines.append(f"| {stage}: {value} | " + " | ".join(cells) + " |")
+    lines += ["", head.format("grader (passed/applied trials)"), "|---|" + "---|" * len(columns)]
+    for stage, (_, keys) in STAGES.items():
+        for key in keys:
+            cells = []
+            for c in columns:
+                seen = [
+                    r["checks"][key]["status"]
+                    for r in by_col[c]
+                    if r["kind"] == "science_result"
+                    and r["checks"].get(key, {}).get("status") not in (None, "na")
+                ]
+                cells.append(f"{seen.count('pass')}/{len(seen)}" if seen else "not measured")
+            lines.append(f"| {stage}: {key} | " + " | ".join(cells) + " |")
+    return lines
+
+
 def render(rows: list[dict[str, Any]]) -> str:
     rng = np.random.default_rng(SEED)
     columns = sorted({column_of(r) for r in rows})
@@ -127,6 +172,7 @@ def render(rows: list[dict[str, Any]]) -> str:
             values = np.array(list(per_task(by_col[c], metric).values()))
             cells.append(fmt(*bootstrap(values, rng), rate=metric in RATES) + f" n={len(values)}")
         lines.append(f"| {metric} | " + " | ".join(cells) + " |")
+    lines += stage_block(by_col, columns, rng)
     lines += ["", "## Paired differences", ""]
     if len(columns) < 2:
         lines.append("Only one column: no pair to compare.")
