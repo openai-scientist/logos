@@ -419,6 +419,22 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
     return None
 
 
+def derive(table: pd.DataFrame, steps: list[Transform]) -> pd.DataFrame:
+    """``table`` with the columns that ``steps`` make from its numeric columns, each step run as
+    an analysis frame runs it, so a runner and a program make one column alike. A ratio over 0 is
+    empty, not infinite. Only a step that reads numbers belongs here (``reverse``, ``collapse``
+    and ``binarize`` read the card's levels).
+
+    Raises ``NotComputedError``: ``missing_variable`` when a step reads a column the table lacks,
+    ``levels`` when a source holds a value that is not a number."""
+    columns = _Columns({str(n): table[n] for n in table.columns}, {})
+    for step in steps:
+        if lacking := tuple(n for n in step.variables if n not in columns.series):
+            raise NotComputedError("missing_variable", lacking)
+        _apply(step, columns, {})
+    return pd.DataFrame(columns.series, index=table.index)
+
+
 # -- the analysis -------------------------------------------------------------------------------
 
 
