@@ -562,6 +562,7 @@ def _present(ctx: Any, ws: Any, said: str = "") -> tuple[str, list[AskOption], A
         PROVENANCE_ACCEPT,
         "only you know where the data came from; a model must not guess it",
         header="Where the data came from",
+        action="dataset.confirm_provenance",
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
         **agent_words(ws, said, parts),
     )

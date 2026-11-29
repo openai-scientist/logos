@@ -54,6 +54,12 @@ from logos_dataset.workspace import (
 
 OBJECT = "confirmations"
 HEADER = "Confirm"
+#: The actions that name the questions code puts to the researcher here, in any language.
+READINGS_ACTION = "dataset.confirm_readings"
+ORDER_ACTION = "dataset.confirm_order"
+FLOOR_ACTION = "dataset.confirm_floor"
+CODES_ACTION = "dataset.confirm_codes"
+TIME_ACTION = "dataset.confirm_timing"
 KEEP_ALL = "keep_all"
 ONE_BY_ONE = "one_by_one"
 #: The kind of the answer about the order of a column's labels, and the options of its question.
@@ -321,6 +327,7 @@ def _put_card(ctx: Any, card: list[tuple[str, list[dict[str, Any]]]]) -> Any:
         KEEP_ALL,
         "each reading is a suggestion of the stage and none is confirmed until you say so",
         header=HEADER,
+        action=READINGS_ACTION,
         counted=False,  # code asks the cards, not the agent, so they spend none of its questions
     )
 
@@ -569,6 +576,7 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
         "only you can say whether these labels have an order; without an answer they stay "
         "unordered categories and the claim ceiling stays where it is",
         header=ORDER_HEADER,
+        action=ORDER_ACTION,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
 
@@ -706,6 +714,7 @@ def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[st
         outcome_floor.KEEP,
         _FLOOR_WHY,
         header=FLOOR_HEADER,
+        action=FLOOR_ACTION,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
         **words,
     )
@@ -810,6 +819,7 @@ def _put_codes(ctx: Any, question: str, words: dict[str, Any], each: bool = True
         CODE_KEEP,
         _CODES_WHY,
         header=CODES_HEADER,
+        action=CODES_ACTION,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
         **words,
     )
@@ -1268,6 +1278,7 @@ def _ask_times(
             default.id,
             why,
             header=TIME_HEADER,
+            action=TIME_ACTION,
             counted=False,  # code asks it, not the agent, so it spends none of the agent's asks
             **agent_words(ws, said, "\n".join(_time_line(i) for i in members)),
         )

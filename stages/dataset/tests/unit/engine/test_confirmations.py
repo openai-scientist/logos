@@ -32,11 +32,15 @@ class Asker:
     def __init__(self, option: str, by: str = "researcher", limit: int = 3):
         self.option, self.by, self.cards, self.limit, self.spent = option, by, [], limit, 0
 
-    def __call__(self, question, options, recommended, why, *, header="", counted=True, **_):
+    def __call__(
+        self, question, options, recommended, why, *, header="", counted=True, action="", **_
+    ):
         if counted and self.spent >= self.limit:
             raise AskLimitReached("limit reached")
         self.spent += counted
-        self.cards.append({"question": question, "options": options, "header": header})
+        self.cards.append(
+            {"question": question, "options": options, "header": header, "action": action}
+        )
         label = next(o.label for o in options if o.id == self.option)
         return Answer(option_id=self.option, label=label, text="", by=self.by)
 
@@ -86,6 +90,7 @@ def test_one_by_one_confirms_nothing_and_the_card_is_not_asked_again(first):
     confirmations.settle(ctx, ws)
     confirmations.settle(ctx, ws)
     assert len(ctx.ask.cards) == 1
+    assert ctx.ask.cards[0]["action"] == confirmations.READINGS_ACTION
     assert not _key_confirmed(ws)
     assert orders.encodings(ws)["YearsCodePro"]["status"] == "proposed"
     assert handoff.build_snapshot(ws).confirmations == []

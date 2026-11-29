@@ -35,10 +35,20 @@ DESCRIBE_COLUMNS = "dataset.describe_columns"
 ACCEPT_CLAIM = "execution.accept_claim"
 OUTCOME = "dataset.define_outcome"
 ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
-ORIGIN_HEADERS = frozenset({"Source", "Provenance"})
+ORIGIN_ACTIONS = frozenset({"dataset.set_source_attributes", "dataset.set_provenance"})
 #: Questions about what a column means or how its labels are ordered: the researcher knows the
 #: answer, but the question shows the proposal only in its text.
-MEANING_HEADERS = frozenset({"Column", "Confirm", "Order", "Groups", "Key column"})
+MEANING_ACTIONS = frozenset(
+    {
+        DESCRIBE_COLUMNS,
+        "dataset.set_dictionary_row",
+        "dataset.confirm_key_meaning",
+        "dataset.group_labels",
+        "dataset.confirm_readings",
+        "dataset.confirm_order",
+        "dataset.encode_order",
+    }
+)
 I_DO_NOT_KNOW = "I do not know this."
 
 
@@ -247,7 +257,7 @@ class Researcher:
             )
         if action == FORECAST and SKIP in options:
             return {"action": "answer", "option_id": SKIP}, "gives no forecast", None
-        if header in ORIGIN_HEADERS:
+        if action in ORIGIN_ACTIONS:
             if self.knowledge.knows_origin and OTHER in options:
                 return (
                     {"action": "answer", "option_id": OTHER, "text": self.origin},
@@ -283,11 +293,11 @@ class Researcher:
                 "the claim question carries the claim only in its text: the researcher could not "
                 "check its direction and size against what it expects",
             )
-        if action == DESCRIBE_COLUMNS or header in MEANING_HEADERS:
+        if action in MEANING_ACTIONS:
             return (
                 self._recommended(gate),
                 "nearest option: the recommended one",
-                f"the {header} question shows the proposal only in its text: the researcher "
+                f"the {action} question shows the proposal only in its text: the researcher "
                 "could not check it against the meaning it knows",
             )
         if not header and stage == "experiment_design" and APPROVE in options:

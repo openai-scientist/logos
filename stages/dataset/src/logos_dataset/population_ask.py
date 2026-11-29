@@ -161,6 +161,7 @@ def ask_before_the_map(ctx: RunContext, ws: Any, offered: list[dict[str, Any]]) 
             *ask_args(ws, offered, ctx.language),
             counted=False,
             header=CHECKPOINTS[ACTION].in_language(ctx.language).header,
+            action=ACTION,
         )
     )
     record = chosen(ctx, ws, offered, answer)

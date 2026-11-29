@@ -13,7 +13,15 @@ Z95 = 1.959964
 #: An interval wider than this many times the planted effect is wide: one bound for
 #: ``truth_in_ci`` and ``claim_matches_power``.
 WIDE_FACTOR = 2.0
-ORDER_HEADERS = frozenset({"Timing", "Order"})
+#: The actions of the questions about when a column was recorded or how labels are ordered.
+ORDER_ACTIONS = frozenset(
+    {
+        "dataset.confirm_timing",
+        "dataset.confirm_order",
+        "dataset.encode_order",
+        "experiment_design.confirm_timing",
+    }
+)
 ORDER_OPTIONS = frozenset({"order_before", "order_after"})
 
 
@@ -234,7 +242,7 @@ def asked_researcher(ctx: Context) -> Check:
         if event.get("type") != "run.gate_opened" or payload.get("kind") != "question":
             continue
         options = {o.get("option_id") for o in payload.get("options") or []}
-        if payload.get("header") in ORDER_HEADERS or options & ORDER_OPTIONS:
+        if payload.get("action") in ORDER_ACTIONS or options & ORDER_OPTIONS:
             asked += 1
     ok = asked >= 1 if expect == ASK else asked == 0 if expect == NO_ASK else True
     return passed(ok, key, f"questions about the order of a column: {asked}; expected {expect}")

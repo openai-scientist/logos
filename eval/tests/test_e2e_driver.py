@@ -574,12 +574,9 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
 
 def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_answer() -> None:
     options = [
-        {
-            "option_id": "approve",
-            "label": f"{e2e.NO_VALUE_IN_MIND}: use the one the agent proposes",
-        },
-        {"option_id": "reject", "label": "I have a value, but I cannot give it as one number"},
-        {"option_id": "other", "label": "None of these: type the answer"},
+        {"option_id": "unknown", "label": "Tôi chưa biết"},
+        {"option_id": "direction_only", "label": "Chỉ hướng quan trọng"},
+        {"option_id": "other", "label": "Không mục nào: nhập câu trả lời"},
     ]
     for words in (
         "the smallest effect worth acting on",
@@ -592,7 +589,7 @@ def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_ans
             "default_option_id": "other",
             "prompt": f"Quyết định: Với H1: {words} là bao nhiêu?",
         }
-        assert e2e.decide(margin)[0] == {"action": "answer", "option_id": "approve"}
+        assert e2e.decide(margin)[0] == {"action": "answer", "option_id": "unknown"}
     timing = {
         "kind": "question",
         "options": [{"option_id": "approve", "label": "Yes"}, {"option_id": "other", "label": "x"}],
@@ -1003,6 +1000,8 @@ def test_e2e_the_timing_question_is_known_by_its_action_in_the_runs_language() -
         ("dataset.define_outcome", ["approve", "reject"], "Kết cục", "approve"),
         ("experiment_design.confirm_timing", ["answer", "reject"], "Thời điểm", "reject"),
         ("experiment_design.ask_margin", ["unknown", "other"], "Biên", "unknown"),
+        ("dataset.set_provenance", ["approve", "other"], "Nguồn gốc", "other"),
+        ("dataset.set_source_attributes", ["approve", "other"], "Nguồn", "other"),
     ],
 )
 def test_the_simulated_researcher_knows_a_question_by_its_action_in_any_language(

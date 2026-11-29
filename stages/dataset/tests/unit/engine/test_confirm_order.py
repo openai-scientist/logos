@@ -27,9 +27,17 @@ class Researcher:
     def __init__(self, option: str, text: str = "", by: str = "researcher"):
         self.option, self.text, self.by, self.cards = option, text, by, []
 
-    def __call__(self, question, options, recommended, why, *, header="", counted=True, **_):
+    def __call__(
+        self, question, options, recommended, why, *, header="", counted=True, action="", **_
+    ):
         self.cards.append(
-            {"question": question, "options": options, "header": header, "counted": counted}
+            {
+                "question": question,
+                "options": options,
+                "header": header,
+                "counted": counted,
+                "action": action,
+            }
         )
         labels = {o.id: o.label for o in options}
         return Answer(
@@ -101,6 +109,7 @@ def test_a_proposed_order_that_decides_a_ceiling_is_asked_and_a_confirmed_order_
     (card,) = ctx.ask.cards
     assert card["header"] == confirmations.ORDER_HEADER and len(card["header"]) <= 12
     assert card["counted"] is False
+    assert card["action"] == confirmations.ORDER_ACTION
     assert [o.id for o in card["options"]] == [confirmations.ORDER_YES, confirmations.ORDER_NO]
     assert "PayBand" in card["question"] and BRACKETS[0] in card["question"]
     assert "RemoteWork and PayBand" in card["question"]
