@@ -46,6 +46,8 @@ def refit(
     if rows is None:
         return None
     rows = rows.dropna(subset=[outcome, exposure, *covs])
+    if rows.empty or rows["_x"].nunique() < 2:  # noqa: PLR2004
+        return None  # the part holds no contrast of the two levels: nothing to refit there
     terms = ["_x"]
     for c in covs:
         numeric = pd.api.types.is_numeric_dtype(rows[c])

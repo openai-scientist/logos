@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from logos_eval.suite import tasks as task_module
 from logos_eval.suite.graders import integrity, truth
-from logos_eval.suite.graders.base import FAIL, NA, PASS, Check, Context, Grader
+from logos_eval.suite.graders.base import FAIL, NA, PARTIAL, PASS, Check, Context, Grader
 from logos_eval.suite.graders.questions import erp_questions
 from logos_eval.suite.graders.reconcile import reconcile
 from logos_eval.suite.graders.strobe import strobe_coverage
@@ -36,4 +36,12 @@ def grade(outcome: Outcome, task: Task | None, only: tuple[str, ...] | None = No
     need no planted value."""
     names = (*task_module.GENERIC, *(task.graders if task else ())) if only is None else only
     ctx = context(outcome, task)
-    return [REGISTRY[name](ctx) for name in dict.fromkeys(names)]
+    return [_run(name, ctx) for name in dict.fromkeys(names)]
+
+
+def _run(name: str, ctx: Context) -> Check:
+    """One grader; a grader that breaks on one trial leaves that check unjudged, not the run."""
+    try:
+        return REGISTRY[name](ctx)
+    except Exception as error:  # noqa: BLE001
+        return Check(name, PARTIAL, f"grader error: {type(error).__name__}: {error}"[:300])
