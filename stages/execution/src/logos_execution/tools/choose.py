@@ -114,14 +114,15 @@ def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
     """Why the nodes of ``hid`` have no held-out fit, counted from their reasons: those the runner
     did not compute, those whose code failed, and those that computed an estimate without a fit
     (a registry baseline has none by design)."""
-    from logos_execution.explore import NO_RUNNER_REASON, SANDBOX_BUSY  # noqa: PLC0415
+    from logos_execution.explore import NO_RUNNER_REASON  # noqa: PLC0415
 
     nodes = [n for n in tree.resolved(ws) if n["hypothesis_id"] == hid]
     failed = [n for n in nodes if n["status"] == tree.BUGGY]
     by_runner = [
         n
         for n in failed
-        if n["reason_code"] in (NO_RUNNER_REASON, SANDBOX_BUSY)
+        if n["reason_code"] == NO_RUNNER_REASON
+        or str(n["reason_code"] or "").startswith(tree.NOT_COMPUTED)
         or str(n.get("error") or "").startswith("not computed")
     ]
     return say(
