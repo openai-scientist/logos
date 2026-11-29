@@ -47,7 +47,11 @@ what the researcher answered, and the researcher may decline any of it. What is 
 - a negative control (set_negative_control): a column the exposure should not change, so a
   relation there warns of bias; or your reason that no column can be one;
 - comparison designs of your own (set_fork): the same question under another family, adjustment
-  or set of rows, run beside the design of the plan, never instead of it;
+  or set of rows, run beside the design of the plan, never instead of it. A design can also be the
+  test of a rival explanation the hypothesis lists (set_fork with rival): a design on which the
+  hypothesis and the rival predict different things, with each prediction in words. When no design
+  of this table can tell a rival from the hypothesis, say why with set_fork (rival,
+  no_test_reason); the plan then says so instead of holding a test that cannot decide;
 Questions only the researcher can answer: which columns were measured before the exposure
 (confirm_timing), the smallest effect that would matter (ask_margin, the primary hypothesis
 first; you pass no value and never suggest one), and their forecasts (record_student_forecasts).

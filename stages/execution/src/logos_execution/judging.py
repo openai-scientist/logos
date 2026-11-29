@@ -634,7 +634,7 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("replicator") is None:
         rerun(ctx, ws)
     if ws.get(rivals.KEY) is None:
-        rivals.run_rival_tests(ctx, ws)
+        rivals.run_rival_tests(ws)
     describe_exposure_groups(ctx, ws)
     describe_figure_sets(ctx, ws)
 

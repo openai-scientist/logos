@@ -166,7 +166,8 @@ in the records speaks for each way it could have come about and what would settl
 smooth it over. A rival the researcher put forward (put forward by the researcher) is discussed
 under its own name, whether or not the result favours it. Finish each hypothesis with a premortem:
 suppose the next study contradicts this reading, which assumption most likely broke it. A fork
-sealed as reported_only never bears on the claim; one sealed as adjustment_comparison or
+sealed as reported_only or rival_test never bears on the claim (a rival_test is read beside the
+rival it answers, with what each explanation predicted); one sealed as adjustment_comparison or
 robustness_check does, as its record says.
 
 The task gives, for each hypothesis, its statement, its claim type (the claim the locked plan lets
@@ -451,6 +452,14 @@ def records_of(
         for fork in own.get("forks") or []
         if isinstance(fork, dict)
     }
+    # why the design stage made each fork, in its own words
+    reasons = {
+        (fork.get("program") or {}).get("experiment_id"): fork["reason"]
+        for own in robustness.values()
+        if isinstance(own, dict)
+        for fork in own.get("forks") or []
+        if isinstance(fork, dict) and fork.get("reason")
+    }
     # what each fork is for, as sealed with the plan and said by whom
     purposes = {
         (fork.get("program") or {}).get("experiment_id"): (
@@ -476,6 +485,8 @@ def records_of(
                     text += f"; it changes the main program: {change}"
                 if purpose := purposes.get(slot.entry_id):
                     text += f"; sealed purpose: {purpose[0]} (stated by {purpose[1] or 'the plan'})"
+                if reason := reasons.get(slot.entry_id):
+                    text += f"; the design stage's reason: {reason}"
                 if said := verdicts.get(slot.entry_id):
                     text += f"; code's verdict: {said}"
                 own[slot.entry_id] = {"kind": kind, "text": text}

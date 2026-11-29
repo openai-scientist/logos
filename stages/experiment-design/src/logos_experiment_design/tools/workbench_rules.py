@@ -396,7 +396,7 @@ def call_of(ws: Workspace, args: Any) -> Call:
         ws,
         args.hypothesis_id,
         family=getattr(args, "family", ""),
-        covariates=tuple(dict.fromkeys(getattr(args, "covariates", ()))),
+        covariates=tuple(dict.fromkeys(getattr(args, "covariates", None) or ())),
         compared=getattr(args, "compared", ""),
         reference=getattr(args, "reference", ""),
         form=getattr(args, "form", ""),

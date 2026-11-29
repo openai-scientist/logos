@@ -185,6 +185,14 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
     for index, rival in enumerate((h.get("inquiry") or {}).get("rivals") or []):
         field = f"{hid}.rival{index + 1}"
         columns = [c for c in rival.get("columns") or [] if c in known]
+        if columns and rival.get("distinguishable"):
+            # the hypothesis stage found the table can tell it apart: a design or a reason is due
+            state.add_gap(
+                ws,
+                state.RIVAL_NOT_TESTED,
+                field,
+                say("rival_not_tested", hid=hid, statement=rival["statement"]),
+            )
         if not columns:
             state.add_gap(
                 ws,

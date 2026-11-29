@@ -489,3 +489,123 @@ def test_a_common_cause_an_agent_recorded_and_the_set_leaves_out_is_a_decision_a
     assert limits() == ["H1.Country"]
     assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=held, **send)
     assert limits() == []
+
+
+def test_a_rival_has_a_locked_design_with_its_predictions_or_the_agents_reason_or_no_test(tmp_path):
+    """The wire shape of what the plan holds for each rival (the execution stage reads it): the
+    design the agent made is a program the lock pins, sealed as a rival test beside what each
+    explanation predicts; a reason that the table cannot tell the rival is carried as the agent's;
+    a rival with neither carries no test (positive control for the absence)."""
+    from logos_experiment_design.plan import assemble, plan_program_hashes
+    from logos_experiment_design.tools import design_tools
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, _ = _built(tmp_path)
+
+    def fork(send):
+        held = next(t for t in design_tools() if t.tool.name == "set_fork")
+        with bound_workspace(ws):
+            return held.tool.run(ctx, held.tool.args(**send))
+
+    rivals = [
+        {
+            "statement": "paid acts through Country",
+            "kind": "mediator",
+            "columns": ["Country"],
+            "distinguishable": True,
+        },
+        {"statement": "one site filled the table", "kind": "selection", "columns": []},
+        {"statement": "a third cause not in the table", "kind": "confounder", "columns": []},
+        {"statement": "another cause not in the table", "kind": "confounder", "columns": []},
+    ]
+    found = [dict(h) for h in ws.get("hypotheses")]
+    found[0]["inquiry"] = {**(found[0].get("inquiry") or {}), "rivals": rivals}
+    ws.put("hypotheses", found, state.Actor.code)
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workspace import hypothesis_of
+
+    with bound_workspace(ws):
+        build.rebuild(ctx, ws, hypothesis_of(ws, "H1"))
+
+    def unanswered():
+        return sorted(g["field"] for g in state.gaps_of(ws) if g["kind"] == "rival_without_column")
+
+    def untested():
+        return sorted(g["field"] for g in state.gaps_of(ws) if g["kind"] == "rival_not_tested")
+
+    assert unanswered() == ["H1.rival2", "H1.rival3", "H1.rival4"]
+    assert untested() == ["H1.rival1"]
+    main = mapping(ws, "programs")["H1"]["covariates"]
+    design = {
+        "hypothesis_id": "H1",
+        "name": "through_country",
+        "change": "takes Country out of the adjustment",
+        "covariates": [c for c in main if c != "Country"],
+        "reason": "Shows whether the estimate moves when Country is not held fixed.",
+        "rival": "Paid acts through Country",
+        "predicts_hypothesis": "The estimate stays close to the planned one.",
+        "predicts_rival": "The estimate shrinks toward zero.",
+    }
+    refused = [
+        {**design, "rival": "something else"},
+        {**design, "predicts_rival": ""},
+        {"hypothesis_id": "H1", "rival": "one site filled the table", "no_test_reason": "no"},
+    ]
+    for send in refused:
+        assert "error" in fork(send)
+    assert ws.get(state.FORKS) is None and ws.get("rival_untested") is None
+
+    assert "error" not in fork(design)
+    assert untested() == []
+    said = "Rows of one table hold no column for the site that filled it."
+    send = {"hypothesis_id": "H1", "rival": "one site filled the table", "no_test_reason": said}
+    assert "error" not in fork(send)
+    # a second rival answered by the same computation under another name keeps its own words
+    again = {
+        **design,
+        "name": "same_again",
+        "rival": "a third cause not in the table",
+        "predicts_hypothesis": "The estimate does not depend on the cause.",
+        "predicts_rival": "The estimate moves once the cause is proxied.",
+        "purpose": "reported_only",
+    }
+    told = fork(again)
+    assert "error" not in told and "purpose_set_by_code" in told
+    assert unanswered() == ["H1.rival4"]
+
+    plan = assemble(ws)
+    held = {r["statement"]: r.get("test") for r in plan.hypotheses[0]["rivals"]}
+    fork = next(
+        f
+        for f in plan.robustness["H1"]["forks"]
+        if "through_country" in (f["name"], *f.get("also", []))
+    )
+    assert {r["statement"] for r in fork["rivals"]} == {
+        "paid acts through Country",
+        "a third cause not in the table",
+    }
+    assert fork["rival"] == fork["rivals"][0]
+    assert (
+        held["a third cause not in the table"]["experiment_id"] == fork["program"]["experiment_id"]
+    )
+    assert held["a third cause not in the table"]["predicts"]["rival"] == again["predicts_rival"]
+    assert held["paid acts through Country"] == {
+        "fork": fork["name"],
+        "experiment_id": fork["program"]["experiment_id"],
+        "predicts": {
+            "hypothesis": design["predicts_hypothesis"],
+            "rival": design["predicts_rival"],
+        },
+    }
+    assert (fork["purpose"], fork["purpose_by"]) == ("rival_test", "agent")
+    assert fork["reason"] == design["reason"]
+    assert held["one site filled the table"] == {"none": said}
+    assert "test" not in next(
+        r for r in plan.hypotheses[0]["rivals"] if r["statement"].startswith("another")
+    )
+    from logos_analysis.program import program_sha256
+    from logos_contract.artifacts import IndexedExperiment
+
+    assert program_sha256(IndexedExperiment.model_validate(fork["program"])) in (
+        plan_program_hashes(plan)
+    )
