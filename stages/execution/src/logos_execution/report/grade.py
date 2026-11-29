@@ -39,28 +39,23 @@ def letter(computation: str, bearing: bool) -> str:
 #: The limit a computation that is not two agreeing ones states, by its state.
 _UNCONFIRMED = {
     "not computed": "not computed: no estimate exists",
-    "differs": "the two computations differ: a separate implementation computed the estimate "
-    "again from the raw file and gave another number",
+    "differs": "the two computations differ",
     "computed once": "computed once: the second, independent computation did not run",
 }
 
 
 #: Said once among the notes of a grade on observational data; it bears on no claim alone.
-OBSERVATIONAL_NOTE = (
-    "observational data: the exposure was not assigned by the researcher, so a result shows an "
-    "association, not that one column causes the other"
-)
+OBSERVATIONAL_NOTE = "observational data: the exposure was not assigned by the researcher"
 
 
 UNCONFIRMED_LABEL_REASON = (
-    "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
-    "measured before the exposure, and adding the unconfirmed columns changes the verdict"
+    "unconfirmed timing label: the adjustment variables are not confirmed as measured before "
+    "the exposure; adding the unconfirmed columns changes the verdict"
 )
 #: The same label when no fork shows a different verdict: an assumption, a note on the grade.
 UNCONFIRMED_LABEL_NOTE = (
-    "unconfirmed timing label: the plan does not confirm that the adjustment variables were "
-    "measured before the exposure; adding the columns of unconfirmed timing does not change "
-    "the verdict"
+    "unconfirmed timing label: the adjustment variables are not confirmed as measured before "
+    "the exposure; adding the unconfirmed columns does not change the verdict"
 )
 
 
@@ -118,14 +113,12 @@ def identification(
         if hc3 and low is not None and high is not None and (low > 0 or high < 0):
             return _not_assessed(
                 "on the classical least-squares fit the interval holds zero (t "
-                f"{robustness['t']:.3g}), so the robustness value is 0; the interval of the "
-                "estimate, with HC3 standard errors, does not hold zero. The two standard errors "
-                "disagree on whether the effect differs from zero, and no robustness value is "
-                "read for the estimate"
+                f"{robustness['t']:.3g}), robustness value 0; the interval of the estimate, with "
+                "HC3 standard errors, does not hold zero"
             )
         return _not_assessed(
-            "the interval of the classical least-squares fit already holds zero, so there is no "
-            "estimate for a confounder to explain away" + (f".{basis}" if hc3 else "")
+            "the interval of the classical least-squares fit holds zero"
+            + (f".{basis}" if hc3 else "")
         )
     bounds = [b for b in robustness.get("bounds") or [] if "gap" not in b]
     if not bounds:
@@ -134,29 +127,12 @@ def identification(
     bound = max(strongest["r2dz_x"], strongest["r2yz_dx"])
     name = strongest["covariate"]
     exposure, outcome = _percent(strongest["r2dz_x"]), _percent(strongest["r2yz_dx"])
-    numbers = (
-        f"a hidden cause would have to explain {_percent(rv)} of what the adjustment leaves of "
-        f"both the exposure and the outcome to take the estimate below significance (robustness "
-        f"value {rv:.3g}); the strongest adjusted column, {name}, explains {exposure} of the "
-        f"exposure and {outcome} of the outcome (partial R2)"
-    )
-    caveat = (
-        "this compares only with the columns the plan adjusted for; a column left out of the "
-        "adjustment may be a stronger cause"
-    )
-    if rv > bound:
-        status = ROBUST
-        reason = (
-            f"{numbers}, so an unmeasured confounder as strong as {name} could not explain the "
-            f"estimate away; {caveat}"
-        )
-    else:
-        status = FRAGILE
-        reason = (
-            f"{numbers}, so an unmeasured confounder as strong as {name} could explain the "
-            f"estimate away; {caveat}"
-        )
-    reason += basis
+    status = ROBUST if rv > bound else FRAGILE
+    reason = (
+        f"{status}: robustness value {rv:.3g} ({_percent(rv)} of the remaining variance of both "
+        f"the exposure and the outcome); the strongest adjusted column, {name}, has partial R2 "
+        f"{exposure} with the exposure and {outcome} with the outcome"
+    ) + basis
     low, high = (estimate or {}).get("ci_low"), (estimate or {}).get("ci_high")
     if hc3 and low is not None and high is not None and low <= 0 <= high:
         reason += (
@@ -178,9 +154,8 @@ def identification_reason(found: Mapping[str, Any] | None, claim_type: str) -> s
     if claim_type != _IDENTIFIED_CLAIM or not found or found.get("status") != FRAGILE:
         return None
     return (
-        f"fragile identification: an unmeasured confounder as strong as {found['covariate']} "
-        f"could remove the effect (robustness value {found['robustness_value']:.3g}, not larger "
-        f"than the partial R2 bound {found['benchmark_r2']:.3g} of {found['covariate']})"
+        f"fragile identification: robustness value {found['robustness_value']:.3g}, not larger "
+        f"than the partial R2 bound {found['benchmark_r2']:.3g} of {found['covariate']}"
     )
 
 
@@ -197,7 +172,7 @@ def imprecision_reason(
         return None
     return (
         f"imprecise: the {CI_LEVEL:.0%} interval [{low:.3g}, {high:.3g}] crosses the margin "
-        f"{crossed:+.3g}, so the data do not settle whether the difference reaches it"
+        f"{crossed:+.3g}"
     )
 
 

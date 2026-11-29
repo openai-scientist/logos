@@ -90,55 +90,35 @@ PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
 COVARIATE_WAIVED = "covariate_waived"
 
 
-#: The next step that can meet a failed requirement, and why, by kind. A requirement that only other
-#: rows can meet collects data; one that a plan can meet (the rows it chooses, the covariates it
-#: adjusts for, the design it emulates) revises the plan, because a new test of the same plan would
-#: fail it again; one that only rows the researcher has not seen can meet is a replication.
+#: The next step that can meet a failed requirement, with the fixed label of the failure, by
+#: kind. A requirement that only other rows can meet collects data; one that a plan can meet (the
+#: rows it chooses, the covariates it adjusts for, the design it emulates) revises the plan; one
+#: that only rows the researcher has not seen can meet is a replication. The label says what
+#: failed; the reasoning about the step is the agent's, in its finding.
 MUST_STEPS: dict[str, tuple[str, str]] = {
-    DATASET_FITNESS: (
-        "collect_more_data",
-        "the table cannot carry the claim, so only data that can will settle it",
-    ),
-    EMULATION_NOT_HELD: (
-        "revise_plan",
-        "the design does not emulate the target trial, so a new test of the same design would "
-        "not either",
-    ),
+    DATASET_FITNESS: ("collect_more_data", "the table cannot carry the claim"),
+    EMULATION_NOT_HELD: ("revise_plan", "the design does not emulate the target trial"),
     POPULATION_LIMITED: (
         "collect_more_data",
-        "the outcome sets the population the question names and no filter can choose it, so only "
-        "rows of that population can settle the claim",
+        "the outcome sets the population the question names and no filter can choose it",
     ),
     POPULATION_NOT_FILTERED: (
         "revise_plan",
-        "the question names a population that the plan did not choose, so the next plan chooses "
-        "its rows; a new test of the same plan would speak for every row again",
+        "the question names a population that the plan did not choose",
     ),
-    POPULATION_DIFFERS: (
-        "revise_plan",
-        "the plan keeps other rows than the question names, so the next plan keeps the rows the "
-        "question names or the question names the rows the agent chose; a new test of the same "
-        "plan would speak for the same other rows",
-    ),
+    POPULATION_DIFFERS: ("revise_plan", "the plan keeps other rows than the question names"),
     COVARIATE_WAIVED: (
         "revise_plan",
-        "the estimate is not adjusted for covariates the requirement asks for, so a new test of "
-        "the same plan would leave them out again",
+        "the estimate is not adjusted for covariates the requirement asks for",
     ),
     PRIOR_KNOWLEDGE_NOT_RECORDED: (
         "replicate",
-        "what the researcher knew of these rows is not recorded, so only rows they have not seen "
-        "can settle the claim",
+        "what the researcher knew of these rows is not recorded",
     ),
 }
 #: The step of a ``dataset_fitness`` failure that comes from an anomaly of a column the hypothesis
-#: reads: a plan can repair the column or read another, and a new test of the same plan meets the
-#: anomaly again.
-ANOMALY_STEP = (
-    "revise_plan",
-    "an anomaly of a column the hypothesis reads can be repaired or avoided by the plan, and a new "
-    "test of the same plan would meet it again",
-)
+#: reads, with the label of the failure.
+ANOMALY_STEP = ("revise_plan", "an anomaly of a column the hypothesis reads")
 
 
 @dataclass(frozen=True)
@@ -158,7 +138,7 @@ class FailedMust:
         """The step that can meet the requirement, and why."""
         return self.step or MUST_STEPS.get(
             self.kind,
-            ("replicate", "only a new test that meets the requirement can settle the claim"),
+            ("replicate", "a requirement of an earlier stage is not met"),
         )
 
 
@@ -177,8 +157,7 @@ _CEILING_WORDS = {DESCRIPTIVE: "a description", ASSOCIATION: "an association"}
 _PAIR_LIMITS = (*(name for name in INTERNAL_DIMENSIONS if name != "timing"), "generalisation")
 DATA_LIMITS_NOT_ASSESSED = (
     "The limits of the data were not assessed: this dataset snapshot records no screening findings "
-    "and no fitness of the exposure and outcome pairs, so the absence of limits here does not mean "
-    "the data have none."
+    "and no fitness of the exposure and outcome pairs."
 )
 
 
@@ -441,8 +420,7 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
             FailedMust(
                 COVARIATE_WAIVED,
                 "experiment_design",
-                "the researcher asked to leave covariates out of the adjustment, so the estimate "
-                "is not adjusted for them: "
+                "the researcher asked to leave covariates out of the adjustment: "
                 + "; ".join(f"{name} ({reason})" for name, reason in sorted(waived.items())),
             )
         )
