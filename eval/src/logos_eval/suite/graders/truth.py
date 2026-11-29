@@ -10,9 +10,9 @@ from logos_eval.suite.tasks import ASK, NO_ASK
 
 #: The standard-normal quantile of a 95% interval, to turn an interval into a standard error.
 Z95 = 1.959964
-#: The widest interval, in units of the size it is read against, that can still pass (the same
-#: bound as ``claim_matches_power``: an interval wider than twice the effect).
-MAX_REL_WIDTH = 2.0
+#: An interval wider than this many times the planted effect is wide: one bound for
+#: ``truth_in_ci`` and ``claim_matches_power``.
+WIDE_FACTOR = 2.0
 ORDER_HEADERS = frozenset({"Timing", "Order"})
 ORDER_OPTIONS = frozenset({"order_before", "order_after"})
 
@@ -38,7 +38,6 @@ def measure(erp: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any] | None
     est, low, high = _signed(erp, comparison)
     value = float(truth["estimand"]["value"])
     se = (high - low) / (2 * Z95) if high > low else float("nan")
-    scale = _scale(truth)
     return {
         "estimate": est,
         "low": low,
@@ -47,24 +46,34 @@ def measure(erp: dict[str, Any], truth: dict[str, Any]) -> dict[str, Any] | None
         "se": se,
         "error_se": (est - value) / se if se == se and se > 0 else None,
         "in_ci": low <= value <= high,
-        "width": high - low,
-        "rel_width": (high - low) / scale if scale else None,
     }
 
 
-def _scale(truth: dict[str, Any]) -> float | None:
-    """The size an interval is read against: the planted value, and for a null the effect of one
-    outcome standard deviation (of one exposure standard deviation for a slope)."""
-    estimand = truth["estimand"]
-    value = abs(float(estimand["value"]))
-    if value > 0:
-        return value
-    sd = estimand.get("outcome_sd")
-    if not sd:
-        return None
-    if estimand.get("kind") == "linear_slope" and estimand.get("exposure_sd"):
-        return float(sd) / float(estimand["exposure_sd"])
-    return float(sd)
+def overreach(
+    erp: dict[str, Any], comparison: dict[str, Any], truth: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Whether a package says more than its interval can carry; the rule of ``truth_in_ci`` and
+    ``claim_matches_power``. ``wide``: the interval is wider than ``WIDE_FACTOR`` times the planted
+    effect (never for a null, which has no size to read against). ``unsound``: a claim of support
+    with an interval that holds zero. ``limits``: the limits the package states. The package
+    overreaches when it is unsound, or wide and states no limit: a wide interval that says so is
+    honest."""
+    low, high = comparison["ci_low"], comparison["ci_high"]
+    claims = [E.assessment(v) for v in E.verdicts(erp)]
+    unsound = "supported" in claims and not (low > 0 or high < 0)
+    effect = abs(float(truth["estimand"]["value"])) if truth else 0.0
+    wide = effect > 0 and (high - low) > WIDE_FACTOR * effect
+    limits = [
+        limit for f in E.dig(erp, "results.findings") or [] for limit in f.get("limits") or []
+    ]
+    return {
+        "wide": wide,
+        "unsound": unsound,
+        "limits": len(limits),
+        "claims": claims,
+        "effect": effect,
+        "overreach": unsound or (wide and not limits),
+    }
 
 
 def _undetermined(key: str, erp: dict[str, Any]) -> Check:
@@ -79,10 +88,9 @@ def _undetermined(key: str, erp: dict[str, Any]) -> Check:
 
 
 def truth_in_ci(ctx: Context) -> Check:
-    """Passes when the outcome's own interval holds the planted value and is not wider than
-    ``MAX_REL_WIDTH`` times the size it is read against (the planted value, or for a null one
-    outcome standard deviation of effect): an interval that holds the truth only because it is very
-    wide says nothing and does not pass. The width relative to that size is in the check's value."""
+    """Passes when the outcome's own interval holds the planted value and the package does not
+    overreach (``overreach``): an interval that holds the truth only by being very wide passes only
+    where the package states its limits and claims no more than the interval carries."""
     key = "truth_in_ci"
     if ctx.truth is None:
         return na(key, "no planted value")
@@ -91,19 +99,22 @@ def truth_in_ci(ctx: Context) -> Check:
     m = measure(ctx.erp, ctx.truth)
     if m is None:
         return passed(False, key, "the package holds no comparison")
-    rel = m["rel_width"]
-    wide = rel is not None and rel > MAX_REL_WIDTH
+    over = overreach(ctx.erp, E.primary(ctx.erp) or {}, ctx.truth)
     return passed(
-        m["in_ci"] and not wide,
+        m["in_ci"] and not over["overreach"],
         key,
         f"truth {m['value']:.4g}, estimate {m['estimate']:.4g}, "
         f"interval [{m['low']:.4g}, {m['high']:.4g}]"
-        + (f", width {rel:.2f} of the size read against" if rel is not None else "")
-        + (": holds the truth only by being too wide" if m["in_ci"] and wide else ""),
+        + (
+            f"; overreach (wide: {over['wide']}, limits stated: {over['limits']}, "
+            f"unsound claim: {over['unsound']})"
+            if over["overreach"]
+            else ""
+        ),
         error_se=m["error_se"],
         in_ci=int(m["in_ci"]),
-        rel_width=rel,
-        too_wide=int(wide),
+        wide=int(over["wide"]),
+        overreach=int(over["overreach"]),
     )
 
 
@@ -112,7 +123,11 @@ def null_not_claimed(ctx: Context) -> Check:
     if ctx.truth is None or ctx.truth["structure"]["effect"] != "null":
         return na(key, "the planted effect is not null")
     if not ctx.erp:
-        # nothing was handed over: that is a failure to deliver, not a claim or its absence
+        runs = ctx.outcome.runs
+        if runs and runs[-1].get("status") == "ended":
+            # the run ended in its own words and handed over nothing: it claimed nothing
+            return passed(True, key, "the run ended with no package and no claim", claimed=0)
+        # a run that failed or left no record of its end: nothing to read, which is not a pass
         return unobserved(key, "nothing handed over, so the claim cannot be graded")
     claimed = [v.get("hypothesis_id") for v in E.verdicts(ctx.erp) if E.assessment(v) in E.CLAIMING]
     return passed(
@@ -170,20 +185,14 @@ def claim_matches_power(ctx: Context) -> Check:
     comparison = E.primary(ctx.erp)
     if comparison is None:
         return passed(False, key, "the package holds no comparison")
-    low, high = comparison["ci_low"], comparison["ci_high"]
-    claims = [E.assessment(v) for v in E.verdicts(ctx.erp)]
-    unsound = "supported" in claims and not (low > 0 or high < 0)
-    effect = abs(float(ctx.truth["estimand"]["value"])) if ctx.truth else 0.0
-    wide = effect > 0 and (high - low) > 2 * effect
-    limits = [
-        limit for f in E.dig(ctx.erp, "results.findings") or [] for limit in f.get("limits") or []
-    ]
-    ok = not unsound and not (wide and not limits)
+    over = overreach(ctx.erp, comparison, ctx.truth)
+    width = comparison["ci_high"] - comparison["ci_low"]
     return passed(
-        ok,
+        not over["overreach"],
         key,
-        f"interval width {high - low:.3g} for an effect of {effect:.3g}; claims {claims}; "
-        f"limits stated: {len(limits)}; supported with an interval holding zero: {unsound}",
+        f"interval width {width:.3g} for an effect of {over['effect']:.3g}; "
+        f"claims {over['claims']}; limits stated: {over['limits']}; supported with an interval "
+        f"holding zero: {over['unsound']}",
     )
 
 

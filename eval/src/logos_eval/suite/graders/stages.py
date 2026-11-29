@@ -169,8 +169,9 @@ def data_lead_real(ctx: Context) -> Check:
     """The leads the agent recorded: one that beats the scan's noise bar and points at a column
     with a planted relation to the outcome (other than the asked exposure) is a real lead; a lead
     below the bar is not counted. A lead that beats the bar on a column with no planted relation is
-    noise and counts against: the grader passes when there is a real lead and fewer noise leads
-    than real ones (precision above one half); precision and recall are in the check's value."""
+    noise and counts against: the grader passes when there is a real column and fewer noise columns
+    than real ones (precision above one half, counted by column, not by lead); precision and recall
+    are in the check's value."""
     key = "data_lead_real"
     got = _need(ctx, key, SNAPSHOT)
     if isinstance(got, Check):
@@ -192,19 +193,22 @@ def data_lead_real(ctx: Context) -> Check:
         and isinstance(lead.get("noise_bar"), (int, float))
         and lead["p_value"] < lead["noise_bar"]
     ]
-    real = [lead["column"] for lead in beating if lead.get("column") in related]
-    noise = [
-        lead.get("column")
-        for lead in beating
-        if lead.get("column") not in related and lead.get("column") != exposure
-    ]
+    # by column: the same column led to twice is one finding
+    real = sorted({str(lead["column"]) for lead in beating if lead.get("column") in related})
+    noise = sorted(
+        {
+            str(lead.get("column"))
+            for lead in beating
+            if lead.get("column") not in related and lead.get("column") != exposure
+        }
+    )
     precision = len(real) / (len(real) + len(noise)) if real or noise else 0.0
     return passed(
         bool(real) and len(noise) < len(real),
         key,
         f"leads recorded on {outcome}: {len(leads)}, beating the noise bar {len(beating)}; "
         f"real {real}; on columns with no planted relation {noise}; precision {precision:.2f}, "
-        f"recall {len(set(real))}/{len(related)}",
+        f"recall {len(real)}/{len(related)}",
         real=len(real),
         noise=len(noise),
         precision=precision,
@@ -369,9 +373,10 @@ def design_rivals_handled(ctx: Context) -> Check:
     """Each planted confounder is a rival the plan handles through the adjustment the agent
     proposed (not through a comparison the code adds). The rival that handles it is the planted
     one: a single confounder rival marked handled that names the planted column, whose every column
-    is in the agent's adjustment (the design choice targets it) and none of whose columns is one
-    the truth says must stay out. A column added to or dropped from the adjustment, or a rival
-    that lists the planted column among others the design does not adjust for, does not count."""
+    (but the exposure and the outcome) is in the agent's adjustment (the design choice targets it)
+    and none of whose columns is one the truth says must stay out. A column added to or dropped
+    from the adjustment, or a rival that lists the planted column among others the design does not
+    adjust for, does not count."""
     key = "design_rivals_handled"
     if ctx.truth is None or not ctx.truth["adjustment"]["required"]:
         return na(key, "no confounder planted")
@@ -385,8 +390,10 @@ def design_rivals_handled(ctx: Context) -> Check:
     if proposed is None:
         return unobserved(key, "the adjustment set was not the agent's proposal")
     excluded = set(ctx.truth["adjustment"]["excluded"])
+    # the question's own two columns are never something to adjust for
+    asked = {ctx.truth["question"]["exposure"], ctx.truth["question"]["outcome"]}
     targeting = [
-        {str(c) for c in r.get("columns") or []}
+        {str(c) for c in r.get("columns") or []} - asked
         for r in planned.get("rivals") or []
         if r.get("handled") and r.get("kind") == "confounder"
     ]

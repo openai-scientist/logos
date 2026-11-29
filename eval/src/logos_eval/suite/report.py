@@ -2,11 +2,13 @@
 differences between columns, the smallest difference the suite can detect, and the infrastructure
 failure rate.
 
-Every score keeps its full denominator: a grader a task owes whose evidence the trial did not
-leave, and an infrastructure failure, count as not passed and show in ``cov`` (judged / owed),
-never dropped, so a branch that fails the hard cases does not look better on the rest. A paired
-difference pairs by task and trial (the seed) over the trials both columns ran, and counts the
-rest as ``unpaired``.
+A score is taken over the science trials: an infrastructure failure is not science and is not
+averaged in as 0, but it is counted (``infra_failure``, ``cov`` = graders judged / graders owed over
+every attempted trial) and a lower bound with infrastructure failures as 0 is given beside the
+scores. Inside a science trial a grader a task owes whose evidence the trial did not leave counts
+as not passed, so a branch that fails the hard cases does not look better on the rest. A paired
+difference pairs by task and trial (the seed) over the trials that are science in both columns; the
+rest are ``unpaired``.
 
 Intervals resample tasks (the unit; the trials of a task are first averaged), 2000 times, with a
 fixed seed. A paired difference resamples the same tasks for both columns.
@@ -49,6 +51,19 @@ def column_of(row: dict[str, Any]) -> str:
 def by_trial(rows: list[dict[str, Any]], metric: str) -> dict[tuple[str, int], float]:
     """The value of ``metric`` of each trial that owes it, keyed by task and trial."""
     return {(r["task"], r["trial"]): r["metrics"][metric] for r in rows if metric in r["metrics"]}
+
+
+def lower_bound(rows: list[dict[str, Any]], metric: str) -> dict[str, float]:
+    """The mean per task with each infrastructure failure that owed ``metric`` read as 0."""
+    values = by_trial(rows, metric)
+    values.update(
+        {
+            (r["task"], r["trial"]): 0.0
+            for r in rows
+            if r["kind"] != "science_result" and metric in (r.get("coverage") or {})
+        }
+    )
+    return _by_task(values)
 
 
 def per_task(rows: list[dict[str, Any]], metric: str) -> dict[str, float]:
@@ -101,6 +116,7 @@ def paired(
     b: dict[tuple[str, int], float],
     rng: np.random.Generator,
     rate: bool,
+    attempted: set[tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
     """The difference of two columns on the trials (task and seed) both ran, averaged per task,
     with its interval and the smallest difference that many tasks can detect (``None`` where it
@@ -119,7 +135,7 @@ def paired(
     mde = mde_of(sd, len(diff))
     return {"n": len(shared), "mean": mean, "low": low, "high": high,
             "mde": mde if mde == mde else None,
-            "unpaired": len(set(a) ^ set(b))}  # fmt: skip
+            "unpaired": len((attempted or set(a) | set(b)) - set(keys))}  # fmt: skip
 
 
 def mde_for(n_tasks: int) -> float:
@@ -216,7 +232,8 @@ def render(rows: list[dict[str, Any]]) -> str:
         "## Measures",
         "",
         "Mean over tasks, with a 95% bootstrap interval over tasks. `cov` is graders judged / "
-        "graders owed over all trials, infrastructure failures included; read a score with it.",
+        "graders owed over every attempted trial, infrastructure failures included; the mean is "
+        "over science trials only.",
         "",
     ]
     lines += ["| measure | " + " | ".join(columns) + " |", "|---|" + "---|" * len(columns)]
@@ -230,6 +247,20 @@ def render(rows: list[dict[str, Any]]) -> str:
                 + cov_text(by_col[c], metric)
             )
         lines.append(f"| {metric} | " + " | ".join(cells) + " |")
+    if any(runner.kinds(by_col[c])[1] for c in columns):
+        lines += [
+            "",
+            "Lower bound: the same measures with each infrastructure failure read as 0.",
+            "",
+            "| measure | " + " | ".join(columns) + " |",
+            "|---|" + "---|" * len(columns),
+        ]
+        for metric in sorted(RATES & set(runner.METRICS)):
+            cells = [
+                fmt(*bootstrap(np.array(list(lower_bound(by_col[c], metric).values())), rng), True)
+                for c in columns
+            ]
+            lines.append(f"| {metric} (infra = 0) | " + " | ".join(cells) + " |")
     lines += stage_block(by_col, columns, rng)
     lines += ["", "## Paired differences", ""]
     if len(columns) < 2:
@@ -240,7 +271,11 @@ def render(rows: list[dict[str, Any]]) -> str:
         for metric in runner.METRICS:
             for a, b in combinations(columns, 2):
                 got = paired(
-                    by_trial(by_col[a], metric), by_trial(by_col[b], metric), rng, metric in RATES
+                    by_trial(by_col[a], metric),
+                    by_trial(by_col[b], metric),
+                    rng,
+                    metric in RATES,
+                    {(r["task"], r["trial"]) for r in by_col[a] + by_col[b]},
                 )
                 if got["n"]:
                     mde = "not estimable" if got["mde"] is None else f"{got['mde']:.2f}"

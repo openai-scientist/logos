@@ -84,9 +84,10 @@ def _task_metrics(task: T.Task | None) -> list[str]:
 
 def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
     """The row of one trial. ``coverage`` says, per measure, ``[scored, owed]``: the graders that
-    judged and the graders the trial owed. A measure a trial owes and could not give (a grader with
-    nothing to read, or an infrastructure failure) is in ``metrics`` as 0 and in ``coverage`` as not
-    scored, so a score never rises because a hard case left nothing to judge."""
+    judged and the graders the trial owed. A measure a science trial owes and could not give (a
+    grader with nothing to read) is in ``metrics`` as 0 and in ``coverage`` as not scored, so a
+    score never rises because a hard case left nothing to judge. An infrastructure failure has no
+    ``metrics`` (it is not science) and shows in ``coverage`` as owed and not scored."""
     row: dict[str, Any] = {
         "task": outcome.task_id,
         "branch": outcome.branch,
@@ -101,12 +102,8 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
     }
     if outcome.kind == INFRA_FAILURE:
         owed = _task_metrics(task)
-        return {
-            **row,
-            "checks": {},
-            "metrics": dict.fromkeys(owed, 0.0),
-            "coverage": {m: [0, 1] for m in owed},
-        }
+        # no science to score: the measures it would have owed are in ``coverage`` only
+        return {**row, "checks": {}, "metrics": {}, "coverage": {m: [0, 1] for m in owed}}
     checks = graders.grade(outcome, task)
     runs_stages = outcome.branch == "platform"
     own = set(task.graders) if task else set()
@@ -221,16 +218,18 @@ def kinds(rows: list[dict[str, Any]]) -> tuple[int, int]:
 
 def outcomes_of(rows: list[dict[str, Any]]) -> dict[str, int]:
     """What became of the trials, kept apart: ``infra_failure`` (the run could not be judged),
-    ``honest_stop`` (the run ended in the stages' own words and handed over no package),
-    ``product_failure`` (a stage failed and handed over no package) and ``delivered``."""
+    ``honest_stop`` (the run ended and handed over no package),
+    ``product_failure`` (the run failed, or left no record of its end, and handed over no
+    package) and ``delivered``."""
     count = dict.fromkeys(("infra_failure", "honest_stop", "product_failure", "delivered"), 0)
     for r in rows:
         if r["kind"] == INFRA_FAILURE:
             count["infra_failure"] += 1
         elif r["metrics"].get("delivered"):
             count["delivered"] += 1
-        elif r.get("stopped") == "failed":
-            count["product_failure"] += 1
-        else:
+        elif r.get("stopped") == "ended":
             count["honest_stop"] += 1
+        else:
+            # failed, or no record of the run's end: not an honest stop
+            count["product_failure"] += 1
     return count

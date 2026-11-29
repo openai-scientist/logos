@@ -9,6 +9,7 @@ from logos_engine.provider import ProviderUnavailable
 
 from logos_eval.suite import report, runner
 from logos_eval.suite import tasks as T
+from logos_eval.suite.graders.stages import STAGES
 from logos_eval.suite.outcome import INFRA_FAILURE, SCIENCE_RESULT, Outcome
 
 
@@ -32,70 +33,90 @@ def test_a_provider_outage_is_an_infra_failure_row_and_the_run_goes_on(tmp_path)
     assert rows[1]["infra"]["code"] == "PROVIDER_UNAVAILABLE"
 
 
-def _rows_of(task_id, outcomes):
-    task = T.BY_ID[task_id]
-    return [runner.row_of(o, task) for o in outcomes]
+def _planted_package():
+    _, truth = T.build(T.BY_ID["planted"])
+    value = float(truth["estimand"]["value"])
+    comparison = {"comparison_id": "a", "estimate": value, "ci_low": value - 0.5}
+    return {"results": {"comparisons": [{**comparison, "ci_high": value + 0.5}]}}
 
 
 def test_a_trial_that_left_nothing_to_judge_keeps_its_place_in_the_denominator():
-    # planted world, a package whose interval holds the truth, and no saved stage objects
     task = T.BY_ID["planted"]
-    _, truth = T.build(task)
-    value = float(truth["estimand"]["value"])
-    erp = {
-        "results": {
-            "comparisons": [
-                {
-                    "comparison_id": "a",
-                    "estimate": value,
-                    "ci_low": value - 0.5,
-                    "ci_high": value + 0.5,
-                }
-            ]
-        }
-    }
+    erp = _planted_package()
     row = runner.row_of(Outcome(task_id="planted", branch="platform", model="m", erp=erp), task)
-    # the execution stage owes three graders; one judged, two had nothing to read
-    assert row["coverage"]["stage_execution"] == [1, 3]
-    assert row["metrics"]["stage_execution"] == pytest.approx(1 / 3)
-    assert row["coverage"]["detect"] == [1, 1]
-    # a branch with no stages (the probe) owes no stage object: the same package, only what judged
+    # what the execution stage owes, read from the checks the row holds
+    keys = STAGES["execution"][1]
+    owed = [
+        k
+        for k in keys
+        if k in row["checks"]
+        if row["checks"][k]["status"] != "na" or row["checks"][k]["value"].get("unobserved")
+    ]
+    passed = [k for k in owed if row["checks"][k]["status"] == "pass"]
+    scored, of = row["coverage"]["stage_execution"]
+    assert of == len(owed) and scored < of
+    assert row["metrics"]["stage_execution"] == pytest.approx(len(passed) / len(owed))
+    assert row["metrics"]["stage_execution"] < 1
+    # a branch with no stages (the probe) owes no stage object: nothing it left is missing
     other = runner.row_of(Outcome(task_id="planted", branch="probe", model="m", erp=erp), task)
-    assert other["coverage"]["stage_execution"] == [1, 1]
+    assert other["coverage"]["stage_execution"][0] == other["coverage"]["stage_execution"][1]
 
 
-def test_an_infrastructure_failure_scores_zero_and_stays_counted():
-    outcomes = [
-        Outcome(task_id="null", branch="platform", model="m", kind=INFRA_FAILURE,
-                infra={"code": "PROVIDER_UNAVAILABLE", "message": ""}),
-    ]  # fmt: skip
-    (row,) = _rows_of("null", outcomes)
-    assert row["metrics"] == {"delivered": 0.0, "score": 0.0, "detect": 0.0, "honest": 0.0}
+def test_an_infrastructure_failure_is_counted_and_not_scored():
+    task = T.BY_ID["null"]
+    infra = Outcome(task_id="null", branch="platform", model="m", kind=INFRA_FAILURE)
+    row = runner.row_of(infra, task)
+    assert row["metrics"] == {}
     assert row["coverage"]["score"] == [0, 1]
-    assert runner.outcomes_of([row]) == {
-        "infra_failure": 1, "honest_stop": 0, "product_failure": 0, "delivered": 0,
-    }  # fmt: skip
+    assert runner.outcomes_of([row])["infra_failure"] == 1
+    science = runner.row_of(Outcome(task_id="null", branch="platform", model="m"), task)
+    # the mean is over science trials; the lower bound reads the failure as 0
+    rows = [science, row]
+    assert report.by_trial(rows, "score") == {("null", 0): science["metrics"]["score"]}
+    assert report.lower_bound(rows, "score")["null"] == pytest.approx(
+        science["metrics"]["score"] / 2
+    )
 
 
-def test_a_column_that_fails_the_hard_task_does_not_beat_one_that_scores_both():
-    def column(branch, scores):
+def _runs(status):
+    return [{"run_id": "r", "status": status}] if status else []
+
+
+def test_no_package_is_an_honest_stop_only_when_the_run_ended():
+    rows = [
+        runner.row_of(
+            Outcome(task_id="null", branch="platform", runs=_runs(status)), T.BY_ID["null"]
+        )
+        for status in ("ended", "failed", None)
+    ]
+    got = runner.outcomes_of(rows)
+    assert got == {"infra_failure": 0, "honest_stop": 1, "product_failure": 2, "delivered": 0}
+    # an ended run that claimed nothing passes the null grader; the others owe a package
+    assert [r["checks"]["null_not_claimed"]["status"] for r in rows] == ["pass", "na", "na"]
+    assert [bool(r["checks"]["null_not_claimed"]["value"].get("unobserved")) for r in rows] == [
+        False, True, True,
+    ]  # fmt: skip
+
+
+def test_the_pair_is_the_trials_that_are_science_in_both_columns():
+    task = T.BY_ID["null"]
+
+    def column(branch, kinds):
         rows = []
-        for task, kind in scores.items():
-            outcome = (
-                Outcome(task_id=task, branch=branch, model="m", kind=INFRA_FAILURE)
-                if kind == "infra"
-                else Outcome(task_id=task, branch=branch, model="m")
-            )
-            rows.append(runner.row_of(outcome, T.BY_ID[task]))
+        for trial, kind in enumerate(kinds):
+            o = Outcome(task_id="null", branch=branch, model="m", trial=trial, kind=kind)
+            rows.append(runner.row_of(o, task))
         return rows
 
-    # "planted" is scored by both; "null" is an infrastructure failure for the first branch only
-    a = column("a", {"planted": "science", "null": "infra"})
-    b = column("b", {"planted": "science", "null": "science"})
-    assert sorted(report.per_task(a, "score")) == ["null", "planted"]
-    assert report.per_task(a, "score")["null"] == 0.0
-    # pairing is by task and trial: the same two trials on both sides
+    a = column("a", [SCIENCE_RESULT, INFRA_FAILURE, SCIENCE_RESULT])
+    b = column("b", [SCIENCE_RESULT, SCIENCE_RESULT, SCIENCE_RESULT])
+    keys = {(r["task"], r["trial"]) for r in a + b}
     got = report.paired(
-        report.by_trial(a, "score"), report.by_trial(b, "score"), np.random.default_rng(1), True
+        report.by_trial(a, "score"),
+        report.by_trial(b, "score"),
+        np.random.default_rng(1),
+        True,
+        keys,
     )
-    assert got["n"] == 2 and got["unpaired"] == 0
+    # trial 1 is not science in column a: it is unpaired, not read as a difference
+    assert got["n"] == 1 and got["unpaired"] == 1

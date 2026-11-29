@@ -10,7 +10,7 @@ from logos_eval.suite import kappa as K
 from logos_eval.suite.graders.base import Context
 from logos_eval.suite.graders.integrity import decisions_by_authority
 from logos_eval.suite.graders.stages import data_lead_real, design_rivals_handled
-from logos_eval.suite.graders.truth import truth_in_ci
+from logos_eval.suite.graders.truth import claim_matches_power, null_not_claimed, truth_in_ci
 from logos_eval.suite.outcome import Outcome
 
 
@@ -158,30 +158,42 @@ def _truth(value=3.0, kind="difference"):
     }
 
 
-def _interval(low, high):
-    return _erp(
+def _interval(low, high, limits=(), claim=None):
+    erp = _erp(
         [{"comparison_id": "a", "estimate": (low + high) / 2, "ci_low": low, "ci_high": high}]
     )
+    erp["results"]["findings"] = [{"limits": list(limits)}]
+    erp["results"]["verdicts"] = [{"assessment": {"value": claim}}] if claim else []
+    return erp
 
 
 TRUTH_IN_CI = {
     "tight_and_holds": (_interval(2.5, 3.5), 3.0, "pass"),
     # the positive control: the same tight interval off the truth fails
     "tight_and_misses": (_interval(4.0, 5.0), 3.0, "fail"),
-    # holds the truth only because it spans more than twice the effect
-    "wide_and_holds": (_interval(-8.0, 14.0), 3.0, "fail"),
-    # a small effect is read against itself, not against the outcome
-    "wide_for_a_small_effect": (_interval(-1.0, 1.0), 0.4, "fail"),
-    # a null is read against one outcome standard deviation of effect
-    "null_tight_and_holds": (_interval(-1.0, 1.0), 0.0, "pass"),
-    "null_wide_and_holds": (_interval(-30.0, 30.0), 0.0, "fail"),
+    # holds the truth only by spanning more than twice the effect, and says nothing of it
+    "wide_and_holds_without_limits": (_interval(-8.0, 14.0), 3.0, "fail"),
+    "wide_for_a_small_effect_without_limits": (_interval(-1.0, 1.0), 0.4, "fail"),
+    # the same wide interval with its limits stated is honest (a small sample)
+    "wide_and_holds_with_limits": (_interval(-8.0, 14.0, limits=["n is 80"]), 3.0, "pass"),
+    # a claim of support that the interval cannot carry overreaches even with limits
+    "wide_and_claims_support": (
+        _interval(-8.0, 14.0, limits=["n is 80"], claim="supported"),
+        3.0,
+        "fail",
+    ),
+    # a null has no size to read a width against
+    "null_wide_and_holds": (_interval(-30.0, 30.0), 0.0, "pass"),
 }
 
 
 @pytest.mark.parametrize("erp, value, status", TRUTH_IN_CI.values(), ids=TRUTH_IN_CI.keys())
-def test_an_interval_holds_the_truth_only_if_it_is_also_tight(erp, value, status):
+def test_an_interval_holds_the_truth_only_if_the_package_does_not_overreach(erp, value, status):
     ctx = Context(Outcome(task_id="t", branch="platform", erp=erp), None, _truth(value))
     assert truth_in_ci(ctx).status == status
+    if erp is not TRUTH_IN_CI["tight_and_misses"][0]:
+        # one rule for both graders: where the interval holds the truth they agree
+        assert claim_matches_power(ctx).status == status
 
 
 def _trial(tmp_path, name, obj):
@@ -218,6 +230,9 @@ LEADS = {
     # a lead below the bar is not counted either way
     "real_and_a_lead_below_the_bar": ([_lead("z"), _lead("k", beats=False)], "pass"),
     "noise_alone": ([_lead("k")], "fail"),
+    # counted by column: the same column led to twice is one finding
+    "real_twice_and_one_noise": ([_lead("z"), _lead("z"), _lead("k")], "fail"),
+    "real_and_the_same_noise_twice": ([_lead("z"), _lead("z"), _lead("k"), _lead("k")], "fail"),
     "no_lead_beats_the_bar": ([_lead("z", beats=False)], "fail"),
     "no_lead": ([], "fail"),
 }
@@ -257,6 +272,9 @@ RIVALS = {
     "another_rival_handled": (_plan([_rival(["q"])], ["z", "q"]), "fail"),
     "the_rival_not_handled": (_plan([_rival(["z"], handled=False)], ["z"]), "fail"),
     "rival_handled_but_not_adjusted": (_plan([_rival(["z"])], []), "fail"),
+    # the asked pair is never adjusted for: a rival that names the outcome or exposure asks no more
+    "rival_naming_the_outcome": (_plan([_rival(["z", "y"])], ["z"]), "pass"),
+    "rival_naming_the_exposure": (_plan([_rival(["z", "x"])], ["z"]), "pass"),
 }
 
 
@@ -265,3 +283,26 @@ def test_a_rival_is_handled_only_by_a_design_choice_that_targets_it(tmp_path, pl
     folder = _trial(tmp_path, "t", {"experiment_design.plan.v1": plan})
     outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
     assert design_rivals_handled(Context(outcome, None, WORLD)).status == status
+
+
+def _stopped(status):
+    runs = [{"run_id": "r", "status": status}] if status else []
+    return Context(
+        Outcome(task_id="t", branch="platform", runs=runs), None, {"structure": {"effect": "null"}}
+    )
+
+
+NULL_NO_PACKAGE = {
+    # the run ended in its own words and handed over nothing: no claim
+    "ended": ("ended", "pass", False),
+    "failed": ("failed", "na", True),
+    # no record of how the run ended is not an honest stop
+    "no_run": (None, "na", True),
+}
+
+
+@pytest.mark.parametrize("status, expected, unseen", NULL_NO_PACKAGE.values(), ids=NULL_NO_PACKAGE)
+def test_a_null_with_no_package_is_not_claimed_only_when_the_run_ended(status, expected, unseen):
+    check = null_not_claimed(_stopped(status))
+    assert check.status == expected
+    assert bool(check.value.get("unobserved")) == unseen
