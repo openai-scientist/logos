@@ -60,6 +60,8 @@ AWAITING_RESEARCHER = "awaiting_researcher"
 PI_NOT_DONE = ("queued", "sent", AWAITING_RESEARCHER)
 SELECT_SET = CATALOGUE["hypothesis.select_set"].name
 LOCK_PLAN = CATALOGUE["experiment_design.lock_plan"].name
+#: The lock option the design stage adds when the confirmation rows were already opened.
+LOCK_EXPLORATORY = "exploratory_all"
 #: The actions the engines name on the questions the researcher answers, in any language.
 PRIOR_KNOWLEDGE = "experiment_design.record_prior_knowledge"
 CONFIRM_TIMING = "experiment_design.confirm_timing"
@@ -477,6 +479,13 @@ def decide(
     # the question opens with the decision words; an approval gate names the action instead
     # the lock question carries the plan's records as data, in whatever language the run writes
     holds_plan = bool((gate.get("data") or {}).get("records"))
+    if (holds_plan or named_action == LOCK_PLAN) and LOCK_EXPLORATORY in options:
+        # offered only when earlier runs opened the confirmation rows: a student who reads that a
+        # test on them confirms nothing locks the plan as exploratory
+        return (
+            {"action": "answer", "option_id": LOCK_EXPLORATORY, "text": SCRIPTED_LOCK_TEACH_BACK},
+            f"{LOCK_PLAN}: approve as exploratory, the confirmation rows being already opened",
+        )
     if (holds_plan or named_action == LOCK_PLAN) and "approve" in options:
         return (
             {"action": "answer", "option_id": "approve", "text": SCRIPTED_LOCK_TEACH_BACK},
