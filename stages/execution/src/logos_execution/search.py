@@ -26,7 +26,7 @@ from typing import Any
 from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
-from logos_contract.jobs import BundleAsk, BundleSplit, JobLimits
+from logos_contract.jobs import DERIVE_KINDS, BundleAsk, BundleSplit, JobLimits
 from logos_engine import EnvelopeRefused, RunContext, research_ledger
 from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace, requests
@@ -88,7 +88,10 @@ CODE_CONTRACT = (
     "with the keys value, ci_low, ci_high, ci90_low, ci90_high, p_value and n_used: the estimate "
     "of the effect of the exposure on the outcome that the committed code gives on the "
     "confirmation rows. The frame holds the outcome, the exposure and the covariates of the main "
-    "program, nothing else, with the dataset's own values (no transform of the plan is applied). "
+    "program, nothing else, with the dataset's own values (no transform of the plan is applied), "
+    "except a column the plan derives from numeric columns (a ratio, difference, product, log or "
+    "z-score): the runner makes it from the plan's recipe, empty where a source is missing or the "
+    "ratio is undefined, and the columns it reads are not in the frame unless you ask for them. "
     "The sandbox offers these modules and no others: numpy, pandas, scipy, statsmodels (with "
     "patsy and formulaic), scikit-learn (import sklearn), pyarrow and the standard library. A "
     "module outside this list fails the import (torch, tensorflow, xgboost, lightgbm, pygam, "
@@ -268,14 +271,42 @@ def _first(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
+def derivations(program: dict[str, Any]) -> list[dict[str, Any]]:
+    """The transforms of the program that the runner makes a column of the approach with: a ratio,
+    difference, product, log or z-score that writes a new column which the outcome, the exposure
+    or a covariate names, with those that make the columns they read, in the program's order."""
+    roles = {
+        str(n)
+        for key in ("outcome", "exposure", "covariates")
+        for n in (program.get(key) if isinstance(program.get(key), list) else [program.get(key)])
+        if n
+    }
+    steps = [
+        t
+        for t in program.get("transforms") or []
+        if t.get("kind") in DERIVE_KINDS and t.get("into") and t["into"] not in t["variables"]
+    ]
+    needed, kept = set(roles), []
+    for step in reversed(steps):
+        if step["into"] in needed:
+            kept.append({k: step[k] for k in ("kind", "variables", "into")})
+            needed |= set(step["variables"])
+    return kept[::-1]
+
+
 def columns_of(program: dict[str, Any]) -> list[str]:
     """The columns an approach is given: the variables of the hypothesis's main program, as the
-    file holds them. An outcome a transform of the program makes ("Target = Dropout") is not a
+    file holds them. A column the runner derives from the program's recipe (``derivations``) is
+    given as it is. An outcome another transform of the program makes ("Target = Dropout") is not a
     column of the file: the approach is given the columns it is made from, and its code makes it."""
     found: list[str] = []
-    for name in outcome_sources(program):
-        if name and str(name) not in found:
-            found.append(str(name))
+    made = {step["into"] for step in derivations(program)}
+    for outcome in program.get("outcome") or []:
+        for name in (
+            [outcome] if outcome in made else outcome_sources({**program, "outcome": [outcome]})
+        ):
+            if name and str(name) not in found:
+                found.append(str(name))
     for key in ("exposure", "covariates"):
         value = program.get(key)
         for name in value if isinstance(value, list) else [value]:
@@ -312,6 +343,7 @@ def _request(
         filename=str(source.get("filename") or "dataset"),
         code=code,
         columns=[*columns_of(program), *(c for c in extra_columns if c not in columns_of(program))],
+        derive=derivations(program),
         split=BundleSplit(
             fractions=fractions,
             unit_column=tables.split_unit(snapshot),
@@ -368,6 +400,12 @@ def cause_facts(cause: dict[str, Any] | None) -> str:
     return f" [{', '.join(parts)}]"
 
 
+def _emptied(found: Any) -> dict[str, Any]:
+    """The rows where each derived column is empty, as the runner counted them (none: fewer than
+    its floor); nothing when the approach was given no derived column."""
+    return {"derived_empty": dict(found.derived_empty)} if found.derived_empty else {}
+
+
 def classify(result: JobResult, settings: ExecutionSettings) -> dict[str, Any]:
     """The status of an approach and what the run gave, from the job result alone."""
     found = result.bundle
@@ -382,6 +420,7 @@ def classify(result: JobResult, settings: ExecutionSettings) -> dict[str, Any]:
             "status": SCORED,
             "n_rows": found.n_rows,
             "diagnostics": found.diagnostics.model_dump(mode="json"),
+            **_emptied(found),
         }
     return _not_computed(result)
 
@@ -400,6 +439,7 @@ def classify_estimate(result: JobResult) -> dict[str, Any]:
             "n_rows": found.n_rows,
             "estimate": found.estimate.model_dump(mode="json"),
             "support": found.support,
+            **_emptied(found),
         }
     return _not_computed(result)
 

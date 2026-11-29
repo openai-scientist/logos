@@ -40,6 +40,14 @@
           ],
           "default": null
         },
+        "derive": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "title": "Derive",
+          "type": "array"
+        },
         "exposure": {
           "anyOf": [
             {
@@ -606,6 +614,61 @@
         }
       },
       "title": "TableRecipe",
+      "type": "object"
+    },
+    "Transform": {
+      "additionalProperties": false,
+      "description": "A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``\nderive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that\norder (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Into"
+        },
+        "kind": {
+          "enum": [
+            "reverse",
+            "collapse",
+            "binarize",
+            "scale_sum",
+            "scale_mean",
+            "log",
+            "zscore",
+            "ratio",
+            "difference",
+            "product"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "variables": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "variables"
+      ],
+      "title": "Transform",
       "type": "object"
     },
     "ValueLabel": {

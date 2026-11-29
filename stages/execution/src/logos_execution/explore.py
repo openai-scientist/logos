@@ -192,6 +192,23 @@ def _run_job(ctx: RunContext, request: Any, settings: Any) -> Any:
     )
 
 
+def _state_empty_rows(ws: Workspace, hid: str, ran: dict[str, Any]) -> None:
+    """A limit of the tree for each derived column the runner left empty in some rows: those rows
+    are not in the analysis, and the package says how many."""
+    found = tree.state(ws)
+    for column, count in (ran.get("derived_empty") or {}).items():
+        if count == 0:
+            continue
+        rows = f"{count} of {ran['n_rows']}" if count is not None else f"a few of {ran['n_rows']}"
+        said = (
+            f"{column} (derived for {hid}) is empty in {rows} exploration rows, where a source is "
+            "missing or the ratio is undefined; those rows are not in an analysis that reads it"
+        )
+        if said not in found["limits"]:
+            found["limits"].append(said)
+    tree.save(ws, found)
+
+
 def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool) -> None:
     """The node's code in the sandbox on the exploration rows: the held-out diagnostics when
     ``scored`` (the fit that ranks it), then the estimate."""
@@ -210,6 +227,7 @@ def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool
     ran = search.classify_estimate(_run_job(ctx, request, settings))
     if _job_failed(node, ran):
         return
+    _state_empty_rows(ws, node["hypothesis_id"], ran)
     _record_estimate(node, ran["estimate"], None)
 
 

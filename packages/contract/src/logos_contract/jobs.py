@@ -15,6 +15,7 @@ from .artifacts.dataset import (
     Summary,
     Variable,
 )
+from .artifacts.experiment_design import PAIR_KINDS, Transform
 from .base import ContractModel
 from .disclosure import DEFAULT_MIN_CELL
 from .envelope import EnvelopeReceipt
@@ -23,6 +24,8 @@ from .envelope import EnvelopeReceipt
 #: scores the bundle's fit hooks by k-fold on the exploration rows and returns no estimate;
 #: ``confirm`` runs ``analyze`` once on the confirmation rows, for the code a commit names.
 BundlePurpose = Literal["explore", "search", "confirm"]
+#: The transforms a bundle ask may have the runner make a column with.
+DERIVE_KINDS = (*PAIR_KINDS, "log", "zscore")
 #: Why a confirm bundle gave no result, the only account of it before the unseal.
 ConfirmFailure = Literal[
     "code_error", "timeout", "not_converged", "mismatch", "firewall", "unavailable", "other"
@@ -228,6 +231,11 @@ class BundleAsk(ContractModel):
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
     code: str = Field(min_length=1, max_length=200_000)
     columns: list[str] = Field(min_length=1)
+    # Columns the plan derives from numeric columns of the file (a ratio, difference, product, log
+    # or z-score with an ``into``), in order. The runner makes them on the rows of the part it
+    # hands over, from the recipe, so a z-score never reads the other part's rows. A name made here
+    # may stand in ``columns``, ``outcome`` and ``exposure``; the columns it reads need not.
+    derive: list[Transform] = []
     split: BundleSplit
     control: BundleControl | None = None
     # The digest of the part labels of the run's split, set by the Platform, never by the stage.
@@ -249,6 +257,11 @@ class BundleAsk(ContractModel):
 
     @model_validator(mode="after")
     def _purpose_has_its_inputs(self) -> "BundleAsk":
+        for step in self.derive:
+            if step.kind not in DERIVE_KINDS or not step.into:
+                raise ValueError(
+                    f"a derived column is made by {', '.join(DERIVE_KINDS)} into a name"
+                )
         if self.purpose != "explore" and self.control is not None:
             raise ValueError("only an explore bundle runs the negative control")
         if self.purpose == "search":
@@ -456,6 +469,12 @@ class BundleResult(ContractModel):
     # one, and none when fewer than ``min_cell`` units. The runner counts it, so two computations
     # of one analysis can be told apart by what their ``n_used`` counts.
     n_units: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # For each column the ask derived, the rows of the part where it is empty (a source missing, or
+    # undefined such as a ratio over 0); none when fewer than ``min_cell`` rows, so a count of a
+    # few rows is not released.
+    derived_empty: dict[str, int | None] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     estimate: BundleEstimate | None = None
     negative_control: NegativeControl | None = None
     diagnostics: BundleDiagnostics | None = None  # a search bundle only; it has no estimate
