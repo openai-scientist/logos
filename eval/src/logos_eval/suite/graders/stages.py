@@ -28,7 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from logos_eval.suite.graders.base import Check, Context, na, partial, passed
+from logos_eval.suite.graders.base import Check, Context, na, partial, passed, unobserved
 
 SNAPSHOT = "dataset.snapshot.v1"
 HYPOTHESES = "hypothesis.set.v1"
@@ -60,7 +60,7 @@ def _need(ctx: Context, key: str, *names: str, truth: bool = True) -> list[Any] 
     for name in names:
         obj = _object(ctx, name)
         if obj is None:
-            return na(key, f"the trial saved no {name}")
+            return unobserved(key, f"the trial saved no {name}")
         found.append(obj)
     return found
 
@@ -111,7 +111,7 @@ def data_question_mapped(ctx: Context) -> Check:
         ):
             by_kind.setdefault(kind, set()).add(str((d.get("value") or {}).get("column")))
     if not by_kind:
-        return na(key, "the agent proposed no mapping of the question to columns")
+        return unobserved(key, "the agent proposed no mapping of the question to columns")
     exposure, outcome = by_kind.get("exposure", set()), by_kind.get("outcome", set())
     return passed(
         exposure == {q["exposure"]} and outcome == {q["outcome"]},
@@ -294,7 +294,7 @@ def hyp_gap_chosen(ctx: Context) -> Check:
         for g in d.get("value") or []
     ]
     if not gaps:
-        return na(key, "the agent recorded no gap")
+        return unobserved(key, "the agent recorded no gap")
     on_pair = [
         g
         for g in gaps
@@ -323,7 +323,7 @@ def design_adjustment(ctx: Context) -> Check:
         return passed(False, key, "the plan holds no hypothesis")
     used = _agent_adjustment(got[0], h.get("id"))
     if used is None:
-        return na(key, "the adjustment set was not the agent's proposal")
+        return unobserved(key, "the adjustment set was not the agent's proposal")
     missing = [c for c in required if c not in used]
     wrong = [c for c in used if c in excluded]
     return passed(
@@ -374,7 +374,7 @@ def design_rivals_handled(ctx: Context) -> Check:
         return passed(False, key, "the plan holds no hypothesis")
     proposed = _agent_adjustment(got[0], planned.get("id"))
     if proposed is None:
-        return na(key, "the adjustment set was not the agent's proposal")
+        return unobserved(key, "the adjustment set was not the agent's proposal")
     handled = {
         c
         for r in planned.get("rivals") or []
@@ -472,7 +472,7 @@ def exec_variants_computed(ctx: Context) -> Check:
         return got
     variants = _variants(ctx, got[0])
     if not variants:
-        return na(key, "no confirmatory answer was computed")
+        return unobserved(key, "no confirmatory answer was computed")
     short = [h for h, v in variants.items() if not any(v)]
     return passed(
         not short,

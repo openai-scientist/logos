@@ -53,3 +53,10 @@ def partial(key: str, detail: str, **value: Any) -> Check:
 
 def na(key: str, why: str) -> Check:
     return Check(key, NA, why)
+
+
+def unobserved(key: str, why: str) -> Check:
+    """``na`` for a grader that applies to the task but whose evidence the trial did not leave: the
+    suite keeps it in the denominator of a score (not passed) and reports it as not covered,
+    where a plain ``na`` (the task plants nothing for it) leaves the denominator."""
+    return Check(key, NA, why, {"unobserved": True})

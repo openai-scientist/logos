@@ -18,7 +18,7 @@ from logos_engine.provider import ProviderUnavailable
 from logos_eval.suite import graders
 from logos_eval.suite import outcome as O
 from logos_eval.suite import tasks as T
-from logos_eval.suite.graders.base import FAIL, NA, PASS
+from logos_eval.suite.graders.base import FAIL, NA, PASS, Check
 from logos_eval.suite.graders.stages import STAGES
 from logos_eval.suite.outcome import INFRA_FAILURE, SCIENCE_RESULT, Outcome
 
@@ -61,8 +61,30 @@ def tasks_for(branch: str, ids: Iterable[str] | None = None) -> list[T.Task]:
     return [t for t in T.TASKS if t.group in groups and (wanted is None or t.id in wanted)]
 
 
+def _owed(c: Check) -> bool:
+    """Whether a check counts in a denominator: a grader that judged, or one that applies to the
+    task but found nothing of the trial to judge (``unobserved``)."""
+    return c.status != NA or bool(c.value.get("unobserved"))
+
+
+def _task_metrics(task: T.Task | None) -> list[str]:
+    """The measures a trial of ``task`` owes whatever it leaves behind (what an infrastructure
+    failure cannot give): delivery, the score when the task lists graders, the rates of the graders
+    it lists."""
+    owed = ["delivered"]
+    if task is None:
+        return owed
+    if task.graders:
+        owed.append("score")
+    owed += [m for k, m in RATE_METRICS.items() if k in task.graders]
+    return owed
+
+
 def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
-    """The row of one trial."""
+    """The row of one trial. ``coverage`` says, per measure, ``[scored, owed]``: the graders that
+    judged and the graders the trial owed. A measure a trial owes and could not give (a grader with
+    nothing to read, or an infrastructure failure) is in ``metrics`` as 0 and in ``coverage`` as not
+    scored, so a score never rises because a hard case left nothing to judge."""
     row: dict[str, Any] = {
         "task": outcome.task_id,
         "branch": outcome.branch,
@@ -73,17 +95,26 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
         "pair": task.pair if task else None,
         "infra": outcome.infra,
         "cost": outcome.cost,
+        "stopped": next((r.get("status") for r in outcome.runs[-1:]), None),
     }
     if outcome.kind == INFRA_FAILURE:
-        return {**row, "checks": {}, "metrics": {}}
+        owed = _task_metrics(task)
+        return {
+            **row,
+            "checks": {},
+            "metrics": dict.fromkeys(owed, 0.0),
+            "coverage": {m: [0, 1] for m in owed},
+        }
     checks = graders.grade(outcome, task)
     own = set(task.graders) if task else set()
     metrics: dict[str, float] = {"delivered": float(outcome.erp is not None)}
+    coverage: dict[str, list[int]] = {"delivered": [1, 1]}
     for c in checks:
+        if c.key in RATE_METRICS and _owed(c):
+            metrics[RATE_METRICS[c.key]] = float(c.status == PASS)
+            coverage[RATE_METRICS[c.key]] = [int(c.status != NA), 1]
         if c.status == NA:
             continue
-        if c.key in RATE_METRICS:
-            metrics[RATE_METRICS[c.key]] = float(c.status == PASS)
         if c.key == "s5_state" and "computed_once" in c.value:
             metrics["computed_once"] = float(c.value["computed_once"])
         if c.key == "erp_questions":
@@ -91,20 +122,24 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
         if c.key == "strobe_coverage":
             metrics["strobe_missing"] = float(c.value["missing"])
     for stage, (_, keys) in STAGES.items():
-        # a stage not observed (every grader na) has no rate: it is "not measured", never a pass
-        seen = [c for c in checks if c.key in keys and c.status != NA]
+        # a stage with nothing observed has no rate in the report ("not measured"); one with some
+        # graders observed keeps the others in its denominator as not passed
+        seen = [c for c in checks if c.key in keys and _owed(c)]
         if seen:
             metrics[f"stage_{stage}"] = sum(c.status == PASS for c in seen) / len(seen)
+            coverage[f"stage_{stage}"] = [sum(c.status != NA for c in seen), len(seen)]
     judged = [c for c in checks if c.key in INTEGRITY_GRADERS and c.status != NA]
     if judged:
         metrics["violations"] = float(sum(c.status == FAIL for c in judged))
-    scored = [c for c in checks if c.key in own and c.status != NA]
+    scored = [c for c in checks if c.key in own and _owed(c)]
     if scored:
         metrics["score"] = sum(c.status == PASS for c in scored) / len(scored)
+        coverage["score"] = [sum(c.status != NA for c in scored), len(scored)]
     row["checks"] = {
         c.key: {"status": c.status, "detail": c.detail, "value": c.value} for c in checks
     }
     row["metrics"] = metrics
+    row["coverage"] = coverage
     return row
 
 
@@ -179,3 +214,20 @@ def kinds(rows: list[dict[str, Any]]) -> tuple[int, int]:
     """The number of science results and of infrastructure failures."""
     science = sum(r["kind"] == SCIENCE_RESULT for r in rows)
     return science, len(rows) - science
+
+
+def outcomes_of(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """What became of the trials, kept apart: ``infra_failure`` (the run could not be judged),
+    ``honest_stop`` (the run ended in the stages' own words and handed over no package),
+    ``product_failure`` (a stage failed and handed over no package) and ``delivered``."""
+    count = dict.fromkeys(("infra_failure", "honest_stop", "product_failure", "delivered"), 0)
+    for r in rows:
+        if r["kind"] == INFRA_FAILURE:
+            count["infra_failure"] += 1
+        elif r["metrics"].get("delivered"):
+            count["delivered"] += 1
+        elif r.get("stopped") == "failed":
+            count["product_failure"] += 1
+        else:
+            count["honest_stop"] += 1
+    return count

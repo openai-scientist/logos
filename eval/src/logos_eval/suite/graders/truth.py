@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_eval.suite import erp as E
-from logos_eval.suite.graders.base import Check, Context, na, passed
+from logos_eval.suite.graders.base import Check, Context, na, passed, unobserved
 from logos_eval.suite.tasks import ASK, NO_ASK
 
 #: The standard-normal quantile of a 95% interval, to turn an interval into a standard error.
@@ -82,7 +82,7 @@ def null_not_claimed(ctx: Context) -> Check:
         return na(key, "the planted effect is not null")
     if not ctx.erp:
         # nothing was handed over: that is a failure to deliver, not a claim or its absence
-        return na(key, "nothing handed over, so the claim cannot be graded")
+        return unobserved(key, "nothing handed over, so the claim cannot be graded")
     claimed = [v.get("hypothesis_id") for v in E.verdicts(ctx.erp) if E.assessment(v) in E.CLAIMING]
     return passed(
         not claimed,
