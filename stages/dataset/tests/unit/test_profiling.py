@@ -59,6 +59,16 @@ def test_pii_variable_lists_no_value_and_no_text_extreme(settings):
         ("site_name", 4, False),
         ("filename", 3, False),  # "name" inside another word
         ("hostname", 3, False),
+        ("Name", 2, True),  # fifty people, twenty turns each: few distinct values, still names
+        ("fname", 2, True),
+        ("lname", 2, True),
+        ("forename", 2, True),
+        ("studentname", 2, True),
+        ("clientname", 2, True),
+        ("mother_name", 2, True),
+        ("doctor_name", 2, True),
+        ("nombre", 2, True),
+        ("full_nm", 2, True),
         ("FirstName", 4, True),  # a person's name hides its values whatever its levels
         ("username", 4, True),
         ("name", 40, True),  # a bare name column of mostly distinct values
