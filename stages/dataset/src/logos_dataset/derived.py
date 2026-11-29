@@ -485,6 +485,32 @@ def wide_count(ws: Workspace, run: dict[str, Any]) -> str | None:
     return f"{held} ({failing / checked:.1%})" if held.split()[0].isdigit() else held
 
 
+#: The marks of a rule that no passage or answer backs: it is the assistant's reading or what the
+#: file shows.
+_UNBACKED = ("model", "file")
+
+
+def bounds_from_data(ws: Workspace, check: dict[str, Any]) -> list[str]:
+    """The bounds (``min``, ``max``) of a range check that an unbacked rule took from the data: a
+    bound equal to the lowest or highest value the data card shows for its column. Such a bound
+    rules out no row, so the check passes by construction and is no test of the column."""
+    if check.get("kind") != "range" or check.get("source_mark") not in _UNBACKED:
+        return []
+    column = check["columns"][0]
+    found = next(
+        (v for v in (ws.get("data_card") or {}).get("variables") or [] if v["name"] == column), {}
+    )
+    summary = found.get("summary") or {}
+    params = check.get("params") or {}
+    return [
+        bound
+        for bound in ("min", "max")
+        if params.get(bound) is not None
+        and summary.get(bound) is not None
+        and float(f"{float(params[bound]):.6g}") == summary[bound]
+    ]
+
+
 def wide_failures(ws: Workspace) -> list[dict[str, Any]]:
     """The checks that fail on more than ``check_fail_share_max`` of the rows they read and whose
     rule no researcher confirmed, each with its columns and a sentence of counts from code. A wrong

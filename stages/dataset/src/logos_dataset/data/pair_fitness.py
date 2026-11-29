@@ -447,7 +447,20 @@ def _touches(finding: Finding, exposure: str, outcome: str) -> bool:
     return bool({exposure, outcome} & named)
 
 
-def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
+def _is_defect(finding: Finding, limits: DatasetSettings) -> bool:
+    """Whether a measurement finding says the column may not measure what it is read as. An end of
+    a scale that holds fewer rows than ``floor_ceiling_share``, and the zeros an outcome is
+    reported with, are reported for the researcher to read and say that they are no defect."""
+    if finding.check_id != FLOOR_CEILING or finding.statistic is None:
+        return True
+    if finding.statistic.name == "zero_share":
+        return False
+    return float(finding.statistic.value) >= limits.floor_ceiling_share
+
+
+def _measurement(
+    exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
+) -> PairDimension:
     reasons = [
         f"{r['column']} is a proxy for what the question asks"
         for r in facts.question_map
@@ -468,7 +481,9 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
         for check_id, columns in dict.fromkeys(
             (f.check_id, tuple(f.columns))
             for f in facts.findings
-            if f.check_id in _MEASUREMENT_CHECKS and _touches(f, exposure, outcome)
+            if f.check_id in _MEASUREMENT_CHECKS
+            and _touches(f, exposure, outcome)
+            and _is_defect(f, limits)
         )
     ]
     if reasons:
@@ -907,7 +922,7 @@ def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]
                 exposure=exposure,
                 outcome=outcome,
                 timing=_timing(exposure, outcome, facts),
-                measurement=_measurement(exposure, outcome, facts),
+                measurement=_measurement(exposure, outcome, facts, limits),
                 sample_strength=strength,
                 missing=_missing(exposure, outcome, facts, limits),
                 positivity=_positivity(exposure, outcome, facts, limits.min_cell),

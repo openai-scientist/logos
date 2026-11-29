@@ -22,13 +22,28 @@ from logos_tables.masks import (
     settled_mask,
     valid_mask,
 )
+from logos_tables.numeric_anomalies import holds_suspect_code
 from logos_tables.options import ProfileOptions
 from logos_tables.reading import Loaded
 from logos_tables.scales import Scale, read_scale
 
 # id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
 _ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
-_PII_NAME = re.compile(r"(?i)e-?mail|phone|name|address|(?<![a-z])ip(?![a-z])")
+_PII_NAME = re.compile(r"(?i)e-?mail|phone|address|(?<![a-z])ip(?![a-z])")
+# A column that is named as a name hides its values: showing a person's name is the harm, hiding
+# the levels of a treatment is not. Only a name of a known harmless thing (a file, a site, a drug)
+# is hidden when most of its values differ, as a person's names do.
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_NAME_WORDS = frozenset(("nm", "nombre"))
+_HARMLESS = frozenset(
+    (
+        "file", "host", "sheet", "table", "column", "variable", "domain", "path", "class", "group",
+        "treatment", "site", "drug", "product", "brand", "category", "medication", "country",
+        "city", "region", "school", "hospital", "clinic", "department", "study", "project",
+        "item", "scale", "arm", "city", "state", "company", "species", "test", "method",
+    )
+)  # fmt: skip
+_NAME_DISTINCT_SHARE = 0.2
 _EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 _PHONE = r"^\+?[\d\s().-]{9,}$"
 _URL = r"^(?:https?://|www\.)\S+$"
@@ -53,8 +68,6 @@ _FLAG_ORDER = (
     "possible_strata",
     "date",
 )
-_NINES = re.compile(r"^-?9+(\.0+)?$")
-_FENCE = 3.0
 _WEIGHT_NAME = re.compile(r"(?i)(^|_)(w|wt|wgt|weight|pweight|finalwt|perwt)\d*($|_)")
 _CLUSTER_NAME = re.compile(r"(?i)(psu|cluster|clust|school|village|household|hh_?id)")
 _STRATA_NAME = re.compile(r"(?i)strat")
@@ -90,21 +103,10 @@ def _significant(value: float) -> float:
 
 
 def _possible_missing_code(numbers: pd.Series | None) -> bool:
-    """A column whose lowest or highest cell is a run of nines (``-99``, ``9999``) far outside
-    the other values. An age of 99 among ages 20 to 60 is not flagged; ``-99`` is."""
-    if numbers is None or len(numbers) < 4:
-        return False
-    for extreme in (numbers.min(), numbers.max()):
-        if not _NINES.match(number_text(float(extreme))):
-            continue
-        rest = numbers[numbers != extreme]
-        if rest.empty:
-            continue
-        q1, q3 = np.percentile(rest.to_numpy(), [25, 75])
-        spread = _FENCE * (q3 - q1)
-        if extreme < q1 - spread or extreme > q3 + spread:
-            return True
-    return False
+    """A column that holds a value a missing-code finding would name: a shared value at an end far
+    from the rest (``-99``, ``9999``), a short row of nines or 97/98 above the rest, or a 0 below
+    every other value. Only a candidate: the data dictionary and the researcher say what it is."""
+    return numbers is not None and len(numbers) >= 4 and holds_suspect_code(numbers)
 
 
 def _possible_weight(name: str, cells: Cells) -> bool:
@@ -209,8 +211,26 @@ def _open_ended(cells: Cells, n_distinct: int, settings: ProfileOptions) -> bool
     return bool((words * tail).sum() / tail.sum() >= _OPEN_WORDS)
 
 
-def _pii(name: str, cells: Cells) -> bool:
-    if _PII_NAME.search(name):
+def _name_column(name: str, cells: Cells, n_distinct: int | None) -> bool:
+    """Whether ``name`` says the column holds names: a word that is ``name``, ``nm``, ``nombre`` or
+    ends in ``name`` (``fname``, ``studentname``). The column is hidden unless the word before it
+    is a harmless thing (``site_name``, ``filename``), which hides only when at least a fifth of the
+    values differ."""
+    words = [w.lower() for w in _WORDS.findall(name)]
+    for i, w in enumerate(words):
+        if w in _NAME_WORDS or w.endswith("name"):
+            stem = w[:-4] if w.endswith("name") else ""
+            before = stem or (words[i - 1] if i else "")
+            if before not in _HARMLESS:
+                return True
+            return bool(
+                n_distinct and cells.n_valid and n_distinct / cells.n_valid >= _NAME_DISTINCT_SHARE
+            )
+    return False
+
+
+def _pii(name: str, cells: Cells, n_distinct: int | None) -> bool:
+    if _PII_NAME.search(name) or _name_column(name, cells, n_distinct):
         return True
     if cells.vtype != "string" or cells.text_codes or cells.text is None or cells.text.empty:
         return False
@@ -375,7 +395,7 @@ def _variable(
         and n_distinct / cells.n_valid > _NEAR_UNIQUE
     ):
         flags.append("near_unique")
-    if _pii(name, cells):
+    if _pii(name, cells, n_distinct):
         flags.append("possible_pii")
     if cells.vtype == "numeric" and _possible_missing_code(cells.numbers):
         flags.append("possible_missing_code")

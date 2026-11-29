@@ -445,28 +445,31 @@ def _unshown(ws: Any) -> bool:
     return bool(read.get("parts")) and not read.get("shown")
 
 
-def ask_provenance(ctx: Any, ws: Any, said: str = "") -> None:
+def ask_provenance(ctx: Any, ws: Any, said: str = "") -> bool:
     """Ask where the data came from in the first pass, by code, when the agent did not: the same
     question set_provenance puts, with the same prefill, asked once and uncounted. Only the
     researcher's approval of it as shown records it; a researcher who is away and an agent's
     answer record nothing, and the agent may ask again. Words the researcher typed at it (or at
     any other provenance question) are read into parts by code and shown back on a screen of
-    their own, with the quote of each part; a typed correction there is read again."""
+    their own, with the quote of each part; a typed correction there is read again. Returns whether
+    a question was put to the researcher: a run that asks only what it owes does not put this one,
+    and the stage's decision is recorded so the question counts as met, not as asked."""
     attributes = ws.get("source_attributes")
     stamp = _stamp(attributes)
     asked = ws.get(PROVENANCE_ASKED)
     open_attributes = bool(attributes) and not attributes.get("confirmed")
     if not _unshown(ws):
         if asked and asked.get("attributes") == stamp:
-            return  # asked about these statements already
+            return False  # asked about these statements already
         # a recorded answer is asked again only for statements about the source nobody confirmed
         if ws.get("provenance") is not None and not open_attributes:
-            return
+            return False
     if owed(ctx):
         _decide(ws)
-        return
+        put(ws, PROVENANCE_ASKED, {"asked": False, "attributes": stamp}, Actor.code)
+        return False
     if policy_for(ctx.request).presence is Presence.away:
-        return
+        return False
     question, options, answer = _present(ctx, ws, said)
     put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": stamp}, Actor.code)
     for _ in range(READ_ROUNDS):
@@ -484,6 +487,7 @@ def ask_provenance(ctx: Any, ws: Any, said: str = "") -> None:
     elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
         why = "a typed answer that states no part of the record is not an approval of it"
         ctx.assume(question, [o.label for o in options], options[1].label, why)
+    return True
 
 
 def _decide(ws: Any) -> None:

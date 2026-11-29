@@ -18,11 +18,12 @@ from logos_tables.screening.registry import CHECKS
 
 from logos_dataset import screen
 from logos_dataset.data.recipe import SUSPICION_KINDS, UNCONFIRMED_RULE
-from logos_dataset.workspace import anomalies_of, findings_of
+from logos_dataset.workspace import anomalies_of, findings_of, outcome_column
 
 FOUND = "found"
 NONE_FOUND = "none_found"
 NOT_APPLICABLE = "not_applicable"
+LEAKAGE = "leakage"
 _KEPT_BOTH_WAYS = (*SUSPICION_KINDS, UNCONFIRMED_RULE)
 
 
@@ -43,6 +44,16 @@ def _row(
     return {**row, "result": NONE_FOUND}
 
 
+def _leakage_read(ws: Any) -> list[Any] | None:
+    """The leakage flags that ``define_outcome`` computed for the outcome now in force, or None
+    when it has not judged them. The screening skips its own leakage check as ``not_read`` while
+    no outcome is declared, and that entry is stale once the outcome has read the columns."""
+    held = ws.get("leakage") or {}
+    if not held.get("judged") or held.get("outcome") != outcome_column(ws):
+        return None
+    return list(held.get("flags") or [])
+
+
 def _checks(ws: Any) -> list[dict[str, Any]]:
     skipped = ws.get(screen.SKIPPED_CHECKS)
     if skipped is None:  # no screening has answered: nothing ran, so nothing is said
@@ -52,6 +63,9 @@ def _checks(ws: Any) -> list[dict[str, Any]]:
     rows = []
     for check in CHECKS:
         found = sum(1 for f in findings if f["check_id"] == check.id)
+        if check.id == LEAKAGE and not found and (read := _leakage_read(ws)) is not None:
+            rows.append(_row(check, len(read), [], None))  # the outcome's own reading stands
+            continue
         reasons = list(
             dict.fromkeys(s["reason"] for s in skipped if s["check_id"] == check.id and s["reason"])
         )

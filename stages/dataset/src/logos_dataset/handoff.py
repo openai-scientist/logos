@@ -50,6 +50,7 @@ from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.card_words import in_language
 from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
+    bounds_from_data,
     cleaned_card,
     pair_fitness_of,
     sensitivity_requests,
@@ -63,7 +64,7 @@ from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
 from logos_dataset.tools.fitness import signal_not_fit
-from logos_dataset.tools.provenance import DOCS_READ
+from logos_dataset.tools.provenance import DOCS_READ, PROVENANCE_ASKED
 from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
@@ -365,7 +366,12 @@ def _scrub(node: Any, min_cell: int) -> Any:
 def _data_checks(ws: Workspace) -> list[dict]:
     stored = ws.get("data_checks") or {"checks": [], "runs": {}}
     listed: list[dict[str, Any]] = [
-        {**c, "run": stored["runs"].get(c["id"])} for c in stored["checks"]
+        {
+            **c,
+            "run": stored["runs"].get(c["id"]),
+            **({"bound_from_data": taken} if (taken := bounds_from_data(ws, c)) else {}),
+        }
+        for c in stored["checks"]
     ]
     listed += [
         {
@@ -587,7 +593,12 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     )
     computed = verdict(ws)
     accepted = _accepted(ws, computed) is not None
-    origin = _origin(records, ws)
+    origin = {
+        **_origin(records, ws),
+        # whether the question of where the data came from was put to the researcher: an origin
+        # not stated after "put" was left unanswered, after "not_put" it was never asked
+        "question": "put" if (ws.get(PROVENANCE_ASKED) or {}).get("asked") else "not_put",
+    }
     sources = [
         {
             **s,

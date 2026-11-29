@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from typing import Any, Literal
 
 from logos_contract import TableRecipe
@@ -140,6 +141,10 @@ def _refusal(ws: Workspace, args: RecordLeadsArgs, kinds: dict[str, str]) -> str
     return None
 
 
+def _repeated(names: list[str]) -> list[str]:
+    return [n for n, k in Counter(names).items() if k > 1]
+
+
 def _scan_refusal(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -> str | None:
     if not limits_of(ws).outcome_tasks:
         return "scanning relations is off in this run"
@@ -153,10 +158,18 @@ def _scan_refusal(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str])
     named = [args.target, *args.columns, *args.given, *args.treat_as_missing]
     if unknown := [c for c in named if c not in kinds]:
         return f"not columns of the table: {', '.join(dict.fromkeys(unknown))}"
-    if args.target in args.columns or len(set(args.columns)) != len(args.columns):
-        return "name each column once, and the target apart from the others"
-    if {args.target, *args.columns} & set(args.given) or len(set(args.given)) != len(args.given):
-        return "given names columns apart from the target and the other columns, each once"
+    if args.target in args.columns:
+        return f"columns names the target {args.target}: leave the target out of columns"
+    if repeated := _repeated(args.columns):
+        return f"columns names {', '.join(repeated)} more than once: name each column once"
+    if both := [c for c in args.given if c == args.target or c in args.columns]:
+        return (
+            f"given names {', '.join(dict.fromkeys(both))}, which the scan already reads as the "
+            "target or in columns: given holds only other columns, which group the rows or are "
+            "held fixed"
+        )
+    if repeated := _repeated(args.given):
+        return f"given names {', '.join(repeated)} more than once: name each column once"
     if "partial" in args.reads and not args.given:
         return "partial tests the target given other columns: name them in given"
     if set(args.reads) - {"association"} and not declared_outcomes(ws):

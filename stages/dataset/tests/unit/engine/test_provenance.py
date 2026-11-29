@@ -301,6 +301,32 @@ def test_a_run_reaching_the_hand_off_with_no_provenance_answer_asks_it(
     assert (ws.get("provenance") is not None) is recorded
 
 
+@pytest.mark.parametrize(("owed", "cards"), [(True, 0), (False, 1)])
+def test_a_run_that_asks_only_what_it_owes_puts_no_origin_question_and_says_so(
+    tmp_path, owed, cards
+):
+    from logos_dataset.tools.confirm import check_confirmations
+
+    ctx, ws = _run(tmp_path)
+    if owed:  # a light run without an explicit policy asks only the gates the researcher is owed
+        ctx.request.permission_policy = None
+    asked = []
+
+    def ask(question, options, recommended, why, **_):
+        asked.append(question)
+        return Answer(option_id=PROVENANCE_LEAVE, label="", text="", by="researcher")
+
+    ctx.ask = ask
+    told = call(ctx, ws, "confirm_provenance")
+    assert len(asked) == cards
+    assert told["put_to_researcher"] is bool(cards) and told["recorded"] is False
+    assert ("note" in told) is (not cards)  # the tool says no question was put, not "unanswered"
+    assert "where the data came from" not in check_confirmations(ws).reason  # met, not asked again
+    assert ws.get("provenance") is None  # nobody answered: the card says not stated
+    origin = handoff.build_snapshot(ws).origin
+    assert origin["question"] == ("put" if cards else "not_put") and origin["answered"] is False
+
+
 @pytest.mark.parametrize(("restate", "cards"), [(True, 1), (False, 0)])
 def test_source_attributes_restated_after_an_answer_are_asked_again_on_the_same_screen(
     tmp_path, restate, cards

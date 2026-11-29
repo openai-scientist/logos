@@ -139,7 +139,9 @@ def floor_ceiling(table: Table) -> list[Found]:
 
     An outcome with more than two distinct values is reported at each end it holds and at a zero
     inside its range whatever its share and number of levels: a few rows at an end of the outcome
-    change what it can show. A column of two values or fewer is never read: it is two groups."""
+    change what it can show. The end must be a pile: a declared bound, or an observed end that
+    more than one row holds, because the one row at the lowest value of a continuous column is
+    no floor. A column of two values or fewer is never read: it is two groups."""
     a = table.args
     found: list[Found] = []
     for column in table.numeric:
@@ -153,7 +155,8 @@ def floor_ceiling(table: Table) -> list[Found]:
             if name == "floor_share" and end == 0 and table.shapes.get(column) == ZERO_INFLATED:
                 continue
             at = int((values == end).sum())
-            if at / len(values) >= a.floor_ceiling_share or (outcome and at > 0):
+            piled = at > 1 or (at > 0 and column in a.bounds)
+            if at / len(values) >= a.floor_ceiling_share or (outcome and piled):
                 counts = {"n_rows": len(values), "n_at_end": at}
                 found.append(
                     Hit(

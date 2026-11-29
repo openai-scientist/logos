@@ -66,6 +66,35 @@ def test_an_outcome_reports_its_few_zeros_and_the_same_values_elsewhere_report_n
     assert "grade" not in hits("floor_ceiling", frame, plain)
 
 
+@pytest.mark.parametrize(
+    ("ends", "bounds", "n_at_floor"),
+    [
+        ([], None, None),  # a continuous outcome: its one lowest row is no floor
+        ([2.5] * 8, None, 8),  # eight rows hold the lowest value: a pile
+        ([], (2.5, 9.0), None),  # control: a declared bound that no row reaches is no pile
+        ([2.5], (2.5, 9.0), 1),  # one row at a declared bound is a pile
+    ],
+)
+def test_an_outcome_end_is_reported_when_a_bound_or_a_pile_holds_rows_there(
+    ends, bounds, n_at_floor
+):
+    values = np.random.default_rng(8).normal(6, 1, 400).clip(3, 8.5).round(3)
+    values = np.concatenate([values[values > 2.5][: 400 - len(ends)], ends])
+    frame = pd.DataFrame({"y": values})
+    args = call(numeric=["y"], outcomes=["y"], **({"bounds": {"y": bounds}} if bounds else {}))
+    found = [
+        f
+        for f in answer(frame, args)["findings"]
+        if f["check_id"] == "floor_ceiling" and f["statistic"]["name"] == "floor_share"
+    ]
+    if n_at_floor is None:
+        assert found == []
+    else:
+        [floor] = found
+        hidden = n_at_floor < args["min_cell"]
+        assert floor["counts"]["n_at_end"] == (None if hidden else n_at_floor)
+
+
 def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_nothing_else_is():
     rng = np.random.default_rng(5)
     first = rng.integers(8, 18, 400)

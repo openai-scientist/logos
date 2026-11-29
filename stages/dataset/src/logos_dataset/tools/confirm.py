@@ -148,8 +148,25 @@ def _provenance(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     if isinstance(said, dict):
         return said
     provenance_words.read_documents(ctx, ws)
-    ask_provenance(ctx, ws, said)
-    return accepted(recorded=ws.get("provenance") is not None)
+    put_to_researcher = ask_provenance(ctx, ws, said)
+    recorded = ws.get("provenance") is not None
+    if put_to_researcher or recorded:
+        return accepted(recorded=recorded, put_to_researcher=put_to_researcher)
+    if (ws.get(PROVENANCE_ASKED) or {}).get("asked"):
+        return accepted(
+            recorded=False,
+            put_to_researcher=False,
+            note="the question was put to the researcher before and nothing is recorded: the "
+            "data card says the origin is not stated by the researcher.",
+        )
+    return accepted(
+        recorded=False,
+        put_to_researcher=False,
+        note="no question was put to the researcher: this run asks only what it owes them, or "
+        "the researcher is away. They have not refused or left it unanswered; the data card "
+        "says the origin is not stated by the researcher and what the documents state stays a "
+        "proposal.",
+    )
 
 
 def check_confirmations(ws: Workspace) -> CheckResult:
