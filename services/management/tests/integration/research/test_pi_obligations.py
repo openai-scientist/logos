@@ -4,7 +4,7 @@ import pytest
 from logos_contract import Anchor, Finding, ReviewFindings
 
 from management.research.models import ResearchRun
-from tests.helpers.pi_env import blocked_outcome, blocking, decided, pi_env
+from tests.helpers.pi_env import blocked_outcome, blocking, decided, next_outcome, pi_env
 from tests.helpers.projects import PROJECTS
 
 pytestmark = pytest.mark.slow
@@ -64,6 +64,56 @@ async def test_an_accepted_blocking_finding_becomes_an_obligation_for_the_next_s
         )
         overview = (await env.client.get(env.url("/pi"))).json()["data"]
         assert [o["obligation_id"] for o in overview["obligations"]] == ["R1"]
+
+
+CHECKS = [
+    {"obligation_id": "R1", "status": "controlled", "locator": "plan:falsification"},
+    {"obligation_id": "R2", "status": "unresolved", "note": "No kill rule was written"},
+    {"obligation_id": "R9", "status": "controlled", "locator": "plan:nowhere"},
+]
+
+
+async def test_a_decision_marks_the_obligations_of_its_stage_and_the_rest_travel_on(tmp_path):
+    async with pi_env(tmp_path, "auto", scripted=False) as env:
+        findings = blocking("item:H1")
+        findings.findings.append(blocking("item:H2", "F1-2", "No stopping rule").findings[0])
+        outcome = await blocked_outcome(env, findings)
+        await env.pi.respond(
+            outcome,
+            decided(
+                outcome,
+                {"action": "accept", "selection": {"hypothesis_ids": ["H1", "H2"]}},
+                handoff=[RISK_LINE, "Known risk on H2: F1-2, no stopping rule yet"],
+            ),
+        )
+        assert [o["obligation_id"] for o in await obligations(env)] == ["R1", "R2"]
+        (engine_run_id,) = env.fakes["experiment_design"].states
+        passed = ReviewFindings(
+            round=1, reviewed_artifact_id="x", reviewer_model="review", findings=[], passed=True
+        )
+        await env.fakes["experiment_design"].open_review_gate(engine_run_id, findings=passed)
+        second = next_outcome(env)
+        assert second.situation.stage_key == "experiment_design"
+        await env.pi.respond(
+            second,
+            decided(second, {"action": "accept", "obligation_checks": CHECKS}),
+        )
+        assert (await env.consultation(second)).status == "applied"
+        stored = {o["obligation_id"]: o for o in await obligations(env)}
+        assert set(stored) == {"R1", "R2"}
+        assert {
+            k: (o["target_stage_key"], o["status"], o["locator"], o["note"], o["checked_by"])
+            for k, o in stored.items()
+        } == {
+            "R1": (
+                "experiment_design",
+                "controlled",
+                "plan:falsification",
+                None,
+                second.consultation_id,
+            ),
+            "R2": ("close", "unresolved", None, "No kill rule was written", second.consultation_id),
+        }
 
 
 async def test_a_blocking_finding_on_the_whole_artifact_is_a_known_risk_not_a_send_back(tmp_path):

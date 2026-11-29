@@ -63,6 +63,14 @@ Researcher directives. Every directive listed in the context goes in `directives
 `how` this decision follows it.
 
 Accepted risks (obligations) targeted at this stage are in the context.
+For each obligation targeted at this stage, read the stage's artifacts and put one entry in
+`decision.obligation_checks`: {"obligation_id": "R1", "status": "controlled", "locator": "<where
+in the artifacts the risk is controlled>"} or {"obligation_id": "R1", "status": "unresolved",
+"note": "<why it is not controlled and what the reader must know>"}. An unresolved obligation is a
+limitation that goes on to the close report; it is not by itself a reason to send back. Send back
+only when an earlier stage must repair something and it can still be repaired. After a release of
+confirmatory results a send-back finds exploratory results only, so prefer to accept and mark the
+risk unresolved.
 
 If the engine sent a recommendation (role=recommendation), weigh it as one expert opinion.
 

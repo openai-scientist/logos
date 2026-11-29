@@ -186,7 +186,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "stage_run_id": "s1",
         "size_bytes": 1024,
     }
-    pi_decision = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
+    pi_decision = {
+        "action": "accept",
+        "selection": {"hypothesis_ids": ["H1"]},
+        "obligation_checks": [
+            {"obligation_id": "R1", "status": "controlled", "locator": "plan:baselines"}
+        ],
+    }
     obligation = {
         "obligation_id": "R1",
         "source_stage_key": "hypothesis",
@@ -462,6 +468,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "ConsultArtifact": consult_ref,
         "NotebookEntry": consult_request["notebook"][0],
         "Obligation": obligation,
+        "ObligationCheck": {
+            "obligation_id": "R1",
+            "status": "unresolved",
+            "note": "The plan names no baseline; read the result as unanchored",
+        },
         "ExplorationDigest": consult_request["explorations"][0],
         "DirectiveApplied": pi_result["directives_applied"][0],
         "PIModels": consult_request["models"],
