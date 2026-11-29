@@ -45,9 +45,9 @@ from logos_contract.handoff_dataset import (
     PairDimension,
     PairFitness,
 )
+from logos_tables.power import correlation_mde, normal_two_group_mde
 from logos_tables.profiling import is_merged
 
-from logos_dataset.data.split import detectable_correlation, detectable_effect
 from logos_dataset.settings import DatasetSettings
 
 #: The samplings that are not a draw by chance: the people who took part chose to, or were within
@@ -356,7 +356,7 @@ def _pair_mde(
     share = 1.0 if share is None else share
     arms = _confirming_arms(exposure, complete, share, facts)
     if arms is not None:
-        found = detectable_effect(*arms, limits.split_alpha, limits.split_power)
+        found = normal_two_group_mde(*arms, limits.split_alpha, limits.split_power)
         return (
             found,
             "standard deviations of the outcome (approximate, before the method is chosen)",
@@ -364,7 +364,7 @@ def _pair_mde(
     variable = facts.variables.get(exposure)
     rows = complete * share
     if variable is not None and not reads_levels(variable) and rows > 3:
-        return detectable_correlation(rows, limits.split_alpha, limits.split_power), (
+        return correlation_mde(rows, limits.split_alpha, limits.split_power), (
             "correlation (approximate, before the method is chosen)"
         )
     return None, None
@@ -379,7 +379,7 @@ def _weak_contrast(
     arms = _confirming_arms(exposure, complete, share, facts)
     if arms is None:
         return None
-    effect = detectable_effect(*arms, limits.split_alpha, limits.split_power)
+    effect = normal_two_group_mde(*arms, limits.split_alpha, limits.split_power)
     if effect <= limits.split_effect_size:
         return None
     return (

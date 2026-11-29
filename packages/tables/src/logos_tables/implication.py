@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from scipy import stats
 
 from logos_tables.dominance import CONSTANT, EXPLORATION, EXPLORATION_ONLY, MANY_LEVELS
+from logos_tables.power import f_test_power
 from logos_tables.relations import UNKNOWN_COLUMN, Rows, _numbers, _part_rows
 
 OP = "partial_association"
@@ -121,14 +122,6 @@ def _given(rows: pd.DataFrame, given: list[str], a: PartialArgs) -> list[np.ndar
     return found
 
 
-def power(r2: float, df_num: int, df_den: int, level: float) -> float:
-    """The power of the F test of ``df_num`` and ``df_den`` degrees of freedom at ``level``
-    against a partial R squared ``r2`` (see the module)."""
-    f2 = r2 / (1.0 - r2)
-    critical = stats.f.isf(level, df_num, df_den)
-    return float(stats.ncf.sf(critical, df_num, df_den, f2 * (df_num + df_den + 1)))
-
-
 def _is_labels(cells: pd.Series) -> bool:
     return bool(_numbers(cells, []).isna().any())
 
@@ -193,6 +186,6 @@ def partial_association(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str, 
         implied = a.against.get(anchor)
         if implied is not None and 0 < implied < 1:
             found["implied_r2"] = implied
-            found["power"] = power(implied, found["df"], found["df_resid"], a.level)
+            found["power"] = f_test_power(implied, found["df"], found["df_resid"], a.level)
         tests.append(found)
     return {OP: {"column": a.column, "tests": tests, "skipped": skipped, "n_rows": len(part)}}

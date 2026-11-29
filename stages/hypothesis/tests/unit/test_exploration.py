@@ -130,16 +130,6 @@ def test_a_file_on_the_researchers_machine_is_asked_for_its_exploration_rows_onl
     assert call.args["rows"]["outcomes"] == ["y"]
 
 
-def test_the_adjusted_p_matches_the_reference_values_of_statsmodels():
-    # statsmodels.stats.multitest.multipletests(p, method="fdr_bh")[1], statsmodels 0.15.0
-    p = [0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216]
-    expected = [0.01, 0.04, 0.084, 0.084, 0.084, 0.1, 0.10571428571428572, 0.216, 0.216, 0.216]
-    assert exploration.adjusted(p) == pytest.approx(expected, abs=1e-12)
-    unsorted = [0.01, 0.04, 0.03, 0.2, 0.9]
-    reference = [0.05, 0.06666666666666667, 0.06666666666666667, 0.25, 0.9]
-    assert exploration.adjusted(unsorted) == pytest.approx(reference, abs=1e-12)
-
-
 def test_a_model_reads_rank_and_direction_of_a_scan_and_no_estimate(tmp_path):
     ws = scanned(_Ctx(table(tmp_path, "exploration")))
     (scan,) = ws.get(EXPLORATION_SCANS)

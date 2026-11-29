@@ -18,8 +18,11 @@ Z = stats.norm.ppf
 
 
 def power_from_se(sesoi: float, se: float, alpha: float) -> float:
-    """The power of a z test at the SESOI, from the standard error: the closed form."""
-    return float(stats.norm.cdf(sesoi / se - Z(1 - alpha / 2)))
+    """The power of a two-sided z test at the SESOI, from the standard error: the closed form."""
+    shift = sesoi / se
+    return float(
+        stats.norm.cdf(shift - Z(1 - alpha / 2)) + stats.norm.cdf(-shift - Z(1 - alpha / 2))
+    )
 
 
 def test_a_standard_error_twice_as_large_gives_the_closed_form_power():

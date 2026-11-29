@@ -1,7 +1,8 @@
 import pytest
 from logos_contract.handoff import SplitKind
+from logos_tables.power import normal_two_group_mde, normal_two_group_rows
 
-from logos_dataset.data.split import decide_split, detectable_effect, required_n
+from logos_dataset.data.split import decide_split
 
 ARGS = {
     "exploration_fraction": 0.2,
@@ -14,12 +15,12 @@ ARGS = {
 
 
 def test_required_n_small_effect():
-    assert required_n(0.2, 0.05, 0.8) == 786
+    assert normal_two_group_rows(0.2, 0.05, 0.8) == 786
 
 
 def test_the_effect_two_groups_can_show_agrees_with_the_rows_two_equal_groups_need():
-    assert detectable_effect(393, 393, 0.05, 0.8) == pytest.approx(0.2, abs=0.001)
-    assert detectable_effect(50, 950, 0.05, 0.8) == pytest.approx(0.4065, abs=0.001)
+    assert normal_two_group_mde(393, 393, 0.05, 0.8) == pytest.approx(0.2, abs=0.001)
+    assert normal_two_group_mde(50, 950, 0.05, 0.8) == pytest.approx(0.4065, abs=0.001)
 
 
 def test_a_count_of_complete_rows_under_min_cell_is_not_printed():
@@ -54,7 +55,7 @@ def test_the_rows_a_part_needs_come_from_the_real_arms(arms, need):
     assert d.required_n == need
     share = 0.5 if arms is None else min(arms) / sum(arms)
     # the rows it needs, split as the arms are, detect the wanted 0.2
-    found = detectable_effect(need * share, need * (1 - share), 0.05, 0.8)
+    found = normal_two_group_mde(need * share, need * (1 - share), 0.05, 0.8)
     assert found == pytest.approx(0.2, abs=0.003)
 
 

@@ -373,6 +373,8 @@ def test_a_plan_without_a_diagnosis_still_gets_its_realised_power_at_the_plan_al
     assert found["planned"] is None
     alpha = bare.hypotheses[0]["decision_rule"]["alpha"]
     normal = NormalDist()
+    shift, critical = 0.5 / 0.2259, normal.inv_cdf(1 - alpha / 2)
+    # a two-sided z test counts both tails
     assert found["realised"] == pytest.approx(
-        normal.cdf(0.5 / 0.2259 - normal.inv_cdf(1 - alpha / 2))
+        normal.cdf(shift - critical) + normal.cdf(-shift - critical)
     )

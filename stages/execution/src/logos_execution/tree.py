@@ -18,6 +18,7 @@ from typing import Any
 from logos_engine.harness import Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
+from logos_tables.fdr import benjamini_hochberg
 
 from logos_execution import names, search
 from logos_execution.workspace import limits_of, mapping, put
@@ -248,19 +249,6 @@ def wald_p(estimate: dict[str, Any]) -> float | None:
     return float(min(1.0, math.erfc(abs(value / se) / math.sqrt(2))))
 
 
-def bh_adjust(p_values: list[float]) -> list[float]:
-    """Benjamini-Hochberg adjusted p-values, in the order given."""
-    count = len(p_values)
-    order = sorted(range(count), key=lambda i: p_values[i])
-    adjusted = [0.0] * count
-    running = 1.0
-    for rank in range(count, 0, -1):
-        i = order[rank - 1]
-        running = min(running, p_values[i] * count / rank)
-        adjusted[i] = running
-    return adjusted
-
-
 #: The rule that ranks the nodes of a hypothesis: the lowest held-out loss among the nodes whose
 #: held-out fit was computed inside the locked bounds (``held_out_fit``). Nothing else ranks: with
 #: no such node the hypothesis has no best node (``no_held_out_fit``), and the search builds on the
@@ -405,7 +393,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
     adjusted = dict(
         zip(
             (n["node_id"] for n in tested),
-            bh_adjust([n["p_raw"] for n in tested]),
+            benjamini_hochberg([n["p_raw"] for n in tested]),
             strict=True,
         )
     )
