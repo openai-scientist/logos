@@ -7,7 +7,7 @@ from logos_contract import paths as wire
 from logos_contract.jobs import ProfileAsk, ProfileOptions
 
 from logos_runner.datasets import DatasetList, LocalDataset
-from logos_runner.firewall import FirewallError, check
+from logos_runner.firewall import VALUES_WITHHELD, FirewallError, check
 from logos_runner.profile import profile
 from logos_runner.worker import Worker
 from tests.helpers import FILENAME, N_ROWS
@@ -117,6 +117,37 @@ def test_the_firewall_refuses_values_of_a_free_text_variable(dataset):
     )
     with pytest.raises(FirewallError):
         check(forged, request)
+
+
+@pytest.mark.parametrize(
+    ("count", "withheld"),
+    [(3, True), (5, False)],  # at the floor is the positive control: the profile goes up as it is
+    ids=["level_below_min_cell", "level_at_min_cell"],
+)
+def test_a_variable_with_a_small_level_is_handed_over_without_its_values(dataset, count, withheld):
+    path, sha256, _ = dataset
+    request = ask_request(sha256)
+    result, _ = profile(request, path)
+    variables = list(result.profile.variables)
+    at = next(i for i, v in enumerate(variables) if v.name == "group")
+    assert len(variables[at].values) == 2
+    listed = [x.model_copy(update={"count": count}) for x in variables[at].values]
+    variables[at] = variables[at].model_copy(update={"values": listed})
+    forged = result.model_copy(
+        update={"profile": result.profile.model_copy(update={"variables": variables})}
+    )
+    shown = check(forged, request)
+    assert shown.status == "done"
+    if not withheld:
+        assert shown == forged
+        return
+    assert [v.name for v in shown.profile.variables] == [v.name for v in variables]
+    group = shown.profile.variables[at]
+    assert group.values == [] and group.flags[-1] == VALUES_WITHHELD
+    # the rest of the profile is handed over as it was
+    others = [(i, v) for i, v in enumerate(shown.profile.variables) if i != at]
+    assert all(v == variables[i] for i, v in others)
+    assert shown.profile.n_rows == result.profile.n_rows
 
 
 def test_profile_splits_a_repeated_unit_whole(tmp_path):
