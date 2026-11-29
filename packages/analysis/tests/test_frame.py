@@ -164,6 +164,33 @@ def test_scale_mean_and_log_need_numbers(frame, card):
     assert caught.value.reason == "levels"
 
 
+def test_a_derived_column_is_computed_to_its_formula_and_counts_the_rows_it_cannot_define(
+    frame, card
+):
+    zeroed = frame.assign(age=frame["age"].astype(float))
+    zeroed.loc[[3, 7], "age"] = 0.0
+    rows = {
+        "ratio": lambda a, b: a / b,
+        "difference": lambda a, b: a - b,
+        "product": lambda a, b: a * b,
+    }
+    for kind, formula in rows.items():
+        derive = Transform(kind=kind, variables=["y", "age"], into="derived")
+        steps: list[dict] = []
+        out = build_analysis(
+            zeroed, card, experiment(covariates=["derived"], transforms=[derive]),
+            keep_all(), 1, steps,
+        ).frame  # fmt: skip
+        both = zeroed.loc[out.index]
+        assert np.allclose(out["derived"], formula(both["y"].astype(float), both["age"]))
+        step = next(s for s in steps if s["step"].startswith("derive derived"))
+        assert step["missing"] == {"derived": 2 if kind == "ratio" else 0}
+        if kind == "ratio":
+            assert not {3, 7} & set(out.index)
+    with pytest.raises(ValueError):
+        Transform(kind="ratio", variables=["y"], into="derived")
+
+
 def rare_level_card(merged: bool):
     card = make_card("0" * 64)
     group = next(v for v in card.variables if v.name == "group")

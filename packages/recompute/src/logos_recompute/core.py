@@ -575,6 +575,10 @@ def _numeric(series: pd.Series, name: str) -> pd.Series:
     return parsed.astype(float)
 
 
+#: The transforms that derive a column from two others.
+_PAIR_KINDS = ("ratio", "difference", "product")
+
+
 def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | None:
     """Run one transform on ``cols``; returns the name of a binarized output."""
     kind, names, into = t["kind"], t["variables"], t.get("into")
@@ -584,6 +588,15 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
         parts = pd.concat([_numeric(cols[n], n) for n in names], axis=1)
         total = parts.sum(axis=1, skipna=False)
         cols[into] = total / len(names) if kind == "scale_mean" else total
+    elif kind in _PAIR_KINDS:
+        if not into or len(names) != 2:
+            raise Unproven(f"the {kind} transform needs two columns and an output name")
+        first, second = (_numeric(cols[n], n) for n in names)
+        if kind == "ratio":
+            # a row with a 0 divisor has no ratio: it is left empty, not made infinite
+            cols[into] = (first / second.where(second != 0)).where(np.isfinite)
+        else:
+            cols[into] = first - second if kind == "difference" else first * second
     elif kind == "log":
         for n in names:
             values = _numeric(cols[n], n)
@@ -649,7 +662,7 @@ def analysed_frame(
     adjusting = {*program["covariates"], *shared} - roles
     # a column a scale transform sums is read as numbers, as an ordinal covariate is: a score the
     # release never showed is still a score
-    scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean")]
+    scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean", *_PAIR_KINDS)]
     summed = {n for t in scales for n in t["variables"]}
     # the outcome of a family that fits a number is read as numbers when its measure is ordinal,
     # unless the exposure or a transform reads the same column

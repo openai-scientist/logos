@@ -63,13 +63,38 @@ SURVEY_FAMILIES: frozenset[AnalysisFamily] = frozenset(
 )
 
 
-class Transform(_Strict):
-    """A change to variables made before the analysis."""
+#: The transforms that derive a column from two others.
+PAIR_KINDS = ("ratio", "difference", "product")
 
-    kind: Literal["reverse", "collapse", "binarize", "scale_sum", "scale_mean", "log", "zscore"]
+
+class Transform(_Strict):
+    """A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``
+    derive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that
+    order (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0."""
+
+    kind: Literal[
+        "reverse",
+        "collapse",
+        "binarize",
+        "scale_sum",
+        "scale_mean",
+        "log",
+        "zscore",
+        "ratio",
+        "difference",
+        "product",
+    ]
     variables: list[str] = Field(min_length=1)
     levels: list[str] = Field(default_factory=list)  # collapse and binarize
     into: str | None = None  # name of the derived variable
+
+    @model_validator(mode="after")
+    def pair_names_its_output(self) -> Self:
+        if self.kind in PAIR_KINDS and (len(self.variables) != 2 or not self.into):
+            raise ValueError(f"a {self.kind} transform needs two variables and an into name")
+        if self.kind in PAIR_KINDS and self.into in self.variables:
+            raise ValueError(f"a {self.kind} transform writes a new column, not one it reads")
+        return self
 
 
 class Fallback(_Strict):

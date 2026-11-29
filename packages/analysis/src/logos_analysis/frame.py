@@ -26,6 +26,7 @@ from logos_contract.artifacts import (
     Variable,
 )
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.artifacts.experiment_design import PAIR_KINDS
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
@@ -333,7 +334,7 @@ def writes(transform: Transform) -> list[tuple[str, list[str]]]:
     which writes ``into`` from all of them (none without ``into``). ``collapse`` and ``binarize``
     read the first variable only."""
     names = transform.variables
-    if transform.kind in ("scale_sum", "scale_mean"):
+    if transform.kind in ("scale_sum", "scale_mean", *PAIR_KINDS):
         return [(transform.into, list(names))] if transform.into else []
     if transform.kind in ("collapse", "binarize"):
         return [(transform.into or names[0], names[:1])]
@@ -389,6 +390,17 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         total = parts.sum(axis=1, skipna=False)
         columns.series[target] = total / len(names) if kind == "scale_mean" else total
         columns.levels.pop(target, None)
+    elif kind in PAIR_KINDS:
+        if not written:
+            raise NotComputedError("unsupported")
+        first, second = (columns.numeric(n) for n in names)
+        if kind == "ratio":
+            # a row with a 0 divisor has no ratio: it is left empty, not made infinite
+            result = (first / second.where(second != 0)).where(np.isfinite)
+        else:
+            result = first - second if kind == "difference" else first * second
+        columns.series[written[0]] = result
+        columns.levels.pop(written[0], None)
     elif kind == "log":
         for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
@@ -540,6 +552,17 @@ def build_analysis(
         made = _apply(transform, columns, variables)
         if made:
             binarized.add(made)
+        if steps is not None and transform.kind in PAIR_KINDS and transform.into:
+            read = pd.concat([columns.numeric(n) for n in transform.variables], axis=1)
+            gone = read.notna().all(axis=1) & columns.series[transform.into].isna()
+            undefined = int(gone.sum())
+            steps.append(
+                {
+                    "step": f"derive {transform.into} ({transform.kind})",
+                    "rows": len(kept),
+                    "missing": {transform.into: undefined},
+                }
+            )
     names = row_variables(row)
     if lacking := tuple(n for n in names if n not in columns.series):
         raise NotComputedError("missing_variable", lacking)
