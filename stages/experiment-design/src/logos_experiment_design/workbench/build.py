@@ -29,6 +29,7 @@ from logos_experiment_design import (
     adjustment,
     collinearity,
     covariates,
+    derived,
     families,
     ledger,
     lines_words,
@@ -120,7 +121,7 @@ def _contrast(
     from the researcher or the agent too, and by default: a trend over every level reads every
     row and answers "more of it" as asked, where a pair of levels sets the other rows aside.
     ``None`` when the groups cannot be released or fewer than two exist."""
-    row = variables_of(ws).get(exposure) or {}
+    row = derived.known_of(ws).get(exposure) or {}
     if row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES:
         return PER_UNIT
     if releases.release_missing(ctx, ws, [releases.levels_args(ws, exposure)]):
@@ -437,6 +438,8 @@ def _program(
         words = bool(word_labels(ws, outcome))
         rest = wb_families.against_rest(ws, hid)
         made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words, rest)
+        if (made_from := derived.choice_of(ws, hid)) is not None:
+            made["transforms"] = [derived.transform_of(made_from), *made.get("transforms", [])]
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made
@@ -1129,6 +1132,7 @@ def build_hypothesis(
 ) -> None:
     """Make every part of the design of ``h`` for ``family``; the parts that fail are gaps."""
     hid = h["id"]
+    h = derived.view(ws, h)
     ends = _single(h)
     option = next(
         (o for o in (ws.get(state.MENU) or {}).get(hid, []) if o["family"] == family), None
@@ -1204,7 +1208,12 @@ def build_hypothesis(
                     columns=", ".join(covs) or lines_words.line("no_column", ws.ctx.language),
                 )
             )
-    covs = collinearity.without_copies(ctx, ws, hid, exposure, covs)
+    if (made := derived.choice_of(ws, hid)) is not None:
+        # the columns the exposure is made from are the exposure under their own names, and the
+        # copy check reads a column of the table, which the derived exposure is not
+        covs = [c for c in covs if c not in made["variables"]]
+    else:
+        covs = collinearity.without_copies(ctx, ws, hid, exposure, covs)
     estimand = _estimand(ws, h, option, contrast)
     if found := estimand_problems(ws, hid, estimand):
         state.add_gap(ws, "design_not_built", hid, found[0])

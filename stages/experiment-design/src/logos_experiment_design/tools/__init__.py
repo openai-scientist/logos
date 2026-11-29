@@ -5,6 +5,7 @@ from logos_engine.harness import HarnessTool
 from logos_experiment_design.tools.aside import SET_ASIDE, aside_tools
 from logos_experiment_design.tools.comparison import ASK_COMPARISON, comparison_tools
 from logos_experiment_design.tools.dag import SET_DAG, dag_tools
+from logos_experiment_design.tools.derive import DERIVE_VARIABLE, derive_tools
 from logos_experiment_design.tools.design_choices import (
     SET_FORK,
     SET_NEGATIVE_CONTROL,
@@ -58,6 +59,7 @@ ACTIONS = {
         TRY_ADJUSTMENT,
         SET_ADJUSTMENT,
         SET_COMPARISON,
+        DERIVE_VARIABLE,
         SET_POPULATION,
         SET_NEGATIVE_CONTROL,
         SET_FORK,
@@ -90,6 +92,7 @@ def design_tools() -> list[HarnessTool]:
         *student_forecast_tools(),
         *rival_tools(),
         *family_tools(),
+        *derive_tools(),
         *design_choice_tools(),
         *margin_tools(),
         *own_question_tools(),
