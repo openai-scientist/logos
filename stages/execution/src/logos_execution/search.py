@@ -23,8 +23,10 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
+from logos_analysis.frame import writes
 from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
+from logos_contract.artifacts import Transform
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
 from logos_contract.jobs import DERIVE_KINDS, BundleAsk, BundleSplit, JobLimits
 from logos_engine import EnvelopeRefused, RunContext, research_ledger
@@ -89,9 +91,10 @@ CODE_CONTRACT = (
     "of the effect of the exposure on the outcome that the committed code gives on the "
     "confirmation rows. The frame holds the outcome, the exposure and the covariates of the main "
     "program, nothing else, with the dataset's own values (no transform of the plan is applied), "
-    "except a column the plan derives from numeric columns (a ratio, difference, product, log or "
-    "z-score): the runner makes it from the plan's recipe, empty where a source is missing or the "
-    "ratio is undefined, and the columns it reads are not in the frame unless you ask for them. "
+    "except a column the plan derives (a ratio, difference, product, log, z-score, scale, "
+    "binarized, collapsed or reversed column): the runner makes it from the plan's recipe, empty "
+    "where a source is missing or the ratio is undefined, and the columns it reads are not in the "
+    "frame unless you ask for them. "
     "The sandbox offers these modules and no others: numpy, pandas, scipy, statsmodels (with "
     "patsy and formulaic), scikit-learn (import sklearn), pyarrow and the standard library. A "
     "module outside this list fails the import (torch, tensorflow, xgboost, lightgbm, pygam, "
@@ -271,10 +274,18 @@ def _first(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
+def _written(step: dict[str, Any]) -> list[str]:
+    """The new columns ``step`` writes, as the analysis frame writes them: ``into`` when it is a
+    name the step does not read."""
+    made = Transform(kind=step["kind"], variables=step["variables"], into=step.get("into"))
+    return [n for n, _ in writes(made) if n not in step["variables"]]
+
+
 def derivations(program: dict[str, Any]) -> list[dict[str, Any]]:
     """The transforms of the program that the runner makes a column of the approach with: a ratio,
-    difference, product, log or z-score that writes a new column which the outcome, the exposure
-    or a covariate names, with those that make the columns they read, in the program's order."""
+    difference, product, log, z-score, scale, binarize, collapse or reverse that writes a new column
+    which the outcome, the exposure or a covariate names, with those that make the columns they
+    read, in the program's order."""
     roles = {
         str(n)
         for key in ("outcome", "exposure", "covariates")
@@ -284,12 +295,12 @@ def derivations(program: dict[str, Any]) -> list[dict[str, Any]]:
     steps = [
         t
         for t in program.get("transforms") or []
-        if t.get("kind") in DERIVE_KINDS and t.get("into") and t["into"] not in t["variables"]
+        if t.get("kind") in DERIVE_KINDS and t.get("into") in _written(t)
     ]
     needed, kept = set(roles), []
     for step in reversed(steps):
         if step["into"] in needed:
-            kept.append({k: step[k] for k in ("kind", "variables", "into")})
+            kept.append({k: step[k] for k in ("kind", "variables", "levels", "into")})
             needed |= set(step["variables"])
     return kept[::-1]
 
