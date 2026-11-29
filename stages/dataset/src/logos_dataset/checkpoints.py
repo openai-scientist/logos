@@ -283,6 +283,17 @@ _WORDS: dict[str, Checkpoint] = {
         "without them.",
         yours=True,
     ),
+    "dataset.confirm_codes": Checkpoint(
+        decides="Say whether a recorded value such as 0 stands for a missing answer or is real.",
+        why="A value far from the rest of a column may be a code for a measure nobody took, and "
+        "only you know which.",
+        if_approved="Your reading is kept with the file and a later run does not ask again. The "
+        "values never change.",
+        risk="Reading a real value as missing, or the reverse, shifts what the column means.",
+        otherwise="The values stay, with their limit, and a later stage also analyses without "
+        "them.",
+        yours=True,
+    ),
     "dataset.confirm_provenance": Checkpoint(
         decides="Confirm where your data came from, as read from your documents and notes.",
         why="Only you know where the data came from, so the assistant must not guess it.",
@@ -391,6 +402,7 @@ HEADERS: dict[str, str] = {
     "dataset.ask_population": "Audience",
     "dataset.confirm_timing": "Timing",
     "dataset.confirm_floor": "Zeros",
+    "dataset.confirm_codes": "Codes",
     "dataset.confirm_provenance": "Provenance",
     "dataset.define_outcome": "Outcome",
     "dataset.join_public_data": "Join",
@@ -439,6 +451,7 @@ _HEADERS_VI: dict[str, str] = {
     "dataset.ask_population": "Đối tượng",
     "dataset.confirm_timing": "Thời điểm",
     "dataset.confirm_floor": "Số 0",
+    "dataset.confirm_codes": "Mã",
     "dataset.confirm_provenance": "Nguồn gốc",
     "dataset.define_outcome": "Kết quả",
     "dataset.join_public_data": "Nối dữ liệu",
@@ -482,6 +495,7 @@ _LABELS_VI = {
     "dataset.ask_population": "nói câu hỏi của bạn nói về ai",
     "dataset.confirm_timing": "nói từng cột được ghi lại khi nào so với yếu tố nghiên cứu",
     "dataset.confirm_floor": "nói các số 0 của kết quả là điểm thật hay giá trị thiếu",
+    "dataset.confirm_codes": "nói một giá trị đã ghi như 0 là câu trả lời thiếu hay giá trị thật",
     "dataset.confirm_provenance": "xác nhận dữ liệu đến từ đâu",
     "dataset.define_outcome": "chọn cột kết quả của nghiên cứu",
     "dataset.join_public_data": "nối dữ liệu của bạn với nguồn thứ hai qua khóa chung",
@@ -762,6 +776,16 @@ _FRAMES_VI: dict[str, dict[str, str]] = {
         "risk": "Đọc điểm thật là thiếu, hoặc ngược lại, làm dịch ý nghĩa của kết quả.",
         "otherwise": "Các số 0 vẫn là số 0 thật, kèm giới hạn của chúng, và một bước sau cũng "
         "phân tích khi không có chúng.",
+    },
+    "dataset.confirm_codes": {
+        "decides": "Nói một giá trị đã ghi như 0 là câu trả lời thiếu hay là giá trị thật.",
+        "why": "Một giá trị lệch xa phần còn lại của cột có thể là mã của một phép đo chưa ai "
+        "thực hiện, và chỉ bạn biết là cái nào.",
+        "if_approved": "Cách đọc của bạn được giữ cùng tệp và lần chạy sau không hỏi lại. Các "
+        "giá trị không bao giờ đổi.",
+        "risk": "Đọc giá trị thật là thiếu, hoặc ngược lại, làm dịch ý nghĩa của cột.",
+        "otherwise": "Các giá trị vẫn ở lại, kèm giới hạn của chúng, và một bước sau cũng phân "
+        "tích khi không có chúng.",
     },
     "dataset.confirm_provenance": {
         "decides": "Xác nhận dữ liệu của bạn đến từ đâu, như đọc từ tài liệu và ghi chú của bạn.",

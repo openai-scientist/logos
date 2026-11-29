@@ -54,9 +54,12 @@ from logos_dataset.data.recipe import (
 from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.workspace import (
+    CODE_KEEP,
+    CODE_MISSING,
     CROSS_PREFIX,
     PRIMARY,
     anomalies_of,
+    code_answers,
     complete_columns,
     declared_outcomes,
     dictionary_of,
@@ -323,13 +326,20 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if has_empty(column) and column not in population_only and not only_closed(column)
     ]
     distance = limits_of(ws).outlier_distance
+    said = code_answers(ws)
     requests += [
         SensitivityRequest(
             id=f"suspicion:{anomaly['id']}",
             column=column,
             kind=anomaly["kind"],
-            reason=f"{column} holds values that look wrong to a statistical check; they stay in "
-            "the table because no rule the researcher confirmed rules them out",
+            reason=(
+                f"{column} holds the code {anomaly['value']}, which the researcher reads as a "
+                "missing value; the values stay in the table and a later stage analyses the "
+                "column both ways"
+                if said.get(anomaly["id"]) == CODE_MISSING
+                else f"{column} holds values that look wrong to a statistical check; they stay in "
+                "the table because no rule the researcher confirmed rules them out"
+            ),
             anomaly_id=anomaly["id"],
             value=str(anomaly["value"]) if anomaly["kind"] == "suspect_code" else None,
             distance=distance if anomaly["kind"] == "extreme_values" else None,
@@ -338,6 +348,7 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if anomaly["kind"] in SUSPICION_KINDS
         and _holds_rows(anomaly)
         and anomaly["id"] not in answered
+        and said.get(anomaly["id"]) != CODE_KEEP
         for column in anomaly["columns"]
         if column in asked
     ]
@@ -746,6 +757,14 @@ def rule_backs(ws: Workspace, column: str, value: str) -> bool:
     )
 
 
+def code_backed(ws: Workspace, column: str, anomaly: dict[str, Any]) -> bool:
+    """Whether a suspect code may be cut: a confirmed rule rules it out, or the researcher said it
+    is a missing value (``confirm_codes``)."""
+    return code_answers(ws).get(anomaly["id"]) == CODE_MISSING or rule_backs(
+        ws, column, str(anomaly.get("value"))
+    )
+
+
 def recipe_rules(ws: Workspace, steps: list[RecipeStep]) -> dict[str, dict[str, Any]]:
     """The rule of every check a step cuts by, as it stands now; a check that does not stand has
     none."""
@@ -815,8 +834,8 @@ def _write_recipe(ctx: RunContext, ws: Workspace, steps: list[RecipeStep]) -> st
 
 def stale_steps(ws: Workspace) -> list[RecipeStep]:
     """The steps that cut by a rule other than the one they were written on: the check they cut by
-    was replaced, changed or lost the researcher, or no confirmed rule now rules out the suspect
-    code they cut."""
+    was replaced, changed or lost the researcher, or neither a confirmed rule nor the researcher's
+    reading now backs the suspect code they cut."""
     stored = (ws.get("cleaning_recipe") or {}).get("rules") or {}
     steps = recipe_steps(ws)
     now = recipe_rules(ws, steps)
@@ -831,7 +850,7 @@ def stale_steps(ws: Workspace) -> list[RecipeStep]:
         if (
             step.kind == "set_missing_codes"
             and cited.get("kind") == "suspect_code"
-            and not rule_backs(ws, step.column, str(cited.get("value")))
+            and not code_backed(ws, step.column, cited)
         ):
             stale.append(step)
     return stale

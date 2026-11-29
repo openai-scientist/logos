@@ -907,11 +907,15 @@ def _share_refusal(ws: Workspace, column: str, what: str, cut: int, filled: int)
     )
 
 
-def _suspect_code_refusal(ws: Workspace, args: StepArgs, value: str) -> str | None:
-    """Why a suspect code cannot be cut: no standing rule the researcher confirmed rules it out, so
-    it is a statistical doubt and the value stays."""
-    backed = derived.rule_backs(ws, args.column, value)
-    return None if backed else no_authority(args.cites, SUSPECT_CODE)
+def _suspect_code_refusal(ws: Workspace, args: StepArgs, cited: dict[str, Any]) -> str | None:
+    """Why a suspect code cannot be cut: no standing rule the researcher confirmed rules it out and
+    the researcher did not say it is a missing value, so it is a statistical doubt and the value
+    stays."""
+    return (
+        None
+        if derived.code_backed(ws, args.column, cited)
+        else no_authority(args.cites, SUSPECT_CODE)
+    )
 
 
 def _missing_code_cut_refusal(
@@ -923,7 +927,7 @@ def _missing_code_cut_refusal(
     a value no cell holds."""
     cited = next(a for a in anomalies_of(ws) if a["id"] == args.cites)
     if cited["kind"] == SUSPECT_CODE:
-        if reason := _suspect_code_refusal(ws, args, str(cited.get("value"))):
+        if reason := _suspect_code_refusal(ws, args, cited):
             return reason
         now, after = _filled_with_step(ctx, ws, step)
         if now is not None and now == after:

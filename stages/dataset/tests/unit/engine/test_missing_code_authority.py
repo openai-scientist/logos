@@ -141,3 +141,25 @@ def test_a_suspect_code_on_a_question_column_is_decided_before_the_outcome_is_me
     assert done["ok"]
     assert cited not in _validity_reason(ws)
     assert any("pay above a million" in line for line in stated_limits(ws))
+
+
+def test_a_suspect_code_the_researcher_reads_as_missing_may_be_cut_and_one_they_keep_may_not(state):
+    ctx, ws = state
+    cited = _suspect(ws, "Pay", "2000000")
+    before = _hash(ws)
+
+    def said(status):
+        answer = {
+            "kind": "suspect_code",
+            "column": "Pay",
+            "answer": {"values": {"2000000": status}},
+        }
+        put(ws, "confirmations", {"answers": [answer], "asked": []})
+
+    said("keep")
+    assert "the values stay" in _codes(ctx, ws, "Pay", cited, "2000000")["error"]
+    assert _hash(ws) == before
+    # positive control: the researcher's reading as missing gives the step its authority
+    said("missing")
+    assert _codes(ctx, ws, "Pay", cited, "2000000.0")["ok"]
+    assert _hash(ws) != before

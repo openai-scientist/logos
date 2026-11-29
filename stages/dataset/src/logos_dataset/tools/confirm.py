@@ -27,6 +27,7 @@ from logos_dataset.workspace import short_list
 
 CONFIRM_TIMING = ActionType(name="dataset.confirm_timing", group=ActionGroup.read_compute)
 CONFIRM_FLOOR = ActionType(name="dataset.confirm_floor", group=ActionGroup.read_compute)
+CONFIRM_CODES = ActionType(name="dataset.confirm_codes", group=ActionGroup.read_compute)
 CONFIRM_PROVENANCE = ActionType(name="dataset.confirm_provenance", group=ActionGroup.read_compute)
 
 
@@ -45,6 +46,12 @@ def _floor_open(ws: Workspace) -> str | None:
     if confirmations.floor_open(ws):
         return None
     return "no outcome has 0s that may be missing values that the researcher was not asked about"
+
+
+def _codes_open(ws: Workspace) -> str | None:
+    if confirmations.codes_open(ws):
+        return None
+    return "no value of a column of the question that may be a missing code is unasked"
 
 
 TIMING_RULES = (
@@ -68,6 +75,15 @@ FLOOR_RULES = (
     ),
 )
 
+CODES_RULES = (
+    ToolRule(
+        "A column of the question holds a value far from the rest of the column (a suspect code, "
+        "such as 0) and the researcher was not asked about it.",
+        _codes_open,
+        "ask nothing: the values stay as they are, with their limit",
+    ),
+)
+
 _TIMING_SUMMARY = (
     "Put to the researcher when each column was recorded, relative to the exposure: code dates the "
     "columns from the documentation, reads the passages it cites a second time, then asks the "
@@ -80,6 +96,15 @@ _FLOOR_SUMMARY = (
     "outcome the screening found 0 where an earlier column of its own measurement is above 0. The "
     "values never change; the answer is the researcher's reading. Without an answer the 0s stay "
     "real 0s, with their limit."
+)
+_CODES_SUMMARY = (
+    "Ask the researcher, on one card for all the columns, whether the values code found far from "
+    "the rest of a column of the question (a 0 where 0 cannot be measured, 999) stand for a "
+    "missing answer or are real values. Changing what a value means is theirs to say, so scan it "
+    "first with scan_relations and treat_as_missing, then put what you found. Their reading is "
+    "kept with the file and a later run on the same file does not ask again; the values never "
+    "change here. Without an answer the values stay, with their limit, and a later stage "
+    "analyses the column both ways."
 )
 _PROVENANCE_SUMMARY = (
     "Ask the researcher where the data came from, on one card that code prefills from the "
@@ -142,6 +167,19 @@ def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
+def _codes(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
+    ws = current_workspace()
+    if found := violations(CODES_RULES, ws):
+        return observation(found)
+    said = _words(ctx, ws, args)
+    if isinstance(said, dict):
+        return said
+    asked = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
+    confirmations.ask_codes(ctx, ws, said)
+    left = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
+    return accepted(asked=[c for c in asked if c not in left], not_asked=left)
+
+
 def _provenance(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     ws = current_workspace()
     said = _words(ctx, ws, args)
@@ -184,6 +222,11 @@ def check_confirmations(ws: Workspace) -> CheckResult:
             f"whether the 0s of {short_list(columns)} are real scores is not asked yet: call "
             "confirm_floor"
         )
+    if codes := confirmations.codes_open(ws):
+        problems.append(
+            f"whether the values {short_list([f'{i["column"]} = {i["value"]}' for i in codes])} "
+            "stand for a missing answer is not asked yet: call confirm_codes"
+        )
     if ws.get("provenance") is None and ws.get(PROVENANCE_ASKED) is None:
         problems.append(
             "where the data came from is not asked yet: call confirm_provenance, or "
@@ -221,6 +264,20 @@ def confirm_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             CONFIRM_FLOOR.name,
+        ),
+        HarnessTool(
+            Tool(
+                "confirm_codes",
+                describe(
+                    _CODES_SUMMARY,
+                    CODES_RULES,
+                    ['confirm_codes(question="<your question, in the run\'s language>")'],
+                ),
+                AskArgs,
+                _codes,
+                mutates=True,
+            ),
+            CONFIRM_CODES.name,
         ),
         HarnessTool(
             Tool(
