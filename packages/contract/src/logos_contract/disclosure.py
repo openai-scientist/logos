@@ -38,7 +38,6 @@ COUNT_KEYS = frozenset({"count", "n", "n_used", "n_rows", "n_valid", "n_missing"
 _TALLY_ENDINGS = ("_counts", "frequencies", "crosstab", "contingency")
 _BARE = "counts"
 _COLUMN_KEYS = ("column", "variable", "name")
-_MAX_NAMED = 5
 
 
 @dataclass(frozen=True)
@@ -58,12 +57,14 @@ class Finding:
         return f"{where} has fewer than {min_cell} rows"
 
 
-def _is_count(value: Any) -> bool:
+def is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _small(value: Any, min_cell: int) -> bool:
-    return _is_count(value) and 0 < value < min_cell
+def is_small(value: Any, min_cell: int) -> bool:
+    """Whether ``value`` is a count between 1 and ``min_cell - 1``: the one test of a small cell,
+    which every suppression of a count in the workspace asks."""
+    return is_count(value) and 0 < value < min_cell
 
 
 def _is_matrix(value: Any) -> bool:
@@ -71,7 +72,7 @@ def _is_matrix(value: Any) -> bool:
     return (
         isinstance(value, list | tuple)
         and bool(value)
-        and all(isinstance(r, list | tuple) and r and all(_is_count(c) for c in r) for r in value)
+        and all(isinstance(r, list | tuple) and r and all(is_count(c) for c in r) for r in value)
     )
 
 
@@ -83,25 +84,25 @@ def _named(node: Mapping[str, Any], keys: Sequence[str]) -> str | None:
     return None
 
 
-def small_cells(obj: Any, min_cell: int) -> list[Finding]:
-    """Every value of ``obj`` that is a count of rows, or a cell of a frequency or cell table,
-    between 1 and ``min_cell - 1``. A tally that is not a number of rows takes its own key where
-    it is computed, so no label inside the artifact exempts a count."""
+def _walk(obj: Any, min_cell: int) -> tuple[Any, list[Finding]]:
+    """``obj`` with each small cell replaced by None, and a finding for each one."""
     found: list[Finding] = []
 
-    def walk(node: Any, path: str, tally: bool, column: str | None) -> None:
+    def walk(node: Any, path: str, tally: bool, column: str | None) -> Any:
         if isinstance(node, Mapping):
             here_column = _named(node, _COLUMN_KEYS) or column
+            clean: dict[Any, Any] = {}
             for key, value in node.items():
                 name = str(key)
                 counts = name in COUNT_KEYS
                 shown = name if counts or not tally else "*"
                 where = f"{path}.{shown}" if path else shown
-                if _small(value, min_cell) and (counts or tally):
+                if is_small(value, min_cell) and (counts or tally):
                     found.append(
                         Finding(where, "small_count" if counts else "small_cell", here_column)
                     )
-                elif not _is_count(value):
+                    clean[key] = None
+                elif not is_count(value):
                     low = name.lower()
                     opens = (
                         tally
@@ -109,17 +110,32 @@ def small_cells(obj: Any, min_cell: int) -> list[Finding]:
                         or (low == _BARE and here_column is not None)
                         or _is_matrix(value)  # a cell table: rows of counts, whatever its key
                     )
-                    walk(value, where, opens, here_column)
-        elif isinstance(node, list | tuple):
+                    clean[key] = walk(value, where, opens, here_column)
+                else:
+                    clean[key] = value
+            return clean
+        if isinstance(node, list | tuple):
+            items: list[Any] = []
             for i, value in enumerate(node):
                 where = f"{path}[{i}]"
-                if tally and _small(value, min_cell):
+                if tally and is_small(value, min_cell):
                     found.append(Finding(where, "small_cell", column))
-                elif not _is_count(value):
-                    walk(value, where, tally, column)
+                    items.append(None)
+                elif not is_count(value):
+                    items.append(walk(value, where, tally, column))
+                else:
+                    items.append(value)
+            return items
+        return node
 
-    walk(obj, "", False, None)
-    return found
+    return walk(obj, "", False, None), found
+
+
+def small_cells(obj: Any, min_cell: int) -> list[Finding]:
+    """Every value of ``obj`` that is a count of rows, or a cell of a frequency or cell table,
+    between 1 and ``min_cell - 1``. A tally that is not a number of rows takes its own key where
+    it is computed, so no label inside the artifact exempts a count."""
+    return _walk(obj, min_cell)[1]
 
 
 def small_level(
@@ -142,46 +158,106 @@ def _number(text: str) -> Any:
     return int(stripped) if re.fullmatch(r"\d{1,15}", stripped) else text
 
 
-def _csv_rows(data: bytes) -> list[dict[str, Any]]:
-    reader = csv.DictReader(io.StringIO(data.decode("utf-8", errors="replace")))
-    return [
-        {str(k).strip().lower(): _number(v) for k, v in row.items() if k is not None and v}
-        for row in reader
-    ]
+def _csv_table(data: bytes) -> list[list[str]]:
+    """The non-empty rows of a CSV, header first."""
+    reader = csv.reader(io.StringIO(data.decode("utf-8", errors="replace")))
+    return [row for row in reader if row]
 
 
-def _markdown_rows(data: bytes) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+def _csv_rows(table: list[list[str]]) -> list[dict[str, Any]]:
+    header = [h.strip().lower() for h in table[0]] if table else []
+    return [{h: _number(v) for h, v in zip(header, row, strict=False) if v} for row in table[1:]]
+
+
+def _markdown_table(data: bytes) -> list[tuple[int, dict[str, Any]]]:
+    """Each data row of each markdown table as (its line number, its cells by header)."""
+    rows: list[tuple[int, dict[str, Any]]] = []
     header: list[str] | None = None
-    for line in data.decode("utf-8", errors="replace").splitlines():
+    for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines()):
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if not line.strip().startswith("|"):
             header = None
         elif header is None:
             header = [c.strip("*` ").lower() for c in cells]
         elif not all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
-            rows.append({h: _number(c.strip("*` ")) for h, c in zip(header, cells, strict=False)})
+            row = {h: _number(c.strip("*` ")) for h, c in zip(header, cells, strict=False)}
+            rows.append((number, row))
     return rows
 
 
-def disclosure_problem(data: bytes, media_type: str, min_cell: int) -> str | None:
-    """Why the bytes of an artifact may not be published, or ``None``. JSON is read as data; a CSV
-    or markdown table is read back into rows and held to the same rule. Any other type holds no
-    count a reader could pick out."""
+_ROW = re.compile(r"^\[(\d+)\]")
+
+
+def _bins(found: list[Finding]) -> set[int]:
+    """The rows of a table render that hold a small cell (a row is the bin)."""
+    return {int(m.group(1)) for f in found if (m := _ROW.match(f.path))}
+
+
+@dataclass(frozen=True)
+class Disclosed:
+    """An artifact as it may be published. ``data`` is the bytes with every small cell blanked (a
+    value of JSON) or dropped (a row of a CSV or markdown table); ``withheld`` says where, so the
+    rest is handed over and the part is marked. ``unchecked`` is the reason the bytes could not be
+    read against the rule: they are handed over marked, not held back."""
+
+    data: bytes
+    withheld: tuple[Finding, ...] = ()
+    unchecked: str | None = None
+
+    def notes(self, min_cell: int) -> dict[str, Any]:
+        """What the published artifact's metadata says of it: nothing when it passed whole."""
+        if not self.withheld and self.unchecked is None:
+            return {}
+        return {
+            "disclosure": {
+                "min_cell": min_cell,
+                "withheld": [
+                    {
+                        "path": f.path,
+                        "rule": f.rule,
+                        "column": f.column,
+                        "reason": f.describe(min_cell),
+                    }
+                    for f in self.withheld[:_MAX_NAMED_NOTES]
+                ],
+                "n_withheld": len(self.withheld),
+                "unchecked": self.unchecked,
+            }
+        }
+
+
+_MAX_NAMED_NOTES = 200
+
+
+def disclose(data: bytes, media_type: str, min_cell: int) -> Disclosed:
+    """``data`` as it may be published: only the cells and bins the rule refuses are taken out.
+    JSON is read as data; a CSV or markdown table is read back into rows and held to the same
+    rule. A type this cannot read (or bytes that do not parse) is marked unchecked."""
     try:
         if media_type == "application/json":
-            body: Any = json.loads(data)
-        elif media_type == "text/csv":
-            body = _csv_rows(data)
-        elif media_type == "text/markdown":
-            body = _markdown_rows(data)
-        else:
-            return None
+            clean, found = _walk(json.loads(data), min_cell)
+            if not found:
+                return Disclosed(data)
+            return Disclosed(json.dumps(clean, ensure_ascii=False).encode(), tuple(found))
+        if media_type == "text/csv":
+            table = _csv_table(data)
+            found = small_cells(_csv_rows(table), min_cell)
+            if not found:
+                return Disclosed(data)
+            drop = _bins(found)
+            kept = [row for i, row in enumerate(table) if i == 0 or i - 1 not in drop]
+            out = io.StringIO()
+            csv.writer(out, lineterminator="\n").writerows(kept)
+            return Disclosed(out.getvalue().encode(), tuple(found))
+        if media_type == "text/markdown":
+            parsed = _markdown_table(data)
+            found = small_cells([row for _, row in parsed], min_cell)
+            if not found:
+                return Disclosed(data)
+            drop_lines = {parsed[i][0] for i in _bins(found)}
+            lines = data.decode("utf-8", errors="replace").splitlines()
+            kept_lines = [line for n, line in enumerate(lines) if n not in drop_lines]
+            return Disclosed("\n".join(kept_lines).encode(), tuple(found))
     except ValueError:
-        return None
-    found = small_cells(body, min_cell)
-    if not found:
-        return None
-    shown = "; ".join(f.describe(min_cell) for f in found[:_MAX_NAMED])
-    more = f" and {len(found) - _MAX_NAMED} more" if len(found) > _MAX_NAMED else ""
-    return f"S3: {shown}{more}"
+        return Disclosed(data, unchecked=f"the {media_type} bytes could not be read")
+    return Disclosed(data, unchecked=f"{media_type} is not read against the rule")

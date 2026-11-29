@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_contract.disclosure import is_count, is_small
 
 from logos_tables.harmonise import normalise_text
 from logos_tables.units import unit_candidates
@@ -138,21 +139,17 @@ def profile_quality(
     }
 
 
-def _is_count(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def suppress_counts(counts: Mapping[str, Any], min_cell: int) -> dict[str, Any]:
     """Replace every count between 1 and ``min_cell - 1`` by None; zero, None and a value that is
     no count (a flag, a text, a share) stay. Every small count a table answer, a finding or a
     published artifact withholds is withheld by this rule."""
-    return {k: None if _is_count(v) and 0 < v < min_cell else v for k, v in counts.items()}
+    return {k: None if is_small(v, min_cell) else v for k, v in counts.items()}
 
 
 def names_small(part: int, whole: int, min_cell: int) -> bool:
     """Whether showing ``part`` of ``whole`` names a count between 1 and ``min_cell - 1``: the part
     itself, or what is left of the whole."""
-    return 0 < part < min_cell or 0 < whole - part < min_cell
+    return is_small(int(part), min_cell) or is_small(int(whole - part), min_cell)
 
 
 def suppress_together(counts: Mapping[str, Any], min_cell: int) -> dict[str, Any]:
@@ -160,9 +157,9 @@ def suppress_together(counts: Mapping[str, Any], min_cell: int) -> dict[str, Any
     back by subtraction: a part goes when what is left of the rows it is counted among is small,
     and ``below`` and ``above`` go together when either of them or ``failing`` went."""
     shown = suppress_counts(counts, min_cell)
-    whole = next((counts[k] for k in _WHOLES if _is_count(counts.get(k))), None)
+    whole = next((counts[k] for k in _WHOLES if is_count(counts.get(k))), None)
     for key, part in counts.items():
-        if whole is not None and key not in _WHOLES and _is_count(part):
+        if whole is not None and key not in _WHOLES and is_count(part):
             shown[key] = None if names_small(part, whole, min_cell) else shown[key]
     sides = [side for side in _SIDES if side in shown]
     if len(sides) == len(_SIDES) and None in (shown.get("failing"), *(shown[s] for s in sides)):

@@ -35,7 +35,7 @@ from logos_contract import (
     TokenUsage,
 )
 from logos_contract.artifacts import SIGNALS_FILE, STATED_LIMITS_FILE
-from logos_contract.disclosure import disclosure_problem
+from logos_contract.disclosure import disclose
 
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -816,9 +816,13 @@ class Runner:
         floor = next(
             (v for k in MIN_CELL_FIELDS if (v := getattr(self.ctx.settings, k, None))), None
         )
-        if floor and (blocked := disclosure_problem(data, media_type(name), floor)):
-            # S3: no artifact of a table-reading stage carries a value that picks out a few rows
-            raise StepError("DISCLOSURE_BLOCKED", f"{name} is not published: {blocked}")
+        published = data
+        if floor:
+            # S3: a table-reading stage publishes no value that picks out a few rows; the part
+            # that does is left out and marked, and the rest goes up
+            shown = disclose(data, media_type(name), floor)
+            published = shown.data
+            metadata = {**(metadata or {}), **shown.notes(floor)}
         version = record.versions.get(schema_id, 0) + 1
         meta = ArtifactMeta(
             schema_id=schema_id,
@@ -826,11 +830,11 @@ class Runner:
             primary=primary,
             filename=name,
             media_type=media_type(name),
-            sha256=digest,
+            sha256=sha256(published),
             review_round=record.attempt,
             metadata=metadata or {},
         )
-        artifact_id = await self.platform.push_artifact(meta, data)
+        artifact_id = await self.platform.push_artifact(meta, published)
         store.update(
             uploaded={**record.uploaded, cache_key: artifact_id},
             last_upload={**record.last_upload, name: digest},

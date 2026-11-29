@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from logos_contract.disclosure import is_small
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 from scipy.stats import chi2, chi2_contingency
@@ -302,7 +303,7 @@ def _parts(
         "n_stopped": int(at_stop.sum()),
         "n_left_blank": int((left & ~at_stop).sum()),
     }
-    return dict.fromkeys(counts) if any(0 < n < min_cell for n in counts.values()) else counts
+    return dict.fromkeys(counts) if any(is_small(n, min_cell) for n in counts.values()) else counts
 
 
 def blank_kinds(table: Table) -> list[Found]:
