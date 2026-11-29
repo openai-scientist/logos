@@ -386,3 +386,47 @@ def test_a_bundle_hands_the_code_a_derived_column_made_from_the_recipe_and_count
     assert 0 < planted.isna().sum() < len(planted)  # the control: some rows are empty, not all
     assert found.bundle.derived_empty == {"age_per_y": int(planted.isna().sum())}
     check(found, request)
+
+
+def test_a_bundle_makes_a_made_outcome_and_a_scale_on_the_part_and_counts_their_empty_rows(
+    tmp_path,
+):
+    table = survey()
+    table.loc[::10, "age"] = ""  # a source with no value leaves the scale empty
+    table.loc[::7, "group"] = ""  # and the made outcome
+    path, sha256 = write_csv(table, tmp_path)
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
+    part = frame.loc[labels == EXPLORATION]
+    y, age = (pd.to_numeric(part[c], errors="coerce") for c in ("y", "age"))
+    planted_scale = (y + age) / 2
+    planted_outcome = part["group"].where(
+        part["group"].isna(), (part["group"] == "b").map({True: "1", False: "0"})
+    )
+    request = ask_for(
+        path,
+        sha256,
+        columns=["is_b", "mean_ya"],
+        derive=[
+            Transform(kind="binarize", variables=["group"], levels=["b"], into="is_b"),
+            Transform(kind="scale_mean", variables=["y", "age"], into="mean_ya"),
+        ],
+        outcome="is_b",
+        exposure="mean_ya",
+        purpose="search",
+        min_cell=1,
+    )
+    sandbox = Recording({"diagnostics": DIAGNOSTICS})
+    found = bundle(request, path, sandbox)
+    assert found.status == "done"
+    assert list(sandbox.frame.columns) == ["is_b", "mean_ya"]
+    assert sandbox.frame["is_b"].tolist() == planted_outcome.tolist()
+    assert sandbox.frame["mean_ya"].to_numpy() == pytest.approx(
+        planted_scale.to_numpy(), nan_ok=True
+    )
+    assert 0 < planted_outcome.isna().sum() < len(part)  # the control: some rows are empty
+    assert found.bundle.derived_empty == {
+        "is_b": int(planted_outcome.isna().sum()),
+        "mean_ya": int(planted_scale.isna().sum()),
+    }
+    check(found, request)

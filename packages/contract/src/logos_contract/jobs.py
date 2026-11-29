@@ -25,7 +25,16 @@ from .envelope import EnvelopeReceipt
 #: ``confirm`` runs ``analyze`` once on the confirmation rows, for the code a commit names.
 BundlePurpose = Literal["explore", "search", "confirm"]
 #: The transforms a bundle ask may have the runner make a column with.
-DERIVE_KINDS = (*PAIR_KINDS, "log", "zscore")
+DERIVE_KINDS = (
+    *PAIR_KINDS,
+    "log",
+    "zscore",
+    "scale_sum",
+    "scale_mean",
+    "binarize",
+    "collapse",
+    "reverse",
+)
 #: Why a confirm bundle gave no result, the only account of it before the unseal.
 ConfirmFailure = Literal[
     "code_error", "timeout", "not_converged", "mismatch", "firewall", "unavailable", "other"
@@ -231,10 +240,11 @@ class BundleAsk(ContractModel):
     max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
     code: str = Field(min_length=1, max_length=200_000)
     columns: list[str] = Field(min_length=1)
-    # Columns the plan derives from numeric columns of the file (a ratio, difference, product, log
-    # or z-score with an ``into``), in order. The runner makes them on the rows of the part it
-    # hands over, from the recipe, so a z-score never reads the other part's rows. A name made here
-    # may stand in ``columns``, ``outcome`` and ``exposure``; the columns it reads need not.
+    # Columns the plan derives from columns of the file (a ratio, difference, product, log, z-score,
+    # scale, binarized, collapsed or reversed column with an ``into``), in order. The runner makes
+    # them on the rows of the part it hands over, from the recipe, so a z-score never reads the
+    # other part's rows. A name made here may stand in ``columns``, ``outcome`` and ``exposure``;
+    # the columns it reads need not.
     derive: list[Transform] = []
     split: BundleSplit
     control: BundleControl | None = None

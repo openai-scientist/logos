@@ -351,11 +351,13 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         for name, target in zip(names, written, strict=True):
             if _is_numeric(columns.series[name]):
                 observed = columns.numeric(name)
-                bounds = card_bounds(variables[name])
+                bounds = card_bounds(variables[name]) if name in variables else None
                 low, high = bounds if bounds is not None else (observed.min(), observed.max())
                 columns.series[target] = low + high - observed
                 columns.levels.pop(target, None)
             else:
+                if name not in variables:  # no card: the order of the levels is not known
+                    raise NotComputedError("levels")
                 order = columns.levels_of(name)
                 mapping = dict(zip(order, reversed(order), strict=True))
                 columns.series[target] = columns.text(name).map(mapping)
@@ -422,11 +424,13 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
 def derive(table: pd.DataFrame, steps: list[Transform]) -> pd.DataFrame:
     """``table`` with the columns that ``steps`` make from its numeric columns, each step run as
     an analysis frame runs it, so a runner and a program make one column alike. A ratio over 0 is
-    empty, not infinite. Only a step that reads numbers belongs here (``reverse``, ``collapse``
-    and ``binarize`` read the card's levels).
+    empty, not infinite. There is no card here: a ``binarize`` or ``collapse`` is made from the
+    levels it names, a numeric ``reverse`` recodes between the lowest and highest value of the
+    table, and a ``reverse`` of a text column is not made (its level order is the card's).
 
     Raises ``NotComputedError``: ``missing_variable`` when a step reads a column the table lacks,
-    ``levels`` when a source holds a value that is not a number."""
+    ``levels`` when a numeric step reads a value that is not a number, or a text column is
+    reversed."""
     columns = _Columns({str(n): table[n] for n in table.columns}, {})
     for step in steps:
         if lacking := tuple(n for n in step.variables if n not in columns.series):
