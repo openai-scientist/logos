@@ -407,6 +407,10 @@ def endorses(row: dict[str, Any], answers: Sequence[dict[str, Any]]) -> tuple[bo
     if not action:
         return True, "endorse PI (action not readable)"
     decision = {"action": action}
+    # the PI says the matter is not its own (the lock, a blocking risk): the scripted researcher
+    # does not take its word and leaves the matter to the stage's own gate
+    if reason := ((row.get("result") or {}).get("escalate") or {}).get("reason_code"):
+        return False, f"PI escalated ({reason}): not endorsed; the stage's own gate decides"
     stage = row.get("stage_key")
     locked = any(
         a.get("stage") == stage and str(a.get("rule", "")).startswith(f"{LOCK_PLAN}: approve")
@@ -856,6 +860,24 @@ def drive(
                     body, rule = config.answerer(gate, key)
                 else:
                     body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
+                if body is None:
+                    # the simulated researcher has no answer and nobody else gives one: record it
+                    # once and end the trial with the reason, not poll the same gate to the limit
+                    record.answers.append(
+                        {"stage": key, "gate_id": gate["gate_id"], "kind": gate["kind"],
+                         "rule": rule, "answer": None}
+                    )  # fmt: skip
+                    print(f"left {key} {gate['gate_id']} open: {rule}")
+                    record.close = {
+                        "status": "open",
+                        "reason": "the simulated researcher has no answer",
+                        "report": False,
+                    }
+                    record.stages = platform.stages(project_id, run_id)
+                    tail = platform.events(project_id, run_id, seq)
+                    record.events.extend(tail)
+                    append_events(out, tail)
+                    return
                 if body is not None:
                     if gate.get("digest"):  # the answer is bound to the gate the researcher read
                         body = {**body, "gate_digest": gate["digest"]}

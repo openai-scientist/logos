@@ -79,7 +79,6 @@ from logos_experiment_design.timing import (
     planned_set,
     ranked_columns,
     unconfirmed_columns,
-    unplaced_problems,
     unscreened_columns,
     untested_columns,
 )
@@ -819,10 +818,8 @@ def _settle(
     if missing := [h["id"] for h in hypotheses_of(ws) if h["id"] not in mapping(ws, "programs")]:
         return refuse(f"set the program of {', '.join(missing)} first; the question names its set")
     # a family changed after the answer would leave a related column that was never asked
-    if problems := unplaced_problems(ws):
-        return refuse("; ".join(problems))
     orders = open_orders(ws)
-    if not adjusting_ids(ws) and not orders:
+    if not adjusting_ids(ws) and not orders and not ranked_columns(ws):
         if only_carried:
             return {"ok": True, "carried": False}
         put(

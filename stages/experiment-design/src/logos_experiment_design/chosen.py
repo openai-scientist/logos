@@ -37,6 +37,7 @@ INTENT_GAP = "intent_before_choice"
 _WORDS = {
     "en": {
         "head": "Chosen findings of {hid}, each its own confirmatory analysis:",
+        "tag": "on the exploration rows, not a confirmation",
         "same": "- {nid} ({line}): {family}, adjusting for {covs}. It is the confirmatory test "
         "of {hid} ({aid}), computed twice independently.",
         "differs": "- {nid} ({line}): it ran {family}, adjusting for {covs}. This plan's test "
@@ -54,6 +55,7 @@ _WORDS = {
     },
     "vi": {
         "head": "Các phát hiện đã chọn của {hid}, mỗi phát hiện là một phân tích xác nhận riêng:",
+        "tag": "trên các hàng khám phá, chưa phải xác nhận",
         "same": "- {nid} ({line}): {family}, hiệu chỉnh cho {covs}. Đây là phép kiểm định xác "
         "nhận của {hid} ({aid}), được tính hai lần độc lập.",
         "differs": "- {nid} ({line}): nút này đã chạy {family}, hiệu chỉnh cho {covs}. Phép kiểm "
@@ -138,7 +140,7 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
             lines.append(
                 w["code"].format(
                     nid=a["node_id"],
-                    line=a["line"],
+                    line=f'{w["tag"]}: {a["line"]}',
                     sha=(method.get("code_sha256") or "")[:12],
                     mods=", ".join(method.get("imports") or []) or w["no_module"],
                     aid=a["analysis_id"],
@@ -149,7 +151,7 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
         lines.append(
             w["differs" if a["differs"] else "same"].format(
                 nid=a["node_id"],
-                line=a["line"],
+                line=f'{w["tag"]}: {a["line"]}',
                 family=str(ran.get("family") or "").replace("_", " "),
                 covs=", ".join(ran.get("covariates") or []) or w["nothing"],
                 hid=hid,

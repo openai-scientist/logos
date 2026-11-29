@@ -16,12 +16,16 @@ from logos_engine.agent import Finish, run_call_blocking
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel
 
+from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import hypotheses_of, mapping
 
 logger = logging.getLogger(__name__)
 
 #: The workspace object that holds the sentence the researcher was shown the differences of.
 CHECK = "teach_back_check"
+#: The gap the plan states when the sentence could not be set against it.
+NOT_COMPARED = "teach_back_not_compared"
 
 SYSTEM = """You compare one sentence a researcher typed about their study with the plan the study \
 is locked with. The plan lists, for each hypothesis, its exposure, its outcome and the columns it \
@@ -91,7 +95,10 @@ def settle(ctx: Any, ws: Workspace, said: str) -> tuple[str | None, dict[str, An
     if held is not None and held["text"] == said:
         return None, {"differs": held["differs"], "kept_by_researcher": True}
     found = differences(ctx, ws, said)
+    state.drop_gaps(ws, NOT_COMPARED)
     if found is None:
+        # the sentence stays the researcher's, and the plan says nobody set it against the plan
+        state.add_gap(ws, NOT_COMPARED, "lock", say("teach_back_not_compared"))
         return None, {"compared": False}
     if not found:
         return None, {"compared": True, "differs": []}
@@ -109,7 +116,8 @@ def lines(ws: Workspace) -> list[str]:
     plan; empty when nothing was held back."""
     held = ws.get(CHECK)
     if held is None:
-        return []
+        unread = (ws.get("teach_back") or {}).get("compared") is False
+        return [say("teach_back_not_compared")] if unread else []
     return [
         "Your sentence and the plan differ:",
         *[f"- {line}" for line in held["differs"]],

@@ -91,6 +91,48 @@ RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
     "all of them"
 )
+#: What the twin cannot check, as data, in either depth. The twin keeps the released marginals and
+#: rank correlations of the other columns and draws the outcome independent of them, so it carries
+#: no relation of the real data between the outcome and the other columns: the size and sign of its
+#: estimate say nothing of the data's.
+TWIN_CANNOT_CHECK = [
+    "the bias of the estimate: the outcome is independent of the other columns on the twin",
+    "an unmeasured or mistimed confounder",
+    "a relation between the outcome and the other columns that the release did not state",
+]
+
+
+def twin_scope(light: bool) -> dict[str, Any]:
+    """What this diagnosis checks on the twin and what it cannot: the light one only runs the
+    program on rows shaped like the release; the full one also measures the error rates and the
+    power of the test at a planted strength."""
+    checks = ["the program compiles and runs on rows shaped like the release"]
+    if light:
+        return {
+            "depth": "light",
+            "checks": checks,
+            "not_measured": ["the error rates and the power of the test"],
+            "cannot_check": TWIN_CANNOT_CHECK,
+        }
+    return {
+        "depth": "full",
+        "checks": [*checks, "the error rates and the power of the test at a planted strength"],
+        "not_measured": [],
+        "cannot_check": TWIN_CANNOT_CHECK,
+    }
+
+
+def twin_fidelity(program: Any, frame: Any, answer: dict[str, Any]) -> dict[str, Any]:
+    """How far ``frame`` is from the release it was drawn from, or why that was not computed."""
+    # a log transform tames the tails, so a logged column is not held to the raw spread
+    logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
+    measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
+    try:
+        return {**twin.fidelity(frame, answer), **science_label.spread_gap(frame, answer, measured)}
+    except (KeyError, ValueError, TypeError) as error:
+        return {"not_computed": f"{type(error).__name__}: {error}"}
+
+
 ALL_ROWS_TEXT = (
     "; this run has no split, so they come from every row, and the program's filters apply to "
     "the stand-in rows"
@@ -409,19 +451,14 @@ def _diagnose_one(
             noncentrality.twin_r2(wide, answer, fit),
         )
     big = twin.draw_twin(answer, card, entry["big_n"], seed)
-    # a log transform tames the tails, so a logged column is not held to the raw spread
-    logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
-    measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
     entry["twin"] = {
         "releases": [release["id"]],
         # the rows the golden twin has: repeated units shrink it to the rows that carry as much
         # information as the clustered ones
         "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
-        "fidelity": {
-            **twin.fidelity(big, answer),
-            **science_label.spread_gap(big, answer, measured),
-        },
+        "fidelity": twin_fidelity(program, big, answer),
+        "scope": twin_scope(light=False),
         "relations": RELATIONS_TEXT
         + (ALL_ROWS_TEXT if no_split(ws) and program.population else "")
         + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),

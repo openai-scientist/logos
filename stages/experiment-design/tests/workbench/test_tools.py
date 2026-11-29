@@ -163,6 +163,9 @@ def test_a_teach_back_that_differs_from_the_plan_is_shown_before_the_lock(
     assert kept["text"] == sentence
     assert {k: kept.get(k) for k in stored} == stored
     assert len(kept.get("differs") or []) == len(found or [])
+    # the plan states a sentence nobody set against it; one that was compared leaves no such gap
+    unread = [g for g in state.gaps_of(ws) if g["kind"] == "teach_back_not_compared"]
+    assert bool(unread) is (found is None)
 
 
 def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):

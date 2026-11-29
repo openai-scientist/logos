@@ -208,6 +208,9 @@ def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform
     held = [g for g in state.stored_gaps(ws) if g["field"] == "H1"]
     assert "diagnosis_not_done" not in {g["kind"] for g in held}
     assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None
+    twin = ws.get("diagnosis")["H1"]["twin"]  # the light twin states its fidelity and its reach
+    assert twin["fidelity"]
+    assert twin["scope"]["depth"] == "light" and twin["scope"]["cannot_check"]
 
 
 def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_path):
@@ -231,3 +234,56 @@ def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_pa
     assert len(programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]})) == (
         len(clean) + 1
     )
+
+
+def test_a_confounder_role_stands_only_on_a_confirmed_order_and_every_adjusted_column_has_a_ground(
+    tmp_path,
+):
+    """An agent's role confounder is a proposed one while nobody confirmed the column came before
+    the exposure; each column the plan adjusts for states its role, who gave it, its ground and
+    whether its order is confirmed."""
+    from logos_experiment_design import timing
+
+    ctx, ws, _ = _built(tmp_path)
+    grounds = timing.covariate_grounds(ws, "H1")
+    assert grounds  # positive control: the default set adjusts for some column
+    for column, row in grounds.items():
+        assert {"role", "by", "ground", "timing"} <= set(row)
+        if row["role"] == "confounder":
+            assert row["timing"] == "confirmed"
+    opened = next(iter(grounds))
+    earlier = grounds[opened]
+    world.open_timeline(ws, opened)
+    if earlier["by"] == "code":  # a ground that rests on the timeline goes when the timeline does
+        assert timing.covariate_grounds(ws, "H1")[opened]["ground"] != earlier["ground"]
+    assert ledger.role_words(ws, "H1", opened, "confounder") == ledger.PROPOSED_CONFOUNDER
+    assert timing.covariate_grounds(ws, "H1")[opened]["timing"] != "confirmed"
+
+
+def test_a_design_that_does_not_adjust_still_asks_the_timing_of_a_column_related_to_its_exposure(
+    tmp_path, monkeypatch
+):
+    """A hypothesis whose family does not adjust is not left out of the timing question: the
+    related column is ranked for the researcher, and the lock question says it stays unadjusted."""
+    from logos_experiment_design import timing
+    from logos_experiment_design.families import ADJUSTING
+    from logos_experiment_design.tools.lock import confirm_words
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, _ = _built(tmp_path)
+    program = mapping(ws, "programs")["H1"]
+    plain = next(f for f in _all_families() if f not in {a.value for a in ADJUSTING})
+    ws.put("programs", {**ws.get("programs"), "H1": {**program, "family": plain}}, state.Actor.code)
+    column = "ZZ_unplaced"
+    with bound_workspace(ws):
+        assert column not in {r.column for r in timing.ranked_columns(ws)}  # control
+        monkeypatch.setattr(timing, "impact_of", lambda _ws, hid: {column: 0.01} if hid == "H1" else {})
+        assert "H1" in next(r for r in timing.ranked_columns(ws) if r.column == column).hypotheses
+        assert timing.unadjusted_columns(ws, "H1") == [column]
+        assert column in confirm_words(ws)
+
+
+def _all_families():
+    from logos_experiment_design.families import _F
+
+    return [f.value for f in _F]

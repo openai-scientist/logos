@@ -160,6 +160,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "tác động nhỏ nhất đáng kể {value}{unit}{detects}",
     ),
     "adjusted_for": ("  Adjusted for: {columns}.", "  Điều chỉnh theo: {columns}."),
+    "unadjusted_for": (
+        "  Not adjusted for {columns}: related to the exposure, and nobody confirmed their order, "
+        "so the claim stays an association. A family that adjusts is proposed if you judge them "
+        "common causes of the exposure and the outcome.",
+        "  Chưa điều chỉnh theo {columns}: liên quan đến yếu tố nghiên cứu và chưa ai xác nhận "
+        "thứ tự, nên nhận định vẫn là liên hệ. Có thể dùng họ mô hình có điều chỉnh nếu bạn cho "
+        "đó là nguyên nhân chung của yếu tố và kết quả.",
+    ),
     "level_line": ("  Level {alpha}; {detect}.", "  Mức ý nghĩa {alpha}; {detect}."),
     "rows_line": ("Rows: {rows}.", "Dòng dữ liệu: {rows}."),
     "partition_unseen": (

@@ -32,6 +32,7 @@ from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
     dataset_timeline,
+    dated_before,
     hypotheses_of,
     hypothesis_of,
     mapping,
@@ -310,41 +311,36 @@ def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
     )
 
 
-def unplaced_problems(ws: Workspace) -> list[str]:
-    """A hypothesis whose exposure is related to a column the timeline does not place must use a
-    family that adjusts, even when no covariate makes its family adjust. When no family that
-    adjusts fits its variables the program passes, and the plan says it is not adjusted."""
-    adjusting = {f.value for f in ADJUSTING}
-    found = []
-    for h in hypotheses_of(ws):
-        program = mapping(ws, "programs").get(h["id"])
-        if program is None or program["family"] in adjusting:
-            continue
-        if (columns := impact_of(ws, h["id"])) and adjusting_family_fits(ws, h["id"]):
-            found.append(
-                f"{h['id']}: the family {program['family']} does not adjust, but the exposure is "
-                f"related to {', '.join(columns)}, which the timeline does not place, so the "
-                f"program needs a family that adjusts ({', '.join(sorted(adjusting))})"
-            )
-    return found
+def unadjusted_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns related to the exposure of ``hid`` that the timeline does not place and that a
+    program whose family does not adjust leaves unadjusted; empty with a family that adjusts."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None or program.get("family") in {f.value for f in ADJUSTING}:
+        return []
+    return list(impact_of(ws, hid))
 
 
 def unadjusted_notes(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the columns related to the exposure that a timeline does not place
-    when the family of ``hid`` does not adjust: no family that adjusts fits its variables, or the
-    check would have refused the program. The estimate is not adjusted for them and the claim stays
-    an association. Empty with a family that adjusts, or without such columns."""
+    when the family of ``hid`` does not adjust. The estimate is not adjusted for them and the claim
+    stays an association. When a family that adjusts fits, the note proposes it: a statistical
+    relation does not say whether a column is a confounder, a mediator or a collider, so the agent
+    or the researcher decides. Empty with a family that adjusts, or without such columns."""
     program = mapping(ws, "programs").get(hid)
-    if program is None:
+    if not (impact := unadjusted_columns(ws, hid)) or program is None:
         return []
-    if program.get("family") in {f.value for f in ADJUSTING}:
-        return []
-    if not (impact := impact_of(ws, hid)):
-        return []
+    proposal = (
+        f" A family that adjusts ({', '.join(sorted(f.value for f in ADJUSTING))}) fits these "
+        "variables and is proposed if the agent or the researcher judges the columns to be "
+        "common causes; the relation alone does not say so."
+        if adjusting_family_fits(ws, hid)
+        else ""
+    )
     return [
         f"The estimate is not adjusted for {', '.join(impact)}: they are related to "
         f"{', '.join(program.get('exposure') or [])}, the timeline does not place them, and the "
         f"family {program.get('family')} does not adjust, so the claim stays an association."
+        + proposal
     ]
 
 
@@ -472,14 +468,30 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
     asked again: it stays open, a stated limit (``cannot_tell``)."""
     found: dict[str, Ranked] = {}
     held = ledger.records(ws)
-    for hid in adjusting_ids(ws):
-        for name, p in impact_of(ws, hid).items():
+    adjusting = adjusting_ids(ws)
+    for hid in adjusting:
+        # a column the plan adjusts for on nobody's confirmed order is asked too, after the ones
+        # the screen ranks: ``1.0`` is no p value, it only puts them last
+        unconfirmed = dict.fromkeys(_agent_ordered(ws, hid), 1.0)
+        for name, p in {**unconfirmed, **impact_of(ws, hid)}.items():
             if answered_cannot_tell(held, name):
                 continue
             old = found.get(name)
             found[name] = Ranked(
                 name, min(p, old.p_value) if old else p, [*(old.hypotheses if old else []), hid]
             )
+    # a hypothesis whose family does not adjust is asked too when its exposure is related to a
+    # column nobody placed that no adjusting hypothesis asks: the answer may change the family
+    asked = set(found)
+    for h in hypotheses_of(ws):
+        if h["id"] in adjusting:
+            continue
+        for name, p in impact_of(ws, h["id"]).items():
+            if name in asked or answered_cannot_tell(held, name):
+                continue
+            old = found.get(name)
+            held_by = [*(old.hypotheses if old else []), h["id"]]
+            found[name] = Ranked(name, min(p, old.p_value) if old else p, held_by)
     return [*open_orders(ws), *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
 
 
@@ -870,6 +882,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         # the columns the plan adjusts for on the agent's own reason for their order, with the
         # reason: the researcher did not confirm that order
         **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),
+        # the role of each adjusted column, who gave it, on what ground, and whether its order
+        # with the exposure is confirmed
+        **({"covariate_grounds": roles} if (roles := covariate_grounds(ws, hid)) else {}),
         # each column fixed before the exposure read against the criterion of a common cause,
         # with the method and its limit
         **({"premise_grounds": read} if (read := premises.plan_entry(ws, hid)) else {}),
@@ -896,6 +911,50 @@ def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
         order = in_force(held, COLUMN_TIME, c)
         said = order.reason if order is not None and order.by == "agent" else ""
         found[c] = said or (roles.get(c) or {}).get("reason") or ""
+    return found
+
+
+def covariate_grounds(ws: Workspace, hid: str) -> dict[str, dict[str, str]]:
+    """Each column the plan of ``hid`` adjusts for: the role it has, who gave it, the ground, and
+    whether its place before the exposure is confirmed. ``confounder`` stands only for a column
+    with a ground and a confirmed order; the agent's confounder with no confirmed order is a
+    proposed one, and a column that only passed code's timeline default is adjusted for, not a
+    confounder. The ground of a role is a reason somebody gave, never a test of the data."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    chosen = (ws.get(state.ADJUSTMENT) or {}).get(hid) or {}
+    roles = chosen.get("roles") or {}
+    causes = set(ledger.common_causes_of(ws, hid))
+    named = set(covariates.named_confounders_in_plan(ws, hid))
+    placed = timeline_of(ws)
+    found = {}
+    for c in planned_set(ws, hid):
+        confirmed = dated_before(placed, c, exposure)
+        timing = "confirmed" if confirmed or c in causes else "proposed (timing not confirmed)"
+        if c in causes:
+            row = ("confounder", "researcher", "the researcher called it a common cause")
+        elif (given := roles.get(c)) and given.get("reason"):
+            row = (
+                ledger.role_words(ws, hid, c, given["role"]),
+                chosen.get("by", "agent"),
+                given["reason"],
+            )
+        elif c in named:
+            row = (
+                "confounder" if confirmed else ledger.PROPOSED_CONFOUNDER,
+                "hypothesis stage",
+                "the hypothesis stage named it as a confounder of this hypothesis",
+            )
+        else:
+            row = (
+                "adjusted",
+                "code",
+                "the timeline places it before the exposure"
+                if confirmed
+                else "code's default set holds it; its place before the exposure is not confirmed",
+            )
+        found[c] = dict(zip(("role", "by", "ground"), row, strict=True), timing=timing)
     return found
 
 

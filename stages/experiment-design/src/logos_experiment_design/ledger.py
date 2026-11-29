@@ -60,7 +60,9 @@ from logos_experiment_design.workspace import (
     dataset_timeline,
     hypotheses_of,
     hypothesis_of,
+    dated_before,
     mapping,
+    timeline_of,
     variables_of,
 )
 
@@ -471,6 +473,21 @@ def _roles(ws: Workspace, hid: str, column: str) -> list[Decision]:
         for o in hypothesis.get("outcome") or []
         if (r := in_force(held, COVARIATE_ROLE, role_subject(e, o, column))) is not None
     ]
+
+
+#: What an agent's role confounder is called while nobody confirmed that the column came before the
+#: exposure: the data cannot tell such a column from a mediator or a collider.
+PROPOSED_CONFOUNDER = "proposed confounder (timing not confirmed)"
+
+
+def role_words(ws: Workspace, hid: str, column: str, role: str) -> str:
+    """The role of ``column`` as the plan says it: ``confounder`` stands only when the timeline,
+    with the researcher's answers, places the column before the exposure, or the researcher called
+    it a common cause; otherwise the agent's confounder is a proposed one."""
+    if role != "confounder" or column in common_causes_of(ws, hid):
+        return role
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    return role if dated_before(timeline_of(ws), column, exposure) else PROPOSED_CONFOUNDER
 
 
 def common_causes_of(ws: Workspace, hid: str) -> list[str]:
@@ -912,7 +929,9 @@ def approve_adjustments(ws: Workspace) -> None:
         added = [c for c in covariates if c not in agent["covariates"]]
         approved = [c for c in covariates if c not in added]
         roles = agent.get("roles") or {}
-        said = "; ".join(f"{c} {g['role']}: {g['reason']}" for c, g in roles.items())
+        said = "; ".join(
+            f"{c} {role_words(ws, h['id'], c, g['role'])}: {g['reason']}" for c, g in roles.items()
+        )
         found = write(
             ws,
             kind=ADJUSTMENT_SET,

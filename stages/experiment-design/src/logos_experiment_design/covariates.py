@@ -545,10 +545,18 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
             f"{', '.join(record['added_by_researcher'])}; code added them to the planned set."
         )
     if named := named_confounders_in_plan(ws, hid):
+        timeline = timeline_of(ws)
+        unplaced = [n for n in named if not dated_before(timeline, n, hypothesis["exposure"])]
         lines.append(
             f"The planned set also holds {', '.join(named)}: the hypothesis stage named each as "
-            f"the column of a confounder of this hypothesis, and the timeline places each before "
-            f"{exposure}."
+            "the column of a confounder of this hypothesis."
+            + (
+                f" The timeline does not place {', '.join(unplaced)} before {exposure}, so "
+                f"{'it stays' if len(unplaced) == 1 else 'they stay'} a proposed confounder "
+                "(timing not confirmed)."
+                if unplaced
+                else f" The timeline places each before {exposure}."
+            )
         )
     if record.get("ignored"):
         lines.append(

@@ -276,6 +276,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chương trình chính, ít hơn {floor}; bộ được giữ, ước lượng kém chính xác, và kế hoạch "
         "thêm phép so sánh {name}",
     ),
+    "teach_back_not_compared": (
+        "the researcher's sentence was not set against the plan: the comparison did not run, so "
+        "nothing says whether it states what the design can tell",
+        "câu của người nghiên cứu chưa được đối chiếu với kế hoạch: phép so sánh không chạy được, "
+        "nên chưa có gì cho biết câu đó có nói đúng những gì thiết kế cho biết được hay không",
+    ),
     "timing_not_asked": (
         "the researcher has not placed {columns} relative to the exposure, so the design "
         "adjusts only for the columns the timeline or their own answers place before it",
@@ -319,6 +325,7 @@ KIND_LABELS = {
     "robustness_not_done": "chưa làm độ vững",
     "forecasts_not_done": "chưa ghi dự đoán",
     "timing_not_asked": "chưa hỏi thời điểm",
+    "teach_back_not_compared": "câu tự diễn đạt chưa được đối chiếu",
     "review_finding_open": "phát hiện của bước xem xét còn mở",
     "adjusts_after_exposure": "điều chỉnh theo cột có thể do yếu tố nghiên cứu gây ra",
     "mediator_not_decided": "chưa quyết định về biến trung gian",
