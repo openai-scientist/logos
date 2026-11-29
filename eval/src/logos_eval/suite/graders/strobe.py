@@ -26,7 +26,7 @@ ITEMS: tuple[tuple[str, str, str, str], ...] = (
     ("12a", "Methods", "statistical methods and adjustment", "protocol.specification.analyses"),
     ("12b", "Methods", "missing data", "protocol.specification.exclusion_rule"),
     ("12c", "Methods", "decision rule and alpha", "protocol.specification.decision_rule"),
-    ("12d", "Methods", "software", "provenance.environments.0.software"),
+    ("12d", "Methods", "software", "provenance.environments.0.library_versions"),
     ("13", "Results", "participants at each step", "figures.0.rows"),
     ("14", "Results", "descriptive data", "results.descriptives"),
     ("15", "Results", "outcome data", "results.observations"),

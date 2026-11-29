@@ -126,8 +126,11 @@ def reconcile(ctx: Context) -> Check:
         if shape is None or out_col is None:
             skipped += 1
             continue
-        if label.endswith("no_adjustment"):
-            covs: list[str] = []
+        stated = c.get("covariates")
+        if isinstance(stated, list):  # the comparison names what it adjusts for, fork or not
+            covs: list[str] = [str(name) for name in stated]
+        elif label.endswith("no_adjustment"):
+            covs = []
         elif "fork" in label:
             skipped += 1  # the covariates of a fork are not in the package
             continue

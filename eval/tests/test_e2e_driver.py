@@ -910,3 +910,57 @@ def test_e2e_a_gate_the_simulated_researcher_cannot_answer_ends_the_trial_once_w
     assert record.close["reason"] == "the simulated researcher has no answer"
     assert [a["answer"] for a in record.answers] == [None]
     assert not any(c[0] == "POST" and c[1].endswith("/answer") for c in fake.calls)
+
+
+@pytest.mark.parametrize(
+    ("gate", "option"),
+    [
+        # the gates of a run written in Vietnamese: the answer rests on the fields the Platform
+        # sends, not on the words of the prompt
+        (
+            {
+                "action": "execution.accept_claim",
+                "prompt": "Chấp nhận kết luận cuối cùng",
+                "default_option_id": "reject",
+            },
+            "approve",
+        ),
+        (
+            {
+                "data": {"records": [{"id": "adjustment_set:H1#1"}]},
+                "prompt": "Quyết định: Khóa phép kiểm",
+                "default_option_id": "reject",
+            },
+            "approve",
+        ),
+    ],
+)
+def test_e2e_a_gate_in_the_runs_language_is_known_by_its_fields_not_its_words(
+    gate: dict[str, Any], option: str
+) -> None:
+    options = [{"option_id": "approve"}, {"option_id": "reject"}]
+    body, rule = e2e.decide({"kind": "question", "options": options, **gate})
+    assert body["option_id"] == option and body["text"] and "recommended" not in rule
+
+
+def test_the_simulated_researcher_knows_the_final_claim_question_by_its_action() -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={"outcome": "y", "exposure": "x", "population_words": "people"},
+        columns=[],
+        knowledge=Knowledge(),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    gate = {
+        "kind": "question",
+        "header": "Kết luận cuối",  # the run's language: the header is not a name
+        "action": "execution.accept_claim",
+        "prompt": "Chấp nhận kết luận cuối cùng",
+        "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
+        "default_option_id": "reject",
+    }
+    body = researcher.answer(gate, "execution")
+    assert body is not None and body["option_id"] == "approve" and body["text"]

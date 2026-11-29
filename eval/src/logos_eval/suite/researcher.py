@@ -25,7 +25,9 @@ APPROVE, REJECT, OTHER = "approve", "reject", "other"
 STATE, SKIP = "state", "skip"
 TIMING, ANSWER = "Timing", "answer"
 MARGIN, NOT_KNOWN = "Margin", "unknown"
-PRIOR_LOOK, FORECAST, FINAL_CLAIM = "Prior look", "Forecast", "Final claim"
+PRIOR_LOOK, FORECAST = "Prior look", "Forecast"
+#: The action the Platform names on the question that asks to accept the final claim.
+ACCEPT_CLAIM = "execution.accept_claim"
 OUTCOME = "Outcome"
 ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
 ORIGIN_HEADERS = frozenset({"Source", "Provenance"})
@@ -268,7 +270,7 @@ class Researcher:
                 f"checked {len(records)} records of the plan against what it knows",
                 None,
             )
-        if header == FINAL_CLAIM and APPROVE in options:
+        if gate.get("action") == ACCEPT_CLAIM and APPROVE in options:
             return (
                 {"action": "answer", "option_id": APPROVE, "text": self._teach_back()},
                 "accepts the claim with its own teach-back",
