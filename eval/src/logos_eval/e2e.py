@@ -356,7 +356,8 @@ class Platform:
     def send_back(
         self, project_id: str, run_id: str, stage_run_id: str, stage_key: str, why: str
     ) -> None:
-        """Send a completed stage back to itself as the researcher, with ``why`` as the note."""
+        """Send a completed stage back to ``stage_key`` (itself or an earlier stage) as the
+        researcher, with ``why`` as the note."""
         path = f"/projects/{project_id}/runs/{run_id}/stages/{stage_run_id}/send-back"
         body = {"target_stage_key": stage_key, "note": why[:2000], "reason": why[:2000]}
         self.call("POST", path, json=body)
@@ -702,20 +703,25 @@ def send_back_missing(
     missing: list[str],
     words: str,
     seen_at: str,
+    target: str | None = None,
 ) -> bool:
-    """A stage ended without what the next stage needs: record it, and send the stage back to
-    itself once with the Platform's words as the note, so it goes on from where it stopped. The
-    same end after that is the finding: the run fails here. Returns whether it was sent back."""
+    """A stage ended without what the next stage needs: record it, and send the stage back once
+    with the Platform's words as the note: to ``target`` when the Platform names the stage that
+    makes it (an explore round's chosen findings go to the design stage), else to itself, so it
+    goes on from where it stopped. The same end after that is the finding: the run fails here.
+    Returns whether it was sent back."""
     assert record.project_id and record.run_id
     key, sid = stage["stage_key"], stage["stage_run_id"]
     record.handoff_missing.append(
         {"stage": key, "stage_run_id": sid, "missing": missing, "text": words, "seen_at": seen_at}
     )
     print(f"{key} ended without its hand-off ({seen_at}): {words}")
-    if any(a["stage"] == key and a["kind"] == "send_back" for a in record.answers):
+    if target is None and any(
+        a["stage"] == key and a["kind"] == "send_back" for a in record.answers
+    ):
         record.fail(key, NEXT_INPUT_MISSING, words)
         return False
-    platform.send_back(record.project_id, record.run_id, sid, key, words)
+    platform.send_back(record.project_id, record.run_id, sid, target or key, words)
     record.answers.append(
         {
             "stage": key,
@@ -724,7 +730,7 @@ def send_back_missing(
             "prompt": words[:300],
         }
     )
-    print(f"sent {key} back: {NEXT_INPUT_MISSING}")
+    print(f"sent {key} back to {target or key}: {NEXT_INPUT_MISSING}")
     return True
 
 
@@ -881,7 +887,10 @@ def drive(
                     # the Platform said at the completion that the next stage cannot start
                     missing = [str(m) for m in told.get("missing") or []]
                     words = str(told.get("text") or "")
-                    if send_back_missing(platform, record, stage, missing, words, "completion"):
+                    target = told.get("target_stage_key")
+                    if send_back_missing(
+                        platform, record, stage, missing, words, "completion", target
+                    ):
                         sent_back.add(sid)
                         continue
                     return
