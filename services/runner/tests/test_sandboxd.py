@@ -62,6 +62,23 @@ async def chunks(data: bytes):
         yield data[start : start + 512]
 
 
+def linked() -> bytes:
+    """A tar whose params and frame are plain files and whose ``bundle.py`` is a symlink, as a tar
+    that points out of the input folder would be."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as out:
+        for name, data in (("params.json", PARAMS), ("bundle.py", b""), ("input.parquet", b"x")):
+            info = tarfile.TarInfo(name)
+            if name == "bundle.py":
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                out.addfile(info)
+            else:
+                info.size = len(data)
+                out.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
 KEYED = {SERVICE_KEY_HEADER: KEY}
 FOURTH = tar([("params.json", PARAMS), ("bundle.py", b""), ("input.parquet", b"x"), ("x", b"")])
 BAD_PARAMS = tar(
@@ -74,6 +91,13 @@ ROWS = [
     pytest.param(KEYED, body(CAP), 413, id="beyond_the_cap"),
     pytest.param(KEYED, "stream", 413, id="beyond_the_cap_streamed"),
     pytest.param(KEYED, FOURTH, 422, id="a_fourth_member"),
+    pytest.param(KEYED, linked(), 422, id="a_symlink_member"),
+    pytest.param(
+        KEYED,
+        tar([("bundle.py", b""), ("params.json", PARAMS), ("input.parquet", b"x")]),
+        422,
+        id="members_out_of_order",
+    ),
     pytest.param(KEYED, BAD_PARAMS, 422, id="params_beyond_max_seconds"),
     pytest.param(KEYED, body(100), 200, id="keyed_tar_within_the_cap"),
 ]

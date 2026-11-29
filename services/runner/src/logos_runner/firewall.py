@@ -27,6 +27,9 @@ from logos_runner.environment import computation_id, runtime
 
 __all__ = ["TABLE_WORDS", "FirewallError", "TableNames", "check"]
 
+#: The flag of a variable whose listed values the firewall took out.
+VALUES_WITHHELD = "values_withheld"
+
 _ERROR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60} in [a-z_]{1,30}$")
 
 #: The module names a failed import may name: the standard library and the packages that code
@@ -50,8 +53,9 @@ def known_module(name: str | None) -> str | None:
 
 
 def check(result: JobResult, request: JobRequest, names: TableNames | None = None) -> JobResult:
-    """``result`` itself; ``FirewallError`` when a string or a number is not allowed. A ``table``
-    result needs the ``names`` of its table."""
+    """``result`` itself, or a profile with the listed values of a small-level variable taken out;
+    ``FirewallError`` when a string or a number is not allowed. A ``table`` result needs the
+    ``names`` of its table."""
     try:
         # Rebuilding from a dump checks the enums and that every number is finite.
         result = JobResult.model_validate(result.model_dump(mode="json", by_alias=True))
@@ -59,7 +63,7 @@ def check(result: JobResult, request: JobRequest, names: TableNames | None = Non
         raise FirewallError("the result does not match the contract") from error
     _check_strings(result, request)
     if request.kind == "profile":
-        _check_profile(result, request)
+        result = _check_profile(result, request)
     elif request.kind == "bundle":
         _check_bundle(result, request)
     else:
@@ -108,13 +112,18 @@ def _check_environment(environment: dict[str, str] | None) -> None:
             raise FirewallError("the environment holds a key or a value that is not allowed")
 
 
-def _check_profile(result: JobResult, request: JobRequest) -> None:
+def _check_profile(result: JobResult, request: JobRequest) -> JobResult:
     """A profile holds names, labels and aggregates. A free-text, identifier or personal-data
-    variable lists no value, and a listed level has at least ``min_cell`` rows."""
+    variable lists no value. A variable that lists a level of fewer than ``min_cell`` rows is
+    handed over without its listed values and flagged ``values_withheld``; the rest of the profile
+    goes on."""
     ask = request.profile
     if result.profile is not None:
-        for v in result.profile.variables:
-            _check_values(v, ask.options.min_cell)
+        shown = [_shown_values(v, ask.options.min_cell) for v in result.profile.variables]
+        if any(new is not old for new, old in zip(shown, result.profile.variables, strict=True)):
+            result = result.model_copy(
+                update={"profile": result.profile.model_copy(update={"variables": shown})}
+            )
     if result.recomputed is not None:
         known = {v.name: v for v in ask.variables}
         for item in result.recomputed:
@@ -122,15 +131,17 @@ def _check_profile(result: JobResult, request: JobRequest) -> None:
                 raise FirewallError("a recomputed summary names a variable that was not asked")
             if not set(item.absent_codes) <= set(known[item.name].missing_values):
                 raise FirewallError("an absent code is not a missing code of the request")
+    return result
 
 
-def _check_values(v: Variable, min_cell: int) -> None:
+def _shown_values(v: Variable, min_cell: int) -> Variable:
+    """``v``, or ``v`` with no listed value when one of its levels has fewer than ``min_cell``
+    rows: that level is itself the small cell, so none of its levels is named."""
     if v.values and (v.kind in ("identifier", "free_text") or "possible_pii" in v.flags):
         raise FirewallError(f"{v.name} lists values but holds free text, an id or personal data")
-    if small := small_cells([x.model_dump(mode="json") for x in v.values], min_cell):
-        raise FirewallError(
-            f"{v.name} lists a level with fewer rows than min_cell: {small[0].path}"
-        )
+    if small_cells([x.model_dump(mode="json") for x in v.values], min_cell):
+        return v.model_copy(update={"values": [], "flags": [*v.flags, VALUES_WITHHELD]})
+    return v
 
 
 def _check_bundle(result: JobResult, request: JobRequest) -> None:
