@@ -145,18 +145,22 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
     with bound_workspace(ws):
         # positive control: with no statement and no record the design has no margin
         assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
-        ledger.write(
-            ws,
-            kind="margin",
-            subject="H1",
-            value=1.0,
-            by="researcher",
-            reason="1 point on the scale",
-            answer=world.researcher_answer(ws),
-        )
-        build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
-        rule = mapping(ws, "decision_rules")["H1"]
+        states = [mapping(ws, "decision_rules")["H1"]["sesoi_state"]]
+        for value, reason in ((None, "not known"), (1.0, "1 point on the scale")):
+            ledger.write(
+                ws,
+                kind="margin",
+                subject="H1",
+                value=value,
+                by="researcher",
+                reason=reason,
+                answer=world.researcher_answer(ws),
+            )
+            build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
+            rule = mapping(ws, "decision_rules")["H1"]
+            states.append(rule["sesoi_state"])
     assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
+    assert states == ["not_asked", "asked_none", "stated"]
 
 
 REDO = "run-redo-0001"

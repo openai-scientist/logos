@@ -152,6 +152,7 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         "sesoi": rule["sesoi"],
         "sesoi_source": rule["sesoi_source"],
         "sesoi_source_kind": rule["sesoi_source_kind"],
+        "sesoi_state": rule.get("sesoi_state"),
         "direction": rule["direction"],
         "metric": (diagnosis or {}).get("metric", ""),
     }

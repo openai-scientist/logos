@@ -977,6 +977,7 @@ def _specification(
             ),
             "failure_policy": say("failure_policy", lang),
             "decision": decision,
+            "sesoi_state": rule.get("sesoi_state"),
         }
         analyses.append(main_analysis)
         analyses += _chosen_rows(h, main_analysis, searched, lang)
