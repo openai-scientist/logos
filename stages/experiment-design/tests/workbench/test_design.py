@@ -210,7 +210,7 @@ def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform
     assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None
     twin = ws.get("diagnosis")["H1"]["twin"]  # the light twin states its fidelity and its reach
     assert twin["fidelity"]
-    assert twin["scope"]["checks"] and twin["scope"]["cannot_check"]
+    assert twin["scope"]["depth"] == "light" and twin["scope"]["cannot_check"]
 
 
 def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_path):

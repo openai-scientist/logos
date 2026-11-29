@@ -91,22 +91,35 @@ RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
     "all of them"
 )
-#: What the twin can and cannot check, as data. The twin keeps the released marginals and rank
-#: correlations of the other columns and draws the outcome independent of them, so it runs the
-#: program and measures its power and error rates, but it carries no relation of the real data
-#: between the outcome and the other columns: the size and sign of its estimate say nothing of the
-#: data's.
-TWIN_SCOPE = {
-    "checks": [
-        "the program compiles and runs on rows shaped like the release",
-        "the error rates and the power of the test at a planted strength",
-    ],
-    "cannot_check": [
-        "the bias of the estimate: the outcome is independent of the other columns on the twin",
-        "an unmeasured or mistimed confounder",
-        "a relation between the outcome and the other columns that the release did not state",
-    ],
-}
+#: What the twin cannot check, as data, in either depth. The twin keeps the released marginals and
+#: rank correlations of the other columns and draws the outcome independent of them, so it carries
+#: no relation of the real data between the outcome and the other columns: the size and sign of its
+#: estimate say nothing of the data's.
+TWIN_CANNOT_CHECK = [
+    "the bias of the estimate: the outcome is independent of the other columns on the twin",
+    "an unmeasured or mistimed confounder",
+    "a relation between the outcome and the other columns that the release did not state",
+]
+
+
+def twin_scope(light: bool) -> dict[str, Any]:
+    """What this diagnosis checks on the twin and what it cannot: the light one only runs the
+    program on rows shaped like the release; the full one also measures the error rates and the
+    power of the test at a planted strength."""
+    checks = ["the program compiles and runs on rows shaped like the release"]
+    if light:
+        return {
+            "depth": "light",
+            "checks": checks,
+            "not_measured": ["the error rates and the power of the test"],
+            "cannot_check": TWIN_CANNOT_CHECK,
+        }
+    return {
+        "depth": "full",
+        "checks": [*checks, "the error rates and the power of the test at a planted strength"],
+        "not_measured": [],
+        "cannot_check": TWIN_CANNOT_CHECK,
+    }
 
 
 def twin_fidelity(program: Any, frame: Any, answer: dict[str, Any]) -> dict[str, Any]:
@@ -445,7 +458,7 @@ def _diagnose_one(
         "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
         "fidelity": twin_fidelity(program, big, answer),
-        "scope": TWIN_SCOPE,
+        "scope": twin_scope(light=False),
         "relations": RELATIONS_TEXT
         + (ALL_ROWS_TEXT if no_split(ws) and program.population else "")
         + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),
