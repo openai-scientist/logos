@@ -292,20 +292,13 @@ def _section(
         margin_words = margin_words.rstrip(".") + _t(
             "f_margin_scaled", lang, scaled=_n(scaled, lang)
         )
-    verdict_key = f"f_verdict_{answer.verdict}"
-    claim_key = f"f_claim_{finding.claim}"
-    said = (
-        _t(verdict_key, lang)
-        if verdict_key in TEMPLATES
-        else _t(claim_key, lang)
-        if claim_key in TEMPLATES
-        else finding.claim
-    )
+    verdict_key, claim_key = f"place_{answer.verdict}", f"assess_{finding.claim}"
     lines += [
         _t(
             "f_answer",
             lang,
-            said=said,
+            verdict=_t(verdict_key, lang) if verdict_key in TEMPLATES else answer.verdict,
+            assessment=_t(claim_key, lang) if claim_key in TEMPLATES else finding.claim,
             estimate=_n(answer.estimate, lang),
             unit=answer.unit,
             low=_n(answer.ci_low, lang),

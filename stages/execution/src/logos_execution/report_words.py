@@ -733,47 +733,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         ", which is {scaled} on the scale of the estimate.",
         ", tức {scaled} trên thang của ước lượng.",
     ),
-    "f_verdict_equivalent": (
-        "The data show no difference large enough to matter",
-        "Dữ liệu không cho thấy chênh lệch nào đủ lớn để có ý nghĩa",
-    ),
-    "f_verdict_trivial": (
-        "The data show a difference, but smaller than the one that matters",
-        "Dữ liệu cho thấy có chênh lệch, nhưng nhỏ hơn mức có ý nghĩa",
-    ),
-    "f_verdict_contradicted": (
-        "The data point the other way from the prediction",
-        "Dữ liệu đi theo chiều ngược với dự đoán",
-    ),
-    "f_verdict_size_ruled_out": (
-        "The data rule out the predicted size of the effect",
-        "Dữ liệu loại trừ độ lớn hiệu ứng được dự đoán",
-    ),
-    "f_claim_supported": (
-        "The data agree with the prediction",
-        "Dữ liệu phù hợp với dự đoán",
-    ),
-    "f_claim_unsupported": (
-        "The data do not support the prediction",
-        "Dữ liệu không ủng hộ dự đoán",
-    ),
-    "f_claim_inconclusive": (
-        "The data do not settle the question",
-        "Dữ liệu chưa giải quyết được câu hỏi",
-    ),
-    "f_claim_invalid": ("No answer can be given", "Không thể đưa ra câu trả lời"),
-    "f_claim_conditional": (
-        "The answer turns on a fact you own",
-        "Câu trả lời phụ thuộc vào một điều bạn nắm",
-    ),
-    "f_claim_exploratory": (
-        "The data agree with the prediction on all rows; this is exploratory, not confirmed",
-        "Dữ liệu phù hợp với dự đoán trên mọi dòng; đây là khám phá, chưa được xác nhận",
-    ),
     "f_answer": (
-        "**The answer.** {said}. The estimate is {estimate} {unit} (95% interval {low} to "
+        "**The result.** Verdict against the locked margin: {verdict}. Claim assessment: "
+        "{assessment}. The estimate is {estimate} {unit} (95% interval {low} to "
         "{high}{rows}); {place}.{margin}",
-        "**Câu trả lời.** {said}. Ước lượng là {estimate} {unit} (khoảng tin cậy 95% từ {low} "
+        "**Kết quả.** Phán quyết so với biên đã khóa: {verdict}. Đánh giá claim: "
+        "{assessment}. Ước lượng là {estimate} {unit} (khoảng tin cậy 95% từ {low} "
         "đến {high}{rows}); {place}.{margin}",
     ),
     "f_no_interval": ("no interval was computed", "không tính được khoảng tin cậy"),
