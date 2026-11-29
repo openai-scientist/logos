@@ -14,7 +14,7 @@ the seeds and the file digests instead of computing them again.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
@@ -31,13 +31,20 @@ from logos_contract.artifacts import (
     check_result_package,
 )
 from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff import (
+    AnalysisPlan,
+    DatasetSnapshot,
+    EvidenceBundle,
+    Lock,
+    content_hash,
+)
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_engine.ask_text import show_marks
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
 from logos_execution import handoff, search
+from logos_execution.data.lockcheck import program_hash
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.names import HYPOTHESIS_SET, LITERATURE
 from logos_execution.programs import MAIN, slots
@@ -229,8 +236,41 @@ def _label(hypothesis: Mapping[str, Any]) -> str:
     return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
 
 
+def _lock_holds(plan: AnalysisPlan, lock: Lock) -> bool:
+    """Whether the plan in hand is the plan the lock fixed: its hash, its pin and its programs
+    are the ones the lock records."""
+    try:
+        return (
+            content_hash(plan) == lock.spec_hash
+            and lock.pinned.get(plan.id) == lock.spec_hash
+            and program_hash(plan) == lock.program_hash
+        )
+    except Exception:  # noqa: BLE001 - a plan that cannot be hashed was not shown to be locked
+        return False
+
+
+def _design_class(
+    plan: AnalysisPlan, locked: bool, estimate: Mapping[str, Any] | None, on_confirmation: bool
+) -> str | None:
+    """How a computed analysis was made, from records only. None when it has no estimate.
+    ``exploratory`` when the plan's round ran on the exploration rows. ``confirmatory`` when the
+    plan is a confirmation round, the lock holds for it and ``on_confirmation`` (the envelope
+    holds the receipt of the locked program's computation, or the released confirmation of a
+    chosen analysis). Otherwise None: the records do not establish it. The plan's label, its
+    power and the verdict play no part."""
+    if (estimate or {}).get("value") is None:
+        return None
+    if plan.row_mode == "explore":
+        return "exploratory"
+    return "confirmatory" if locked and on_confirmation else None
+
+
 def _chosen_rows(
-    h: Mapping[str, Any], main: dict[str, Any], searched: Sequence[Mapping[str, Any]], lang: str
+    h: Mapping[str, Any],
+    main: dict[str, Any],
+    searched: Sequence[Mapping[str, Any]],
+    lang: str,
+    design: Callable[[Mapping[str, Any] | None], str | None],
 ) -> list[dict[str, Any]]:
     """The analyses of the findings the researcher chose for ``h``: a registry node that is the
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
@@ -252,6 +292,8 @@ def _chosen_rows(
                 **main,
                 "analysis_id": a["analysis_id"],
                 "analysis_class": main["analysis_class"],
+                # its own record, not the main analysis's: this one is judged on its own estimate
+                "design_class": design(estimate),
                 "method": say(
                     "analysis_method_code",
                     lang,
@@ -836,8 +878,12 @@ def _specification(
     searched: Sequence[Mapping[str, Any]] = (),
     records: Sequence[Decision] = (),
     requests: Sequence[Mapping[str, Any]] = (),
+    results: Mapping[str, Mapping[str, Any]] | None = None,
+    receipts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     lang = missing.language
+    results, receipts = results or {}, receipts or {}
+    locked = _lock_holds(plan, lock)
     planned = plan.hypotheses
     lead = next((h for h in planned if h.get("role") == "primary"), planned[0])
     labels = {_label(h) for h in planned}
@@ -953,6 +999,14 @@ def _specification(
         main_analysis = {
             "analysis_id": f"{hid}-analysis",
             "analysis_class": _label(h),
+            "design_class": _design_class(
+                plan,
+                locked,
+                (results.get(program["experiment_id"]) or {}).get("estimate"),
+                bool(receipts.get(program["experiment_id"]))
+                and not (results.get(program["experiment_id"]) or {}).get("amendment"),
+            ),
+            "analysis_class_reason": _or_none(h.get("label_reason")),
             "hypothesis_ids": [hid],
             "metric_id": metric_id,
             "estimand": _measure(h, lang),
@@ -980,7 +1034,13 @@ def _specification(
             "sesoi_state": rule.get("sesoi_state"),
         }
         analyses.append(main_analysis)
-        analyses += _chosen_rows(h, main_analysis, searched, lang)
+        analyses += _chosen_rows(
+            h,
+            main_analysis,
+            searched,
+            lang,
+            lambda estimate: _design_class(plan, locked, estimate, True),
+        )
         rules.append(
             _decision_words(hid, _label(h), rule, rule.get("alpha"), lang)
             + _margin_source(plan.decisions, hid, lang)
@@ -1633,8 +1693,10 @@ def result_package(
             )
             if e.get("kind") == "open_question"
         ],
+        results={r["experiment_id"]: r for r in bundle.confirmatory_results},
+        receipts=bundle.replication_package.get("envelope_result_sha256") or {},
     )
-    hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
+    hid_of ={s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)
     spec["preprocessing"] += filter_steps(
         [s.entry_id for s in slots(plan) if s.kind == MAIN], flows
@@ -2328,6 +2390,7 @@ def result_package(
                     snapshot,
                     lang,
                     {r["experiment_id"]: r for r in bundle.confirmatory_results},
+                    spec["analyses"],
                 ),
                 *([independence_words()] if any("second_path" in v for v in verdicts) else []),
             ],
@@ -2379,6 +2442,7 @@ def _conditions(
     snapshot: DatasetSnapshot,
     lang: str = "en",
     results: Mapping[str, Mapping[str, Any]] | None = None,
+    analyses: Sequence[Mapping[str, Any]] = (),
 ) -> list[str]:
     computed = [
         (h["program"], r.get("estimate"))
@@ -2415,6 +2479,26 @@ def _conditions(
         ]
         if _label(h) == "exploratory" and h.get("label_reason"):
             found.append(say("condition_exploratory", lang, hid=hid, reason=h["label_reason"]))
+        main = next((a for a in analyses if a.get("analysis_id") == f"{hid}-analysis"), None)
+        if main is not None and main.get("design_class") == "confirmatory":
+            # each sentence is written only from a fact the package records
+            said = [say("condition_design_fixed", lang, hid=hid)]
+            if main["analysis_class"] == "exploratory" and main.get("analysis_class_reason"):
+                reason = str(main["analysis_class_reason"]).strip().rstrip(".")
+                said.append(say("condition_design_legacy_class", lang, reason=reason))
+            second = _second_path_of((results or {}).get(h["program"].get("experiment_id")))
+            if second is not None:
+                said.append(
+                    say(
+                        {
+                            "equal": "condition_design_second_agreed",
+                            "differs": "condition_design_second_differs",
+                        }.get(second["status"], "condition_design_second_once"),
+                        lang,
+                    )
+                )
+            said.append(say("condition_design_not_confirmed", lang))
+            found.append(" ".join(said))
     return found
 
 
