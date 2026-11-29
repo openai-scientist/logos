@@ -137,7 +137,11 @@ async def check(
         names = ", ".join(a.action for a in req.allowed)
         raise GuardError(f"action {action!r} is not allowed; choose one of: {names}")
 
-    data: dict[str, Any] = {"action": action, "note": decision_raw.get("note")}
+    data: dict[str, Any] = {
+        "action": action,
+        "note": decision_raw.get("note"),
+        "obligation_checks": decision_raw.get("obligation_checks") or [],
+    }
     if action == "accept":
         selection = decision_raw.get("selection") or {}
         if allowed.selection_key:
@@ -249,7 +253,7 @@ async def check(
         _check_close(req, data["note"] or "")
         if sources:
             _check_close_sources(data["note"] or "", facts)
-        claims =await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
+        claims = await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
 
     return Draft(
         decision=decision,

@@ -52,6 +52,7 @@ from management.research.orchestrator import (
 from management.research.pi.authority import escalation_stops, run_mode
 from management.research.pi.context import EXPLORED_EVENT
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
+from management.research.pi.obligations import apply_checks
 from management.research.pi.report import store_report
 from management.research.pi.service import (
     AUTO_FAILURE_RERUNS,
@@ -314,6 +315,8 @@ async def apply_decision(
     action = decision.action
     cid = consultation.id
     common = {"actor": actor, "user_id": user_id, "consultation_id": cid, "reason": reason}
+    if stage_run is not None and decision.obligation_checks:
+        apply_checks(run, stage_run.stage_key, decision.obligation_checks, cid)
     if actor == "pi":
         common["decided_by"] = f"pi:{cid}"
     elif actor == "system":
