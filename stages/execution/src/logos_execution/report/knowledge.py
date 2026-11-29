@@ -254,6 +254,37 @@ def _study(
     }
 
 
+def _synthesis_of(h: Mapping[str, Any]) -> dict[str, Any] | None:
+    found = (h.get("literature_summary") or {}).get("synthesis")
+    return dict(found) if isinstance(found, Mapping) else None
+
+
+def _cell_synthesis(s: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "synthesis_id": str(s.get("id")),
+        "exposure": str(s.get("exposure")),
+        "outcome": str(s.get("outcome")),
+        "decision": str(s.get("decision")),
+        "scale": _text(s.get("scale")),
+        "reason": str(s.get("reason") or ""),
+        "not_pooled_because": _text(s.get("not_pooled_because")),
+        "studies": [dict(x) for x in s.get("studies") or [] if isinstance(x, Mapping)],
+        "excluded": [dict(x) for x in s.get("excluded") or [] if isinstance(x, Mapping)],
+        "pooled": dict(s["pooled"]) if isinstance(s.get("pooled"), Mapping) else None,
+        "warnings": [dict(x) for x in s.get("warnings") or [] if isinstance(x, Mapping)],
+    }
+
+
+def _idea(i: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "idea_id": str(i.get("id")),
+        "idea": str(i.get("idea") or ""),
+        "source": str(i.get("source") or ""),
+        "refs": [str(r) for r in i.get("refs") or []],
+        "why": str(i.get("why") or ""),
+    }
+
+
 def _card_ids(hypothesis: Mapping[str, Any]) -> list[str]:
     support = hypothesis.get("prior_support") or {}
     found = [
@@ -292,6 +323,7 @@ def _hypothesis(h: Mapping[str, Any], tested: set[str]) -> dict[str, Any]:
         "falsification": str(h.get("falsification") or ""),
         "approved_by": _text(h.get("approved_by")),
         "prior_support": dict(support) if isinstance(support, Mapping) else None,
+        "synthesis": _synthesis_of(h),
         "difference": dict(h["difference"]) if isinstance(h.get("difference"), Mapping) else None,
         "card_ids": _card_ids(h),
         "rivals": [_rival(r) for r in (h.get("inquiry") or {}).get("rivals") or []],
@@ -412,6 +444,12 @@ def scientific_foundation(
         gone["cards_unread"] = say(
             "know_cards_unread", language, ids=", ".join(dict.fromkeys(unread))
         )
+    syntheses = [_cell_synthesis(s) for s in base.get("syntheses") or [] if isinstance(s, Mapping)]
+    if literature is not None and not syntheses:
+        gone["syntheses"] = say("know_no_syntheses", language)
+    ideas = [_idea(i) for i in held.get("research_ideas") or [] if isinstance(i, Mapping)]
+    if hypothesis_set is not None and not ideas:
+        gone["research_ideas"] = say("know_no_research_ideas", language)
     gaps = [_gap(g) for g in base.get("chosen_gaps") or [] if isinstance(g, Mapping)]
     cited = list(
         dict.fromkeys(
@@ -430,6 +468,8 @@ def scientific_foundation(
         "literature_base_version": base.get("version"),
         "hypotheses": hypotheses,
         "pair_evidence": evidence,
+        "syntheses": syntheses,
+        "research_ideas": ideas,
         "references": _references(by_card, cards, cited),
         "gaps": gaps,
         "not_studied": [dict(x) for x in held.get("not_studied") or [] if isinstance(x, Mapping)],
