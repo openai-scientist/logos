@@ -432,6 +432,36 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "kế hoạch không có giả thuyết nào để nêu kết quả",
     ),
     "not_computed": ("not computed", "chưa tính"),
+    "know_no_question_map": (
+        "the dataset stage recorded no question map",
+        "giai đoạn dữ liệu không ghi bản đồ câu hỏi",
+    ),
+    "know_no_pair_fitness": (
+        "the snapshot holds no fitness of a pair",
+        "bản chụp dữ liệu không có mức phù hợp của cặp biến nào",
+    ),
+    "know_no_timeline": (
+        "the snapshot places no column in time",
+        "bản chụp dữ liệu không xếp cột nào lên trục thời gian",
+    ),
+    "know_no_check_summary": (
+        "no summary of the data checks was recorded, so an empty list of findings does not say "
+        "that the checks found nothing",
+        "không có bản tóm tắt các kiểm tra dữ liệu, nên danh sách phát hiện trống không có nghĩa "
+        "là các kiểm tra không thấy gì",
+    ),
+    "know_no_hypothesis_set": (
+        "the run received no hypothesis set from the hypothesis stage",
+        "lần chạy không nhận tập giả thuyết từ giai đoạn giả thuyết",
+    ),
+    "know_no_literature": (
+        "the run received no literature base from the hypothesis stage",
+        "lần chạy không nhận cơ sở tài liệu từ giai đoạn giả thuyết",
+    ),
+    "know_no_pair_cell": (
+        "the evidence map has no cell for the pairs this plan tests",
+        "bản đồ bằng chứng không có ô nào cho các cặp biến mà kế hoạch này kiểm định",
+    ),
     "condition_stopped": (
         "the run stopped before it finished ({kind}): {reason}",
         "lần chạy dừng trước khi xong ({kind}): {reason}",

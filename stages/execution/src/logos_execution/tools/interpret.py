@@ -43,7 +43,7 @@ from logos_execution import names, programs, rivals
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.rivals import finding, name_of
 from logos_execution.story import build_story
-from logos_execution.workspace import listing, mapping, plan_of, put, snapshot_of
+from logos_execution.workspace import listing, mapping, plan_of, put, snapshot_of, upstream_of
 
 #: The words that state a cause. A reading of a claim that is not causal uses none of them.
 CAUSAL_WORDS = re.compile(
@@ -358,18 +358,6 @@ def mains(ws: Workspace) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     ]
 
 
-def _literature(ctx: Any) -> dict[str, Any]:
-    """The literature base the Platform sent, or nothing when it sent none or it does not read."""
-    file = ctx.input(names.LITERATURE) if hasattr(ctx, "input") else None
-    if file is None:
-        return {}
-    try:
-        found = json.loads(file.path.read_bytes())
-    except (OSError, ValueError):
-        return {}
-    return found if isinstance(found, dict) else {}
-
-
 def studies_of(ws: Workspace, base: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """The evidence cards on the pair of each main hypothesis: the cards of the evidence map's
     cell of its claim's exposure and outcome, and the cards that name the hypothesis, each with
@@ -630,7 +618,7 @@ class Task:
 
 
 def task_for(ctx: Any, ws: Workspace) -> Task:
-    studies = studies_of(ws, _literature(ctx))
+    studies = studies_of(ws, upstream_of(ctx, names.LITERATURE) or {})
     return Task(
         held_mains(ws),
         records_of(ws, studies),

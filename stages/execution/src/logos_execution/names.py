@@ -13,6 +13,7 @@ from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
     EvidenceBundle,
+    HypothesisSet,
     LiteratureBase,
     Lock,
 )
@@ -30,6 +31,9 @@ EXP_PLAN = EXPERIMENT_DESIGN_EXP_PLAN
 #: The literature base of the hypothesis stage, when the Platform sends it: the interpretation
 #: sets each main result against the evidence cards on its pair. The stage runs without it.
 LITERATURE = HANDOFF_SCHEMAS[LiteratureBase]
+#: The hypothesis set of the hypothesis stage, when the Platform sends it: the result package
+#: states each hypothesis with its basis and rivals. The stage runs without it.
+HYPOTHESIS_SET = HANDOFF_SCHEMAS[HypothesisSet]
 
 #: The research tree of an explore round. The round it ends sends the findings back to the design
 #: stage; the Platform hands this file to the confirm round, which states it in its bundle.

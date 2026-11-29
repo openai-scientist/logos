@@ -169,6 +169,19 @@ def limits_of(ws: Workspace) -> ExecutionSettings:
     return ExecutionSettings.model_validate(ws.get("limits") or {})
 
 
+def upstream_of(ctx: Any, schema: str) -> dict[str, Any] | None:
+    """An optional input of the run as JSON: the object the Platform sent under ``schema``, or None
+    when it sent none or the file does not read."""
+    file = ctx.input(schema) if hasattr(ctx, "input") else None
+    if file is None:
+        return None
+    try:
+        found = json.loads(file.path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
 def snapshot_of(ws: Workspace) -> DatasetSnapshot:
     return DatasetSnapshot.model_validate(ws.get("snapshot"))
 

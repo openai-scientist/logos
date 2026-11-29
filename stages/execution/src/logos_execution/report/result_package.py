@@ -39,6 +39,7 @@ from logos_tables.split import split_seed
 
 from logos_execution import handoff, search
 from logos_execution.data.tables import column_facts, primary_source
+from logos_execution.names import HYPOTHESIS_SET, LITERATURE
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.artifact_records import artifact_records
 from logos_execution.report.assessment import (
@@ -70,6 +71,7 @@ from logos_execution.report.judge import (
     SCALES_DISAGREE,
     fork_purposes,
 )
+from logos_execution.report.knowledge import data_intelligence, scientific_foundation
 from logos_execution.report.paper_facts import (
     comparison_rows,
     data_status,
@@ -97,6 +99,7 @@ from logos_execution.workspace import (
     mapping,
     plan_of,
     snapshot_of,
+    upstream_of,
 )
 
 PACKAGE_FILE = "experiment_result.json"
@@ -1595,13 +1598,17 @@ def result_package(
     cards: Mapping[str, DataCard] | None = None,
     artifacts: Sequence[Mapping[str, Any]] = (),
     language: str = "en",
+    hypothesis_set: Mapping[str, Any] | None = None,
+    literature: Mapping[str, Any] | None = None,
 ) -> ExperimentResultPackage | None:
     """The package, or None when the plan has no hypothesis to state results for.
 
     ``run_record`` is the record of when the run started, its runs, attempts and environment; None
     when the run kept none. ``question`` is the researcher's problem in words. ``models`` names the
     model of each role of each stage; the package holds provider and model id only. The sentences
-    code writes into it are in ``language``."""
+    code writes into it are in ``language``. ``hypothesis_set`` and ``literature`` are the earlier
+    stage's objects as the run received them, None when it received none; the package states what
+    they hold and names what is absent."""
     if not plan.hypotheses:
         return None
     lang = language
@@ -2299,6 +2306,8 @@ def result_package(
                 (a["artifact_id"] for a in artifacts if a.get("kind") == "trace"), None
             ),
         },
+        "data_intelligence": data_intelligence(snapshot, plan, lang),
+        "scientific_foundation": scientific_foundation(hypothesis_set, literature, plan, lang),
     }
     if not artifacts:
         missing.note("missing_artifacts", "artifacts", "missing_artifacts_action")
@@ -2890,6 +2899,8 @@ def assemble(ws: Workspace) -> tuple[dict[str, Any] | None, EvidenceBundle | Non
             cards=_cards(ws),
             artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
             language=ws.ctx.language,
+            hypothesis_set=upstream_of(ws.ctx, HYPOTHESIS_SET),
+            literature=upstream_of(ws.ctx, LITERATURE),
         )
         if built is None:
             raise ValueError(say("assembly_no_hypothesis", ws.ctx.language))
