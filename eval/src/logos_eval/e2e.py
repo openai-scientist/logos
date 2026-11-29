@@ -860,6 +860,24 @@ def drive(
                     body, rule = config.answerer(gate, key)
                 else:
                     body, rule = decide(gate, dissent, config.claim, config.timing, config.margins)
+                if body is None:
+                    # the simulated researcher has no answer and nobody else gives one: record it
+                    # once and end the trial with the reason, not poll the same gate to the limit
+                    record.answers.append(
+                        {"stage": key, "gate_id": gate["gate_id"], "kind": gate["kind"],
+                         "rule": rule, "answer": None}
+                    )  # fmt: skip
+                    print(f"left {key} {gate['gate_id']} open: {rule}")
+                    record.close = {
+                        "status": "open",
+                        "reason": "the simulated researcher has no answer",
+                        "report": False,
+                    }
+                    record.stages = platform.stages(project_id, run_id)
+                    tail = platform.events(project_id, run_id, seq)
+                    record.events.extend(tail)
+                    append_events(out, tail)
+                    return
                 if body is not None:
                     if gate.get("digest"):  # the answer is bound to the gate the researcher read
                         body = {**body, "gate_digest": gate["digest"]}

@@ -893,3 +893,20 @@ def test_the_simulated_researcher_gives_no_answer_when_the_question_declares_no_
     assert researcher.log[-1]["could_not"]
     declared = researcher.answer({**gate, "default_option_id": "approve"}, "dataset")
     assert declared == {"action": "answer", "option_id": "approve"}
+
+
+def test_e2e_a_gate_the_simulated_researcher_cannot_answer_ends_the_trial_once_with_the_reason(
+    tmp_path: Path,
+) -> None:
+    asked: list[str] = []
+
+    def no_answer(gate: dict[str, Any], key: str) -> tuple[None, str]:
+        asked.append(key)
+        return None, "no answer"
+
+    fake = FakePlatform()
+    record, _ = run_flow(fake, tmp_path, answerer=no_answer)
+    assert asked == ["dataset"]  # asked once, not at every poll
+    assert record.close["reason"] == "the simulated researcher has no answer"
+    assert [a["answer"] for a in record.answers] == [None]
+    assert not any(c[0] == "POST" and c[1].endswith("/answer") for c in fake.calls)
