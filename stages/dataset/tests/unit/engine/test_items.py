@@ -209,13 +209,20 @@ def _set_attributes(ctx, ws, **fields):
     call(ctx, ws, "set_source_attributes", **args)
 
 
-def test_a_small_count_in_the_card_is_a_disclosure_violation(state):
+@pytest.mark.parametrize(
+    ("count", "marked"),
+    [(3, True), (30, False)],  # a count over the floor is the positive control
+    ids=["small_cell", "clean"],
+)
+def test_a_small_count_in_the_card_is_marked_and_the_stage_goes_on(state, count, marked):
     _, ws = state
-    assert items.check_disclosure(ws).ok
     card = copy.deepcopy(ws.get("data_card"))
-    card["variables"][0]["values"] = [{"value": "x", "count": 3}]
+    card["variables"][0]["values"] = [{"value": "x", "count": count}]
     put(ws, "data_card", card)
-    assert "variables[0].values[0].count" in red(items.check_disclosure, ws)
+    shown = items.check_disclosure(ws)
+    assert shown.ok
+    assert ("variables[0].values[0].count" in shown.reason) is marked
+    assert shown.reason.startswith("not disclosed") is marked
 
 
 # -- numeric oddities found by code ---------------------------------------------------------------
