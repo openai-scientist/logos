@@ -305,8 +305,11 @@ class NotStudied(BaseModel):
     reason: str = Field(description="Why the review does not study it, in one short sentence.")
 
 
-#: The most characters of the agent's own words at the selection gate.
+#: The length the agent is asked to keep its own words at the selection gate to.
 EXPLANATION_MAX = 400
+#: The length past which the words are sent back: the question shows them whole, so a text a
+#: little over the asked length is kept and only one far over it costs another turn.
+EXPLANATION_REFUSED_OVER = 2 * EXPLANATION_MAX
 
 
 class SelectArgs(BaseModel):
@@ -1848,8 +1851,11 @@ def _explanation_problems(ws: Workspace, said: str) -> str | None:
     enough for the gate). Code does not weigh what the words conclude."""
     if not said.strip():
         return None
-    if len(said) > EXPLANATION_MAX:
-        return f"the explanation has {len(said)} characters; write at most {EXPLANATION_MAX}"
+    if len(said) > EXPLANATION_REFUSED_OVER:
+        return (
+            f"the explanation has {len(said)} characters; write at most {EXPLANATION_MAX} "
+            f"(over {EXPLANATION_REFUSED_OVER} it is sent back)"
+        )
     held = [
         json.dumps(ws.get(name), ensure_ascii=False, default=str)
         for name in (

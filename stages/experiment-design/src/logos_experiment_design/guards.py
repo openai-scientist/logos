@@ -63,11 +63,14 @@ def design_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     because a number comes from code; the number in a column name or a hypothesis id and a number
     the researcher typed are not a result."""
     ws = current_workspace()
-    if action.name == LOCK_PLAN and not number_free(ws, str(args.get("explanation") or "")).ok:
-        return (
-            "the explanation holds a digit: say it in words and leave every number to the objects "
-            "of the plan, then call lock_plan again"
-        )
+    if action.name == LOCK_PLAN:
+        checked = number_free(ws, str(args.get("explanation") or ""))
+        if not checked.ok:
+            # the digit itself is named, so one rewrite is enough
+            return (
+                f"the explanation holds a digit ({checked.reason}): say it in words and leave "
+                "every number to the objects of the plan, then call lock_plan again"
+            )
     if action.name == LOCK_PLAN and (unasked := _unasked(ws)):
         ws.put(workbench.LOCK_REMINDED, sorted({*_reminded(ws), *unasked}), Actor.code)
         # everything open at once, so the order of the work is the agent's, not the refusals'
