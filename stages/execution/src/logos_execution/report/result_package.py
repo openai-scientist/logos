@@ -514,6 +514,7 @@ _PROGRAM_FIELDS = (
     "rows",
     "population",
     "drop_rows",
+    "missing_codes",
     "complete_on",
     "alpha",
     "sesoi",

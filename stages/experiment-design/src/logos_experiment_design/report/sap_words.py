@@ -87,6 +87,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "p_covariates": ("- Covariates: {v}", "- Biến điều chỉnh: {v}"),
     "p_filters": ("- Population filters: {v}", "- Bộ lọc quần thể: {v}"),
     "p_transforms": ("- Transforms: {v}", "- Phép biến đổi: {v}"),
+    "p_missing_codes": (
+        "- Values read as missing (the researcher's answer at the data step): {v}",
+        "- Giá trị được coi là thiếu (câu trả lời của nhà nghiên cứu ở bước dữ liệu): {v}",
+    ),
     "p_fallbacks": ("- Fallbacks: {v}", "- Phương án dự phòng: {v}"),
     "p_alpha": ("- Alpha: {v}", "- Alpha: {v}"),
     "p_sesoi": ("- SESOI: {v}", "- SESOI: {v}"),

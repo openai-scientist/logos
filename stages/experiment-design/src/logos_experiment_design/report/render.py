@@ -149,6 +149,16 @@ def _program_lines(program: dict[str, Any]) -> list[str]:
     lines.append(t("p_filters", v="; ".join(filters) if filters else nothing))
     transforms = [_transform_words(item) for item in program.get("transforms") or []]
     lines.append(t("p_transforms", v="; ".join(transforms) if transforms else nothing))
+    if coded := program.get("missing_codes"):
+        lines.append(
+            t(
+                "p_missing_codes",
+                v="; ".join(
+                    f"{item['variable']} = {', '.join(fmt(c) for c in item['codes'])}"
+                    for item in coded
+                ),
+            )
+        )
     fallbacks = [
         t("fallback_when", use=item.get("use"), when=item.get("when"))
         for item in program.get("fallbacks") or []

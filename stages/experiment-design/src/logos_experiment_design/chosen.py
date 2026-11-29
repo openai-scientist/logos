@@ -27,6 +27,7 @@ METHOD_FIELDS = (
     "covariates",
     "transforms",
     "drop_rows",
+    "missing_codes",
     "population",
     "missing_data",
     "reference_level",
