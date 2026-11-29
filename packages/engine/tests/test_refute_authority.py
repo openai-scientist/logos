@@ -14,7 +14,19 @@ from logos_contract.handoff_decisions import (
 )
 
 from logos_engine import refute
+from logos_engine.answering import OptionSets
+from logos_engine.context import Answer
 from logos_engine.decisions import record, usable
+
+
+def _said(gate, kind, by="researcher"):
+    """The answer at ``gate`` whose chosen option sets ``kind``, for a record by the researcher."""
+    sets = [OptionSets(kind=kind)]
+    given = Answer(
+        option_id="pick", label="pick", text="", by="researcher", gate_id=gate, sets=sets
+    )
+    return {"answer": given} if by == "researcher" else {}
+
 
 SUBJECT = role_subject("sessions", "mobility", "severity")
 MISFIT = Refutation(
@@ -37,7 +49,7 @@ def _settled(by):
         by=by,
         stage="hypothesis",
         reason="severity is judged at intake and shapes both",
-        answer_ref="gate:g1" if by == "researcher" else None,
+        **_said("g1", COVARIATE_ROLE, by),
     )
     held, _ = record(
         held,
@@ -47,7 +59,7 @@ def _settled(by):
         by=by,
         stage="hypothesis",
         reason="judged at intake",
-        answer_ref="gate:g2" if by == "researcher" else None,
+        **_said("g2", COLUMN_TIME, by),
     )
     before = {
         k: in_force(held, k, s) for k, s in ((COVARIATE_ROLE, SUBJECT), (COLUMN_TIME, "severity"))
@@ -97,10 +109,13 @@ def test_a_record_resting_on_a_proposed_or_overruled_record_does_not_stand(groun
     )
     if ground == "overruled":
         held, _ = record(
-            held, kind=MECHANISM, subject="H1", value="later",
+            held,
+            kind=MECHANISM,
+            subject="H1",
+            value="later",
             by="researcher",
             stage="dataset",
-            answer_ref="gate:g3",
+            **_said("g3", MECHANISM),
         )
     held, built = record(
         held,

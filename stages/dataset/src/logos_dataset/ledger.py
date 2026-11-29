@@ -76,9 +76,10 @@ def statement_frame(ws: Workspace) -> statements.Frame:
 
 def _note(ws: Workspace, **fields: Any) -> None:
     try:
-        decisions.note(ws, stage=STAGE, **fields)
-    except decisions.DecisionRefused:
-        return  # a weaker decider leaves the record in force as it is
+        decisions.note(ws, stage=STAGE, **decisions.citing_the_running_answer(ws, fields))
+    except decisions.DecisionRefused as why:
+        # a weaker decider leaves the record in force as it is; the stage review says why
+        ws.note_decided(f"Not recorded: {fields['kind']} of {fields['subject']}: {why}")
 
 
 def left_open(ws: Workspace, column: str, reason: str) -> None:

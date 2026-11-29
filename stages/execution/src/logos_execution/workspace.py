@@ -63,8 +63,9 @@ class Held:
     answers: dict[str, str] = field(default_factory=dict)
 
 
-def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code) -> None:
-    ws.put(name, json.loads(json.dumps(value, default=str)), actor)
+def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code, **given: Any) -> None:
+    """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
+    ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
 
 
 def _as_stored(ws: Workspace, value: Any) -> Any:

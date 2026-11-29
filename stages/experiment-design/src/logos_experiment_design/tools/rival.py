@@ -67,6 +67,11 @@ def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
         rival=done["record"],
         by=done["by"],
         request_closed=done["request_closed"],
+        **(
+            {"not_recorded_as_researcher": done["not_recorded_as_researcher"]}
+            if "not_recorded_as_researcher" in done
+            else {}
+        ),
         note="the plan lists this rival with who wrote it; the execution stage tests it after the "
         "unseal",
     )

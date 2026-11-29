@@ -29,6 +29,7 @@ from logos_engine import Answer, InputFile
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.harness.journal import Journal
 from logos_engine.store import encode
+from logos_engine.testing.gate import answered
 from logos_tables.firewall import answer_gated
 
 from logos_experiment_design import covariates
@@ -362,7 +363,15 @@ class StubCtx:
         by, option_id, text, *rest = self.reply
         label = next((o.label for o in options if o.id == option_id), "other")
         params = rest[0] if rest else {}
-        return Answer(option_id=option_id, label=label, text=text, by=by, params=params)  # type: ignore[arg-type]
+        return answered(
+            self,
+            option_id=option_id,
+            label=label,
+            text=text,
+            by=by,
+            params=params,
+            gate_id="g-test",
+        )  # type: ignore[arg-type]
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
         self.assumed.append((question, options, default, reason))
@@ -724,6 +733,22 @@ def margin(ctx: StubCtx, ws: Workspace, hid: str, typed: str) -> None:
 TEACH_BACK = "The design compares remote and in-person developers and cannot show a cause."
 
 
+def researcher_answer(ws: Workspace, gate: str = "said") -> Any:
+    """The answer the researcher gave at ``gate``, held by the context as a real gate's is."""
+    return answered(
+        ws._ctx, option_id="answer", label="answer", text="", by="researcher", gate_id=gate
+    )
+
+
+def researcher_gate(ws: Workspace, gate: str) -> Any:
+    """A scope for what the running action records under the researcher's answer at ``gate``,
+    which the context holds as it holds the answers a real gate gives."""
+    from logos_engine.answering import under_answer  # noqa: PLC0415
+
+    researcher_answer(ws, gate)
+    return under_answer(f"gate:{gate}")
+
+
 def lock(ctx: StubCtx, ws: Workspace, said: str = TEACH_BACK, by: str = "researcher") -> Any:
     """The answer of ``by`` that approves the lock, with the sentence ``said``, as the pinned gate
     passes it to the tool."""
@@ -733,7 +758,7 @@ def lock(ctx: StubCtx, ws: Workspace, said: str = TEACH_BACK, by: str = "researc
     # the gate passes on only the words a researcher typed
     who, typed = _answered_by.set(by), _answer_text.set(said if by == "researcher" else "")
     try:
-        with under_answer("answer:test" if by == "researcher" else ""):
+        with researcher_gate(ws, "test") if by == "researcher" else under_answer(""):
             return call(ctx, ws, "lock_plan")
     finally:
         _answered_by.reset(who)

@@ -52,14 +52,15 @@ _ANOMALY_CATEGORY = {
 _FOUND_BY_SCREENING = "structured_missingness"
 
 
-def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
-    """Write a new version of ``name``; the value goes through ``to_jsonable``. The decisions the
+def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent, **given: Any) -> None:
+    """Write a new version of ``name``; the value goes through ``to_jsonable``. ``given`` is the
+    answer a write as the researcher rests on (``Workspace.put``). The decisions the
     write makes are recorded with it (``ledger``). The write and its records are one step: two
     writers on separate threads (the description of the columns, the researcher's answer) would
     otherwise interleave their records, and the published order would follow the timing."""
     with ws.exclusive():
         old = ws.get(name)
-        ws.put(name, to_jsonable(value), actor)
+        ws.put(name, to_jsonable(value), actor, **given)
         ledger.after_put(ws, name, old, ws.get(name), actor)
 
 
@@ -135,16 +136,18 @@ def put_anomalies(
     found: list[dict[str, Any]],
     drop_prefix: str = "",
     actor: Actor = Actor.code,
+    **given: Any,
 ) -> None:
     """Replace the anomalies whose id starts with ``drop_prefix`` by ``found``; others stay. Each
-    becomes a finding of the same id, in the same replacement."""
+    becomes a finding of the same id, in the same replacement. ``given`` is the answer of
+    ``Workspace.put`` for a write as the researcher."""
     with ws.exclusive():
         kept = [
             a for a in anomalies_of(ws) if not (drop_prefix and a["id"].startswith(drop_prefix))
         ]
         by_id = {a["id"]: a for a in kept}
         by_id.update({a["id"]: a for a in found})
-        put(ws, "anomalies", list(by_id.values()), actor)
+        put(ws, "anomalies", list(by_id.values()), actor, **given)
         findings = [_anomaly_finding(a) for a in found if a["kind"] != _FOUND_BY_SCREENING]
         put_findings(ws, findings, drop_prefix)
 

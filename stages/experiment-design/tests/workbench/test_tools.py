@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine.answering import under_answer
 from logos_engine.harness import bound_workspace
 
 from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING
@@ -79,7 +78,7 @@ def test_the_agents_set_is_the_main_set_and_only_what_it_chose_becomes_the_resea
         entry = assemble(ws).robustness["H1"]
         assert "Country" in entry["timing_agent_order"]
         assert entry["timing_agent_order"]["Country"]
-    with under_answer("gate:lock"):  # the lock is the researcher's approval
+    with world.researcher_gate(ws, "lock"):  # the lock is the researcher's approval
         ledger.approve_adjustments(ws)
     held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
     assert (held.by, held.status) == (
@@ -109,7 +108,7 @@ def test_a_stored_timing_line_stops_naming_a_column_the_researcher_placed_since(
             return [x["column"] for x in timing.timing_entry(ws, "H1").get("code_decided", [])]
 
     assert "Age" in named()
-    with under_answer("gate:timing"):
+    with world.researcher_gate(ws, "timing"):
         ledger.researcher_order(ws, "Age", "before")
     assert "Age" not in named()
     with bound_workspace(ws):

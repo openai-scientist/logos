@@ -705,8 +705,7 @@ async def ask_stage_review(
             from_note = [r["id"] for r in made]
         review.rounds += 1
         review.notes.append(note)
-        with under_answer(answer.ref("stage_review")):
-            ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
+        ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user, answer=answer)
         journal.save()
         if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
             # the researcher's own words, read by code before the agent revises

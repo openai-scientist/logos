@@ -21,6 +21,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness import work as run_work
 from logos_engine.harness.journal import HarnessState, Journal
+from logos_engine.testing.gate import answered
 
 from .toy_engine import (
     GOOD_REPLIES,
@@ -71,7 +72,7 @@ class Researcher(ToyCtx):
                 await asyncio.sleep(0.01)
                 waited += 0.01
             self.ready_when_answered.append(bool(self._answer_when()))
-        return Answer(option_id=recommended, label=recommended, text="", by="researcher")
+        return answered(self, option_id=recommended, label=recommended, text="", by="researcher")
 
 
 def _pipeline(ctx, ws, preset=Preset.milestones):

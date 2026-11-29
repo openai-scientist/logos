@@ -58,11 +58,19 @@ def held(ws: Workspace) -> list[Decision]:
 
 
 def note(ws: Workspace, **fields: Any) -> str | None:
-    """Write one record; why it was refused, or None when it was written or added nothing."""
+    """Write one record; why it was refused, or None when it was written or added nothing. A
+    researcher's record no answer of theirs allows is written as the agent's, and the stage
+    review lists why."""
     try:
-        decisions.note(ws, upstream(ws), stage=STAGE, **fields)
+        made = decisions.note(
+            ws, upstream(ws), stage=STAGE, **decisions.citing_the_running_answer(ws, fields)
+        )
     except decisions.DecisionRefused as refused:
         return str(refused)
+    if fields.get("by") == "researcher" and made.by != "researcher":
+        ws.note_decided(
+            f"Not recorded as the researcher's: {made.kind} of {made.subject}: {made.reason}"
+        )
     return None
 
 

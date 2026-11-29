@@ -45,6 +45,7 @@ from logos_engine.context import RunContext
 from logos_engine.decisions import (
     OBJECT,
     DecisionRefused,
+    citing_the_running_answer,
     note,
     of_workspace,
     part_source_problems,
@@ -175,9 +176,11 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
     refused it and the stronger record stays in force. A record of the researcher is published at
     once (``publish``): an answer is durable the moment it is given."""
     try:
-        found = note(ws, stage=STAGE, **fields)
+        found = note(ws, stage=STAGE, **citing_the_running_answer(ws, fields))
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
+        # the stage review lists it: a stronger record stays in force, and the reader sees why
+        ws.note_decided(f"Not recorded: {fields.get('kind')} of {fields.get('subject')}: {exc}")
         return None
     if fields.get("by") == "researcher":
         publish(ws)
@@ -705,7 +708,14 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
 
 
 def researcher_order(
-    ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
+    ws: Workspace,
+    column: str,
+    word: str,
+    reason: str = "",
+    refs: Sequence[str] = (),
+    answer_ref: str = "",
+    said: str = "",
+    answer: Any | None = None,
 ) -> None:
     """The researcher's word on the order of ``column`` with the exposure, as its tier. Their
     ``unknown`` is kept as their "cannot tell" (``CANNOT_TELL``): it places nothing, so the order
@@ -721,8 +731,10 @@ def researcher_order(
         by="researcher",
         reason=reason or "the researcher's answer on when the column was recorded",
         evidence_refs=refs,
-        # an earlier answer used again cites itself; a new one is the answer running now
-        **({"answer_ref": refs[0]} if refs else {}),
+        # an earlier answer used again rests on the answer it was given at (``answer_ref``, and
+        # their words ``said``); without it the record is refused as theirs. A new one is the
+        # answer running now.
+        **({"answer_ref": answer_ref or refs[0], "said": said, "answer": answer} if refs else {}),
     )
 
 

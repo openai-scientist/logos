@@ -14,6 +14,7 @@ from logos_engine.harness import ActionPipeline, Actor, Outcome, Workspace
 from logos_engine.harness.actions import _answer_text, _answered_by
 from logos_engine.harness.spec import _gaps
 from logos_engine.testing import ProbeCtx
+from logos_engine.testing.gate import answered as held_answer
 
 from logos_execution import handoff
 from logos_execution.checkpoints import CHECKPOINTS
@@ -40,11 +41,13 @@ def opened(w):
 
 
 @contextmanager
-def answered(by: str, text: str = ""):
+def answered(ws, by: str, text: str = ""):
     """The words the pipeline gives a tool when the one who approved it has answered."""
     who, said = _answered_by.set(by), _answer_text.set(text)
+    if by == "researcher":
+        held_answer(ws._ctx, option_id="accept", label="accept", text=text, by=by, gate_id="test")
     try:
-        with under_answer("answer:test" if by == "researcher" else ""):
+        with under_answer("gate:test" if by == "researcher" else ""):
             yield
     finally:
         _answered_by.reset(who)
@@ -57,7 +60,7 @@ def accept(ctx, ws, hid="H1"):
 
 def test_a_claim_is_accepted_with_the_sentence_the_researcher_typed(opened):
     ctx, ws = opened
-    with answered("researcher", SENTENCE):
+    with answered(ws, "researcher", SENTENCE):
         done = accept(ctx, ws)
     assert done["ok"] and done["still_open"] == ["H2"]
     (entry,) = listing(ws, KEY)
@@ -79,7 +82,7 @@ def test_an_agent_alone_cannot_accept_a_claim(opened):
     # no researcher answered: the default of the pipeline is the agent
     assert "only the researcher" in accept(ctx, ws)["error"]
     # an answer the agent gave itself, with words, is still no researcher's answer
-    with answered("agent", SENTENCE):
+    with answered(ws, "agent", SENTENCE):
         assert "only the researcher" in accept(ctx, ws)["error"]
     assert listing(ws, KEY) == []
     assert handoff.build_bundle(ws).claim_acceptances == []
@@ -87,7 +90,7 @@ def test_an_agent_alone_cannot_accept_a_claim(opened):
 
 def test_an_approval_without_the_sentence_accepts_nothing(opened):
     ctx, ws = opened
-    with answered("researcher", ""):
+    with answered(ws, "researcher", ""):
         assert "one sentence of their own words" in accept(ctx, ws)["error"]
     assert listing(ws, KEY) == []
 
@@ -150,7 +153,14 @@ def test_a_prior_look_declared_after_the_lock_limits_the_claim_and_keeps_the_pla
         value="seen",
         by="researcher",
         reason="An earlier run already showed the result.",
-        answer_ref="gate:teach-back",
+        answer=held_answer(
+            ws._ctx,
+            option_id="accept",
+            label="accept",
+            text="",
+            by="researcher",
+            gate_id="teach-back",
+        ),
     )
     weak, unrecorded, _now = judged()
     assert weak is not None and unrecorded is False

@@ -278,11 +278,14 @@ async def _decide(
     asked: list[str] | None = None,
     ws: Workspace | None = None,
     proposal: tuple[list[str], str] | None = None,
+    given: list[Any] | None = None,
 ) -> tuple[list[str], bool, str]:
-    """The ids picked, whether the researcher confirmed them, and who decided. The recommended
-    choice is the agent's ``proposal`` when it made one. Otherwise, when the question names
-    column pairs that are gaps (``asked``), it is all of them: the question is the researcher's,
-    and the top gap alone would leave the rest of it unanswered. Otherwise it is the top gap."""
+    """The ids picked, whether the researcher confirmed them, and who decided; each answer of the
+    researcher is added to ``given``, the last one being the one the choice rests on. The
+    recommended choice is the agent's ``proposal`` when it made one. Otherwise, when the question
+    names column pairs that are gaps (``asked``), it is all of them: the question is the
+    researcher's, and the top gap alone would leave the rest of it unanswered. Otherwise it is
+    the top gap."""
     ranked = found["ranked"]
     top = ranked[0]["id"]
     kept = _selection(ranked, [], False, "code", own)["ids"]
@@ -317,6 +320,8 @@ async def _decide(
         )
         if answer.by != "researcher":
             return default, False, "code"  # an auto run applies the recommended option
+        if given is not None:
+            given.append(answer)
         if proposal and answer.option_id == PROPOSAL:
             _keep_choice(ctx, ws, _pairs_word(ranked, list(proposal[0])))
             return list(proposal[0]), True, "researcher"
@@ -476,6 +481,7 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     on_map = {(c["exposure"], c["outcome"]) for c in found["ranked"]}
     if chosen is None or any((c["exposure"], c["outcome"]) not in on_map for c in chosen["cells"]):
         carried = None
+        given: list[Any] = []
         if ranked:
             own = _outcome_gaps(ws, ranked)
             asked = _question_gaps(ws, ranked)
@@ -484,14 +490,22 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
                 picked, confirmed, by = carried, True, "researcher"
             else:
                 proposal = (list(args.ids), args.reason.strip()) if args.ids else None
-                picked, confirmed, by = await _decide(ctx, found, own, asked, ws, proposal)
+                picked, confirmed, by = await _decide(ctx, found, own, asked, ws, proposal, given)
             chosen = _selection(ranked, picked, confirmed, by, own)
             if not confirmed and args.ids and picked == list(args.ids):
                 chosen["proposed"] = list(args.ids)  # nobody vetoed or confirmed the proposal
         else:
             chosen = {"ids": [], "cells": [], "confirmed": False, "by": "code"}
-        with under_answer(earlier.carried_ref(ws, earlier.GAPS_TOPIC) if carried else ""):
-            ws.put(gaps.SELECTED, chosen, Actor.user if chosen["confirmed"] else Actor.code)
+        # theirs only when an answer of theirs was given now: an earlier answer carried by code, or
+        # a set no question was needed for, is code's write
+        theirs = chosen["confirmed"] and bool(given)
+        ws.put(
+            gaps.SELECTED,
+            chosen,
+            Actor.user if theirs else Actor.code,
+            **({"answer": given[-1]} if theirs else {}),
+        )
+        with under_answer(given[-1].ref("gaps") if theirs else ""):
             ledger.record_gaps(ws, chosen)
     for gap in ranked:
         explained = {a["gap_id"] for a in ws.get(gaps.ANATOMY) or []}

@@ -252,8 +252,8 @@ def _carried(ctx: RunContext, ws: Workspace, dictionary: dict[str, dict[str, Any
         return False
     if not isinstance(claim, dict) or claim_refusal(claim, dictionary) is not None:
         return False
-    with under_answer(earlier.ref(found)):
-        ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+    # an earlier answer code carries is code's write, noted as used; it is not an answer now
+    ws.put(KEY, {"status": "stated", **claim}, Actor.code)
     earlier.note_carried(ctx, ws, earlier.CLAIM_TOPIC, found, claim_words(claim))
     return True
 
@@ -428,7 +428,7 @@ def _proposed_take(
             }
         )
         with under_answer(answer.ref("student_claim")):
-            ws.put(KEY, {"status": "stated", **claim, **proposed}, Actor.user)
+            ws.put(KEY, {"status": "stated", **claim, **proposed}, Actor.user, answer=answer)
             record_parts(ws, claim, prefilled)
         earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word({**claim, **proposed}))
     return refusal
@@ -460,7 +460,7 @@ def _take(
     }
     if (refusal := claim_refusal(claim, dictionary)) is None:
         with under_answer(answer.ref("student_claim")):
-            ws.put(KEY, {"status": "stated", **claim}, Actor.user)
+            ws.put(KEY, {"status": "stated", **claim}, Actor.user, answer=answer)
             record_parts(ws, claim, prefilled)
         earlier.keep(ctx, ws, earlier.CLAIM_TOPIC, claim_word(claim))
     return refusal

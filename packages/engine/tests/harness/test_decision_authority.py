@@ -6,64 +6,153 @@ from typing import Any
 
 import pytest
 from logos_contract.base import InteractionMode
-from logos_contract.handoff_decisions import COVARIATE_ROLE, Decision
+from logos_contract.handoff_decisions import COVARIATE_ROLE, EXPLORATION_SEEN, Decision
 
 from logos_engine import decisions
-from logos_engine.answering import ResearcherAnswerRequired, under_answer
+from logos_engine.answering import OptionSets
 from logos_engine.context import Answer, AskOption
 from logos_engine.harness import Actor, Ask, Question, Workspace, ask_or_decide, bound_workspace
 
 from .toy_engine import ToyCtx
 
 
-def _write(by: str, **extra: Any):
+def _write(by: str, kind: str = COVARIATE_ROLE, **extra: Any):
     return decisions.record(
-        [], kind=COVARIATE_ROLE, subject="a->b:c", value="common_cause", by=by, stage="toy",
-        reason="stated", **extra,
+        [], kind=kind, subject="a->b:c", value="common_cause", by=by, stage="toy",
+        reason=extra.pop("reason", "stated"), **extra,
     )  # fmt: skip
 
 
+def _chose(option: str, sets: list[OptionSets], text: str = "") -> Answer:
+    return Answer(
+        option_id=option, label=option, text=text, by="researcher", gate_id="g1", sets=sets
+    )
+
+
+_CAUSE = OptionSets(kind=COVARIATE_ROLE, subject="a->b:c", value="common_cause")
+_MEDIATOR = OptionSets(kind=COVARIATE_ROLE, subject="a->b:c", value="mediator")
+
+
 @pytest.mark.parametrize(
-    ("by", "answer", "given", "refused", "ref"),
+    ("by", "kind", "extra", "refused"),
     [
-        ("researcher", None, None, True, None),
-        ("researcher", "gate:g1", None, False, "gate:g1"),  # control: their answer is running
-        ("researcher", None, "quote:note-2", False, "quote:note-2"),  # control: their quote
-        ("agent", None, None, False, None),  # control: the agent needs no answer
-        ("code", "gate:g1", None, False, None),  # their answer never makes code's record theirs
+        # nothing stands behind it, an earlier answer is no ground, and a kind that is not theirs
+        ("researcher", COVARIATE_ROLE, {}, "not a gate answer"),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "earlier:r1:rec2"}, "not a gate answer"),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "answer:x:keep"}, "not a gate answer"),
+        (
+            "researcher",
+            EXPLORATION_SEEN,
+            {"answer_ref": "gate:g1"},
+            "not a decision the researcher",
+        ),
+        # a gate answer whose chosen option decides another value, or only an agent gave
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer": _chose("pick", [_MEDIATOR])},
+            "decides covariate_role:a->b:c=mediator",
+        ),
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer": _chose("pick", [_CAUSE]).model_copy(update={"by": "agent"})},
+            "was the agent's",
+        ),
+        # their words must be in the record as they wrote them
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer_ref": "quote:n1", "said": "it is a mediator", "quote": "a common cause"},
+            "not in the record",
+        ),
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "quote:n1"}, "typed no words"),
+        # a gate ref with no answer of that gate behind it is a name, not an answer
+        ("researcher", COVARIATE_ROLE, {"answer_ref": "gate:made-up"}, "no answer of that gate"),
+        # a word as short as "yes" is not found in a long value: only the value inside their words
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer_ref": "quote:n1", "said": "yes", "quote": "common cause"},
+            "not in the record",
+        ),
+        # controls: each way a record is theirs
+        ("researcher", COVARIATE_ROLE, {"answer": _chose("pick", [_CAUSE])}, None),
+        (
+            "researcher",
+            COVARIATE_ROLE,
+            {"answer_ref": "quote:n1", "said": "a common cause, I think", "quote": "common cause"},
+            None,
+        ),
+        (
+            "agent",
+            EXPLORATION_SEEN,
+            {},
+            None,
+        ),  # the agent needs no answer, and no list holds it back
+        ("code", COVARIATE_ROLE, {"answer_ref": "gate:made-up"}, None),  # never theirs
     ],
 )
-def test_a_record_by_the_researcher_rests_on_an_answer_of_theirs(by, answer, given, refused, ref):
-    with under_answer(answer or ""):
-        if refused:
-            with pytest.raises(decisions.DecisionRefused):
-                _write(by, **({"answer_ref": given} if given else {}))
-            return
-        _, made = _write(by, **({"answer_ref": given} if given else {}))
-    assert (made.by, made.answer_ref) == (by, ref)
+def test_a_record_by_the_researcher_rests_on_an_answer_that_decides_it(by, kind, extra, refused):
+    if refused:
+        with pytest.raises(decisions.ResearcherAnswerRefused, match=refused):
+            _write(by, kind, **extra)
+        return
+    _, made = _write(by, kind, **extra)
+    assert made.by == by
     if by == "researcher":
-        assert made.status == "confirmed"
+        assert made.status == "confirmed" and made.answer_ref.startswith(("gate:", "quote:"))
+
+
+def test_a_refused_record_of_the_researcher_is_kept_as_the_agents_with_the_refusal():
+    held, made = decisions.record_downgrading(
+        [], kind=EXPLORATION_SEEN, subject="H1", value=["Age"], by="researcher", stage="toy",
+        reason="they said so", answer_ref="gate:g1",
+    )  # fmt: skip
+    assert (made.by, made.status, made.evidence_refs, made.answer_ref) == (
+        "agent",
+        "standing",
+        ["gate:g1"],
+        None,
+    )
+    assert "not a decision the researcher" in made.reason and "they said so" in made.reason
+    assert held == [made]
+
+
+_CHOICE = OptionSets(kind="lock")
+_OTHER = OptionSets(kind="lock", value={"a": 2})
 
 
 @pytest.mark.parametrize(
-    ("actor", "answer", "refused"),
+    ("actor", "given", "theirs"),
     [
-        (Actor.user, "", True),
-        (Actor.user, "gate:g1", False),  # control: the same put inside their answer
-        (Actor.agent, "", False),
-        (Actor.code, "", False),
+        (Actor.user, {}, False),  # no answer behind it
+        (Actor.user, {"answer_ref": "gate:made-up"}, False),  # a gate the run never answered
+        (
+            Actor.user,
+            {"answer": _chose("pick", [_OTHER])},
+            False,
+        ),  # the option decides another value
+        (
+            Actor.user,
+            {"answer": _chose("pick", []).model_copy(update={"by": "agent"})},
+            False,
+        ),  # an agent's answer
+        # controls: the choice of a finding in the smoke, an option that sets nothing, a gate held
+        (Actor.user, {"answer": _chose("pick", [_CHOICE])}, True),
+        (Actor.user, {"answer": _chose("pick", [])}, True),
+        (Actor.user, {"answer_ref": "gate:g1"}, True),
+        (Actor.agent, {}, False),
+        (Actor.code, {}, False),
     ],
 )
-def test_a_put_as_the_researcher_is_refused_outside_their_answer(actor, answer, refused):
-    ws = Workspace(ToyCtx([]))
-    with under_answer(answer):
-        if refused:
-            with pytest.raises(ResearcherAnswerRequired):
-                ws.put("lock", {"a": 1}, actor)
-            assert ws.get("lock") is None
-        else:
-            ws.put("lock", {"a": 1}, actor)
-            assert ws.get("lock") == {"a": 1}
+def test_a_put_as_the_researcher_needs_the_answer_it_rests_on(actor, given, theirs):
+    ctx = ToyCtx([])
+    ctx.gate_answers = {"g1": _chose("pick", [])}
+    ws = Workspace(ctx)
+    ws.put("lock", {"a": 1}, actor, **given)
+    assert ws.get("lock") == {"a": 1}  # the value is kept whoever it is written as
+    assert ws.take_user_put("lock") is theirs
 
 
 async def test_a_question_not_owed_is_decided_by_code_and_not_in_the_researchers_name():
@@ -119,10 +208,10 @@ async def test_an_answer_does_not_outlive_the_question_it_settled():
     with bound_workspace(ws):
         taken = await gate.ask_async("Keep it?", list(options), "keep", "why")
         assert taken.by == "researcher"
-        with pytest.raises(ResearcherAnswerRequired):
-            ws.put("lock", {"a": 1}, Actor.user)  # the question is over: nothing runs in their name
-        with under_answer(taken.ref("pick")):
-            ws.put("lock", {"a": 1}, Actor.user)  # control: inside the scope of that answer
-        with pytest.raises(ResearcherAnswerRequired):
-            ws.put("lock", {"a": 2}, Actor.user)  # and the scope ends with it
-    assert ws.get("lock") == {"a": 1}
+        ws.put("lock", {"a": 1}, Actor.user)  # the question is over: no answer runs in their name
+        assert ws.take_user_put("lock") is False
+        ws.put("lock", {"a": 1}, Actor.user, answer=taken)  # control: given the answer itself
+        assert ws.take_user_put("lock") is True
+        ws.put("lock", {"a": 2}, Actor.user)  # and the answer is not left behind for the next
+        assert ws.take_user_put("lock") is False
+    assert ws.get("lock") == {"a": 2}

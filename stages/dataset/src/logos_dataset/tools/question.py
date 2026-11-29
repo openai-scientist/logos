@@ -22,6 +22,7 @@ from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answered_by,
     current_workspace,
     keep_answer,
@@ -641,7 +642,19 @@ def set_population(ws: Any) -> None:
             }
         )
     with under_answer(answer.get("answer_ref", "")):
-        put(ws, "question_map", kept, Actor.user if by == "researcher" else Actor.code)
+        put(
+            ws,
+            "question_map",
+            kept,
+            Actor.user if by == "researcher" else Actor.code,
+            **_theirs(answer),
+        )
+
+
+def _theirs(record: dict[str, Any]) -> dict[str, Any]:
+    """The answer a write of the researcher's population answer rests on: the gate it was at."""
+    ref = record.get("answer_ref")
+    return {"answer_ref": ref} if record.get("by") == "researcher" and ref else {}
 
 
 def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
@@ -659,12 +672,19 @@ def _record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None
             population.ANSWER,
             answer,
             Actor.user if answer["by"] == "researcher" else Actor.code,
+            **_theirs(answer),
         )
         return
     given_before = _roles_of_map(
         [(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")]
     )
-    put(ws, population.ANSWER, answer, Actor.user if answer["by"] == "researcher" else Actor.code)
+    put(
+        ws,
+        population.ANSWER,
+        answer,
+        Actor.user if answer["by"] == "researcher" else Actor.code,
+        **_theirs(answer),
+    )
     set_population(ws)
     roles = _roles_of_map([(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")])
     _set_map_roles(ws, roles, given_before)
@@ -1023,9 +1043,9 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 {**r, "coverage_by": "researcher"} if mine else r
                 for r, mine in zip(mapped, ours, strict=True)
             ]
-            put(ws, "question_map", owned, Actor.user)
+            put(ws, "question_map", owned, Actor.user, answer_ref=answer_ref())
         # the gate showed the exposure with the outcome, so the same approval confirms it
-        own_roles(ws, ("exposure",))
+        own_roles(ws, ("exposure",), answer_ref=answer_ref())
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_cross_rules(ctx, ws)  # the outcome is read only through its empty cells

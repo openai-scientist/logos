@@ -11,7 +11,8 @@ from logos_contract.handoff import (
     content_hash,
 )
 from logos_contract.handoff_decisions import role_subject
-from logos_engine.answering import under_answer
+from logos_engine.answering import OptionSets
+from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
@@ -40,6 +41,16 @@ from logos_hypothesis.handoff import (
     build_literature_base,
 )
 from logos_hypothesis.hypotheses import ProposeArgs, SupportArgs, _judge_support, record_hypothesis
+
+_ADDED = Answer(option_id="add", label="add", text="", by="researcher", gate_id="added")
+_SELECTION = Answer(
+    option_id="pick",
+    label="pick",
+    text="",
+    by="researcher",
+    gate_id="selection",
+    sets=[OptionSets(kind="covariate_role")],
+)
 
 PROTOCOL = Protocol(
     version=2,
@@ -187,8 +198,8 @@ def with_hypotheses(ws: Workspace) -> Workspace:
         confounders=[{"name": "age", "column": "Age"}],
         constructs=[],
     )
-    with under_answer("gate:added"):
-        assert "id" in record_hypothesis(ws, other, Actor.user), "the cell must be testable"
+    made = record_hypothesis(ws, other, Actor.user, answer=_ADDED)
+    assert "id" in made, "the cell must be testable"
     return ws
 
 
@@ -475,7 +486,7 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
         value="common_cause",
         by="researcher",
         reason="said at the selection",
-        answer_ref="gate:selection",
+        answer=_SELECTION,
     )
     assert refused is None
     reached = build_hypothesis_set(ws).hypotheses[0].confounders
@@ -526,8 +537,7 @@ def test_prior_support_is_set_only_by_a_judgement_that_cites_stored_cards():
 
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
     ws = workspace()
-    with under_answer("gate:added"):
-        assert "id" in record_hypothesis(ws, args(), Actor.user)
+    assert "id" in record_hypothesis(ws, args(), Actor.user, answer=_ADDED)
     before = ws.get("hypotheses")[0]
     other = {"prediction": "< 0", "statement": "Remote developers report lower job satisfaction."}
     assert "error" in record_hypothesis(ws, args(**other), Actor.agent)  # no difference stated

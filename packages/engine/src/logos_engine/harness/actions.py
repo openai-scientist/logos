@@ -118,6 +118,8 @@ class DecisionEntry(BaseModel):
     #: Who answered the question put for this action: ``researcher`` or ``agent`` (an auto-mode
     #: default); empty when no question was answered.
     answered_by: str = ""
+    #: The id of the gate the answer was given at; empty when no gate carried it.
+    gate_id: str = ""
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -158,6 +160,7 @@ def answer_logger(
             options=[*(o.label for o in options), OTHER_OPTION.label],
             chosen=answer.option_id,
             answered_by=answer.by,
+            gate_id=answer.gate_id,
         )
         journal.state.entries.append(entry)
         journal.save()
@@ -470,6 +473,7 @@ class ActionPipeline:
             options=shown,
             chosen=answer.option_id,
             answered_by=answer.by,
+            gate_id=answer.gate_id,
         )
 
     def resolve(self, item_id: str) -> None:
@@ -497,13 +501,13 @@ class ActionPipeline:
         token = _answered_by.set(by)
         typed = answer.text.strip() if answer is not None and by == "researcher" else ""
         said = _answer_text.set(typed)
-        ref = ""
-        if by == "researcher":
-            ref = (
-                answer.ref(f"{action.name}:{_digest(args)}")
-                if answer is not None
-                else f"call:{action.name}:{_digest(args)}"
-            )
+        # only an answer of the researcher stands behind a record in their name; a call made as the
+        # user with no answer cites nothing
+        ref = (
+            answer.ref(f"{action.name}:{_digest(args)}")
+            if by == "researcher" and answer is not None
+            else ""
+        )
         ref_token = current_answer_ref.set(ref)
         try:
             await run()
@@ -519,6 +523,7 @@ class ActionPipeline:
                 options=_OPTIONS if chosen else (),
                 chosen=chosen,
                 answered_by=by if chosen else "",
+                gate_id=answer.gate_id if answer is not None else "",
             )
         finally:
             _answered_by.reset(token)
@@ -539,6 +544,7 @@ class ActionPipeline:
             chosen=chosen,
             affected=self._ws.written_since(mark),
             answered_by=by if chosen else "",
+            gate_id=answer.gate_id if answer is not None else "",
         )
 
     def _header(self, action: ActionType) -> str:
@@ -575,6 +581,7 @@ class ActionPipeline:
         chosen: str = "",
         affected: Sequence[str] = (),
         answered_by: str = "",
+        gate_id: str = "",
     ) -> Outcome:
         entry = DecisionEntry(
             action=action.name,
@@ -591,6 +598,7 @@ class ActionPipeline:
             chosen=chosen,
             affected=list(affected),
             answered_by=answered_by,
+            gate_id=gate_id,
             question_original=self._reworded.pop(action.name, ""),
         )
         self._record(entry)

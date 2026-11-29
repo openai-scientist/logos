@@ -9,9 +9,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from logos_contract.handoff_decisions import ANY_VALUE
 from pydantic import BaseModel
 
-from ..answering import ResearcherAnswerRequired, current_answer_ref
+from ..answering import refusal as answer_refusal
 from .host import HarnessHost
 
 if TYPE_CHECKING:
@@ -103,13 +104,39 @@ class Workspace:
         versions = self._versions.get(name)
         return versions[-1] if versions else None
 
-    def put(self, name: str, value: Any, actor: Actor) -> int:
-        """Add a version of ``name``. A put as ``Actor.user`` is the researcher's own act and is
-        refused (``ResearcherAnswerRequired``) unless an explicit researcher answer is running."""
-        if actor is Actor.user and not current_answer_ref.get():
-            raise ResearcherAnswerRequired(
-                f"{name} is written as the researcher's, and no researcher answer is running"
-            )
+    def answer_of(self, ref: str) -> Any | None:
+        """The researcher's answer the run's gate ``ref`` (``gate:<id>``) was answered with; None
+        when the run holds no such answer."""
+        held = getattr(self._ctx, "gate_answers", None) or {}
+        return held.get(ref.removeprefix("gate:")) if ref.startswith("gate:") else None
+
+    def put(
+        self,
+        name: str,
+        value: Any,
+        actor: Actor,
+        *,
+        answer_ref: str = "",
+        answer: Any | None = None,
+        said: str = "",
+        quote: str = "",
+    ) -> int:
+        """Add a version of ``name``. A put as ``Actor.user`` is the researcher's own act and must
+        be given the answer it rests on, by the rule of ``answering.refusal`` that also decides a
+        decision: ``answer`` (their answer at a gate, whose chosen option may set nothing or this
+        object) or ``answer_ref`` ``gate:<id>`` of an answer this run holds, or ``quote:<what>``
+        with ``said`` (their words) and ``quote`` (what of them the value holds). Without it the
+        value is written as the agent's and the reason is kept as a decided line, which the stage
+        review shows."""
+        if actor is Actor.user:
+            ref = answer_ref or (answer.ref(name) if answer is not None else "")
+            if answer is None:
+                answer = self.answer_of(ref)
+            if why := answer_refusal(
+                ref, name, ANY_VALUE, value, answer=answer, said=said, quote=quote
+            ):
+                self.note_decided(f"{name} is not recorded as the researcher's: {why}")
+                actor = Actor.agent
         with self._lock:
             versions = self._versions.setdefault(name, [])
             value = _as_reloaded(value)
@@ -128,11 +155,14 @@ class Workspace:
             watcher(name)
         return version
 
-    def update(self, name: str, change: Callable[[Any | None], Any], actor: Actor) -> int:
+    def update(
+        self, name: str, change: Callable[[Any | None], Any], actor: Actor, **given: Any
+    ) -> int:
         """Put ``change(current value)`` as the next version, with no other put between the read
-        and the write: two writers that each change one field of an object both keep theirs."""
+        and the write: two writers that each change one field of an object both keep theirs.
+        ``given`` is the answer of ``put``."""
         with self._lock:
-            return self.put(name, change(self.get(name)), actor)
+            return self.put(name, change(self.get(name)), actor, **given)
 
     def exclusive(self) -> Any:
         """The lock every put takes, for a caller that reads an object and writes it back (or

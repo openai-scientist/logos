@@ -148,8 +148,13 @@ def _record(ctx: RunContext, args: StudentForecastArgs) -> dict[str, Any]:
                     given[h["id"]] = value
                     remember(ws, h["id"], value)
     # the forecasts are the researcher's only when an answer of this call gave them
-    with under_answer(refs[0] if refs else ""):
-        put(ws, KEY, given, Actor.user if refs else Actor.code)
+    put(
+        ws,
+        KEY,
+        given,
+        Actor.user if refs else Actor.code,
+        **({"answer_ref": refs[0]} if refs else {}),
+    )
     return {"ok": True, "recorded": sorted(given), "not_read": unread}
 
 

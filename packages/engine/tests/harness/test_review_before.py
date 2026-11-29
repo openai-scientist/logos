@@ -15,7 +15,9 @@ from logos_contract.handoff_decisions import (
 from pydantic import BaseModel
 
 from logos_engine import Tool, decisions
+from logos_engine.answering import OptionSets
 from logos_engine.challenges import AnswerArgs, answer_challenges, answer_tool
+from logos_engine.context import Answer
 from logos_engine.harness import (
     Actor,
     Reviewer,
@@ -63,7 +65,20 @@ def test_an_agents_answer_never_overrules_the_researchers_record(by, changes):
         by=by,
         stage="toy",
         reason="need follows the homework",
-        answer_ref="gate:g1" if by == "researcher" else None,
+        **(
+            {
+                "answer": Answer(
+                    option_id="pick",
+                    label="pick",
+                    text="",
+                    by="researcher",
+                    gate_id="g1",
+                    sets=[OptionSets(kind=COVARIATE_ROLE)],
+                )
+            }
+            if by == "researcher"
+            else {}
+        ),
     )
     raised = Challenge(id="toy-review-1", stage="toy", issue="the dictionary dates need first")
     held = decisions.challenge(held, target.id, raised)

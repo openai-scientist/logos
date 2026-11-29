@@ -13,6 +13,7 @@ from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answer_text,
     current_workspace,
     load_views,
@@ -1011,6 +1012,7 @@ def object_to_lock(_ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] 
             SPLIT_CHOICE,
             {"kind": ALL_ROWS, "reason": answer_text() or EXPLORE_ALL_WORDS},
             Actor.user,
+            answer_ref=answer_ref(),
         )
         return {
             "next": "the researcher chose to lock this plan as exploratory, with every row and no "

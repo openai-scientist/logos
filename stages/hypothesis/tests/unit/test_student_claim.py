@@ -5,7 +5,7 @@ from typing import Any
 
 from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import Origin
-from logos_engine.answering import under_answer
+from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
 from logos_hypothesis.evidence.evidence_map import build_map
@@ -31,6 +31,8 @@ from logos_hypothesis.student_claim import (
     claim_call,
     student_tools,
 )
+
+GATE = Answer(option_id="state", label="state", text="", by="researcher", gate_id="claim")
 
 PROTOCOL = Protocol(
     version=1,
@@ -103,8 +105,7 @@ def workspace(snapshot: dict[str, Any] | None = SNAPSHOT) -> Workspace:
 
 def stated(ws: Workspace, claim: dict[str, str] | None = None) -> dict[str, Any]:
     """Store the answer as the prelude does, then make the call the contract item makes."""
-    with under_answer("gate:claim"):
-        ws.put(KEY, {"status": "stated", **(claim or CLAIM)}, Actor.user)
+    ws.put(KEY, {"status": "stated", **(claim or CLAIM)}, Actor.user, answer=GATE)
     name, _ = claim_call(ws)  # type: ignore[misc]
     tool = next(ht.tool for ht in student_tools() if ht.tool.name == name)
     with bound_workspace(ws):
@@ -269,8 +270,7 @@ def test_the_hand_off_carries_the_origin_student():
 
 def test_a_claim_the_review_proposed_and_the_student_approved_is_not_handed_over_as_theirs():
     ws = workspace()
-    with under_answer("gate:claim"):
-        ws.put(KEY, {"status": "stated", **CLAIM, "proposed_by": "agent"}, Actor.user)
+    ws.put(KEY, {"status": "stated", **CLAIM, "proposed_by": "agent"}, Actor.user, answer=GATE)
     name, _ = claim_call(ws)  # type: ignore[misc]
     tool = next(ht.tool for ht in student_tools() if ht.tool.name == name)
     with bound_workspace(ws):

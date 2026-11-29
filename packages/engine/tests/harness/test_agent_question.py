@@ -11,6 +11,7 @@ from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.agent_question import AGENT_QUESTIONS, question_tool
 from logos_engine.harness.loop import bound_workspace
+from logos_engine.testing.gate import answered
 
 ACTION = ActionType(name="toy.ask_researcher", group=ActionGroup.read_compute)
 
@@ -35,7 +36,9 @@ class Researcher:
 
     def ask(self, question, options, recommended, why, **kwargs) -> Answer:
         self.asked.append(question)
-        return Answer(option_id=options[0].id, label=options[0].label, text="", by="researcher")
+        return answered(
+            self, option_id=options[0].id, label=options[0].label, text="", by="researcher"
+        )
 
 
 def _args(question: str, evidence: list[str]) -> dict:

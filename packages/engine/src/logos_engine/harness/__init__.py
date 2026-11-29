@@ -46,6 +46,7 @@ from .project import (
     load_views,
     project_tools,
     same_question,
+    settled_answer,
     where_answered,
 )
 from .questions import Ask, Question, QuestionRefused, ask_or_decide, ask_question, owed
@@ -117,6 +118,7 @@ __all__ = [
     "earlier_orders",
     "keep_answer",
     "same_question",
+    "settled_answer",
     "where_answered",
     "flatten",
     "frame",

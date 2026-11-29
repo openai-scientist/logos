@@ -7,6 +7,7 @@ import copy
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine.answering import under_answer
 from logos_engine.harness import bound_workspace
+from logos_engine.testing.gate import answered
 
 from logos_dataset import derived, handoff, items
 from logos_dataset.tools.fitness import accepted_at_the_end, end_of_stage_lines
@@ -59,6 +60,9 @@ def test_the_researcher_accepting_at_the_end_of_the_stage_is_what_the_card_recor
     put(ws, "sources", [{**s, "tentative": True} for s in ws.get("sources")])
     assert "not accepted" in handoff.build_data_card_markdown(ws)
     assert {s["tentative"] for s in handoff.build_snapshot(ws).sources} == {True}
+    answered(
+        ws._ctx, option_id="accept", label="accept", text="", by="researcher", gate_id="accept"
+    )
     with bound_workspace(ws), under_answer("gate:accept"):
         accepted_at_the_end(ws)
     assert "(accepted by the researcher)" in handoff.build_data_card_markdown(ws)
@@ -74,6 +78,9 @@ def test_the_end_of_the_stage_names_the_unconfirmed_pair_and_accepting_confirms_
     with bound_workspace(ws):
         shown = "\n".join(end_of_stage_lines(ws))
         assert "RemoteWork measures the exposure" in shown
+        answered(
+            ws._ctx, option_id="accept", label="accept", text="", by="researcher", gate_id="accept"
+        )
         with under_answer("gate:accept"):
             accepted_at_the_end(ws)
     assert {r["coverage_by"] for r in ws.get("question_map")} == {"researcher"}
