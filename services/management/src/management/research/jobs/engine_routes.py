@@ -22,7 +22,7 @@ from management.research.jobs import envelope, scan_rules, service
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import ResearchRun, StageRun
 from management.research.project_artifact import live_project_views
-from management.research.seal import run_split_digest
+from management.research.seal import run_split_digest, sealed_outcomes
 
 # A stage run in one of these states is over: it takes no new work.
 CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
@@ -99,6 +99,9 @@ async def _bound_to_run(db, request: Request, engine_key: str, run: ResearchRun,
     )
     return table.model_copy(
         update={
+            "blind_outcomes": sorted(
+                {*table.blind_outcomes, *await sealed_outcomes(db, request.app.state, run)}
+            ),
             "split_mask_sha256": None
             if engine_key == SPLIT_AUTHOR
             else await run_split_digest(db, request.app.state, run),

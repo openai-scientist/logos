@@ -85,6 +85,7 @@ SPEC = {
             "controls": [],
             "plan_section": "## Experiment E1",
             "family": "mean_difference",
+            "outcome": ["score"],
             "reference_level": "control",
         }
     ],
@@ -381,6 +382,113 @@ async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken
         }
     else:
         assert [s.confirmatory for s in seals] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("unsealed", "bound"), [(False, ["score"]), (True, [])], ids=["sealed", "unsealed"]
+)
+async def test_a_table_job_of_a_sealed_run_carries_the_outcomes_the_lock_fixed(
+    env, unsealed, bound
+):
+    harness, _, _, _, version, _ = env
+    run = await _sealed_run(env)
+    if unsealed:  # positive control: the guard lets go with the unseal
+        async with harness.factory() as db:
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=UUID(run["id"]),
+                    lock_id="lock-1",
+                    unsealed_at=datetime.now(UTC),
+                    last_confirmatory_at=datetime.now(UTC),
+                    approved_by="user",
+                )
+            )
+            await db.commit()
+    stage = await _stage(harness, run["id"], "execution")
+    call = {"op": "marginals", "args": {"columns": ["score"]}}
+    async with harness.client() as engine:
+        sent = await engine.post(
+            f"/api/v1/internal/engines/execution/runs/{stage.id}/jobs",
+            json=_job(call, version["id"]),  # no outcome named: the stage claims nothing
+            headers=ENGINE_KEY,
+        )
+    assert sent.status_code == 201, sent.text
+    async with harness.factory() as db:
+        (job,) = (await db.scalars(select(RunnerJob))).all()
+    assert job.request["table"]["blind_outcomes"] == bound
+
+
+CODE = "def analyze(frame):\n    return {}\n"
+
+
+async def _confirm_job(harness, run_id: str, version_id: str):
+    """Commit CODE under the run's lock, then ask for a confirm bundle of it."""
+    stage = await _stage(harness, run_id, "execution")
+    base = f"/api/v1/internal/engines/execution/runs/{stage.id}"
+    result = {"node_id": "node-1", "code_sha256": hashlib.sha256(CODE.encode()).hexdigest()}
+    held = EnvelopeEntry(
+        lock_id=LOCK.id,
+        spec_hash=LOCK.spec_hash,
+        entry_id="commit-1",
+        kind="commit",
+        job_id="job-1",
+        finished_at="2026-11-01T00:00:00.000000Z",
+        result=result,
+        result_sha256=result_sha256(result),
+    )
+    ask = {
+        "kind": "bundle",
+        "dataset_version_id": version_id,
+        "snapshot_sha256": "a" * 64,
+        "bundle": {
+            "filename": "d.csv",
+            "code": CODE,
+            "columns": ["x"],
+            "split": {"fractions": {"exploration": 0.5}},
+            "purpose": "confirm",
+        },
+    }
+    async with harness.client() as engine:
+        posted = await engine.post(
+            f"{base}/envelope", json=held.model_dump(mode="json"), headers=ENGINE_KEY
+        )
+        assert posted.status_code == 200, posted.text
+        return await engine.post(f"{base}/jobs", json=ask, headers=ENGINE_KEY)
+
+
+@pytest.mark.parametrize("opened", [False, True])  # False is the positive control
+async def test_a_confirm_bundle_is_refused_on_rows_another_run_opened_after_its_lock(env, opened):
+    harness, _, _, _, version, fakes = env
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[Lock], LOCK.model_dump_json().encode())
+    )
+    first = await _sealed_run(env, finish=True)
+    second = await _sealed_run(env)  # both locked while the rows were unseen
+    if opened:  # the first run's unseal, as the ledger holds it, comes after the second's lock
+        async with harness.factory() as db:
+            earlier = await db.get(ResearchRun, UUID(first["id"]))
+            await partitions.append(
+                db,
+                earlier,
+                part=partitions.CONFIRMATION,
+                state="unsealed",
+                snapshot_sha256=(await _seals(harness))[0].snapshot_sha256,
+                rows=MASK,
+            )
+            await db.commit()
+
+    sent = await _confirm_job(harness, second["id"], version["id"])
+
+    if opened:
+        error = sent.json()  # the engine-internal body carries the cause as ``detail``
+        assert (sent.status_code, error["code"]) == (409, "INVALID_STATE")
+        assert error["detail"]["rule"] == "partition_spent"
+        assert error["detail"]["part"] == "confirmation"
+    else:
+        assert sent.status_code == 201, sent.text
+        async with harness.factory() as db:
+            (job,) = (await db.scalars(select(RunnerJob))).all()
+        assert job.request["bundle"]["commit_sha256"] == hashlib.sha256(CODE.encode()).hexdigest()
 
 
 async def test_a_stage_after_experiment_design_gets_the_seal_and_earlier_ones_do_not(env):

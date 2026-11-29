@@ -176,7 +176,7 @@ class Worker:
             else:
                 result, names = table(request, path)
             phase = "firewall"
-            result = check(recorded(result), request, names)
+            result = check(recorded(result, request), request, names)
             phase = "disclosure"
             return disclose(result, request, tails)
         except Exception as error:  # the job ends with a technical failure, the loop goes on

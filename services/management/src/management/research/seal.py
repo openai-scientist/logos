@@ -15,6 +15,7 @@ from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     DataCard,
+    ExperimentIndex,
 )
 from sqlalchemy import select
 
@@ -315,6 +316,36 @@ def to_contract(row: ResearchSeal) -> Seal:
         confirmatory=row.confirmatory,
         created_at=row.created_at.astimezone(UTC) if row.created_at else datetime.now(UTC),
     )
+
+
+async def sealed_outcomes(db, app_state, run) -> list[str]:
+    """The outcomes of the run's locked analysis while its results are sealed: those of the
+    experiment index the newest confirmatory seal fixed, and none once any lock of the run was
+    unsealed. Only the Platform knows this, so a table job is bound to it here."""
+    seal = await latest_seal(db, run)
+    if seal is None or not seal.confirmatory:
+        return []
+    if await db.scalar(
+        select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
+    ):
+        return []
+    index = await db.scalar(
+        select(RunArtifact)
+        .where(
+            RunArtifact.run_id == run.id,
+            RunArtifact.schema_id == EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+            RunArtifact.sha256 == seal.spec_sha256,
+        )
+        .limit(1)
+    )
+    if index is None:
+        return []
+    body = b"".join([chunk async for chunk in app_state.file_store.open(index.storage_key)])
+    try:
+        found = ExperimentIndex.model_validate_json(body)
+    except ValueError:  # pydantic's ValidationError is a ValueError
+        return []
+    return sorted({name for e in found.experiments for name in e.outcome})
 
 
 async def latest_seal(db, run) -> ResearchSeal | None:

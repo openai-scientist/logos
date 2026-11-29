@@ -65,10 +65,15 @@ class EnvelopeRefused(PlatformError):
         self.detail = detail or {}
 
 
+_READ_TYPES = {".md": "text/markdown", ".csv": "text/csv", ".json": "application/json"}
+
+
 def media_type(name: str) -> str:
+    # the types the disclosure rule reads are named here, not left to the host's registry
+    for ending, fixed in _READ_TYPES.items():
+        if name.endswith(ending):
+            return fixed
     guessed, _ = mimetypes.guess_type(name)
-    if name.endswith(".md"):
-        return "text/markdown"
     return guessed or "application/octet-stream"
 
 

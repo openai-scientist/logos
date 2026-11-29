@@ -4,11 +4,13 @@ environment."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import platform
 import sys
 from importlib import metadata
 
-from logos_contract import JobResult
+from logos_contract import JobRequest, JobResult
 
 from logos_runner import __version__
 
@@ -27,6 +29,17 @@ def runtime() -> dict[str, str]:
     return found
 
 
-def recorded(result: JobResult) -> JobResult:
-    """``result`` with its environment."""
-    return result.model_copy(update={"environment": runtime()})
+def computation_id(request: JobRequest) -> str:
+    """The id of the computation that answers ``request`` on this runner build: what it was asked
+    and what answered, so two answers with one id came from the same question and the same code."""
+    asked = json.dumps(
+        request.model_dump(mode="json", by_alias=True), sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(f"{__version__}\n{asked}".encode()).hexdigest()
+
+
+def recorded(result: JobResult, request: JobRequest) -> JobResult:
+    """``result`` with its environment and the id of its computation."""
+    return result.model_copy(
+        update={"environment": runtime(), "computation_id": computation_id(request)}
+    )

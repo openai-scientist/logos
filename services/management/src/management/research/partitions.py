@@ -100,11 +100,21 @@ async def _unsealed(db, snapshot_sha256: str, rows: str | None, part: str | None
 
 
 async def spent_part(
-    db, run: ResearchRun, *, snapshot_sha256: str, rows: str, part: PartitionPart = CONFIRMATION
+    db,
+    run: ResearchRun,
+    *,
+    snapshot_sha256: str,
+    rows: str,
+    part: PartitionPart = CONFIRMATION,
+    own: bool = False,
 ) -> Spent | None:
     """The refusal of a confirmatory seal for ``run`` on ``part``, or None when no other run
-    unsealed it. The run's own unseal is not counted: a lock after it is not confirmatory."""
-    earlier = [r for r in await _unsealed(db, snapshot_sha256, rows, part) if r.run_id != run.id]
+    unsealed it. The run's own unseal is not counted for a seal: a lock after it is not
+    confirmatory. ``own`` counts it: code that is about to read the part confirms nothing once
+    any run, this one included, opened it."""
+    earlier = [
+        r for r in await _unsealed(db, snapshot_sha256, rows, part) if own or r.run_id != run.id
+    ]
     if not earlier:
         return None
     own = sorted({str(r.run_id) for r in earlier if r.project_id == run.project_id})

@@ -17,7 +17,9 @@ from logos_contract.jobs import BundleAsk, BundleSplit
 from logos_tables.split import CONFIRMATION, EXPLORATION, split_labels
 
 from logos_runner.bundle import _result, bundle
+from logos_runner.environment import computation_id
 from logos_runner.firewall import FirewallError, check
+from logos_runner.worker import Worker
 from tests.test_bundle import FRACTIONS, read, run_digest
 from tests.test_harness_diagnostics import harness
 from tests.test_worker import VERSION
@@ -88,6 +90,7 @@ def test_a_confirm_bundle_without_its_commit_reads_no_confirmation_row(dataset, 
     sandbox = Recording({"estimate": ESTIMATE})
     found = bundle(ask_for(path, sha256, purpose="confirm", commit_sha256=commit), path, sandbox)
     assert (found.status, found.not_computed) == ("not_computed", "bundle_mismatch")
+    assert found.cause.rule == "code_not_committed"
     assert found.bundle is None
     assert sandbox.rows is None
 
@@ -105,6 +108,18 @@ def test_a_confirm_bundle_with_its_commit_reads_the_confirmation_rows_and_no_oth
     explored = Recording({"estimate": ESTIMATE})
     bundle(ask_for(path, sha256), path, explored)
     assert explored.rows == counts[EXPLORATION] != counts[CONFIRMATION]
+
+
+def test_a_bundle_result_carries_the_id_of_its_computation_and_another_ask_has_another(dataset):
+    path, sha256, _ = dataset
+    runner = Worker(None, sandbox=Recording({"estimate": ESTIMATE}))  # type: ignore[arg-type]
+    first = ask_for(path, sha256)
+    other = first.model_copy(
+        update={"bundle": first.bundle.model_copy(update={"code": CODE + "# changed\n"})}
+    )
+    ids = [runner._on_file(r, path).computation_id for r in (first, other)]
+    assert ids[0] == computation_id(first)
+    assert ids[1] == computation_id(other) != ids[0]
 
 
 def test_a_search_bundle_returns_diagnostics_and_no_estimate(dataset):

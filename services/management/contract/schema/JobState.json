@@ -680,6 +680,19 @@
           ],
           "default": null
         },
+        "computation_id": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Computation Id"
+        },
         "confirm_failure": {
           "anyOf": [
             {
