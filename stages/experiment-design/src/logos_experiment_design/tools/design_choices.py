@@ -15,7 +15,7 @@ from logos_engine.harness import Actor, HarnessTool, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import ledger, releases
+from logos_experiment_design import adjustment, ledger, releases, rival_tests
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.workbench_rules import (
     CONTROL_RULES,
@@ -170,7 +170,12 @@ def _control(ctx: RunContext, args: ControlArgs) -> dict[str, Any]:
 
 class ForkArgs(BaseModel):
     hypothesis_id: str
-    name: str = Field(min_length=1, max_length=40, description="A short name of the design.")
+    name: str = Field(
+        "",
+        max_length=40,
+        description="A short name of the design. Left out only to say that no design can tell a "
+        "rival from the hypothesis (rival with no_test_reason).",
+    )
     change: str = Field(
         "", description="What the design changes against the design of the plan, in words."
     )
@@ -192,7 +197,83 @@ class ForkArgs(BaseModel):
         "fragile) or reported_only (shown, never bears on the claim). Left out, code states the "
         "purpose from what the design changes and records it as code's.",
     )
-    remove: bool = Field(False, description="True removes the design of this name.")
+    rival: str = Field(
+        "",
+        description="The words of a rival explanation of this hypothesis, as the hypothesis lists "
+        "them, when this design is the test that tells it from the hypothesis. Then say what each "
+        "explanation predicts the design will show.",
+    )
+    predicts_hypothesis: str = Field(
+        "", description="With rival: what the hypothesis predicts this design will show."
+    )
+    predicts_rival: str = Field(
+        "", description="With rival: what the rival predicts this design will show instead."
+    )
+    no_test_reason: str = Field(
+        "",
+        description="With rival and no name: why this table cannot tell the rival from the "
+        "hypothesis, in one plain sentence the researcher reads in the lock question.",
+    )
+    remove: bool = Field(
+        False,
+        description="True removes the design of this name; with rival and no name, the reason "
+        "that no design can tell the rival.",
+    )
+
+
+def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
+    """Record, or take away, the agent's reason that no design tells a rival from its hypothesis."""
+    hid = args.hypothesis_id
+    words = rival_tests.find(ws, hid, args.rival)
+    if words is None:
+        return refuse(_unknown_rival(ws, hid))
+    held = rival_tests.untested(ws, hid)
+    if args.remove:
+        held.pop(rival_tests.key_of(words), None)
+    else:
+        if len(args.no_test_reason.strip()) < 20:
+            return refuse("give the reason in a plain sentence")
+        held[rival_tests.key_of(words)] = {
+            "statement": words,
+            "reason": args.no_test_reason.strip(),
+        }
+    _put(ws, rival_tests.UNTESTED, hid, held or None)
+    return accepted(
+        hypothesis_id=hid,
+        rival=words,
+        note="the plan carries the reason that the table cannot tell this rival from the "
+        "hypothesis, and the lock question lists it",
+    )
+
+
+def _unknown_rival(ws: Any, hid: str) -> str:
+    named = rival_tests.statements(ws, hid)
+    return (
+        f"{hid} has no rival with those words; its rivals are: " + " | ".join(named)
+        if named
+        else f"{hid} has no rival explanation"
+    )
+
+
+def _rival_design(ws: Any, args: ForkArgs) -> tuple[dict[str, Any] | None, str | None]:
+    """The part of a fork choice that says which rival it tells from the hypothesis and what each
+    explanation predicts, or the reason it cannot be made."""
+    if not args.rival:
+        return None, None
+    hid = args.hypothesis_id
+    words = rival_tests.find(ws, hid, args.rival)
+    if words is None:
+        return None, _unknown_rival(ws, hid)
+    if len(args.predicts_hypothesis.strip()) < 20 or len(args.predicts_rival.strip()) < 20:
+        return None, "say what the hypothesis and what the rival each predict, in plain sentences"
+    held = rival_tests.untested(ws, hid)
+    if held.pop(rival_tests.key_of(words), None) is not None:
+        _put(ws, rival_tests.UNTESTED, hid, held or None)
+    return {
+        "statement": words,
+        "predicts_hypothesis": args.predicts_hypothesis.strip(),
+        "predicts_rival": args.predicts_rival.strip(),
+    }, None
 
 
 def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
@@ -200,6 +281,10 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
     hid = args.hypothesis_id
     if found := violations(FORK_RULES, call_of(ws, args)):
         return observation(found)
+    if args.rival and not args.name:
+        return _rival_untested(ws, args)
+    if not args.name:
+        return refuse("name the design")
     held = choices.fork_choices(ws, hid)
     if args.remove:
         held.pop(args.name, None)
@@ -225,11 +310,16 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         row = choices.fork_row(ws, hid, index, overrides)
         if why := choices.fork_problem(ws, hid, args.name, row):
             return refuse(why)
+        tells, why = _rival_design(ws, args)
+        if why:
+            return refuse(why)
+        purpose = adjustment.RIVAL_TEST if tells else args.purpose
         held[args.name] = {
             "change": args.change.strip(),
             "reason": args.reason.strip(),
             "overrides": overrides,
-            **({"purpose": args.purpose} if args.purpose else {}),
+            **({"rival": tells} if tells else {}),
+            **({"purpose": purpose} if purpose else {}),
         }
     _put(ws, state.FORKS, hid, held or None)
     choices.apply_robustness(ws, hid)
@@ -290,7 +380,12 @@ def design_choice_tools() -> list[HarnessTool]:
                     "covariates or other rows. It runs beside the design of the plan and never "
                     "changes its test. Code builds its program from the plan's, checks it, and "
                     "keeps it through every rebuild; a fork that "
-                    "no longer holds stays recorded and a gap says why.",
+                    "no longer holds stays recorded and a gap says why. The same call can make "
+                    "the design the test of a rival explanation (rival, with what the hypothesis "
+                    "and the rival each predict it will show): it is locked with the plan, run "
+                    "with the other programs and read beside the rival it answers. When no "
+                    "design of this table can tell a rival from the hypothesis, say so with "
+                    "rival and no_test_reason and no name.",
                     FORK_RULES,
                 ),
                 ForkArgs,

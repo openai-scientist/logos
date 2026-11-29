@@ -1,29 +1,72 @@
-"""The columns a rival test may not add as a covariate: the exposure and the outcome of the main
-program, and the columns its transforms read to make them."""
+"""The test of each rival the plan names reads what the design stage locked and computes nothing of
+its own: the locked design's result with its predictions, the design stage's reason that the table
+cannot tell the rival, or an entry that says the plan holds no test."""
 
 import pytest
-from logos_contract.artifacts import Transform
+from logos_contract.handoff import AnalysisPlan
 
-from logos_execution.rivals import barred_columns
+from logos_execution.rivals import KEY, run_rival_tests
 from tests.data.builders import program
 
-SCORE = [Transform(kind="scale_mean", variables=["G3"], into="G3_score")]
-CHAIN = [
-    Transform(kind="reverse", variables=["sat"], into="sat_reversed"),
-    Transform(kind="zscore", variables=["sat_reversed"], into="sat_score"),
-]
-SUM = [Transform(kind="scale_sum", variables=["a", "b"], into="load")]
+ESTIMATE = {"value": 0.5, "ci_low": 0.1, "ci_high": 0.9, "metric": "mean_difference"}
+FORK = {"estimate": {**ESTIMATE, "value": 0.2}}
+PREDICTS = {"hypothesis": "the estimate stays", "rival": "the estimate falls to zero"}
+DESIGNED = {"fork": "no_z", "experiment_id": "H1-fork-1", "predicts": PREDICTS}
+EVALUE = {"point": 2.0}
+
+
+class Held:
+    """The part of the workspace the module reads: ``get`` and ``put``."""
+
+    def __init__(self, plan, **objects):
+        self.objects = {"plan": plan.model_dump(mode="json"), **objects}
+
+    def get(self, name):
+        return self.objects.get(name)
+
+    def put(self, name, value, actor=None, **_):
+        self.objects[name] = value
+
+
+def _plan(rival):
+    main = program().model_dump(mode="json")
+    return AnalysisPlan(
+        id="plan", version=1, hypotheses=[{"id": "H1", "program": main, "rivals": [rival]}]
+    )
 
 
 @pytest.mark.parametrize(
-    ("changes", "barred"),
+    ("rival", "results", "test", "keys"),
     [
-        ({"outcome": ["y"], "exposure": ["group"]}, {"y", "group"}),
-        ({"outcome": ["G3_score"], "transforms": SCORE}, {"G3_score", "G3", "group"}),
-        ({"outcome": ["sat_score"], "transforms": CHAIN}, {"sat_score", "sat", "group"}),
-        ({"exposure": ["load"], "transforms": SUM}, {"load", "a", "b", "y"}),
+        (
+            {"kind": "mediator", "statement": "acts through z", "test": DESIGNED},
+            {"H1-main": {"estimate": ESTIMATE}, "H1-fork-1": FORK},
+            "designed",
+            {"fork", "experiment_id", "predicts", "planned", "result"},
+        ),
+        (
+            {"kind": "mediator", "statement": "acts through z", "test": DESIGNED},
+            {"H1-main": {"estimate": ESTIMATE}},
+            "gap",
+            {"reason"},
+        ),
+        (
+            {"kind": "selection", "statement": "one site", "test": {"none": "no column of it"}},
+            {},
+            "not_testable",
+            {"reason"},
+        ),
+        ({"kind": "selection", "statement": "one site", "columns": ["s"]}, {}, "gap", {"reason"}),
+        ({"kind": "confounder", "statement": "unmeasured"}, {}, "evalue", {"evalue"}),
     ],
-    ids=["no transform", "one column", "a chain", "exposure from a scale"],
+    ids=["designed", "locked test without a result", "reason", "no test", "unmeasured cause"],
 )
-def test_the_source_columns_of_a_transformed_outcome_or_exposure_are_barred(changes, barred):
-    assert barred_columns(program(**changes)) == barred
+def test_each_rival_reads_what_the_plan_locked_for_it(rival, results, test, keys):
+    held = Held(_plan(rival), results=results, evalues={"H1": EVALUE})
+    run_rival_tests(held)
+    (entry,) = held.objects[KEY]
+    assert entry["test"] == test
+    assert keys <= set(entry)
+    if test == "designed":
+        assert entry["result"] == FORK and entry["planned"] == ESTIMATE
+        assert entry["predicts"] == PREDICTS

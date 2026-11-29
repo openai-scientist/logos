@@ -49,16 +49,15 @@ def _movement(estimate: Mapping[str, Any], planned: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def _reading(kind: str) -> str:
-    """The kind of the rival, as a fixed label; what the estimate means is the agent's reading."""
-    return f"Kind of rival: {_KIND_WORDS.get(kind, kind.replace('_', ' '))}."
-
-
 def finding(entry: Mapping[str, Any]) -> str:
-    """What the test of one rival shows, labelled post hoc, or why it has none."""
+    """What the test of one rival shows, or why it has none. A designed test is the comparison
+    design the plan locked for the rival, with what each explanation predicted it would show."""
     test = entry["test"]
     if test == "not_testable":
-        return f"not testable on these rows: {entry['reason']}."
+        return (
+            "the design stage judged that the table cannot tell it from the hypothesis: "
+            f"{entry['reason']}."
+        )
     if test == "gap":
         return f"not computed: {entry['reason']}."
     if test == "evalue":
@@ -67,19 +66,15 @@ def finding(entry: Mapping[str, Any]) -> str:
     estimate, planned = result.get("estimate"), entry["planned"]
     if estimate is None:
         return f"not computed: {result.get('not_computed')}."
-    columns = ", ".join(entry["rival"].get("columns") or [])
     if estimate.get("metric") != planned.get("metric"):
         return (
             f"not compared: the test gives a {estimate.get('metric')} and the plan a "
             f"{planned.get('metric')}."
         )
-    head = (
-        f"with {columns} added to the adjustment the estimate is {_with_interval(estimate)}"
-        if test == "with"
-        else f"without adjusting for {columns} the estimate is {_with_interval(estimate)}"
-    )
+    predicts = entry["predicts"]
     return (
-        f"{head}, against {_with_interval(planned)} in the plan: {_movement(estimate, planned)}. "
-        f"{_reading(str(entry['rival'].get('kind')))} Post hoc and computed "
-        f"once ({entry['computed_once']}); it changes no verdict."
+        f"the design '{entry['fork']}', locked with the plan to tell it from the hypothesis, gives "
+        f"{_with_interval(estimate)}, against {_with_interval(planned)} in the plan: "
+        f"{_movement(estimate, planned)}. The hypothesis predicted: {predicts['hypothesis']} The "
+        f"rival predicted: {predicts['rival']} It changes no verdict."
     )

@@ -54,7 +54,10 @@ COMPARISON_KIND = "adjustment_set"
 REPORTED_ONLY = "reported_only"
 ADJUSTMENT_COMPARISON = "adjustment_comparison"
 ROBUSTNESS_CHECK = "robustness_check"
-PURPOSES = (REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK)
+#: A design that tells a rival explanation from the hypothesis (``rival_tests``): read beside the
+#: rival it answers, never against the claim.
+RIVAL_TEST = "rival_test"
+PURPOSES = (REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK, RIVAL_TEST)
 SENTENCE = (
     "Code adds two comparison forks to every hypothesis whose family adjusts for covariates: "
     "no_adjustment takes every covariate out, and wide_adjustment adds every column of the "

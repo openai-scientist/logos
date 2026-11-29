@@ -17,7 +17,7 @@ from typing import Any
 from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import ledger, programs, releases
+from logos_experiment_design import ledger, programs, releases, rival_tests
 from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workbench.gap_words import say
@@ -163,6 +163,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 "program": row,
                 **({"purpose": chosen["purpose"]} if chosen.get("purpose") else {}),
                 **({"reason": chosen["reason"]} if chosen.get("reason") else {}),
+                **({"rival": chosen["rival"]} if chosen.get("rival") else {}),
             }
         )
     entry: dict[str, Any] = {"forks": forks}
@@ -325,6 +326,17 @@ def choice_lines(ws: Workspace) -> list[str]:
                 f"design of the plan and does not change its test. Reason: "
                 f"{chosen_fork.get('reason', '')}"
             )
+            if made := chosen_fork.get("rival"):
+                lines.append(
+                    f"{hid} it tells the rival '{made['statement']}' from the hypothesis. The "
+                    f"hypothesis predicts: {made['predicts_hypothesis']} The rival predicts: "
+                    f"{made['predicts_rival']}"
+                )
+        lines += [
+            f"{hid} the table cannot tell the rival '{said['statement']}' from the hypothesis. "
+            f"Reason: {said['reason']}"
+            for said in rival_tests.untested(ws, hid).values()
+        ]
     return lines
 
 

@@ -311,7 +311,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             *table_one.figure_entries(ws),
             *figure_sets.figure_entries(ws),
             *shape.figure_entries(ws),
-            *specification_entries(plan, results, post_hoc),
+            *specification_entries(plan, results),
             *reference_entries(plan, results, verdicts),
         ],
         package=package,

@@ -20,7 +20,6 @@ from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_contract.handoff_decisions import (
     Decision,
-    held_rivals,
     unmeasured_causes,
 )
 from logos_engine import research_ledger
@@ -34,6 +33,7 @@ from logos_experiment_design import (
     if_then,
     ledger,
     programs,
+    rival_tests,
 )
 from logos_experiment_design.chosen import INTENT_GAP, intent_limit
 from logos_experiment_design.chosen import analyses_of as chosen_analyses_of
@@ -337,6 +337,8 @@ def rivals_of(
     after: frozenset[str] = frozenset(),
     records: Sequence[Decision] = (),
     proposed: Sequence[dict[str, Any]] = (),
+    forks: Sequence[dict[str, Any]] = (),
+    untested: dict[str, dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Each rival explanation the hypothesis stage named, with whether the design handles it, by
     the one rule of ``logos_analysis.rivals.closed_by``: a confounder is handled when every column
@@ -351,7 +353,10 @@ def rivals_of(
     cause: it is listed apart as ``after_exposure`` and the rival is judged on its other columns,
     since adjusting for such a column would bias the estimate. ``proposed`` are the rivals code
     proposes (``rtm_proposals``), listed last as code's own; a regression to the mean is handled
-    when the design adjusts for its earlier measure (``rtm_closed``)."""
+    when the design adjusts for its earlier measure (``rtm_closed``). ``test`` is what the plan
+    holds to tell a rival from its hypothesis (``rival_tests.test_of``): the fork the agent
+    designed, with what each explanation predicts, or the agent's reason that the table cannot
+    tell them apart; absent when the plan holds neither, so such a plan keeps its hash."""
     adjusted = set((program or {}).get("covariates") or [])
     # the rows record is written from this program (its chosen filter is one of the population's),
     # so the program's population is every row rule that record could hold
@@ -363,10 +368,7 @@ def rivals_of(
     found = []
     # the rivals the hypothesis stage named, then the ones a person or code added as records
     # (``RIVAL``), each with who wrote it
-    listed = [(r, None) for r in (h.get("inquiry") or {}).get("rivals") or []]
-    listed += [
-        (r.value, r.by) for r in held_rivals(records, str(h.get("id"))) if isinstance(r.value, dict)
-    ]
+    listed = rival_tests.listed(h, records)
     listed += [(r, "code") for r in proposed]
     for rival, by in listed:
         named = [str(c) for c in rival.get("columns") or []]
@@ -387,6 +389,7 @@ def rivals_of(
             late = [str(c) for c in rival.get("after_exposure") or []]
         statement = str(rival.get("statement") or "")
         extra: dict[str, Any] = {"settled_by": why} if why else {}
+        told = rival_tests.test_of(rival, forks, untested or {})
         if confounder and not named and named_causes:
             statement = (
                 "A cause of both that no column of the table measures, such as "
@@ -402,6 +405,7 @@ def rivals_of(
                 **({"after_exposure": late} if late else {}),
                 # absent unless the records settle a reverse order
                 **extra,
+                **({"test": told} if told else {}),
                 # absent for a rival the hypothesis stage named, so such a plan keeps its hash
                 **({"by": by} if by else {}),
             }
@@ -543,6 +547,8 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
                     _changed_by_exposure(ws, h),
                     ledger.records(ws),
                     _earlier_measures(ws, h),
+                    robustness_forks(ws, hid),
+                    rival_tests.untested(ws, hid),
                 )
             )
             else {}
@@ -649,6 +655,7 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
             "program": forks[f["name"]],
             **({"purpose": f["purpose"]} if f.get("purpose") else {}),
             **({"reason": f["reason"]} if f.get("reason") else {}),
+            **({"rival": f["rival"]} if f.get("rival") else {}),
         }
         for f in entry.get("forks") or []
     ]
@@ -660,7 +667,13 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     for same in groups.values():
         kept = min(same, key=_weight)
         names = [f["name"] for f in same if f is not kept]
-        found.append(_with_purpose({**kept, "also": names} if names else kept, same, main))
+        merged = {**kept, "also": names} if names else kept
+        # the rival a fork answers and the reason the agent gave stay when code's own fork of the
+        # same computation is the one kept
+        for part in ("rival", "reason"):
+            if part not in merged and (said := next((f[part] for f in same if f.get(part)), None)):
+                merged = {**merged, part: said}
+        found.append(_with_purpose(merged, same, main))
     return found
 
 

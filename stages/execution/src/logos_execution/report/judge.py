@@ -609,11 +609,13 @@ def fork_verdict(
 #: What a fork is for, sealed in the plan at the lock (``purpose``): ``reported_only`` shows how the
 #: estimate moves and never bears on the claim; ``adjustment_comparison`` is another adjustment
 #: set, whose different answer costs a point; ``robustness_check`` varies an analysis choice, whose
-#: different answer raises ``not_robust``.
+#: different answer raises ``not_robust``; ``rival_test`` tells a rival explanation from the
+#: hypothesis and is read beside that rival, never against the claim.
 FORK_REPORTED_ONLY = "reported_only"
 ADJUSTMENT_COMPARISON = "adjustment_comparison"
 ROBUSTNESS_CHECK = "robustness_check"
-PURPOSES = (FORK_REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK)
+RIVAL_TEST = "rival_test"
+PURPOSES = (FORK_REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK, RIVAL_TEST)
 
 
 def fork_purpose(fork: Mapping[str, Any], main_covariates: Sequence[str]) -> str:

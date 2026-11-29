@@ -107,7 +107,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         why="A rival named before the results are seen can be tested fairly against them later. "
         "A rival you typed is recorded as yours; one the agent adds is recorded as the agent's.",
         if_approved="The rival is recorded with who wrote it and joins the rivals of the plan. "
-        "After the results are open, code tests it with the refit the plan holds for its columns.",
+        "The design that tells it from the hypothesis is made with set_fork and locked with "
+        "the plan.",
         risk="A rival that names a column the design adjusts for is already closed; one that "
         "names none stays a stated limit.",
     ),
@@ -218,10 +219,13 @@ CHECKPOINTS: dict[str, Checkpoint] = {
             "A result that holds under another reasonable design is sturdier than one that holds "
             "under one design only."
         ),
-        decides="Add, change or remove a comparison design of one hypothesis.",
-        why="It shows how much the result rests on one choice of the design.",
+        decides="Add, change or remove a comparison design of one hypothesis, or the design that "
+        "tells a rival explanation from it.",
+        why="It shows how much the result rests on one choice of the design, and what the "
+        "hypothesis and a rival each predict a design will show.",
         if_approved="The execution stage runs it beside the design of the plan; the test of the "
-        "claim does not change.",
+        "claim does not change. A design that tells a rival from the hypothesis is locked with "
+        "the plan and read beside that rival.",
         risk="Many designs invite picking the one that agrees; each is in the plan before any "
         "result, and none replaces the plan's.",
         otherwise="The plan carries the comparison designs code adds.",
