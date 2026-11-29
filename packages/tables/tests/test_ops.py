@@ -417,6 +417,35 @@ def test_a_suspect_code_under_min_cell_leaves_no_count():
     assert found["n_rows"] is None
 
 
+@pytest.mark.parametrize(
+    ("zeros", "above", "named"),
+    [
+        (150, "measure", True),  # 0 in 30% of a measure that starts at 20: the share is no excuse
+        (30, "measure", True),  # a few such rows: the same
+        (150, "count", False),  # 0 beside 1, 2, 3: a count that runs on from 0 is no code
+    ],
+)
+def test_a_zero_below_a_measure_is_named_a_suspect_code_whatever_its_share(zeros, above, named):
+    rng = np.random.default_rng(5)
+    rest = (
+        rng.normal(80, 12, 500 - zeros).round().clip(min=20)
+        if above == "measure"
+        else rng.poisson(2.5, 500 - zeros).clip(min=1)
+    )
+    x = pd.Series(np.concatenate([np.zeros(zeros), rest]))
+    found = [i for i in _oddities(pd.DataFrame({"x": x}))["suspect_codes"] if i["value"] == 0]
+    assert bool(found) is named
+    if named:
+        assert found[0]["n_rows"] == zeros
+
+
+@pytest.mark.parametrize("code", [98, 997, 999])
+def test_a_short_row_of_97_98_or_nines_above_the_rest_is_a_suspect_code(code):
+    x = pd.Series(np.concatenate([np.tile(np.arange(1, 91), 5), np.full(9, code)]))  # spread: 33
+    found = _oddities(pd.DataFrame({"x": x}))["suspect_codes"]
+    assert [(i["value"], i["n_rows"]) for i in found] == [(code, 9)]
+
+
 def test_the_median_and_the_spread_of_each_group_are_those_of_pandas():
     rng = np.random.default_rng(12)
     codes = rng.permutation(np.repeat(np.arange(6), [31, 40, 45, 50, 61, 70]))  # odd and even sizes

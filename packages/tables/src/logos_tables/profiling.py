@@ -22,6 +22,7 @@ from logos_tables.masks import (
     settled_mask,
     valid_mask,
 )
+from logos_tables.numeric_anomalies import holds_suspect_code
 from logos_tables.options import ProfileOptions
 from logos_tables.reading import Loaded
 from logos_tables.scales import Scale, read_scale
@@ -53,8 +54,6 @@ _FLAG_ORDER = (
     "possible_strata",
     "date",
 )
-_NINES = re.compile(r"^-?9+(\.0+)?$")
-_FENCE = 3.0
 _WEIGHT_NAME = re.compile(r"(?i)(^|_)(w|wt|wgt|weight|pweight|finalwt|perwt)\d*($|_)")
 _CLUSTER_NAME = re.compile(r"(?i)(psu|cluster|clust|school|village|household|hh_?id)")
 _STRATA_NAME = re.compile(r"(?i)strat")
@@ -90,21 +89,10 @@ def _significant(value: float) -> float:
 
 
 def _possible_missing_code(numbers: pd.Series | None) -> bool:
-    """A column whose lowest or highest cell is a run of nines (``-99``, ``9999``) far outside
-    the other values. An age of 99 among ages 20 to 60 is not flagged; ``-99`` is."""
-    if numbers is None or len(numbers) < 4:
-        return False
-    for extreme in (numbers.min(), numbers.max()):
-        if not _NINES.match(number_text(float(extreme))):
-            continue
-        rest = numbers[numbers != extreme]
-        if rest.empty:
-            continue
-        q1, q3 = np.percentile(rest.to_numpy(), [25, 75])
-        spread = _FENCE * (q3 - q1)
-        if extreme < q1 - spread or extreme > q3 + spread:
-            return True
-    return False
+    """A column that holds a value a missing-code finding would name: a shared value at an end far
+    from the rest (``-99``, ``9999``), a short row of nines or 97/98 above the rest, or a 0 below
+    every other value. Only a candidate: the data dictionary and the researcher say what it is."""
+    return numbers is not None and len(numbers) >= 4 and holds_suspect_code(numbers)
 
 
 def _possible_weight(name: str, cells: Cells) -> bool:

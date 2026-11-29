@@ -315,8 +315,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     problems.append(
         _named(
             "decide each of these doubts about values on a column of the question: a recipe "
-            "step that answers it, a check that shows it, or a limit you state and leave "
-            "(record_no_rule leave_as_is, citing the anomaly, with your reason)",
+            "step that answers it (a value is cut only under a rule the researcher confirmed: "
+            "propose the range check that rules it out, ask it on its own with confirm_rule, "
+            "and read the dictionary and documents before you do), a check that shows it, or a "
+            "limit you state and leave (record_no_rule leave_as_is, citing the anomaly, with "
+            "your reason)",
             [a["id"] for a in undecided_on_question(ws, answered)],
         )
         or ""
