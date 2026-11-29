@@ -44,6 +44,23 @@ _UNCONFIRMED = {
 }
 
 
+#: The codes of a claim assessment (``logos_analysis.verdict.judge_claim``) that keep a claim below
+#: a confirmed effect, each with the limit it puts on the grade. The other codes are a flag (a
+#: limit of the grade already), the computation or the verdict itself.
+CLAIM_LIMITS = {
+    "rivals_open": "a rival explanation the design does not tell apart is open: the claim goes "
+    "no further than an association",
+    "no_diagram": "the causal diagram is missing or does not hold: the claim goes no further "
+    "than an association",
+    "no_margin": "no smallest effect that matters was stated: the estimate has an interval and "
+    "no verdict of supported",
+    "not_fresh": "earlier runs already unsealed this claim on these rows: this run is a second "
+    "look, not a new test",
+    "weak_confirmation": "the confirmation is weak: the claim is exploratory, not confirmed",
+    "exploratory_all": "no part of the rows was held back to test the claim: it is exploratory, "
+    "not confirmed",
+}
+
 #: Said once among the notes of a grade on observational data; it bears on no claim alone.
 OBSERVATIONAL_NOTE = "observational data: the exposure was not assigned by the researcher"
 
@@ -187,6 +204,7 @@ def grade(
     notes: Sequence[str] = (),
     flag_reasons: Mapping[str, str] | None = None,
     weaknesses: Sequence[str] = (),
+    claim_codes: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The grade of one verdict: its computation state (``computation_state`` of its result),
     each limit that bears on its claim once (``bearing``, by kind, and their texts as
@@ -200,7 +218,10 @@ def grade(
     in place of the standard reason; a recorded limitation of the missing-data sensitivity
     analysis; a failed requirement of an earlier stage (listed again under ``failed_musts``); and
     each of ``weaknesses`` (imprecision against the margin, an unconfirmed timing label whose
-    fork reaches another verdict, a fragile identification of a causal claim). Observational data
+    fork reaches another verdict, a fragile identification of a causal claim); and each of
+    ``claim_codes`` that ``CLAIM_LIMITS`` holds, the codes of the claim assessment that keep the
+    claim below a supported effect (kind ``claim``: the finding states them from the codes, not
+    from the grade). Observational data
     is a fact of every claim of the table: it is the first note. A limit of the data that fails
     no requirement is a note. A verdict that is not computed has no computation."""
     if verdict == "not_computed":
@@ -226,6 +247,9 @@ def grade(
         )
     for weakness in weaknesses:
         bearing.append(("weakness", weakness))
+    for code in claim_codes:
+        if code in CLAIM_LIMITS:
+            bearing.append(("claim", CLAIM_LIMITS[code]))
     found = letter(computation, bool(bearing))
     result: dict[str, Any] = {
         "grade": found,

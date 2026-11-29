@@ -32,7 +32,11 @@ from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.figure_sets import describe_figure_sets
-from logos_execution.report.assessment import second_path_differs, second_path_unproven
+from logos_execution.report.assessment import (
+    second_path_differs,
+    second_path_unproven,
+    with_layers,
+)
 from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import (
     assumption_notes,
@@ -453,7 +457,30 @@ def judge_results(
         )
         if ceiling := ceiling_of(plan, verdict["hypothesis_id"]):
             verdict["claim_ceiling"] = ceiling
+    evalues = {}
+    for hypothesis in plan.hypotheses:
+        result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        evalues[hypothesis["id"]] = confounding_evalue(
+            result.get("estimate"),
+            result.get("outcome_sd"),
+            hypothesis["claim_type"],
+            (contrasts or {}).get(hypothesis["id"]),
+            hypothesis["program"].get("family"),
+        )
     mains = {v["experiment_id"] for v in verdicts}
+    # the assessment the bundle will publish: its codes that cap the claim bear on the grade too
+    assessments = {
+        v["experiment_id"]: v["assessment"]
+        for v in with_layers(
+            declared_plan,
+            [*verdicts, *forks, *validations],
+            results,
+            listing(ws, "deviations"),
+            ws.get("blind_end") or [],
+            evalues,
+        )
+        if v["experiment_id"] in mains and "assessment" in v
+    }
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
         hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
@@ -506,21 +533,12 @@ def judge_results(
             }
             or None,
             weaknesses=weaknesses,
+            claim_codes=(assessments.get(verdict["experiment_id"]) or {}).get("codes") or (),
         )
         if margin is not None:
             verdict["certainty_cell"] = cell_key(
                 grades[verdict["experiment_id"]]["grade"], margin, rule["sesoi"]
             )
-    evalues = {}
-    for hypothesis in plan.hypotheses:
-        result = results.get(hypothesis["program"]["experiment_id"]) or {}
-        evalues[hypothesis["id"]] = confounding_evalue(
-            result.get("estimate"),
-            result.get("outcome_sd"),
-            hypothesis["claim_type"],
-            (contrasts or {}).get(hypothesis["id"]),
-            hypothesis["program"].get("family"),
-        )
     put(ws, "verdicts", [*verdicts, *forks, *validations])
     put(ws, "flags", raised)
     put(ws, "grades", grades)
