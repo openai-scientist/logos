@@ -3,7 +3,7 @@
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
 from logos_contract.handoff_decisions import COLUMN_TIME, TimeReading
-from logos_engine.context import Answer
+from logos_engine.testing.gate import answered
 
 from logos_dataset import confirmations, documents, ledger
 from logos_dataset.handoff import build_snapshot
@@ -151,13 +151,15 @@ def _dated(ctx, ws):
     one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
 
 
-def _researcher(cards, option=confirmations.TIME_ACCEPT, typed=""):
+def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed=""):
     """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
 
     def ask(question, options, recommended, why, **_):
         assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
-        return Answer(option_id=option, label=option, text=typed, by="researcher", gate_id="g-test")
+        return answered(
+            ctx, option_id=option, label=option, text=typed, by="researcher", gate_id="g-test"
+        )
 
     return ask
 
@@ -174,7 +176,9 @@ def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
         assert 2 <= len(options) <= 3
         cards.append([o.id for o in options])
         option = next(answers)
-        return Answer(option_id=option, label=option, text="", by="researcher", gate_id="g-test")
+        return answered(
+            ctx, option_id=option, label=option, text="", by="researcher", gate_id="g-test"
+        )
 
     ctx.ask = ask
     confirmations.ask_timing(ctx, ws)
@@ -202,7 +206,9 @@ def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_re
 
     def ask(question, options, recommended, why, **_):
         option = next(chosen) if explicit else recommended
-        return Answer(option_id=option, label=option, text="", by="researcher", gate_id="g-test")
+        return answered(
+            ctx, option_id=option, label=option, text="", by="researcher", gate_id="g-test"
+        )
 
     ctx.ask = ask
     confirmations.ask_timing(ctx, ws)
@@ -234,7 +240,7 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
     if file_states:
         with_row(ws, "JobSat", time_claim={**row_of(ws, "JobSat")["time_claim"], "source": "file"})
     cards = []
-    ctx.ask = _researcher(cards, option, typed)
+    ctx.ask = _researcher(ctx, cards, option, typed)
     confirmations.ask_timing(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # asked once
 
@@ -264,7 +270,7 @@ def test_a_tier_its_second_reading_disputed_is_proposed_unknown(state, agrees, s
 def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path, same_file):
     ctx, ws = state
     _dated(ctx, ws)
-    ctx.ask = _researcher([])
+    ctx.ask = _researcher(ctx, [])
     confirmations.ask_timing(ctx, ws)
     given = [c.model_dump(mode="json") for c in confirmations.snapshot(ws)]
     assert {"WorkExp", "JobSat"} <= {c["column"] for c in given if c["kind"] == "column_time"}
@@ -278,12 +284,11 @@ def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path,
     _dated(ctx, ws)
     ctx.params = {**ctx.params, PRIOR_CONFIRMATIONS_PARAM: given}
     cards = []
-    ctx.ask = _researcher(cards, confirmations.TIME_LEAVE)
+    ctx.ask = _researcher(ctx, cards, confirmations.TIME_LEAVE)
     confirmations.ask_timing(ctx, ws)
 
     assert (cards == []) is same_file
     record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "JobSat")
-    # a reused answer names no gate and no words of theirs, so it is kept as the agent's record
-    # that cites the earlier answer; with another file nothing was reused
+    # a reused answer names no gate of this run and no words of theirs, so it is not recorded as
+    # the researcher's; with another file nothing was reused and the card was asked again
     assert record.by != "researcher"
-    assert any(r.startswith("earlier:") for r in record.evidence_refs) is same_file

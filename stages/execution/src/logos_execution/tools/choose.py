@@ -17,6 +17,7 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
+from logos_engine.answering import OptionSets
 from logos_engine.context import Answer, RunContext
 from logos_engine.harness import (
     Actor,
@@ -184,6 +185,7 @@ def _ask(
         id=NONE,
         label=say("choose_none_label", lang),
         description=say("choose_none_does", lang),
+        sets=[OptionSets(kind=KEY)],
     )
     options = [none]
     if proposed:
@@ -193,6 +195,7 @@ def _ask(
                 id=PROPOSAL,
                 label=say("choose_proposal_label", lang),
                 description=say("choose_all_does", lang),
+                sets=[OptionSets(kind=KEY)],
             ),
         )
     options.append(
@@ -200,6 +203,7 @@ def _ask(
             id=TYPE,
             label=say("choose_type_label", lang),
             description=say("choose_type_does", lang),
+            sets=[OptionSets(kind=KEY)],
         )
     )
     return Ask(
@@ -289,6 +293,7 @@ def _put(
     by: str,
     why: str,
     proposal: dict[str, Any] | None = None,
+    answer: Answer | None = None,
 ) -> None:
     chosen = []
     for i in picked:
@@ -321,6 +326,7 @@ def _put(
             **({"proposal": proposal} if proposal is not None else {}),
         },
         Actor.user if by == "researcher" else Actor.code,
+        **({"answer": answer} if by == "researcher" else {}),
     )
 
 
@@ -392,7 +398,15 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
         _put(ws, nodes, [], "code", "no researcher answered the question", proposal)
         return {"ok": True, "chosen": []}
     if answer.option_id == NONE:
-        _put(ws, nodes, [], "researcher", "the researcher chose no finding to confirm", proposal)
+        _put(
+            ws,
+            nodes,
+            [],
+            "researcher",
+            "the researcher chose no finding to confirm",
+            proposal,
+            answer,
+        )
         return {"ok": True, "chosen": []}
     if answer.option_id == PROPOSAL:
         picked = proposed
@@ -401,9 +415,17 @@ def _choose(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
         picked = parse_numbers(answer.text, len(nodes)) or []
         why = "the researcher chose these findings to confirm"
     if not picked or len(picked) > MAX_CHOSEN:
-        _put(ws, nodes, [], "researcher", "no valid choice of 1 or 2 findings was typed", proposal)
+        _put(
+            ws,
+            nodes,
+            [],
+            "researcher",
+            "no valid choice of 1 or 2 findings was typed",
+            proposal,
+            answer,
+        )
         return {"ok": True, "chosen": []}
-    _put(ws, nodes, picked, "researcher", why, proposal)
+    _put(ws, nodes, picked, "researcher", why, proposal, answer)
     tree.mark_chosen(ws, chosen_ids(ws))
     return {"ok": True, "chosen": chosen_of(ws), "next": "send_back_to_experiment_design"}
 

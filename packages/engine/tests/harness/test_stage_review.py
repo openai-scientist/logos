@@ -625,7 +625,12 @@ async def test_only_the_researchers_accept_approves_what_the_stage_handed_over(
 
     def approve(ws, gate_id):
         given.append(gate_id)
-        ws.put("greeting", {"text": "Hello from the researcher"}, Actor.user)
+        ws.put(
+            "greeting",
+            {"text": "Hello from the researcher"},
+            Actor.user,
+            answer_ref=f"gate:{gate_id}",
+        )
 
     spec = to_engine_spec(
         replace(
@@ -669,7 +674,12 @@ async def test_a_note_sent_back_does_not_end_the_review_while_something_is_hande
 
     def approve(ws, gate_id):
         given.append(gate_id)
-        ws.put("greeting", {"text": "Hello from the researcher"}, Actor.user)
+        ws.put(
+            "greeting",
+            {"text": "Hello from the researcher"},
+            Actor.user,
+            answer_ref=f"gate:{gate_id}",
+        )
 
     spec = to_engine_spec(
         replace(

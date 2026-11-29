@@ -1,6 +1,6 @@
 import pytest
 
-from logos_engine.answering import under_answer
+from logos_engine.context import Answer
 from logos_engine.harness import (
     Actor,
     CheckResult,
@@ -34,8 +34,8 @@ def test_needs_you_stays_until_a_user_put(ws):
     assert evaluate([item], ws, prev)["x"].state is ItemState.needs_you
     ws.put("f", {"a": 1}, Actor.agent)
     assert evaluate([item], ws, prev)["x"].state is ItemState.needs_you
-    with under_answer("gate:g1"):
-        ws.put("f", {"a": 2}, Actor.user)
+    given = Answer(option_id="pick", label="pick", text="", by="researcher", gate_id="g1")
+    ws.put("f", {"a": 2}, Actor.user, answer=given)
     assert evaluate([item], ws, prev)["x"].state is ItemState.green
 
 

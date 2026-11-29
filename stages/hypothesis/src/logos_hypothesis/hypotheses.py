@@ -1246,22 +1246,34 @@ def record_hypothesis(
     args: ProposeArgs,
     actor: Actor = Actor.agent,
     verdicts: list[dict[str, Any]] | str | None = None,
+    answer: Any | None = None,
 ) -> dict[str, Any]:
     """Store a hypothesis for a cell of the map, or return the plain reason it is refused. The
-    researcher adds one the same way with ``Actor.user``. Without ``verdicts`` no cited effect is
-    known to support the claim, so the prior effect range stays empty."""
+    researcher adds one the same way with ``Actor.user`` and the ``answer`` it rests on. Without
+    ``verdicts`` no cited effect is known to support the claim, so the prior effect range stays
+    empty."""
     stored = _draft(ws, args, actor, verdicts)
     if "error" in stored:
         return stored
     found = _hypotheses(ws)
     revised = any(_is_revised(h, stored) for h in found)
     if revised:
-        ws.put("hypotheses", [stored if _is_revised(h, stored) else h for h in found], actor)
+        ws.put(
+            "hypotheses",
+            [stored if _is_revised(h, stored) else h for h in found],
+            actor,
+            answer=answer,
+        )
         if stored["id"] in (judged := ws.get(PRIOR_SUPPORT) or {}):
             # the claim changed, so a judgement of the prior work of the old one no longer stands
-            ws.put(PRIOR_SUPPORT, {k: v for k, v in judged.items() if k != stored["id"]}, actor)
+            ws.put(
+                PRIOR_SUPPORT,
+                {k: v for k, v in judged.items() if k != stored["id"]},
+                actor,
+                answer=answer,
+            )
     else:
-        ws.put("hypotheses", [*found, stored], actor)
+        ws.put("hypotheses", [*found, stored], actor, answer=answer)
     refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
     closed = bool(args.request_id) and asked.close(ws, args.request_id, PROPOSE.name)
     return {
@@ -1969,7 +1981,12 @@ def approve_handed_set(ws: Workspace, gate_id: str) -> None:
         chosen.get("not_studied") or [],
     ):
         return
-    ws.put("selected_set", {**chosen, "approved_by": "researcher", "gate_id": gate_id}, Actor.user)
+    ws.put(
+        "selected_set",
+        {**chosen, "approved_by": "researcher", "gate_id": gate_id},
+        Actor.user,
+        answer_ref=f"gate:{gate_id}",
+    )
     ws.put(EXPOSURE_LISTING, listing_of(ws, chosen["ids"]), Actor.code)
     known_gaps(ws)
 

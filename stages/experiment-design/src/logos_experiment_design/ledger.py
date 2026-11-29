@@ -715,6 +715,7 @@ def researcher_order(
     refs: Sequence[str] = (),
     answer_ref: str = "",
     said: str = "",
+    answer: Any | None = None,
 ) -> None:
     """The researcher's word on the order of ``column`` with the exposure, as its tier. Their
     ``unknown`` is kept as their "cannot tell" (``CANNOT_TELL``): it places nothing, so the order
@@ -733,7 +734,7 @@ def researcher_order(
         # an earlier answer used again rests on the answer it was given at (``answer_ref``, and
         # their words ``said``); without it the record is refused as theirs. A new one is the
         # answer running now.
-        **({"answer_ref": answer_ref or refs[0], "said": said} if refs else {}),
+        **({"answer_ref": answer_ref or refs[0], "said": said, "answer": answer} if refs else {}),
     )
 
 

@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from logos_engine.answering import OptionSets
+from logos_engine.context import Answer
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exploration, inquiry, ledger
@@ -100,7 +102,20 @@ def _said(ws: Workspace, by: str, value: str, column: str = "Age") -> None:
         value=value,
         by=by,
         reason=reason,
-        **({"answer_ref": "gate:selection"} if by == "researcher" else {}),
+        **(
+            {
+                "answer": Answer(
+                    option_id="pick",
+                    label="pick",
+                    text="",
+                    by="researcher",
+                    gate_id="selection",
+                    sets=[OptionSets(kind="column_time")],
+                )
+            }
+            if by == "researcher"
+            else {}
+        ),
     )
     assert found is None
 

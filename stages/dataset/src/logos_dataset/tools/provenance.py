@@ -24,6 +24,7 @@ from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
     HarnessTool,
+    answer_ref,
     answer_text,
     answered_by,
     bound_workspace,
@@ -410,17 +411,18 @@ def _has_part(stored: dict[str, str]) -> bool:
     return any(stored.get(STATE_PREFIX + name) == "confirmed" for name in FIELDS)
 
 
-def _record(ws: Any, stored: dict[str, str]) -> set[str]:
-    """Write the researcher's answer; the same approval confirms the statements about the source
-    the question showed. Returns the attribute statements still not known."""
-    put(ws, "provenance", stored, Actor.user)
+def _record(ws: Any, stored: dict[str, str], **given: Any) -> set[str]:
+    """Write the researcher's answer, given as ``given`` (``Workspace.put``); the same approval
+    confirms the statements about the source the question showed. Returns the attribute
+    statements still not known."""
+    put(ws, "provenance", stored, Actor.user, **given)
     read = ws.get(PROPOSED) or {}
     if read.get("parts"):  # approved with this screen: what code read stays, as what was read
         put(ws, PROPOSED, {**read, "read": read["parts"], "parts": {}, "shown": True}, Actor.code)
     attributes = ws.get("source_attributes")
     # the researcher saw these statements in this question: code asks again only for new wording
     put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": _stamp(attributes)}, Actor.code)
-    return confirm_attributes(ws, attributes)[1] if attributes else set()
+    return confirm_attributes(ws, attributes, **given)[1] if attributes else set()
 
 
 PROVENANCE_ASKED = "provenance_asked"
@@ -478,7 +480,7 @@ def ask_provenance(ctx: Any, ws: Any, said: str = "") -> None:
         question, options, answer = _present(ctx, ws)
     if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
         with under_answer(answer.ref("provenance")):
-            _record(ws, _stored(_merged(ws, ProvenanceArgs())))
+            _record(ws, _stored(_merged(ws, ProvenanceArgs())), answer=answer)
     elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
         why = "a typed answer that states no part of the record is not an approval of it"
         ctx.assume(question, [o.label for o in options], options[1].label, why)
@@ -500,7 +502,15 @@ def _decide(ws: Any) -> None:
             for name in FIELDS
         }
         with under_answer("quote:provenance"):  # each part is the researcher's words, quoted
-            put(ws, "provenance", _stored(parts), Actor.user)
+            put(
+                ws,
+                "provenance",
+                _stored(parts),
+                Actor.user,
+                answer_ref="quote:provenance",
+                said=str(read.get("words") or ""),
+                quote=next((str(p.get("quote") or "") for p in said.values()), ""),
+            )
         put(ws, PROPOSED, {**read, "read": said, "parts": {}, "shown": True}, Actor.code)
     stored = ws.get("provenance") or {}
     open_ = [part for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"]
@@ -593,7 +603,7 @@ def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
             "note": "no part of where the data came from is stated, so nothing is recorded and "
             "the data card says not stated by the researcher",
         }
-    open_ = _record(ws, stored)
+    open_ = _record(ws, stored, answer_ref=answer_ref())
     return accepted(
         recorded=True,
         **{name: stored[name] for name in FIELDS},

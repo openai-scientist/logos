@@ -5,9 +5,10 @@ says what it decides: each option of a question carries ``sets``, the ``(kind, s
 that choosing it settles. The record is theirs only for what the chosen option sets, or, for their
 own words, only when the record carries those words (``refusal``).
 
-A ``Workspace.put`` as ``Actor.user`` is refused unless an answer of the researcher is running;
-``under_answer`` opens that scope with the id of the answer and the write path reads it
-(``current_answer_ref``)."""
+A ``Workspace.put`` as ``Actor.user`` is written as the agent's unless it is given the answer it
+rests on, and the same ``refusal`` that decides a decision decides it. ``under_answer`` opens a
+scope with the id of the answer the running action stands on (``current_answer_ref``) for the code
+that records a decision under it; the write path of the workspace never reads it."""
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -19,7 +20,6 @@ from pydantic import BaseModel
 
 __all__ = [
     "OptionSets",
-    "ResearcherAnswerRequired",
     "current_answer_ref",
     "refusal",
     "under_answer",
@@ -27,10 +27,6 @@ __all__ = [
 
 #: The id of the researcher answer that lets the running code go on; empty when none did.
 current_answer_ref: ContextVar[str] = ContextVar("answer_ref", default="")
-
-
-class ResearcherAnswerRequired(ValueError):
-    """A write in the researcher's name made outside any explicit researcher answer."""
 
 
 @contextmanager
@@ -82,9 +78,7 @@ def _covers(item: OptionSets, kind: str, subject: str, value: Any) -> bool:
 
 def _verbatim(said: str, candidates: Sequence[Any]) -> bool:
     heard = _words(said)
-    return bool(heard) and any(
-        (c := _words(x)) and (c in heard or heard in c) for x in candidates if x
-    )
+    return bool(heard) and any((c := _words(x)) and c in heard for x in candidates if x)
 
 
 def refusal(
@@ -98,25 +92,31 @@ def refusal(
     quote: str = "",
 ) -> str | None:
     """Why the answer ``ref`` does not let the researcher own the decision ``(kind, subject,
-    value)``; None when it does. ``ref`` is ``gate:<id>`` or ``quote:<what>``. With the ``answer``
-    given, a chosen option allows what it ``sets`` and nothing else; their typed words allow a
-    record that holds them. A ``quote:`` ref rests on ``said``, their words (the answer's text when
-    not given), and ``quote`` (the value when it is words) must be in those words as they wrote
-    them. A ``gate:`` ref without the answer is taken as the gate's own id."""
+    value)``; None when it does. ``ref`` is ``gate:<id>`` or ``quote:<what>``. A ``gate:`` ref
+    holds only with the ``answer`` of that gate, the researcher's own: an option that declares
+    what it ``sets`` allows that and nothing else, and one that declares nothing allows the record
+    it was asked for. Their typed words allow a record that holds them. A
+    ``quote:`` ref rests on ``said``, their words (the answer's text when not given), and ``quote``
+    (the value when it is words) must be in those words as they wrote them."""
     if answer is not None and answer.by != "researcher":
         return f"the answer was the {answer.by}'s, not the researcher's"
     if not ref.startswith(ANSWER_REFS):
         return f"{ref or 'no answer'!r} is not a gate answer of the researcher or their own words"
+    gate = ref.startswith("gate:")
+    if gate and answer is None:
+        return f"{ref!r} is a gate ref with no answer of that gate to check it against"
     typed = said
     if answer is not None:
+        if gate and getattr(answer, "gate_id", "") and ref != f"gate:{answer.gate_id}":
+            return f"{ref!r} is not the gate this answer was given at"
         if answer.sets:
             if any(_covers(s, kind, subject, value) for s in answer.sets):
                 return None
             shown = ", ".join(f"{s.kind}:{s.subject}={s.value}" for s in answer.sets)
             return f"the option they chose decides {shown}, not {kind}:{subject}={value}"
+        if gate:
+            return None  # an option that sets nothing leaves the answer to the record it backs
         typed = typed or answer.text
-    if not ref.startswith("quote:") and answer is None:
-        return None
     if not typed.strip():
         return "the option they chose sets nothing and they typed no words"
     words = [quote, value if isinstance(value, str) else ""]

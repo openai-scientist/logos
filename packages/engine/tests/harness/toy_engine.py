@@ -30,6 +30,7 @@ from logos_engine.harness import (
 from logos_engine.harness.review import Revision
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
+from logos_engine.testing.gate import answered
 
 SET_GREETING = ActionType(name="toy.set_greeting", group=ActionGroup.read_compute)
 SELECT_SET = ActionType(name="toy.select_set", group=ActionGroup.pinned)
@@ -279,4 +280,4 @@ class ToyCtx:
         *,
         counted: bool = True,
     ) -> Answer:
-        return Answer(option_id=recommended, label=recommended, text="", by="researcher")
+        return answered(self, option_id=recommended, label=recommended, text="", by="researcher")

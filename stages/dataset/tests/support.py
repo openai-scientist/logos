@@ -21,6 +21,7 @@ from logos_engine.answering import under_answer
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
+from logos_engine.testing.gate import answered
 from logos_tables import ops
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
@@ -272,6 +273,8 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
     from logos_dataset.tools import dataset_tools
 
     held = next(t for t in dataset_tools() if t.tool.name == name)
+    # the answer ``as_researcher`` stands on is held by the run as a real gate's is
+    answered(ctx, option_id="approve", label="approve", text="", by="researcher", gate_id="test")
     with bound_workspace(ws):
         if not held.defers:  # the loop settles a deferred screening before any other call
             screen.settle(ctx, ws)

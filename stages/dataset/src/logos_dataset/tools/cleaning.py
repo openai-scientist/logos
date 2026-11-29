@@ -17,7 +17,14 @@ from logos_contract import TableRecipe
 from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answer_ref,
+    answered_by,
+    current_workspace,
+)
 from logos_engine.harness.tool_rules import (
     ToolRule,
     accepted,
@@ -1524,7 +1531,9 @@ def _answer_word(ctx: RunContext, raw: Any) -> dict[str, Any]:
             "finding",
         }
     if args.answer == "missing":
-        close_columns(ws, anomaly, columns, confirmed=True, actor=Actor.user)
+        close_columns(
+            ws, anomaly, columns, confirmed=True, actor=Actor.user, answer_ref=answer_ref()
+        )
         return {"ok": True, "confirmed": True, "columns": columns}
     kept = [
         RecipeStep(kind=KEEP_WORD, column=c, cites=anomaly["id"], codes=[args.word])
@@ -1629,14 +1638,14 @@ def _confirm_rule(ctx: RunContext, raw: Any) -> dict[str, Any]:
             {**r, "confirmed": True} if r["id"] == args.check_id else r
             for r in stored.get("rules", [])
         ]
-        put(ws, "cross_rules", {**stored, "rules": rules}, Actor.user)
+        put(ws, "cross_rules", {**stored, "rules": rules}, Actor.user, answer_ref=answer_ref())
         derived.run_checks(ctx, ws)
     elif entry["origin"] == "dictionary":
         rows = [
             {**r, "source_mark": "researcher"} if r["column"] == entry["columns"][0] else r
             for r in dictionary_of(ws)
         ]
-        put(ws, "dictionary", rows, Actor.user)
+        put(ws, "dictionary", rows, Actor.user, answer_ref=answer_ref())
         derived.run_checks(ctx, ws)
     else:
         marked = [

@@ -187,7 +187,13 @@ def _floor(ctx: RunContext, ws: Workspace, column: str, value: str, typed: str) 
         if floor_dated(line, name, column) and not dated_before(line, name, [column]):
             return f"names {name}, which is not recorded before {column}"
     held = ws.get("floor_choices") or {}
-    put(ws, "floor_choices", {**held, column: {"earlier": said, "words": typed}}, Actor.user)
+    put(
+        ws,
+        "floor_choices",
+        {**held, column: {"earlier": said, "words": typed}},
+        Actor.user,
+        **_theirs(typed),
+    )
     for h in hypotheses_of(ws):
         if column in h["outcome"]:
             build.rebuild(ctx, ws, h)
@@ -215,7 +221,7 @@ def _prose_prior_look(ws: Workspace, text: str) -> None:
         return  # the typed key line is the answer
     prose = "\n".join(line for line in lines if _CANDIDATE.match(line) is None)
     if typed_words.prior_look_of(prose) == "yes":
-        _prior_look(ws, "yes")
+        _prior_look(ws, "yes", prose)
         _echo(ws, PRIOR_LOOK_ECHO)
 
 
@@ -226,7 +232,7 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
     if (assignment := _ASSIGNMENT.match(line)) is not None:
         return _by_measured(ws, assignment.group(1), line)
     if (looked := _PRIOR_LOOK.match(line)) is not None:
-        return _prior_look(ws, looked.group(1).lower())
+        return _prior_look(ws, looked.group(1).lower(), typed or line)
     keyed = _KEYED.match(line)
     if keyed is None:
         return (
@@ -241,7 +247,13 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
         if probability is None:
             return "is not a number from 0.01 to 0.99, or a percentage"
         held = ws.get(student_forecast.KEY) or {}
-        put(ws, student_forecast.KEY, {**held, hid: probability}, Actor.user)
+        put(
+            ws,
+            student_forecast.KEY,
+            {**held, hid: probability},
+            Actor.user,
+            **_theirs(typed or line),
+        )
         student_forecast.remember(ws, hid, probability)
         return None
     event = margin.event_share(ctx, ws, hid)
@@ -286,7 +298,12 @@ def _by_measured(ws: Workspace, named: str | None, line: str) -> str | None:
     return None
 
 
-def _prior_look(ws: Workspace, word: str) -> str | None:
+def _theirs(typed: str) -> dict[str, str]:
+    """What a write of the lock note as the researcher's rests on: the words they typed."""
+    return {"answer_ref": "quote:lock_note", "said": typed, "quote": typed}
+
+
+def _prior_look(ws: Workspace, word: str, typed: str) -> str | None:
     """Record the researcher's word on having looked at the outcome. ``yes`` is the prior look the
     claim's weak-confirmation ceiling reads; ``unknown`` leaves the plan's limit standing."""
     status, text, reason = {
@@ -294,5 +311,5 @@ def _prior_look(ws: Workspace, word: str) -> str | None:
         "no": ("none_seen", "", ""),
         "unknown": ("not_recorded", "", "the researcher said they do not know"),
     }[word]
-    prior._store(ws, status, text, reason, Actor.user)  # noqa: SLF001
+    prior._store(ws, status, text, reason, Actor.user, **_theirs(typed))  # noqa: SLF001
     return None

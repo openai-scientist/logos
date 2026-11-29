@@ -24,6 +24,7 @@ from logos_engine.harness import (
     HarnessTool,
     Workspace,
     add_signal,
+    answer_ref,
     answered_by,
     current_workspace,
     withdraw_signals,
@@ -134,10 +135,10 @@ def accepted_at_the_end(ws: Workspace) -> None:
         for r in rows
     ]
     if confirmed != rows:
-        put(ws, "question_map", confirmed, Actor.user)
+        put(ws, "question_map", confirmed, Actor.user, answer_ref=answer_ref())
     computed = verdict(ws)
     if computed is not None:
-        put(ws, "fitness", _stored(computed, "researcher"), Actor.user)
+        put(ws, "fitness", _stored(computed, "researcher"), Actor.user, answer_ref=answer_ref())
 
 
 def verdict_lines(ws: Workspace) -> list[str]:

@@ -72,8 +72,9 @@ LIMIT_FIELDS = (
 )
 
 
-def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
-    ws.put(name, json.loads(json.dumps(value, default=str)), actor)
+def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent, **given: Any) -> None:
+    """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
+    ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
 
 
 def digest(value: Any) -> str:

@@ -495,6 +495,9 @@ class RunContext:
         self._ask_close: Callable[[], None] | None = None
         #: The id of the gate the last answered ask was put through; the runner sets it.
         self.last_gate_id = ""
+        #: The researcher's answers this process received, by the id of the gate each was given at:
+        #: what a ``gate:`` ref of a record is checked against.
+        self.gate_answers: dict[str, Answer] = {}
         self._answer_log: AnswerLog | None = None
         self._ask_lock = asyncio.Lock()  # one question at a time: a run has one open gate
         #: Seconds this process's questions waited for an answer: the stage clock leaves them out.
@@ -1293,7 +1296,7 @@ class RunContext:
             reply = await self._answer_more(body, background, options, given.text or "")
         option_id = given.option_id or default
         labels[OTHER_OPTION.id] = OTHER_OPTION.label
-        return Answer(
+        answer = Answer(
             option_id=option_id,
             label=labels.get(option_id, OTHER_OPTION.label),
             text=given.text or "",
@@ -1303,6 +1306,9 @@ class RunContext:
             gate_id=self.last_gate_id,
             sets=next((o.sets for o in options if o.id == option_id), []),
         )
+        if answer.by == "researcher" and answer.gate_id:
+            self.gate_answers[answer.gate_id] = answer
+        return answer
 
     def _typing(self, option: AskOption) -> AskOption:
         """The option that types an answer, worded as the one that also asks more."""

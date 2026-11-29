@@ -20,6 +20,7 @@ from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answered_by,
     current_workspace,
 )
@@ -1007,6 +1008,7 @@ def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "dictionary",
         [new if r["column"] == args.column else r for r in dictionary_of(ws)],
         Actor.user,
+        answer_ref=answer_ref(),
     )
     return accepted(column=args.column, meaning=new["meaning"])
 
@@ -1324,7 +1326,9 @@ def attributes_question() -> str:
     return _describe_attributes(ConfirmAttributesArgs())
 
 
-def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+def confirm_attributes(
+    ws: Workspace, stored: dict[str, Any], **given: Any
+) -> tuple[dict[str, Any], set[str]]:
     """Store the statements as the researcher's, who saw them in the question and approved them,
     and the statements that stay open. Approving a sample that is not known makes no claim about
     the larger group, so those statements stay open."""
@@ -1336,7 +1340,7 @@ def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str,
             k: "model" if k in open_ else "researcher" for k in (*ATTRIBUTE_KEYS, "groupings")
         },
     }
-    put(ws, "source_attributes", confirmed, Actor.user)
+    put(ws, "source_attributes", confirmed, Actor.user, **given)
     return confirmed, open_
 
 

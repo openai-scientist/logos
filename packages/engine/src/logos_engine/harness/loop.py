@@ -518,6 +518,7 @@ def _wrapped(
                 # the pick stands for a call of its own: it is the researcher's approval of it
                 swapped = ht.take(args, picked)
                 if swapped is not None:
+                    picked_gate = pipeline.entries_of(owner, before_entries)[-1].gate_id
                     now[0] = swapped
                     before_entries = len(pipeline.entries())
                     outcome = await pipeline.submit(
@@ -535,7 +536,7 @@ def _wrapped(
                             text="",
                             by="researcher",
                             # the gate they picked at, so a record under this call cites it
-                            gate_id=getattr(ctx, "last_gate_id", ""),
+                            gate_id=picked_gate,
                         ),
                     )
         finally:
@@ -577,7 +578,7 @@ def _wrapped(
             spoke = mine[-1].typed.strip() if mine[-1].answered_by == "researcher" else ""
             said = _answer_text.set(spoke)
             try:
-                gate = getattr(ctx, "last_gate_id", "")
+                gate = mine[-1].gate_id  # the gate of this answer, not the latest of the run
                 with under_answer(
                     f"gate:{gate}"
                     if gate

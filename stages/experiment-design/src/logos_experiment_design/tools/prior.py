@@ -11,7 +11,6 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import AskOption, Tool
-from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -52,8 +51,10 @@ class PriorArgs(BaseModel):
     pass
 
 
-def _store(ws: Workspace, status: str, text: str, reason: str, actor: Actor) -> dict[str, Any]:
-    put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor)
+def _store(
+    ws: Workspace, status: str, text: str, reason: str, actor: Actor, **given: Any
+) -> dict[str, Any]:
+    put(ws, KEY, {"status": status, "text": text, "reason": reason}, actor, **given)
     # a reply that says the researcher looked at the data can take the label of a diagnosed claim;
     # a light diagnosis holds no power yet, and the label is settled when the power is measured
     for hid, entry in mapping(ws, "diagnosis").items():
@@ -101,16 +102,13 @@ def _record(ctx: RunContext, args: PriorArgs) -> dict[str, Any]:
         return refuse(str(exc))
     if answer.by != "researcher":
         return _store(ws, "not_recorded", "", "no researcher answered the question", Actor.code)
-    with under_answer(answer.ref(KEY)):
-        if answer.option_id == ACCEPT:
-            return _store(ws, "none_seen", "", "", Actor.user)
-        text = answer.text.strip()
-        if answer.option_id == DECLINE or not text:
-            reason = (
-                "the researcher chose not to say" if answer.option_id == DECLINE else "empty reply"
-            )
-            return _store(ws, "not_recorded", "", reason, Actor.user)
-        return _store(ws, "recorded", text, "", Actor.user)
+    if answer.option_id == ACCEPT:
+        return _store(ws, "none_seen", "", "", Actor.user, answer=answer)
+    text = answer.text.strip()
+    if answer.option_id == DECLINE or not text:
+        reason = "the researcher chose not to say" if answer.option_id == DECLINE else "empty reply"
+        return _store(ws, "not_recorded", "", reason, Actor.user, answer=answer)
+    return _store(ws, "recorded", text, "", Actor.user, answer=answer)
 
 
 def prior_tools() -> list[HarnessTool]:

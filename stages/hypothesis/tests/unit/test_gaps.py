@@ -3,7 +3,7 @@ sentences of a chosen gap checked, and the hypotheses kept to the chosen cells."
 
 from typing import Any
 
-from logos_engine.answering import under_answer
+from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
 from logos_hypothesis import gaps
@@ -98,17 +98,17 @@ def workspace() -> Workspace:
 
 
 def chosen(ws: Workspace, *pairs: tuple[str, str]) -> None:
-    with under_answer("gate:gaps"):
-        ws.put(
-            gaps.SELECTED,
-            {
-                "ids": ["G1"],
-                "cells": [{"exposure": e, "outcome": o} for e, o in pairs],
-                "confirmed": True,
-                "by": "researcher",
-            },
-            Actor.user,
-        )
+    ws.put(
+        gaps.SELECTED,
+        {
+            "ids": ["G1"],
+            "cells": [{"exposure": e, "outcome": o} for e, o in pairs],
+            "confirmed": True,
+            "by": "researcher",
+        },
+        Actor.user,
+        answer=Answer(option_id="pick", label="pick", text="", by="researcher", gate_id="gaps"),
+    )
 
 
 # -- the six sentences --------------------------------------------------------------------------

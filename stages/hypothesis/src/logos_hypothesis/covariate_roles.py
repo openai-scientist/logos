@@ -203,7 +203,7 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     ws.put(
         ASKED,
         {"rows": [r["subject"] for r in found], "by": answer.by},
-        Actor.user if answer.by == "researcher" else Actor.code,
+        Actor.code,  # that the question was put is code's note; their decision is the records
     )
     return told
 

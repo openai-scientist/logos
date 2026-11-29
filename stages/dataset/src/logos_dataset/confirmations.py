@@ -159,8 +159,16 @@ def _key(item: dict[str, Any]) -> str:
     return f"{item['kind']}:{item['column']}"
 
 
-def _apply(ws: Workspace, item: dict[str, Any]) -> None:
+def _by(answer: Any | None) -> tuple[Actor, dict[str, Any]]:
+    """The writer of what a confirmation applies: the researcher, with the answer given now, or
+    code when it applies an answer an earlier run gave (no record the Platform keeps says the
+    researcher gave it at a gate, so it is not their answer now)."""
+    return (Actor.user, {"answer": answer}) if answer is not None else (Actor.code, {})
+
+
+def _apply(ws: Workspace, item: dict[str, Any], answer: Any | None = None) -> None:
     """What the researcher's yes does, the same as the tool that asks it alone."""
+    who, given = _by(answer)
     if item["kind"] == "na_word":
         held = next(
             (
@@ -171,7 +179,7 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
             None,
         )
         if held is not None:
-            words.close_columns(ws, held, [item["column"]], confirmed=True, actor=Actor.user)
+            words.close_columns(ws, held, [item["column"]], confirmed=True, actor=who, **given)
     elif item["kind"] == "key_meaning":
         rows = []
         for row in dictionary_of(ws):
@@ -183,7 +191,7 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
                     "source_marks": {**row["source_marks"], "meaning": "researcher"},
                 }
             rows.append(row)
-        put(ws, "dictionary", rows, Actor.user)
+        put(ws, "dictionary", rows, who, **given)
     elif item["kind"] == TIME_KIND:
         # one grouped answer: every tier on the card, the researcher's exceptions included
         tiers, edited = item["answer"]["tiers"], set(item["answer"].get("edited") or [])
@@ -196,12 +204,15 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
                 if row["column"] in edited:
                     row.pop("time_claim", None)  # the passage shown backed another tier
             rows.append(row)
-        put(ws, "dictionary", rows, Actor.user)
+        put(ws, "dictionary", rows, who, **given)
     else:
         orders.confirm(ws, item["column"])
 
 
-def _record(ws: Workspace, items: list[dict[str, Any]], at: str, earlier: bool) -> None:
+def _record(
+    ws: Workspace, items: list[dict[str, Any]], at: str, earlier: bool, answer: Any | None = None
+) -> None:
+    who, given = _by(answer)
     held = recorded(ws)
     sha = _sha(ws)
     new = [
@@ -215,7 +226,7 @@ def _record(ws: Workspace, items: list[dict[str, Any]], at: str, earlier: bool) 
         ).model_dump(mode="json")
         for i in items
     ]
-    put(ws, OBJECT, {**held, "answers": [*held["answers"], *new]}, Actor.user)
+    put(ws, OBJECT, {**held, "answers": [*held["answers"], *new]}, who, **given)
 
 
 def _prior(ctx: Any, ws: Workspace) -> dict[str, dict[str, Any]]:
@@ -299,17 +310,12 @@ def _put_card(ctx: Any, card: list[tuple[str, list[dict[str, Any]]]]) -> Any:
     )
 
 
-def _earlier_ref(kind: str, at: str) -> str:
-    """The id a reused answer stands on: the confirmation the researcher gave on this file."""
-    return f"earlier:{kind}@{at}"
-
-
 def _finish_card(ws: Workspace, left: list[dict[str, Any]], answer: Any, now: str) -> None:
     if answer.option_id == KEEP_ALL and answer.by == "researcher":
         with under_answer(answer.ref("confirmations")):
             for item in left:
-                _apply(ws, item)
-            _record(ws, left, now, earlier=False)
+                _apply(ws, item, answer)
+            _record(ws, left, now, earlier=False, answer=answer)
 
 
 @dataclass
@@ -348,10 +354,9 @@ def apply_early(ws: Workspace, early: Early) -> None:
         # writes only that it was asked, which no screening reads
         wait_for_derived((screen.DERIVED,))
     if early.reused:
-        with under_answer(_earlier_ref("confirmations", early.reused[0]["at"])):
-            for item in early.reused:
-                _apply(ws, item)
-            _record(ws, early.reused, early.now, earlier=True)
+        for item in early.reused:
+            _apply(ws, item)
+        _record(ws, early.reused, early.now, earlier=True)
     for card, answer in early.cards:
         left = [m for _, members in card for m in members]
         _mark_asked(ws, left)
@@ -532,9 +537,12 @@ def ask_orders(ctx: Any, ws: Workspace) -> None:
         asked = [*held["asked"], f"{ORDER_KIND}:{column}"]
         put(ws, OBJECT, {**held, "asked": asked}, Actor.code)
         if kept is not None:
-            ref = _earlier_ref(ORDER_KIND, at) if reused else answer.ref("order")
-            with under_answer(ref):
-                _record(ws, [{"kind": ORDER_KIND, "column": column, "answer": kept}], at, reused)
+            entry = [{"kind": ORDER_KIND, "column": column, "answer": kept}]
+            if reused:
+                _record(ws, entry, at, reused)
+            else:
+                with under_answer(answer.ref("order")):
+                    _record(ws, entry, at, reused, answer)
 
 
 def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
@@ -657,14 +665,12 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
         held = recorded(ws)
         put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
         if kept is not None:
-            ref = _earlier_ref(outcome_floor.KIND, at) if reused else answer.ref("floor")
-            with under_answer(ref):
-                _record(
-                    ws,
-                    [{"kind": outcome_floor.KIND, "column": column, "answer": kept}],
-                    at,
-                    reused,
-                )
+            entry = [{"kind": outcome_floor.KIND, "column": column, "answer": kept}]
+            if reused:
+                _record(ws, entry, at, reused)
+            else:
+                with under_answer(answer.ref("floor")):
+                    _record(ws, entry, at, reused, answer)
 
 
 def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any] | None:
@@ -904,7 +910,12 @@ def _time_answer(
     return {**tiers, **typed} if typed else None
 
 
-def _apply_times(ws: Workspace, items: list[dict[str, Any]], given: dict[str, str]) -> None:
+def _apply_times(
+    ws: Workspace,
+    items: list[dict[str, Any]],
+    given: dict[str, str],
+    answer: Any | None = None,
+) -> None:
     """Write the times the researcher gave (``_apply``); a time other than the one proposed
     replaces it. An ``unknown`` they typed is kept as their "cannot tell": it places nothing, so
     the order an agent argued stays in force (``in_force``), and the design stage does not ask the
@@ -913,8 +924,8 @@ def _apply_times(ws: Workspace, items: list[dict[str, Any]], given: dict[str, st
     edited = sorted(c for c, w in given.items() if w != proposed.get(c))
     kept = {c: w for c, w in given.items() if w in TIME_TIERS or c in edited}
     if kept:
-        answer = {"tiers": kept, "edited": edited}
-        _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": answer})
+        grouped = {"tiers": kept, "edited": edited}
+        _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": grouped}, answer)
 
 
 def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
@@ -942,9 +953,8 @@ def ask_timing(ctx: Any, ws: Workspace, said: str = "") -> None:
         if found is not None and found["answer"].get("tier") in TIME_WORDS:
             reused.append(found)
     if reused:
-        with under_answer(_earlier_ref(TIME_KIND, reused[0]["at"])):
-            _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
-            _record(ws, reused, now, earlier=True)
+        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
+        _record(ws, reused, now, earlier=True)
     done = {r["column"] for r in reused}
     left = [i for i in items if i["column"] not in done]
     decided: list[dict[str, Any]] = []
@@ -1090,8 +1100,8 @@ def _write_time_answer(
             ws.note_decided(line)
     if given is not None:
         with under_answer(answer.ref("timing")):
-            _apply_times(ws, known, given)
-            _record(ws, _time_records(given), now, earlier=False)
+            _apply_times(ws, known, given, answer)
+            _record(ws, _time_records(given), now, earlier=False, answer=answer)
     elif typed:
         why = "no typed line named a column of the timeline and a time word"
         ctx.assume(question, [o.label for o in options], fallback.label, why)

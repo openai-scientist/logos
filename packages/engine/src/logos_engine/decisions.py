@@ -491,6 +491,10 @@ def citing_the_running_answer(ws: Workspace, fields: dict[str, Any]) -> dict[str
     if fields.get("by") != "researcher" or fields.get("answer_ref") or fields.get("answer"):
         return fields
     ref = running_answer_ref()
+    if ref.startswith("gate:"):
+        # a gate ref counts only with the answer the run holds for that gate
+        found = ws.answer_of(ref)
+        return {**fields, "answer_ref": ref, **({"answer": found} if found is not None else {})}
     if not ref.startswith("quote:") or fields.get("said"):
         return {**fields, "answer_ref": ref}
     typed = [running_answer_text(), *ws.researcher_words(with_approved=True)]

@@ -18,13 +18,15 @@ from logos_contract.artifacts import (
     KeptAnswer,
     ProjectRequest,
     ProjectViews,
+    SettledPremise,
 )
 from logos_contract.artifacts.project import RequestKind, RequestTarget
 from logos_contract.handoff_decisions import COLUMN_TIME, TIME_TIERS, Decision
 from pydantic import BaseModel, Field, ValidationError
 
 from ..agent import Tool
-from ..context import RunContext
+from ..answering import OptionSets
+from ..context import Answer, RunContext
 from ..narrate import narrate
 
 PROJECT_TOOL_NAMES = ("project_brief", "project_records", "project_request")
@@ -75,6 +77,32 @@ def earlier_answers_of(ctx: RunContext, topic: str) -> dict[str, EarlierAnswer]:
     if views is None:
         return {}
     return {a.column: a for a in views.earlier_answers if a.topic == topic}
+
+
+def settled_answer(premise: SettledPremise) -> dict[str, Any]:
+    """What lets an answer of an earlier run stand as the researcher's now, the one rule for every
+    stage: the record the Platform holds for this file says the researcher answered at a gate and
+    confirmed it, and the answer is that gate's, deciding the very kind, subject and value of the
+    record (the answer a write must rest on, as ``answer``); words they typed stand as ``quote:``
+    with the words. Empty when the record does not say so: the stage then writes the value as its
+    own, citing the earlier answer."""
+    record = premise.record
+    ref = record.answer_ref or ""
+    if record.by != "researcher" or record.status != "confirmed":
+        return {}
+    if ref.startswith("gate:") and ref.removeprefix("gate:"):
+        said = Answer(
+            option_id="settled",
+            label="settled",
+            text="",
+            by="researcher",
+            gate_id=ref.removeprefix("gate:"),
+            sets=[OptionSets(kind=record.kind, subject=record.subject, value=record.value)],
+        )
+        return {"answer_ref": ref, "answer": said}
+    if ref.startswith("quote:"):
+        return {"answer_ref": ref, "said": record.reason}
+    return {}
 
 
 def earlier_orders(ctx: RunContext, exposures: Sequence[Sequence[str]]) -> list[Decision]:
@@ -149,7 +177,7 @@ def raise_request(ctx: RunContext, request: ProjectRequest) -> None:
             "request_raised",
             f"Asked {request.to}: {request.kind}",
             to=request.to,
-            kind=request.kind,
+            asked=request.kind,
         ),
         check=False,
     )

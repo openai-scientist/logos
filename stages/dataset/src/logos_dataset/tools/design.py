@@ -11,7 +11,14 @@ from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answer_ref,
+    answered_by,
+    current_workspace,
+)
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
@@ -133,7 +140,13 @@ def _set_survey_design(ctx: RunContext, raw: Any) -> dict[str, Any]:
         }
     answers = {**survey_answers(ws), args.column: args.role}
     # The researcher approved this call, so the new version is theirs.
-    put(ws, "survey_design", {"source_id": PRIMARY, "answers": answers}, Actor.user)
+    put(
+        ws,
+        "survey_design",
+        {"source_id": PRIMARY, "answers": answers},
+        Actor.user,
+        answer_ref=answer_ref(),
+    )
     screen.defer(ws)  # a cluster is a grouping the screening reads
     return accepted(column=args.column, role=args.role)
 

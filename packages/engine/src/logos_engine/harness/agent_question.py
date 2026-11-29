@@ -28,7 +28,6 @@ from logos_contract.actions import ActionGroup, ActionType, Presence
 from pydantic import BaseModel, Field
 
 from ..agent import Tool
-from ..answering import under_answer
 from ..ask_text import agent_text_problems, citable_ids, show_marks
 from ..context import Answer, AskOption, RunContext
 from .contract import Actor, Workspace
@@ -257,9 +256,15 @@ def _entry(args: AskResearcherArgs) -> dict[str, Any]:
     }
 
 
-def _record(ws: Workspace, entry: dict[str, Any], by_researcher: bool) -> None:
+def _record(ws: Workspace, entry: dict[str, Any], answer: Answer | None) -> None:
     held = list(ws.get(AGENT_QUESTIONS) or [])
-    ws.put(AGENT_QUESTIONS, [*held, entry], Actor.user if by_researcher else Actor.code)
+    by_researcher = answer is not None and answer.by == "researcher"
+    ws.put(
+        AGENT_QUESTIONS,
+        [*held, entry],
+        Actor.user if by_researcher else Actor.code,
+        **({"answer": answer} if by_researcher else {}),
+    )
 
 
 def _run(
@@ -275,7 +280,7 @@ def _run(
         return observation(found)
     entry = _entry(args)
     if policy_for(ctx.request).presence is Presence.away:
-        _record(ws, {**entry, "answer": None, "by": None, "status": "researcher_away"}, False)
+        _record(ws, {**entry, "answer": None, "by": None, "status": "researcher_away"}, None)
         return accepted(
             status="researcher_away",
             note="nobody answered: decide with your tools and say in your finish note what the "
@@ -293,17 +298,16 @@ def _run(
         return {"error": str(exc)}
     by_researcher = said.by == "researcher"
     answer = {"option_id": said.option_id, "label": said.label, "text": said.text.strip()}
-    with under_answer(said.ref(key)):
-        _record(
-            ws,
-            {
-                **entry,
-                "answer": answer,
-                "by": said.by,
-                "status": "answered" if by_researcher else "not_answered",
-            },
-            by_researcher,
-        )
+    _record(
+        ws,
+        {
+            **entry,
+            "answer": answer,
+            "by": said.by,
+            "status": "answered" if by_researcher else "not_answered",
+        },
+        said,
+    )
     return accepted(
         answer=answer,
         by=said.by,

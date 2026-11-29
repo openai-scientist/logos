@@ -1064,7 +1064,15 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
             reason=reason,
             evidence_refs=[rule["source"], *ledger.pair_ref(h)],
             # the words they typed at the lock note are the answer the rule rests on
-            **({"answer_ref": "quote:floor_choices", "said": said["words"]} if said else {}),
+            **(
+                {
+                    "answer_ref": "quote:floor_choices",
+                    "said": said["words"],
+                    "quote": said["words"],
+                }
+                if said
+                else {}
+            ),
         )
     return {**row, "drop_rows": rules} if rules else row
 

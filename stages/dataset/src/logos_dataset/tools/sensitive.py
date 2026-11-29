@@ -9,7 +9,14 @@ from typing import Any, Literal
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answer_ref,
+    answered_by,
+    current_workspace,
+)
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
@@ -90,7 +97,13 @@ def _confirm_sensitive(ctx: RunContext, raw: Any) -> dict[str, Any]:
         }
     answers = {**answers_of(ws), args.column: args.answer == "yes"}
     # The researcher approved this call, so the new version is theirs.
-    put(ws, "sensitive", {"marks": _marks(ws), "answers": answers}, Actor.user)
+    put(
+        ws,
+        "sensitive",
+        {"marks": _marks(ws), "answers": answers},
+        Actor.user,
+        answer_ref=answer_ref(),
+    )
     return accepted(column=args.column, answer=args.answer)
 
 

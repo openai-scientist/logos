@@ -43,6 +43,7 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
     frame,
+    settled_answer,
     where_answered,
 )
 from logos_engine.harness.questions import owed as asks_only_owed
@@ -227,9 +228,11 @@ def _proposal_line(ws: Workspace, name: str, proposed: dict[str, tuple[str, str]
     return f' The design agent proposes {word}: "{why}"; only your answer confirms it.'
 
 
-def _given_at(ctx: RunContext, earlier: EarlierAnswer | None) -> dict[str, str]:
-    """The answer an order settled in an earlier run was given at: the gate or the words of the
-    record the Platform holds, so the order rests on that answer and not on this run's."""
+def _given_at(ctx: RunContext, earlier: EarlierAnswer | None) -> dict[str, Any]:
+    """The answer an order settled in an earlier run was given at, when the record the Platform
+    holds for this file says the researcher gave it at a gate and it decides this very order
+    (``settled_answer``); empty otherwise, and the order is then written as the agent's, citing
+    the earlier answer."""
     premise = next(
         (
             p
@@ -238,9 +241,7 @@ def _given_at(ctx: RunContext, earlier: EarlierAnswer | None) -> dict[str, str]:
         ),
         None,
     )
-    if premise is None:
-        return {}
-    return {"answer_ref": premise.record.answer_ref or "", "said": premise.record.reason}
+    return settled_answer(premise) if premise is not None else {}
 
 
 def _order_pair(ws: Workspace, item: Ranked) -> tuple[str, str]:
@@ -1049,6 +1050,7 @@ def _settle(
         # the researcher's record only when they answered in this run; earlier answers used
         # again are recorded by code, with where each was given
         Actor.user if answered_now else Actor.code,
+        **({"answer_ref": given[0]} if answered_now and given else {}),
     )
     premises = {p.record_id for p in settled_orders(ctx)}
     for item in ranked:

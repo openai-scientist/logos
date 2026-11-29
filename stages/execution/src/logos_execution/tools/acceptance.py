@@ -16,6 +16,7 @@ from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answer_text,
     answered_by,
     current_workspace,
@@ -255,7 +256,7 @@ def _accept(ctx: RunContext, args: AcceptArgs) -> dict[str, Any]:
         "by": "user",
         "at": now(),
     }
-    put(ws, KEY, [*listing(ws, KEY), entry], Actor.user)
+    put(ws, KEY, [*listing(ws, KEY), entry], Actor.user, answer_ref=answer_ref())
     # a sentence that says they had already seen data or results is their declaration, recorded
     # with their words after the lock; the locked plan, the verdict and the assessment stay as
     # they were

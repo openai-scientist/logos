@@ -22,7 +22,6 @@ from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import AskOption, Tool
-from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -177,9 +176,16 @@ def own_ask(ws: Workspace, args: OwnQuestionArgs) -> Ask:
     )
 
 
-def _record(ws: Workspace, entry: dict[str, Any], by_researcher: bool) -> None:
+def _record(ws: Workspace, entry: dict[str, Any], answer: Any | None) -> None:
     held = list(ws.get(OWN_QUESTIONS) or [])
-    put(ws, OWN_QUESTIONS, [*held, entry], Actor.user if by_researcher else Actor.code)
+    by_researcher = answer is not None and answer.by == "researcher"
+    put(
+        ws,
+        OWN_QUESTIONS,
+        [*held, entry],
+        Actor.user if by_researcher else Actor.code,
+        **({"answer": answer} if by_researcher else {}),
+    )
 
 
 def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
@@ -195,7 +201,7 @@ def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
     }
     if policy_for(ctx.request).presence is Presence.away:
         # nobody is there to answer: the agent decides with its tools and the plan says so
-        _record(ws, {**entry, "answer": None, "by": None, "status": "researcher_away"}, False)
+        _record(ws, {**entry, "answer": None, "by": None, "status": "researcher_away"}, None)
         return accepted(
             status="researcher_away",
             note="nobody answered: decide with your tools and say in the lock explanation what "
@@ -208,17 +214,16 @@ def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
         return refuse(str(exc))
     by_researcher = said.by == "researcher"
     answer = {"option_id": said.option_id, "label": said.label, "text": said.text.strip()}
-    with under_answer(said.ref(key)):
-        _record(
-            ws,
-            {
-                **entry,
-                "answer": answer,
-                "by": said.by,
-                "status": "answered" if by_researcher else "not_answered",
-            },
-            by_researcher,
-        )
+    _record(
+        ws,
+        {
+            **entry,
+            "answer": answer,
+            "by": said.by,
+            "status": "answered" if by_researcher else "not_answered",
+        },
+        said,
+    )
     return accepted(
         answer=answer,
         by=said.by,
