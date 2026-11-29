@@ -406,3 +406,20 @@ def test_the_software_of_a_run_is_the_library_versions_of_its_environment(enviro
     erp = {"provenance": {"environments": [{"environment_id": "env-1", **environment}]}}
     assert ("12d" in strobe_covered(erp)[0]) is covered
     assert f"software {covered}" in q11_methods(erp)[2]
+
+
+_FULL = {"estimate": 0.2, "ci_low": 0.1, "ci_high": 0.3, "n": 100}
+SESOI_STATES = {
+    "a_stated_value": ({"decision": {"direction": "greater", "min_effect": 0.1}}, True),
+    "asked_and_none": ({"sesoi_state": "asked_none"}, True),
+    "never_asked": ({"sesoi_state": "not_asked"}, False),
+    "an_older_package_says_nothing": ({}, False),
+}
+
+
+@pytest.mark.parametrize("analysis, answered", SESOI_STATES.values(), ids=SESOI_STATES.keys())
+def test_the_smallest_effect_is_answered_by_a_value_or_by_the_researchers_none(analysis, answered):
+    from logos_eval.suite.graders.questions import q6_strength
+
+    erp = _erp([{**_FULL, "comparison_id": "a"}], analyses=[{"analysis_id": "A1", **analysis}])
+    assert q6_strength(erp)[0] is answered

@@ -94,8 +94,10 @@ def q6_strength(erp: dict[str, Any]) -> Answer:
         )
         for c in comps
     )
+    # a value, or the researcher's recorded answer that they have none; never the agent's silence
     sesoi = any(
-        E.filled(E.dig(a, "decision.min_effect")) for a in E.spec(erp).get("analyses") or []
+        E.filled(E.dig(a, "decision.min_effect")) or a.get("sesoi_state") == "asked_none"
+        for a in E.spec(erp).get("analyses") or []
     )
     power = any(
         E.filled(t.get("power_at_sesoi")) for t in (E.dig(erp, "quality.trust") or {}).values()
