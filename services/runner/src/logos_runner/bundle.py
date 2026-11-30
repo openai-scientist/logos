@@ -46,7 +46,7 @@ from pydantic import ValidationError
 
 from logos_runner import __version__
 from logos_runner.datasets import file_sha256
-from logos_runner.firewall import known_module, scrub_message
+from logos_runner.firewall import known_module, message_vocabulary, scrub_message
 
 _ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
 _HOOKS = frozenset(typing.get_args(BundleHook))
@@ -176,6 +176,7 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         ask.min_cell,
         n_units,
         empty,
+        message_vocabulary(ask),
     )
 
 
@@ -204,6 +205,7 @@ def _result(
     min_cell: int = DEFAULT_MIN_CELL,
     n_units: int | None = None,
     derived_empty: dict[str, int | None] | None = None,
+    known: frozenset[str] = frozenset(),
 ) -> JobResult:
     """The job result of what the sandbox gave, read as untrusted. A search gives diagnostics and
     never an estimate, whatever the container wrote; the other purposes give an estimate. An
@@ -213,7 +215,7 @@ def _result(
         return _not_computed(_SANDBOX_CODES[found.kind], "sandbox_refused")
     error = found.get("error")
     if error is not None:
-        failure = _failure(error)
+        failure = _failure(error, known)
         if failure is None:
             return _not_computed("error", "code_result_unusable")
         code: NotComputed = "undeclared_column" if failure["type"] == _UNDECLARED else "error"
@@ -226,7 +228,7 @@ def _result(
     diagnostics = found.get("diagnostics") if searching else None
     if isinstance(diagnostics, dict) and "fold_error" in diagnostics:
         # the container's account of a failed fold is read as untrusted, like the run's failure
-        diagnostics = {**diagnostics, "fold_error": _failure(diagnostics["fold_error"])}
+        diagnostics = {**diagnostics, "fold_error": _failure(diagnostics["fold_error"], known)}
     try:
         result = BundleResult(
             n_rows=n_rows,
@@ -250,9 +252,10 @@ def _result(
     return JobResult(status="done", bundle=result, runner_version=__version__)
 
 
-def _failure(error: Any) -> dict[str, Any] | None:
+def _failure(error: Any, known: frozenset[str]) -> dict[str, Any] | None:
     """The type, line and phase of a failure the container reported, and the module of a failed
-    import when the closed list holds it; None when it is not a failure."""
+    import when the closed list holds it; None when it is not a failure. The words of its text
+    stay only when ``known`` or the closed vocabulary vouches for them."""
     if not isinstance(error, dict):
         return None
     kind = error.get("type")
@@ -264,7 +267,7 @@ def _failure(error: Any) -> dict[str, Any] | None:
         return None
     kind = kind if kind in _ERROR_TYPES else "Error"
     failure = {"type": kind, "line": line, "phase": phase}
-    if isinstance(error.get("message"), str) and (said := scrub_message(error["message"])):
+    if isinstance(error.get("message"), str) and (said := scrub_message(error["message"], known)):
         failure["message"] = said
     if kind in ("ImportError", "ModuleNotFoundError") and isinstance(error.get("module"), str):
         failure["module"] = known_module(error["module"])

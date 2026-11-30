@@ -100,7 +100,10 @@ def _groups(analysis: Any, program: IndexedExperiment, args: DescribeArgs, by: s
     )
     if answer == {"error": WITHHELD}:
         return refuse(WITHHELD)
-    return {"hypothesis_id": args.hypothesis_id, "rows": len(analysis.frame), **answer}
+    # Only the groups that passed the screen are counted: a total of every row would give the size
+    # of a group that was left out.
+    shown = sum(g["n"] for g in answer["table_one"]["groups"])
+    return {"hypothesis_id": args.hypothesis_id, "rows_in_groups_shown": shown, **answer}
 
 
 def _level(
@@ -145,6 +148,10 @@ def _level(
             "estimate": None,
             "not_computed": result.get("not_computed"),
         }
+    # The fit's own support is what leaves, screened here: the count above came from another
+    # frame, and the gap between the two would give the rows that fit dropped.
+    if estimate.get("n_used", 0) < min_cell:
+        return refuse(f"the estimate in that level rests on fewer than {min_cell} rows")
     state = tree.state(ws)
     if LEVEL_LIMIT not in state["limits"]:
         state["limits"].append(LEVEL_LIMIT)
@@ -152,7 +159,6 @@ def _level(
     kept = {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
     return {
         "hypothesis_id": args.hypothesis_id,
-        "rows_in_level": inside,
         "estimate": kept,
         "next": "a description of these rows with no p-value; analyze runs a test the tree counts",
     }
@@ -163,7 +169,7 @@ def describe_tool(ws: Workspace) -> Tool[Any]:
         if not tree.explore_round(ws) or tree.ended(ws):
             return refuse("describe reads the exploration rows of an explore round")
         if not tree.state(ws)["rows"]:
-            return refuse("the tree reads no rows: the table could not be read")
+            return refuse("the tree reads no rows: its limits say why")
         hypothesis = hypothesis_of(plan_of(ws), args.hypothesis_id)
         if hypothesis is None:
             return refuse(f"{args.hypothesis_id} is not a hypothesis of the plan")
