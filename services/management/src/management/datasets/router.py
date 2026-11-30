@@ -63,6 +63,8 @@ from management.datasets.schemas import (
     DatasetUploadMeta,
     DatasetUploadResponse,
     DatasetVersionItem,
+    DatasetVersionRun,
+    DatasetVersionUsage,
     ImportDataset,
     ImportVersion,
     UploadResult,
@@ -717,6 +719,79 @@ async def list_dataset_versions(
     ).all()
     return paginated(
         [_version_item(version) for version in versions], total=total, limit=limit, offset=offset
+    )
+
+
+@router.get(
+    "/{dataset_id}/versions/usage",
+    response_model=ApiResponse[list[DatasetVersionUsage]],
+    summary="Which research runs used each version of a dataset",
+    description=(
+        "Read-only. For every version of the dataset (newest first, at most 100): how many runs "
+        "used it and the five most recent. Same access as listing the versions."
+    ),
+    responses=READ_ERRORS_403,
+)
+async def dataset_version_usage(
+    project_id: UUID,
+    dataset_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[DatasetVersionUsage]]:
+    await require_dataset_reader(db, principal, project_id)
+    dataset = await _get_dataset(db, project_id, dataset_id)
+    version_ids = list(
+        (
+            await db.scalars(
+                select(DatasetVersion.id)
+                .where(DatasetVersion.dataset_id == dataset.id)
+                .order_by(DatasetVersion.version_number.desc())
+                .limit(100)
+            )
+        ).all()
+    )
+    runs = (
+        await db.scalars(
+            select(ResearchRun)
+            .where(
+                ResearchRun.project_id == project_id,
+                or_(
+                    ResearchRun.dataset_version_id.in_(version_ids),
+                    ResearchRun.validation_dataset_version_id.in_(version_ids),
+                ),
+            )
+            .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
+        )
+    ).all()
+    usage: dict[UUID, list[DatasetVersionRun]] = {version_id: [] for version_id in version_ids}
+    counts = dict.fromkeys(version_ids, 0)
+    for run in runs:
+        problem = (run.research_case or {}).get("problem")
+        label = problem.get("text") if isinstance(problem, dict) else None
+        for version_id, role in (
+            (run.dataset_version_id, "analysis"),
+            (run.validation_dataset_version_id, "validation"),
+        ):
+            if version_id not in counts:
+                continue
+            counts[version_id] += 1
+            if len(usage[version_id]) < 5:
+                usage[version_id].append(
+                    DatasetVersionRun(
+                        id=str(run.id),
+                        status=run.status,
+                        label=label if isinstance(label, str) else None,
+                        role=role,
+                        created_at=run.created_at,
+                    )
+                )
+    return ok(
+        [
+            DatasetVersionUsage(
+                version_id=str(version_id), run_count=counts[version_id], runs=usage[version_id]
+            )
+            for version_id in version_ids
+        ]
     )
 
 
