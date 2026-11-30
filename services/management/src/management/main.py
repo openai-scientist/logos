@@ -42,6 +42,7 @@ from management.core.responses import (
 )
 from management.core.sessions import clear_session_cookie
 from management.core.telemetry import emit, set_sink
+from management.datasets.data_use import router as data_use_router
 from management.datasets.governance_router import router as data_governance_router
 from management.datasets.personal_columns import router as personal_columns_router
 from management.datasets.router import router as datasets_router
@@ -148,6 +149,7 @@ v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(datasets_router)
 v1_router.include_router(personal_columns_router)
+v1_router.include_router(data_use_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
