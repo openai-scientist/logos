@@ -278,8 +278,8 @@ def _chosen_rows(
     """The analyses of the findings the researcher chose for ``h``: a registry node that is the
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
     analysis of the class of the main one, run once in the sandbox, so its ``computation`` is
-    computed once, it has no decision and its ``result`` is the released estimate or why there
-    is none."""
+    computed once when it has an estimate and not computed when it has none, it has no decision
+    and its ``result`` is the released estimate or why there is none."""
     rows = []
     released = {r["node_id"]: r for r in searched if r.get("chosen")}
     for a in h.get("chosen_analyses") or []:
@@ -290,6 +290,7 @@ def _chosen_rows(
         method = a.get("method") or {}
         confirm = (released.get(a["analysis_id"]) or {}).get("confirm") or {}
         estimate = (confirm.get("released") or {}).get("estimate")
+        computed = (estimate or {}).get("value") is not None
         rows.append(
             {
                 **main,
@@ -307,10 +308,10 @@ def _chosen_rows(
                 "multiplicity": None,
                 "decision": None,
                 "node_ids": [a["node_id"]],
-                "computation": "computed once",
+                "computation": "computed once" if computed else "not computed",
                 "result": (
                     {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
-                    if estimate
+                    if computed
                     else {
                         "reason": (confirm.get("released") or {}).get("reason")
                         or confirm.get("failure")

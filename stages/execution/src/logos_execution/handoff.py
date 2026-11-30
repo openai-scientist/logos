@@ -574,8 +574,13 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 def with_choice(wire: dict[str, Any], ws: Workspace) -> dict[str, Any]:
     """``records.json`` with the findings the researcher chose to confirm (``chosen_findings``, at
     the top level: the Platform's send-back reads them there) and the stage's request to go back
-    to the design stage with them. With none chosen the wire stays as it is."""
-    chosen = list(mapping(ws, "finding_choice").get("chosen") or [])
+    to the design stage with them. A choice that was made and holds none is written as an empty
+    list, so the Platform reads it as the selection cleared; with no choice made the wire stays as
+    it is."""
+    choice = mapping(ws, "finding_choice")
+    chosen = list(choice.get("chosen") or [])
+    if "chosen" in choice and not chosen:
+        wire["chosen_findings"] = []
     if chosen:
         wire["next_step"] = {
             "suggestion": "refine",

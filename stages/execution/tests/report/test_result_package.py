@@ -1002,6 +1002,34 @@ def test_each_analysis_says_how_it_was_made_apart_from_its_reporting_class(
         assert {a["analysis_class_reason"] for a in analyses} == {"power was not measured"}
 
 
+@pytest.mark.parametrize(
+    "estimate, computation",
+    [
+        # positive control: an own-code analysis with an estimate was computed once
+        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, "computed once"),
+        (None, "not computed"),
+        ({"value": None}, "not computed"),
+    ],
+)
+def test_an_own_code_analysis_without_an_estimate_is_not_computed(done, estimate, computation):
+    _, ws = done
+    plan, _, _, bundle, _ = parts(ws)
+    code = {"analysis_id": "H-code", "approach": "code", "node_id": "n77", "method": {}}
+    held = [{**h, "chosen_analyses": [code]} for h in plan.hypotheses]
+    released = {"estimate": estimate, "reason": "the sandbox wrote no estimate"}
+    search = [{"node_id": "H-code", "chosen": True, "confirm": {"released": released}}]
+    body = built(
+        ws,
+        plan=plan.model_copy(update={"hypotheses": held}),
+        bundle=bundle.model_copy(update={"search": search}),
+    ).model_dump(mode="json")
+    rows = [
+        a for a in body["protocol"]["specification"]["analyses"] if a["analysis_id"] == "H-code"
+    ]
+    assert rows
+    assert {a["computation"] for a in rows} == {computation}
+
+
 def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
     """A hypothesis set and a literature base for the first hypothesis of the plan: one study of its
     pair (and one effect of another pair), a rival, a gap and a prior judgement."""

@@ -1016,15 +1016,30 @@ def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
     return [list(e) for e in sorted(unique)]
 
 
-async def run_premises(db, run: ResearchRun) -> list[SettledPremise]:
+async def run_premises(
+    db, run: ResearchRun, *, through_iteration: int | None = None
+) -> list[SettledPremise]:
     """The premises in force on the run's dataset file for the run's owner, from every run of the
-    project, this one included: what the package of the run reads its findings under."""
-    rows = await db.scalars(
-        select(ProjectRecord).where(
-            ProjectRecord.project_id == run.project_id, ProjectRecord.kind == "premise"
+    project, this one included: what the package of the run reads its findings under. With
+    ``through_iteration``, a premise this run settled on a later iteration's stage is left out."""
+    rows = (
+        await db.scalars(
+            select(ProjectRecord).where(
+                ProjectRecord.project_id == run.project_id, ProjectRecord.kind == "premise"
+            )
         )
-    )
-    return settled_premises(rows.all(), await file_of_run(db, run), str(run.created_by_user_id))
+    ).all()
+    if through_iteration is not None:
+        later = {
+            row
+            for row in await db.scalars(
+                select(StageRun.id).where(
+                    StageRun.research_run_id == run.id, StageRun.iteration > through_iteration
+                )
+            )
+        }
+        rows = [r for r in rows if not (r.run_id == run.id and r.stage_run_id in later)]
+    return settled_premises(rows, await file_of_run(db, run), str(run.created_by_user_id))
 
 
 async def _known_references(db, project_id: UUID) -> tuple[set[str], set[str]]:
