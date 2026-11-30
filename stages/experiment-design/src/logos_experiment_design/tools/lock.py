@@ -698,22 +698,28 @@ def _prior_look_words(ws: Workspace) -> str:
 
 
 def _confirmation_part(ws: Workspace):
-    """The ledger's entry for the confirmation rows of this run's split, or None when the views
-    or the split's mask are not known or no earlier lock fixed them."""
+    """The ledger's entry for the confirmation rows of this run's file, or None when the views or
+    the split's mask are not known or no earlier lock fixed them. The Platform refuses a lock on
+    any confirmation part of the file an earlier run opened, whatever split drew its rows, so
+    one opened under any mask is the entry (all such runs counted); otherwise the entry of this
+    run's own mask."""
     mask = split_of(ws).get("mask_digest")
     views = load_views(ws.ctx)
     if views is None or not mask or no_split(ws):
         return None
-    return next(
-        (
-            p
-            for p in views.partitions
-            if p.part == "confirmation"
-            and p.rows == mask
-            and p.snapshot_sha256 == views.snapshot_sha256
-        ),
-        None,
-    )
+    parts = [
+        p
+        for p in views.partitions
+        if p.part == "confirmation" and p.snapshot_sha256 == views.snapshot_sha256
+    ]
+    if opened := [p for p in parts if p.state == "unsealed"]:
+        return opened[0].model_copy(
+            update={
+                "run_ids": sorted({r for p in opened for r in p.run_ids}),
+                "count": sum(p.count for p in opened),
+            }
+        )
+    return next((p for p in parts if p.rows == mask), None)
 
 
 def confirmation_spent(ws: Workspace) -> bool:

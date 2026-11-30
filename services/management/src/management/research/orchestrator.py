@@ -2148,7 +2148,7 @@ async def _unhanded_result(
         made.add(parse_schema_id(artifact.schema_id))
     if wanted in made:
         return None
-    chosen = await _chosen_findings(db, app_state, stage_run) if design else []
+    chosen = (await _chosen_findings(db, app_state, stage_run) if design else None) or []
     if chosen:
         # an explore round: the researcher chose findings to confirm, and the package comes from
         # the round that tests them after the design stage locks them
@@ -2251,9 +2251,11 @@ async def _latest_by_schema(db, stage_run_id, skip_id=None) -> dict[str, RunArti
     return {a.schema_id: a for a in rows if a.id != skip_id}
 
 
-async def _chosen_findings(db, app_state, stage_run) -> list[ChosenFinding]:
+async def _chosen_findings(db, app_state, stage_run) -> list[ChosenFinding] | None:
     """The findings the sending stage's artifacts name as chosen for confirmation: the first
-    non-empty ``chosen_findings`` list among them that reads as findings."""
+    non-empty ``chosen_findings`` list among them that reads as findings. An empty list is the
+    selection cleared (``[]``); an artifact that holds no such list sent nothing (None)."""
+    cleared = False
     for artifact in (await _latest_by_schema(db, stage_run.id)).values():
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
         if b"chosen_findings" not in body:
@@ -2265,7 +2267,8 @@ async def _chosen_findings(db, app_state, stage_run) -> list[ChosenFinding]:
             continue
         if chosen:
             return chosen
-    return []
+        cleared = cleared or found == []
+    return [] if cleared else None
 
 
 async def _explored_tree(db, run) -> dict[str, RunArtifact]:
@@ -2823,15 +2826,17 @@ async def send_back(
         and row.status in {"COMPLETED", "ACCEPTED"}
     ]
     findings_json = [item.model_dump(mode="json") for item in revision_findings]
-    chosen = (
+    sent = (
         await _chosen_findings(db, app_state, stage_run)
         if target_stage_key != stage_run.stage_key
-        else []
+        else None
     )
-    # A send-back that chooses nothing new, out of a round that confirmed findings, goes on with
+    chosen = sent or []
+    # A send-back that sends no selection, out of a round that confirmed findings, goes on with
     # those findings: the target's last run holds them, and only a send-back to an earlier stage
-    # (the question reopened) lets the round start again from exploration.
-    carried = not chosen and target_stage_key != stage_run.stage_key
+    # (the question reopened) lets the round start again from exploration. A selection the
+    # researcher cleared (an empty list) is sent, and nothing is carried.
+    carried = sent is None and target_stage_key != stage_run.stage_key
     if carried:
         chosen = list(Inputs.model_validate(last.config_snapshot["inputs"]).chosen_findings)
     decision = StageDecision(
