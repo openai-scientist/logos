@@ -55,6 +55,7 @@ from management.identity.router.session_revocation import router as session_revo
 from management.identity.router.tenants import members_router as tenant_members_router
 from management.identity.router.tenants import router as tenants_router
 from management.identity.router.users import router as users_router
+from management.inbox.router import router as platform_inbox_router
 from management.infra.email_sender import build_email_sender
 from management.infra.file_store import build_file_store
 from management.infra.secret_box import SecretBox
@@ -150,6 +151,7 @@ v1_router.include_router(connections_router)
 v1_router.include_router(datasets_router)
 v1_router.include_router(personal_columns_router)
 v1_router.include_router(data_use_router)
+v1_router.include_router(platform_inbox_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
