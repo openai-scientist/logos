@@ -51,6 +51,7 @@ from management.datasets.dataset_ingest import (
     upload_target,
 )
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask, read_rows
 from management.datasets.schemas import (
     BulkDatasetIds,
@@ -1003,7 +1004,8 @@ async def preview_dataset_version(
     )
     await db.commit()
     columns, rows = await read_rows(store, version.storage_key, limit)
-    masked = mask(columns, rows) if masking else None
+    decided = await stored_overrides(db, dataset_id)
+    masked = mask(columns, rows, decided) if masking else None
     response.headers.update(NO_STORE)
     return ok(
         DatasetPreview(
@@ -1016,5 +1018,6 @@ async def preview_dataset_version(
             masked_cells=masked.masked_cells if masked else 0,
             masking_available=available,
             detection_status="ready" if masking else "off",
+            classification_stored=bool(decided),
         )
     )

@@ -119,6 +119,11 @@ class DatasetPreview(BaseModel):
     detection_status: Literal["ready", "off"] = Field(
         description="`ready`: detection ran on these rows. `off`: no masking was asked for."
     )
+    classification_stored: bool = Field(
+        default=False,
+        description="True when a person's decisions on the dataset's columns were used for "
+        "the columns they cover.",
+    )
 
 
 BULK_DATASET_LIMIT = 50

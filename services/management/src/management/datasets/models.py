@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -114,6 +115,32 @@ class DatasetVersion(Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class DatasetColumnClassification(Base):
+    """A person's decision that one column of a dataset holds personal data, or does not.
+
+    Kept per dataset, by column name, so it carries over to the next version. A column without a
+    row is still judged from its header and its cells when a preview is masked.
+    """
+
+    __tablename__ = "dataset_column_classifications"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "column_name", name="uq_dataset_column_classifications"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False
+    )
+    column_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    personal: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    decided_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    decided_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
