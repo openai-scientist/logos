@@ -12,7 +12,7 @@ import sys
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
 from logos_contract.disclosure import small_cells
-from logos_contract.jobs import RefusalCause
+from logos_contract.jobs import RefusalCause, input_columns
 from logos_tables.firewall import (
     TABLE_WORDS,
     FirewallError,
@@ -105,15 +105,7 @@ def _check_cause(cause: RefusalCause, status: str, request: JobRequest) -> None:
     if status != "not_computed":
         raise FirewallError("only a job that computed nothing carries a cause")
     ask = request.bundle
-    named = (
-        {
-            *ask.columns,
-            *ask.split.outcomes,
-            *([ask.split.unit_column] if ask.split.unit_column else []),
-        }
-        if ask is not None
-        else set()
-    )
+    named = input_columns(ask) if ask is not None else set()
     if cause.column is not None and cause.column not in named:
         raise FirewallError("a cause names a column the request did not")
 

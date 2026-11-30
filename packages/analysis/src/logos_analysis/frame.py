@@ -21,6 +21,7 @@ from logos_contract.artifacts import (
     DataCard,
     DropRows,
     IndexedExperiment,
+    MissingCodes,
     RowFilter,
     Transform,
     Variable,
@@ -437,6 +438,89 @@ def derive(table: pd.DataFrame, steps: list[Transform]) -> pd.DataFrame:
             raise NotComputedError("missing_variable", lacking)
         _apply(step, columns, {})
     return pd.DataFrame(columns.series, index=table.index)
+
+
+def _bare_variable(name: str, series: pd.Series, declared: list[str]) -> Variable:
+    """The card of a column the runner has no card for: a number when every filled cell is one,
+    text otherwise, with the codes the data card declares missing. The file's numbers arrive as
+    text, so a column is a number by its values."""
+    text = _texts(series)
+    filled = text.dropna()
+    filled = filled[filled != ""]
+    numeric = _is_numeric(series) or bool(
+        len(filled) and pd.to_numeric(filled, errors="coerce").notna().all()
+    )
+    return Variable(
+        name=name,
+        position=0,
+        type="numeric" if numeric else "string",
+        measure="scale" if numeric else "nominal",
+        measure_source="code",
+        missing_values=list(declared),
+        summary={"n_valid": None, "n_missing": None},  # type: ignore[arg-type]
+    )
+
+
+def prepare_part(
+    part: pd.DataFrame,
+    *,
+    population: list[RowFilter],
+    drop_rows: list[DropRows],
+    declared_missing: dict[str, list[str]],
+    missing_rules: list[MissingCodes],
+    steps: list[Transform],
+    complete_on: list[str],
+    keep: list[str],
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """The rows of one part prepared as an analysis frame prepares them, in the same order: the
+    population filters (each on the rows the earlier ones left), the rows read as unmeasured, the
+    cells a declared code or a program's rule reads as missing, the derived columns of ``steps``
+    (made from this part's rows alone, so a z-score never reads another part), then the rows with
+    a missing cell in any of ``complete_on`` dropped. The result holds ``keep`` and, per derived
+    column, the cells empty before the complete cases were taken.
+
+    Raises ``NotComputedError``: ``missing_variable`` when a step reads a column the part lacks,
+    ``unsupported`` for a filter on a date, ``levels`` when a number is read from text."""
+    made = {t for step in steps for t, _ in writes(step) if t not in step.variables}
+    read = {
+        *(c.variable for c in population),
+        *(n for rule in drop_rows for n in (rule.variable, *rule.when_above)),
+        *(r.variable for r in missing_rules),
+        *(n for step in steps for n in step.variables),
+        *complete_on,
+        *keep,
+    } - made
+    if lacking := tuple(sorted(n for n in read if n not in part.columns)):
+        raise NotComputedError("missing_variable", lacking)
+    variables = {n: _bare_variable(n, part[n], declared_missing.get(n, [])) for n in sorted(read)}
+    kept = part
+    for condition in population:
+        kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
+    for rule in drop_rows:
+        gone = _unmeasured(rule, kept, variables)
+        if gone is not None:
+            kept = kept.loc[~gone.to_numpy()]
+    columns = _Columns({}, {})
+    for name in sorted(read):
+        variable = variables[name]
+        columns.series[name] = (
+            _numeric_column(kept[name], variable)
+            if variable.measure in NUMERIC_MEASURES
+            else _categorical_column(kept[name], variable)
+        )
+    for rule in missing_rules:
+        coded = columns.numeric(rule.variable).isin(rule.codes)
+        columns.series[rule.variable] = columns.series[rule.variable].mask(coded)
+    for step in steps:
+        if lacking := tuple(n for n in step.variables if n not in columns.series):
+            raise NotComputedError("missing_variable", lacking)
+        _apply(step, columns, {})
+    empty = {name: int(columns.series[name].isna().sum()) for name in sorted(made)}
+    frame = pd.DataFrame(columns.series, index=kept.index)
+    absent = frame[list(dict.fromkeys(complete_on))].isna().any(axis=1) if complete_on else None
+    if absent is not None:
+        frame = frame.loc[~absent.to_numpy()]
+    return frame[list(dict.fromkeys(keep))].reset_index(drop=True), empty
 
 
 # -- the analysis -------------------------------------------------------------------------------

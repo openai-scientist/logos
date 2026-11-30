@@ -24,6 +24,7 @@ from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.events import EXPLORATION_NODE_ADDED
 from logos_contract.handoff import EvidenceBundle, content_hash
+from logos_contract.jobs import INPUT_VERSION
 from logos_engine import RunContext, research_ledger
 from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace
@@ -222,15 +223,16 @@ def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool
     settings = limits_of(ws)
     program = _hypothesis(ws, node["hypothesis_id"])["program"]
     extra = tuple(node["extra_columns"])
+    version = node.get("input_version")
     if scored:
-        request = search._request(ctx, ws, program, node["code"], "search", extra)
+        request = search._request(ctx, ws, program, node["code"], "search", extra, version)
         fit = search.classify(_run_job(ctx, request, settings), settings)
         node["fit"] = fit
         if _job_failed(node, fit, scoring=True):
             return
         if fit["status"] == search.SCORED:
             node["diagnostics"] = fit["diagnostics"]
-    request = search._request(ctx, ws, program, node["code"], "explore", extra)
+    request = search._request(ctx, ws, program, node["code"], "explore", extra, version)
     ran = search.classify_estimate(_run_job(ctx, request, settings))
     if _job_failed(node, ran):
         return
@@ -450,6 +452,7 @@ def analyze_node(
             code_sha256=digest,
             note=note,
             extra_columns=list(dict.fromkeys(extra_columns)),
+            input_version=INPUT_VERSION,
         )
     _execute(ctx, ws, node)
     return _public(ws, node["node_id"])

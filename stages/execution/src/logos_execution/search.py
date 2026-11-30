@@ -26,9 +26,17 @@ from typing import Any
 from logos_analysis.frame import writes
 from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
-from logos_contract.artifacts import Transform
+from logos_contract.artifacts import DropRows, MissingCodes, RowFilter, Transform
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
-from logos_contract.jobs import DERIVE_KINDS, BundleAsk, BundleSplit, JobLimits
+from logos_contract.jobs import (
+    DERIVE_KINDS,
+    INPUT_VERSION,
+    BundleAsk,
+    BundleInput,
+    BundleSplit,
+    JobLimits,
+    input_digest,
+)
 from logos_engine import EnvelopeRefused, RunContext, research_ledger
 from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace, requests
@@ -326,6 +334,79 @@ def columns_of(program: dict[str, Any]) -> list[str]:
     return found
 
 
+def legacy_columns(program: dict[str, Any]) -> list[str]:
+    """The columns code stored before the input specification was handed: the file's own columns
+    of the program (an outcome a transform makes is its sources), nothing derived or prepared."""
+    found: list[str] = []
+    for name in outcome_sources(program):
+        if name and str(name) not in found:
+            found.append(str(name))
+    for key in ("exposure", "covariates"):
+        value = program.get(key)
+        for name in value if isinstance(value, list) else [value]:
+            if name and str(name) not in found:
+                found.append(str(name))
+    return found
+
+
+def bundle_input(
+    ws: Workspace, program: dict[str, Any], extra_columns: tuple[str, ...] = ()
+) -> BundleInput:
+    """What the program's own-code analysis is handed, as the registry prepares the frame of the
+    same program: the snapshot's cleaning recipe, the codes its dictionary and the program read as
+    missing, the population, the rows read as unmeasured, and the complete cases over the columns
+    handed over (with the ones the program's hypothesis requires)."""
+    snapshot = snapshot_of(ws)
+    columns = columns_of(program)
+    population = [RowFilter.model_validate(c) for c in program.get("population") or []]
+    drop_rows = [DropRows.model_validate(r) for r in program.get("drop_rows") or []]
+    rules = [MissingCodes.model_validate(r) for r in program.get("missing_codes") or []]
+    shared = [str(n) for n in program.get("complete_on") or []]
+    steps = derivations(program)
+    made = {step["into"] for step in steps}
+    read = {
+        *columns,
+        *extra_columns,
+        *shared,
+        *(c.variable for c in population),
+        *(n for r in drop_rows for n in (r.variable, *r.when_above)),
+        *(r.variable for r in rules),
+        *(n for step in steps for n in step["variables"]),
+    } - made
+    declared: dict[str, list[str]] = {}
+    for row in snapshot.dictionary:
+        name = str(row.get("column") or "")
+        codes = [
+            *map(str, row.get("missing_values") or []),
+            *(str(x["value"]) for x in row.get("values") or [] if x.get("missing")),
+        ]
+        if name in read and codes:
+            declared[name] = codes
+    recipe = tables.cleaning_recipe(snapshot)
+    return BundleInput(
+        version=INPUT_VERSION,
+        recipe=recipe,
+        declared_missing=declared,
+        population=population,
+        drop_rows=drop_rows,
+        missing_codes=rules,
+        complete_on=list(dict.fromkeys([*columns, *shared])),
+    )
+
+
+def input_sha256(
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    extra_columns: tuple[str, ...] = (),
+    input_version: int | None = INPUT_VERSION,
+) -> str | None:
+    """The digest of what the code is handed, which a commit binds to the hash of the code; None
+    for code stored before the input specification."""
+    ask = _request(ctx, ws, program, "x", "confirm", extra_columns, input_version).bundle
+    return input_digest(ask)
+
+
 def _request(
     ctx: RunContext,
     ws: Workspace,
@@ -333,6 +414,7 @@ def _request(
     code: str,
     purpose: str,
     extra_columns: tuple[str, ...] = (),
+    input_version: int | None = INPUT_VERSION,
 ) -> JobRequest:
     snapshot = snapshot_of(ws)
     settings = limits_of(ws)
@@ -350,11 +432,13 @@ def _request(
     outcome, exposure = _first(program.get("outcome")), _first(program.get("exposure"))
     if outcome is None:
         raise Refused("the main program names no outcome")
+    handed = columns_of(program) if input_version is not None else legacy_columns(program)
     ask = BundleAsk(
         filename=str(source.get("filename") or "dataset"),
         code=code,
-        columns=[*columns_of(program), *(c for c in extra_columns if c not in columns_of(program))],
-        derive=derivations(program),
+        columns=[*handed, *(c for c in extra_columns if c not in handed)],
+        derive=derivations(program) if input_version is not None else [],
+        input=None if input_version is None else bundle_input(ws, program, extra_columns),
         split=BundleSplit(
             fractions=fractions,
             unit_column=tables.split_unit(snapshot),
@@ -456,10 +540,16 @@ def classify_estimate(result: JobResult) -> dict[str, Any]:
 
 
 def _submit(
-    ctx: RunContext, ws: Workspace, program: dict[str, Any], code: str, *, fresh: bool = False
+    ctx: RunContext,
+    ws: Workspace,
+    program: dict[str, Any],
+    code: str,
+    *,
+    fresh: bool = False,
+    input_version: int | None = INPUT_VERSION,
 ) -> dict[str, Any]:
     settings = limits_of(ws)
-    request = _request(ctx, ws, program, code, "search")
+    request = _request(ctx, ws, program, code, "search", (), input_version)
     wait = job_wait(settings)
     result = ctx.run_job_blocking(
         request,
@@ -484,7 +574,16 @@ def resubmit_busy(ctx: RunContext, ws: Workspace) -> None:
             continue
         node["retried"] = True
         with contextlib.suppress(Refused):
-            node.update(_submit(ctx, ws, hypothesis["program"], node["code"], fresh=True))
+            node.update(
+                _submit(
+                    ctx,
+                    ws,
+                    hypothesis["program"],
+                    node["code"],
+                    fresh=True,
+                    input_version=node.get("input_version"),
+                )
+            )
         changed = True
     if changed:
         _save(ws, found)
@@ -590,7 +689,12 @@ def explore_estimate(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, 
     node = next(n for n in found["nodes"] if n["node_id"] == node_id)
     hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
     ran = explore_run(
-        ctx, ws, hypothesis["program"], node["code"], tuple(node.get("extra_columns") or ())
+        ctx,
+        ws,
+        hypothesis["program"],
+        node["code"],
+        tuple(node.get("extra_columns") or ()),
+        node.get("input_version"),
     )
     node["exploration"] = ran
     _save(ws, found)
@@ -603,11 +707,12 @@ def explore_run(
     program: dict[str, Any],
     code: str,
     extra_columns: tuple[str, ...] = (),
+    input_version: int | None = INPUT_VERSION,
 ) -> dict[str, Any]:
     """Run ``code`` on the exploration rows for the main ``program``: the runner's estimate there,
     or its error, as ``classify_estimate`` states it. Nothing is kept."""
     settings = limits_of(ws)
-    request = _request(ctx, ws, program, code, "explore", extra_columns)
+    request = _request(ctx, ws, program, code, "explore", extra_columns, input_version)
     return classify_estimate(
         ctx.run_job_blocking(
             request,
@@ -618,12 +723,21 @@ def explore_run(
     )
 
 
-def post_commit(ctx: RunContext, ws: Workspace, node_id: str, code_sha256: str) -> tuple[str, Any]:
-    """Post the commit entry of ``node_id`` (its id and the hash of its code, no number) and give
-    its entry id and receipt. ``Refused`` when the Platform refuses it."""
+def post_commit(
+    ctx: RunContext,
+    ws: Workspace,
+    node_id: str,
+    code_sha256: str,
+    input_sha256: str | None = None,
+) -> tuple[str, Any]:
+    """Post the commit entry of ``node_id`` (its id, the hash of its code and the digest of the
+    input it is handed, no number) and give its entry id and receipt. ``Refused`` when the Platform
+    refuses it."""
     lock = lock_of(ws)
     entry_id = COMMIT_PREFIX + node_id
-    record = CommitRecord(node_id=node_id, code_sha256=code_sha256).model_dump(mode="json")
+    record = CommitRecord(
+        node_id=node_id, code_sha256=code_sha256, input_sha256=input_sha256
+    ).model_dump(mode="json")
     posted = EnvelopeEntry(
         lock_id=lock.id,
         spec_hash=lock.spec_hash,
@@ -645,7 +759,11 @@ def post_commit(ctx: RunContext, ws: Workspace, node_id: str, code_sha256: str) 
 def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
     """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
     its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
-    entry_id, receipt = post_commit(ctx, ws, node["node_id"], node["code_sha256"])
+    program = hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
+    bound = input_sha256(
+        ctx, ws, program, tuple(node.get("extra_columns") or ()), node.get("input_version")
+    )
+    entry_id, receipt = post_commit(ctx, ws, node["node_id"], node["code_sha256"], bound)
     found = state(ws)
     commit = {
         "node_id": node["node_id"],
@@ -668,7 +786,12 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     node = node_of(ws, node_id)
     hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
     commit["confirm"] = run_confirm(
-        ctx, ws, hypothesis["program"], node["code"], tuple(node.get("extra_columns") or ())
+        ctx,
+        ws,
+        hypothesis["program"],
+        node["code"],
+        tuple(node.get("extra_columns") or ()),
+        node.get("input_version"),
     )
     _save(ws, found)
     return commit
@@ -680,10 +803,11 @@ def run_confirm(
     program: dict[str, Any],
     code: str,
     extra_columns: tuple[str, ...] = (),
+    input_version: int | None = INPUT_VERSION,
 ) -> dict[str, Any]:
     """Run the committed ``code`` once on the confirmation rows: its status (``held`` with the
     entry id of the sealed result, ``pending`` or ``failed``) and a closed failure word."""
-    request = _request(ctx, ws, program, code, "confirm", extra_columns)
+    request = _request(ctx, ws, program, code, "confirm", extra_columns, input_version)
     settings = limits_of(ws)
     try:
         result = ctx.run_job_blocking(
@@ -723,6 +847,7 @@ def chosen_code(plan: Any) -> list[dict[str, Any]]:
                     "code": method.get("code") or "",
                     "stored_sha256": method.get("code_sha256"),
                     "extra_columns": list(method.get("columns") or []),
+                    "input_version": method.get("input_version"),
                     "imports": list(method.get("imports") or []),
                 }
             )

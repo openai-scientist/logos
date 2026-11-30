@@ -73,6 +73,9 @@ class ChosenMethod(ContractModel):
     code: str | None = None
     code_sha256: str | None = None
     columns: list[str] = Field(default_factory=list)
+    #: The version of the input the code was written against (``BundleInput.version``); None for
+    #: code stored before the input specification, which is handed the file's own columns.
+    input_version: int | None = Field(default=None, exclude_if=lambda value: value is None)
     imports: list[str] = Field(default_factory=list)
 
 

@@ -366,6 +366,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "BundleSplit": {"fractions": {"exploration": 0.3}},
         "BundleControl": {"exposure": ["group"], "k": 20},
+        "BundleInput": {"declared_missing": {"age": ["-99"]}, "complete_on": ["age"]},
         "BundleAsk": {
             "filename": "data.csv",
             "code": "def analyze(frame):\n    ...\n",

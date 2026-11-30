@@ -99,12 +99,15 @@ def _keep(ws: Workspace, first: str, **changes: Any) -> dict[str, Any]:
 
 def _tools(ws: Workspace, node_id: str, program: dict[str, Any]) -> list[Tool[Any]]:
     first = search.node_of(ws, node_id)["code_sha256"]
+    version = search.node_of(ws, node_id).get("input_version")
 
     def try_code(ctx: RunContext, args: CodeArgs) -> dict[str, Any]:
         if _second(ws, node_id).get("code_sha256"):
             return refuse("your code is committed; there is nothing more to try")
         try:
-            ran = search.explore_run(ctx, ws, program, args.code, tuple(args.extra_columns))
+            ran = search.explore_run(
+                ctx, ws, program, args.code, tuple(args.extra_columns), version
+            )
         except search.Refused as refused:
             return refuse(str(refused))
         return {k: v for k, v in ran.items() if k != "support"} | {
@@ -117,7 +120,8 @@ def _tools(ws: Workspace, node_id: str, program: dict[str, Any]) -> list[Tool[An
         digest = search.sha256_of(args.code)
         extra = tuple(args.extra_columns)
         try:
-            entry_id, receipt = search.post_commit(ctx, ws, node_id + SUFFIX, digest)
+            bound = search.input_sha256(ctx, ws, program, extra, version)
+            entry_id, receipt = search.post_commit(ctx, ws, node_id + SUFFIX, digest, bound)
             _keep(
                 ws,
                 node_id,
@@ -130,7 +134,7 @@ def _tools(ws: Workspace, node_id: str, program: dict[str, Any]) -> list[Tool[An
                 committed_at=receipt.received_at,
                 confirm={"status": "pending"},
             )
-            confirm = search.run_confirm(ctx, ws, program, args.code, extra)
+            confirm = search.run_confirm(ctx, ws, program, args.code, extra, version)
         except search.Refused as refused:
             _keep(ws, node_id, refusal=str(refused)[:300])
             return refuse(str(refused))

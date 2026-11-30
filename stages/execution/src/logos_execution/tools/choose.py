@@ -231,6 +231,7 @@ def method_of(stored: dict[str, Any], plan_program: dict[str, Any] | None) -> di
         "code": code,
         "code_sha256": stored.get("code_sha256"),
         "columns": list(stored.get("extra_columns") or []),
+        "input_version": stored.get("input_version"),
         "imports": imports_of(code),
     }
 

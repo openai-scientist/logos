@@ -15,10 +15,16 @@ from .artifacts.dataset import (
     Summary,
     Variable,
 )
-from .artifacts.experiment_design import PAIR_KINDS, Transform
+from .artifacts.experiment_design import (
+    PAIR_KINDS,
+    DropRows,
+    MissingCodes,
+    RowFilter,
+    Transform,
+)
 from .base import ContractModel
 from .disclosure import DEFAULT_MIN_CELL
-from .envelope import EnvelopeReceipt
+from .envelope import EnvelopeReceipt, result_sha256
 
 #: What a bundle job is for. ``explore`` runs ``analyze`` on the exploration rows; ``search``
 #: scores the bundle's fit hooks by k-fold on the exploration rows and returns no estimate;
@@ -230,6 +236,28 @@ class BundleControl(ContractModel):
     alpha: float = Field(0.05, gt=0, lt=1)
 
 
+#: The version of the input a bundle is prepared with. A bundle that names no ``input`` is handed
+#: the stored columns as before: code committed before the input specification keeps that.
+INPUT_VERSION = 1
+
+
+class BundleInput(ContractModel):
+    """What the code is handed, prepared as the registry prepares the frame of an analysis: the
+    snapshot's cleaning recipe, the data card's missing codes, the population filters, the rows
+    the researcher read as unmeasured, the codes a program reads as missing, the derived columns
+    of the ask, then the complete cases over ``complete_on``. With the ask's ``columns`` and
+    ``derive`` it is the whole input of the code, and its digest (``input_digest``) is bound to
+    the code's hash by a commit."""
+
+    version: int = Field(INPUT_VERSION, ge=1, le=INPUT_VERSION)
+    recipe: TableRecipe | None = None
+    declared_missing: dict[str, list[str]] = {}
+    population: list[RowFilter] = []
+    drop_rows: list[DropRows] = []
+    missing_codes: list[MissingCodes] = []
+    complete_on: list[str] = []
+
+
 class BundleAsk(ContractModel):
     """Analysis code run in the sandbox over the exploration rows of one table.
 
@@ -246,6 +274,9 @@ class BundleAsk(ContractModel):
     # other part's rows. A name made here may stand in ``columns``, ``outcome`` and ``exposure``;
     # the columns it reads need not.
     derive: list[Transform] = []
+    # How the part is prepared before ``derive`` and the columns are taken. None: the stored
+    # columns as they are (code committed before the input specification).
+    input: BundleInput | None = None
     split: BundleSplit
     control: BundleControl | None = None
     # The digest of the part labels of the run's split, set by the Platform, never by the stage.
@@ -280,6 +311,39 @@ class BundleAsk(ContractModel):
             if self.exposure is not None and self.exposure not in self.columns:
                 raise ValueError("a search bundle names its exposure among its columns")
         return self
+
+
+def input_digest(ask: BundleAsk) -> str | None:
+    """The SHA-256 of what a bundle's code is handed (the input specification, the columns and the
+    derived columns); None for a bundle with no input specification."""
+    if ask.input is None:
+        return None
+    return result_sha256(
+        {
+            "input": ask.input.model_dump(mode="json"),
+            "columns": list(ask.columns),
+            "derive": [step.model_dump(mode="json") for step in ask.derive],
+        }
+    )
+
+
+def input_columns(ask: BundleAsk) -> set[str]:
+    """Every column of the file an ask names: the columns handed over, the ones a derived column
+    is made from and the ones the input specification reads. A refusal may name any of them."""
+    named = {
+        *ask.columns,
+        *ask.split.outcomes,
+        *([ask.split.unit_column] if ask.split.unit_column else []),
+        *(n for step in ask.derive for n in step.variables),
+    }
+    if ask.input is not None:
+        named |= {
+            *(c.variable for c in ask.input.population),
+            *(n for rule in ask.input.drop_rows for n in (rule.variable, *rule.when_above)),
+            *(r.variable for r in ask.input.missing_codes),
+            *ask.input.complete_on,
+        }
+    return named
 
 
 class JobRequest(ContractModel):
