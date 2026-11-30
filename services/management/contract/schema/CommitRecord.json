@@ -7,6 +7,18 @@
       "title": "Code Sha256",
       "type": "string"
     },
+    "input_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Sha256"
+    },
     "node_id": {
       "title": "Node Id",
       "type": "string"

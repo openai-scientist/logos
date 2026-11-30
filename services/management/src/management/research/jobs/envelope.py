@@ -23,6 +23,7 @@ from logos_contract import (
 )
 from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
+from logos_contract.jobs import BundleAsk, input_digest
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -189,9 +190,18 @@ async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> En
     return EnvelopeReceipt(entry_id=row.entry_id, received_at=_text(row.received_at))
 
 
-async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[EnvelopeEntryRow]:
-    """The commit entries of the run for this code, oldest first, whose lock is still the run's
-    current lock."""
+async def _commits(
+    db,
+    app_state,
+    run: ResearchRun,
+    code_sha256: str,
+    input_sha256: str | None = None,
+    *,
+    any_input: bool = False,
+) -> list[EnvelopeEntryRow]:
+    """The commit entries of the run for this code and the input it is handed, oldest first, whose
+    lock is still the run's current lock. A commit that names no input is for the stored columns,
+    which is the input of a bundle with no input specification (``input_sha256`` None)."""
     rows = list(
         await db.scalars(
             select(EnvelopeEntryRow)
@@ -203,6 +213,8 @@ async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[En
     for row in rows:
         if row.result.get("code_sha256") != code_sha256:
             continue
+        if not any_input and row.result.get("input_sha256") != input_sha256:
+            continue
         try:
             await _check_lock(db, app_state, run, row.lock_id, row.spec_hash)
         except APIError:
@@ -211,8 +223,11 @@ async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[En
     return found
 
 
-async def _confirm_jobs(db, run: ResearchRun, commit_sha256: str) -> int:
-    """How many confirm bundles the run asked for under this commit, finished or not."""
+async def _confirm_jobs(
+    db, run: ResearchRun, commit_sha256: str, input_sha256: str | None = None
+) -> int:
+    """How many confirm bundles the run asked for under this commit (this code with this input),
+    finished or not."""
     jobs = await db.scalars(
         select(RunnerJob.request)
         .join(StageRun, StageRun.id == RunnerJob.stage_run_id)
@@ -223,15 +238,26 @@ async def _confirm_jobs(db, run: ResearchRun, commit_sha256: str) -> int:
         for request in jobs
         if (request.get("bundle") or {}).get("purpose") == "confirm"
         and request["bundle"].get("commit_sha256") == commit_sha256
+        and input_digest(BundleAsk.model_validate(request["bundle"])) == input_sha256
     )
 
 
-async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
+async def commit_for_confirm(
+    db, app_state, run: ResearchRun, code: str, input_sha256: str | None = None
+) -> str:
     """The SHA-256 a confirm bundle of ``code`` may run under: a commit entry of the run's
-    current lock holds it, no confirm was asked for it yet, and the lock is not unsealed. A
-    confirm reads the confirmation rows once per commit and never unseals."""
+    current lock holds it with the input the bundle is handed (``input_digest``), no confirm was
+    asked for it yet, and the lock is not unsealed. A confirm reads the confirmation rows once per
+    commit and never unseals."""
     code_sha256 = hashlib.sha256(code.encode("utf-8")).hexdigest()
-    commits = await _commits(db, app_state, run, code_sha256)
+    commits = await _commits(db, app_state, run, code_sha256, input_sha256)
+    if not commits and await _commits(db, app_state, run, code_sha256, any_input=True):
+        raise APIError(
+            409,
+            "INPUT_MISMATCH",
+            "A commit of this run's current lock names this code with another input "
+            "specification. Send the code with the input the commit names.",
+        )
     if not commits:
         raise APIError(
             409,
@@ -245,7 +271,7 @@ async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
             "ENVELOPE_CLOSED",
             "The results of this lock were already unsealed. A confirm bundle runs before it.",
         )
-    if await _confirm_jobs(db, run, code_sha256) >= len(commits):
+    if await _confirm_jobs(db, run, code_sha256, input_sha256) >= len(commits):
         raise APIError(
             409,
             "CONFIRM_SPENT",
@@ -299,7 +325,13 @@ async def hold_confirm(db, app_state, job: RunnerJob, result: JobResult) -> Enve
     stage = await db.get(StageRun, job.stage_run_id)
     run = await lock_run(db, stage)
     code_sha256 = job.request["bundle"]["commit_sha256"]
-    commits = await _commits(db, app_state, run, code_sha256)
+    commits = await _commits(
+        db,
+        app_state,
+        run,
+        code_sha256,
+        input_digest(BundleAsk.model_validate(job.request["bundle"])),
+    )
     held = set(
         await db.scalars(
             select(EnvelopeEntryRow.entry_id).where(

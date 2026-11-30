@@ -9,12 +9,13 @@ import json
 import tarfile
 from io import BytesIO
 
+import numpy as np
 import pandas as pd
 import pytest
 from logos_analysis.sandbox import Limits
 from logos_contract import JobLimits, JobRequest
 from logos_contract.artifacts import Transform
-from logos_contract.jobs import BundleAsk, BundleSplit
+from logos_contract.jobs import BundleAsk, BundleInput, BundleSplit
 from logos_tables.split import CONFIRMATION, EXPLORATION, mask_digest, split_labels
 
 from logos_runner.bundle import _result, bundle
@@ -460,3 +461,74 @@ def test_a_bundle_makes_a_made_outcome_and_a_scale_on_the_part_and_counts_their_
         "mean_ya": int(planted_scale.isna().sum()),
     }
     check(found, request)
+
+
+def test_a_bundle_with_an_input_specification_prepares_the_part_as_the_registry_does(tmp_path):
+    table = survey()
+    table["age"] = (
+        (np.exp(np.random.default_rng(3).normal(3.5, 1.2, len(table)))).round(2).astype(str)
+    )
+    table.loc[::9, "age"] = "-99"  # a code the data card declares missing
+    path, sha256 = write_csv(table, tmp_path)
+    frame = read(path)
+    labels = split_labels(len(frame), sha256, FRACTIONS, None, frame)
+    part = frame.loc[labels == EXPLORATION]
+    age, y = (pd.to_numeric(part[c]) for c in ("age", "y"))
+    steps = [
+        Transform(kind="zscore", variables=["age"], into="age_z"),
+        Transform(kind="ratio", variables=["y", "age"], into="y_per_age"),
+    ]
+    request = ask_for(
+        path,
+        sha256,
+        columns=["group", "age_z", "y_per_age"],
+        derive=steps,
+        input=BundleInput(declared_missing={"age": ["-99"]}, complete_on=["age_z", "y_per_age"]),
+        exposure="age_z",
+        outcome="group",
+        purpose="search",
+        min_cell=1,
+    )
+    sandbox = Recording({"diagnostics": DIAGNOSTICS})
+    assert bundle(request, path, sandbox).status == "done"
+    kept = age != -99  # the coded rows are out before the ratio and the z-score read them
+    planted_z = (age[kept] - age[kept].mean()) / age[kept].std(ddof=1)
+    assert sandbox.frame["age_z"].to_numpy() == pytest.approx(planted_z.to_numpy())
+    assert sandbox.frame["y_per_age"].to_numpy() == pytest.approx((y[kept] / age[kept]).to_numpy())
+    # a z-score read over the whole table is another number: the part is the reference population
+    whole = pd.to_numeric(frame["age"])
+    whole = whole[whole != -99]
+    over_table = ((age[kept] - whole.mean()) / whole.std(ddof=1)).to_numpy()
+    assert np.abs(over_table - planted_z.to_numpy()).max() > 0.05
+    # control: with no input specification the coded -99 is a number the ratio reads
+    legacy = ask_for(
+        path,
+        sha256,
+        columns=["group", "y_per_age"],
+        derive=steps[1:],
+        exposure="y_per_age",
+        outcome="group",
+        purpose="search",
+        min_cell=1,
+    )
+    old = Recording({"diagnostics": DIAGNOSTICS})
+    assert bundle(legacy, path, old).status == "done"
+    assert len(old.frame) == len(part) > len(sandbox.frame)
+    assert old.frame["y_per_age"].to_numpy() == pytest.approx((y / age).to_numpy())  # -99 read
+
+
+def test_a_raw_column_a_recipe_reads_that_the_file_lacks_is_a_missing_variable_not_a_firewall_error(
+    dataset,
+):
+    path, sha256, _ = dataset
+    request = ask_for(
+        path,
+        sha256,
+        columns=["group", "per_age"],
+        derive=[Transform(kind="ratio", variables=["nosuch", "age"], into="per_age")],
+        input=BundleInput(complete_on=["per_age"]),
+    )
+    found = bundle(request, path, Recording({"estimate": ESTIMATE}))
+    assert (found.status, found.not_computed) == ("not_computed", "missing_variable")
+    assert (found.cause.column, found.missing_columns) == ("nosuch", ["nosuch"])
+    assert check(found, request) == found

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from logos_analysis.frame import derive
+from logos_analysis.frame import derive, prepare_part
 from logos_analysis.registry import NotComputedError
 from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_contract import JobRequest, JobResult
@@ -31,10 +31,12 @@ from logos_contract.jobs import (
     NotComputed,
     RefusalCause,
     RefusalRule,
+    input_columns,
 )
 from logos_tables.masks import as_missing
-from logos_tables.ops import stored
+from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset
+from logos_tables.recipe import RecipeError, kept_words
 from logos_tables.split import (
     CONFIRMATION,
     EXPLORATION,
@@ -94,12 +96,21 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
         or hashlib.sha256(ask.code.encode("utf-8")).hexdigest() != ask.commit_sha256
     ):  # only the code a commit names reads the confirmation rows
         return _not_computed("bundle_mismatch", "code_not_committed")
-    frame = as_missing(stored(read_dataset(path, ask.filename, ask.max_unpacked_bytes).frame))
+    recipe = None if ask.input is None else ask.input.recipe
+    frame = as_missing(
+        stored(read_dataset(path, ask.filename, ask.max_unpacked_bytes).frame),
+        None if recipe is None else kept_words(recipe.steps),
+    )
+    if recipe is not None:  # the table the split is drawn over, as the registry's primary table
+        try:
+            frame = cleaned(frame, recipe)
+        except RecipeError:
+            return _not_computed("error", "code_result_unusable")
     unit = ask.split.unit_column
     control = ask.control
     made = {str(step.into) for step in ask.derive}
     read = [n for step in ask.derive for n in step.variables if n not in made]
-    named = {*ask.columns, *ask.split.outcomes, *([unit] if unit else [])} - made | set(read)
+    named = (input_columns(ask) | set(read)) - made
     if control is not None:
         named |= set(control.exposure) - made
     absent = sorted(named - {str(c) for c in frame.columns})
@@ -129,12 +140,32 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     # a column the plan derives is made on the rows of this part alone, so a z-score never reads
     # the other part's rows
     taken = list(dict.fromkeys([*(c for c in ask.columns if c not in made), *read]))
+    if ask.input is not None:  # every column the specification reads, on the part alone
+        taken = sorted(named)
     part = frame.loc[labels == wanted, taken].reset_index(drop=True)
     n_rows = len(part)
     if n_rows == 0:
         return _not_computed("too_few_rows", "no_rows_in_part")
     empty: dict[str, int | None] = {}
-    if ask.derive:
+    if ask.input is not None:
+        try:
+            part, counted = prepare_part(
+                part,
+                population=list(ask.input.population),
+                drop_rows=list(ask.input.drop_rows),
+                declared_missing=ask.input.declared_missing,
+                missing_rules=list(ask.input.missing_codes),
+                steps=list(ask.derive),
+                complete_on=list(ask.input.complete_on),
+                keep=list(ask.columns),
+            )
+        except NotComputedError as error:
+            return _not_computed(error.reason, "code_result_unusable")
+        empty = {name: _withheld(n, ask.min_cell) for name, n in counted.items()}
+        n_rows = len(part)
+        if n_rows == 0:
+            return _not_computed("too_few_rows", "no_rows_in_part")
+    elif ask.derive:
         try:
             part = derive(part, list(ask.derive))
         except NotComputedError as error:

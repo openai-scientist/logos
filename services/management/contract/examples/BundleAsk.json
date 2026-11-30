@@ -10,6 +10,7 @@
   "exposure": null,
   "filename": "data.csv",
   "folds": 5,
+  "input": null,
   "max_unpacked_bytes": 1500000000,
   "min_cell": 5,
   "outcome": null,

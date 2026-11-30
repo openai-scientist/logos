@@ -1,0 +1,15 @@
+{
+  "complete_on": [
+    "age"
+  ],
+  "declared_missing": {
+    "age": [
+      "-99"
+    ]
+  },
+  "drop_rows": [],
+  "missing_codes": [],
+  "population": [],
+  "recipe": null,
+  "version": 1
+}

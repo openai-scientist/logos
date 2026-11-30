@@ -80,6 +80,18 @@
           "title": "Imports",
           "type": "array"
         },
+        "input_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Version"
+        },
         "program": {
           "anyOf": [
             {

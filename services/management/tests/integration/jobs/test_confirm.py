@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from logos_contract import JobResult
+from logos_contract.jobs import BundleAsk, input_digest
 from pydantic import SecretStr
 from sqlalchemy import select
 
@@ -104,6 +105,24 @@ async def test_a_confirm_without_a_commit_for_its_code_is_refused(confirming):
     assert allowed.status_code == 201, allowed.text
     (job,) = (await db.scalars(select(RunnerJob))).all()
     assert job.request["bundle"]["commit_sha256"] == CODE_SHA256
+
+
+async def test_a_confirm_runs_only_with_the_input_its_commit_names(confirming):
+    harness, db, stage, version = confirming
+    locked = {"input": {"declared_missing": {"a": ["-99"]}}}
+    changed = {"input": {"declared_missing": {"a": ["-1"]}}}
+    digest = input_digest(BundleAsk.model_validate(bundle_body(version, **locked)["bundle"]))
+    async with harness.client() as client:
+        await commit(client, stage)  # code stored before the input specification
+        specified = await submit(client, stage, version, purpose="confirm", **locked)
+        await commit(client, stage, "commit-2", input_sha256=digest)
+        other = await submit(client, stage, version, purpose="confirm", **changed)
+        same = await submit(client, stage, version, purpose="confirm", **locked)
+        # positive control: the stored code still runs with the columns it was written for
+        old = await submit(client, stage, version, purpose="confirm")
+    assert [r.status_code for r in (specified, other)] == [409, 409]
+    assert [r.json()["code"] for r in (specified, other)] == ["INPUT_MISMATCH"] * 2
+    assert same.status_code == 201 and old.status_code == 201, (same.text, old.text)
 
 
 async def test_the_commit_hash_of_a_job_is_the_platforms_never_the_stages(confirming):

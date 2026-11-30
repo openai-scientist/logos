@@ -11,6 +11,7 @@ from logos_contract import (
     paths,
 )
 from logos_contract.artifacts import ProjectViews
+from logos_contract.jobs import input_digest
 from sqlalchemy import select
 
 from management.core.engine_auth import require_engine_service
@@ -75,7 +76,9 @@ async def submit(
         commit = None
         if body.bundle.purpose == "confirm":
             run = await envelope.lock_run(db, stage)
-            commit = await envelope.commit_for_confirm(db, request.app.state, run, body.bundle.code)
+            commit = await envelope.commit_for_confirm(
+                db, request.app.state, run, body.bundle.code, input_digest(body.bundle)
+            )
         bound = body.bundle.model_copy(
             update={"split_mask_sha256": digest, "commit_sha256": commit}
         )
