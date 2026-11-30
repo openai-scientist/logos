@@ -19,7 +19,7 @@ from logos_tables.split import CONFIRMATION, EXPLORATION, mask_digest, split_lab
 
 from logos_runner.bundle import _result, bundle
 from logos_runner.environment import computation_id
-from logos_runner.firewall import FirewallError, check
+from logos_runner.firewall import FirewallError, check, message_vocabulary
 from logos_runner.worker import Worker
 from tests.helpers import survey, write_csv
 from tests.test_bundle import FRACTIONS, read, run_digest
@@ -67,7 +67,7 @@ class Recording:
 def ask_for(path, sha256, **more) -> JobRequest:
     ask = BundleAsk(
         filename="survey.csv",
-        code=CODE,
+        code=more.pop("code", CODE),
         columns=more.pop("columns", ["group", "age", "y"]),
         split=BundleSplit(fractions=FRACTIONS),
         split_mask_sha256=run_digest(path, sha256),
@@ -174,9 +174,10 @@ def test_a_failed_import_names_its_module_only_from_the_closed_list(
     dataset, tmp_path, code, module
 ):
     path, sha256, _ = dataset
-    found = _result(run_in_harness(code, tmp_path), 2)
+    request = ask_for(path, sha256, code=code)
+    found = _result(run_in_harness(code, tmp_path), 2, known=message_vocabulary(request.bundle))
     assert found.bundle.error.module == module
-    check(found, ask_for(path, sha256))  # what leaves is inside the firewall
+    check(found, request)  # what leaves is inside the firewall
     if code.startswith("import torch\n"):
         assert found.bundle.error.type == "ModuleNotFoundError"
         assert found.bundle.error.phase == "import"
@@ -193,7 +194,7 @@ def test_a_failed_import_names_its_module_only_from_the_closed_list(
         }
     )
     with pytest.raises(FirewallError):
-        check(forged, ask_for(path, sha256))
+        check(forged, request)
 
 
 @pytest.mark.parametrize(
@@ -207,37 +208,54 @@ def test_a_failed_import_names_its_module_only_from_the_closed_list(
         ),
         # positive control: a text that holds no value leaves unchanged
         ("def analyze(frame):\n    raise ValueError('column age_x1 has no levels')\n", None),
+        # an unquoted word that is no column, no word of the code and no library word is withheld;
+        # the identifier the code names (age_x1) and the library's words stay
+        (
+            "def analyze(frame):\n"
+            "    town = 'Spring' + 'field'\n"
+            "    raise ValueError(f'no rows for {town} in age_x1')\n",
+            "no rows for _ in age_x1",
+        ),
     ],
-    ids=["values_scrubbed", "no_values_unchanged"],
+    ids=["values_scrubbed", "no_values_unchanged", "unquoted_word_withheld"],
 )
 def test_a_failure_text_leaves_without_a_value_and_keeps_the_identifiers(
     dataset, tmp_path, code, message
 ):
     path, sha256, _ = dataset
-    found = _result(run_in_harness(code, tmp_path), 2)
+    request = ask_for(path, sha256, code=code)
+    found = _result(run_in_harness(code, tmp_path), 2, known=message_vocabulary(request.bundle))
     error = found.bundle.error
-    assert (error.type, error.line, error.phase) == ("ValueError", 2, "analyze")
+    assert (error.type, error.phase) == ("ValueError", "analyze")
     assert error.message == (message or "column age_x1 has no levels")
-    check(found, ask_for(path, sha256))
-    forged = found.model_copy(
-        update={
-            "bundle": found.bundle.model_copy(
-                update={"error": error.model_copy(update={"message": "age 1.0"})}
-            )
-        }
-    )
-    with pytest.raises(FirewallError):  # the firewall holds the text to what the scrub leaves
-        check(forged, ask_for(path, sha256))
+    check(found, request)
+    for text in ("age 1.0", "Springfield"):  # the firewall holds the text to what the scrub leaves
+        forged = found.model_copy(
+            update={
+                "bundle": found.bundle.model_copy(
+                    update={"error": error.model_copy(update={"message": text})}
+                )
+            }
+        )
+        with pytest.raises(FirewallError):
+            check(forged, request)
 
 
-def test_a_fold_the_hooks_cannot_fit_returns_its_scrubbed_text_and_bundle_line(tmp_path):
+def test_a_fold_the_hooks_cannot_fit_returns_its_scrubbed_text_and_bundle_line(dataset, tmp_path):
     code = (
         "def fit_outcome(train):\n"
         "    raise TypeError(f\"no fit for {train['age'].iloc[0]} in 'Female'\")\n"
         "def predict_outcome(model, test):\n    return [model] * len(test)\n"
     )
     search = {"outcome": "age", "exposure": None, "folds": 2, "seed": 1, "overlap_bounds": [0, 1]}
-    found = _result(run_in_harness(code, tmp_path, {"search": search}), 2, "search")
+    path, sha256, _ = dataset
+    request = ask_for(path, sha256, purpose="search", outcome="y", exposure="age", code=code)
+    found = _result(
+        run_in_harness(code, tmp_path, {"search": search}),
+        2,
+        "search",
+        known=message_vocabulary(request.bundle),
+    )
     folds = found.bundle.diagnostics
     assert folds.fold_failures == 2 and not folds.converged
     assert folds.fold_error.model_dump(exclude_none=True) == {
@@ -246,6 +264,18 @@ def test_a_fold_the_hooks_cannot_fit_returns_its_scrubbed_text_and_bundle_line(t
         "phase": "analyze",
         "message": "no fit for in",
     }
+    check(found, request)
+    # the fold's failure is held to the same rules as the run's: a line the bundle lacks, a hook
+    # outside a missing attribute and a word of the data are each refused
+    for update in ({"line": 99}, {"hook": "fit_outcome"}, {"message": "no fit for Springfield"}):
+        forged = folds.model_copy(update={"fold_error": folds.fold_error.model_copy(update=update)})
+        with pytest.raises(FirewallError):
+            check(
+                found.model_copy(
+                    update={"bundle": found.bundle.model_copy(update={"diagnostics": forged})}
+                ),
+                request,
+            )
 
 
 HOOKS = (

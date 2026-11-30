@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import re
 import sys
+import typing
 
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Variable
 from logos_contract.disclosure import small_cells
-from logos_contract.jobs import RefusalCause
+from logos_contract.jobs import BundleAsk, BundleError, BundleErrorType, RefusalCause
 from logos_tables.firewall import (
     TABLE_WORDS,
     FirewallError,
@@ -50,17 +51,70 @@ KNOWN_MODULES = frozenset(sys.stdlib_module_names) | frozenset(
 _QUOTED = re.compile(r"""(['"`]).*?\1""", re.S)
 _NUMBER = re.compile(r"(?<![\w.])\d[\w.]*")
 _ALLOWED = re.compile(r"[^A-Za-z0-9_ .,:;()\[\]{}<>=+*/%-]")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
 MESSAGE_CHARS = 200
 
+#: What a word of an exception's text is replaced by when nothing vouches for it.
+WITHHELD_WORD = "_"
 
-def scrub_message(text: str) -> str:
-    """An exception's text with each quoted literal and each number taken out, so a value of the
-    data cannot ride on it; identifiers (``x1`` keeps its digit), the library's words and the
-    punctuation of a message stay. Only plain ASCII stays, and the text is cut to one line."""
+#: The ordinary words of the exceptions that Python, numpy, pandas, scipy, statsmodels and
+#: scikit-learn raise. A word outside this list, the request's columns and the bundle's own code
+#: text is withheld, so an unquoted value of the data (a town, a name) cannot ride on a message.
+MESSAGE_WORDS = frozenset(
+    """a about above across after again against all allowed along already also am an and any are
+    argument arguments array arrays as at attribute available axes axis be because been before
+    between bool both bound bounds but by cannot cast casting categorical categories category
+    column columns compute computed condition conditions contain contains convergence converge
+    converged could count data dataframe dtype dtypes duplicate duplicates each either element
+    elements empty equal error errors exceed exceeds expected factor fail failed failure fit
+    fitted float for found from frame function given has have hessian if illegal import in
+    incompatible index indexer infinite inf input inputs int integer invalid is it its key keys
+    label labels length level levels like likelihood linear list log long mapping matrix may
+    maximum mean method missing model module more must name names nan negative no non none not
+    null number numeric numerical object objects of on one only operand operands operation or
+    order out outcome overflow parameter parameters perfect positive possible predict prediction
+    predictions raised range rank reached reduce regression required reshape result results row
+    rows same sample samples seed separation series shape shapes should singular size sized
+    singleton slice so some squared start stop string strings sum support supported than that the
+    their then there these this to too true false two type types unable unexpected unhashable
+    unknown unsupported use used using value values variable variables variance vector warning
+    was were when where which while with without wrong zero""".split()  # noqa: SIM905
+)
+
+
+def message_vocabulary(ask: BundleAsk) -> frozenset[str]:
+    """The words of an exception's text that are safe to name: the columns the request declared
+    and the identifiers of the code the agent wrote, split into words."""
+    declared = [
+        *ask.columns,
+        *ask.split.outcomes,
+        *([ask.split.unit_column] if ask.split.unit_column else []),
+        *([ask.outcome] if ask.outcome else []),
+        *([ask.exposure] if ask.exposure else []),
+        ask.code,
+        *(step.model_dump_json() for step in ask.derive),
+    ]
+    return frozenset(word for text in declared for word in _WORD.findall(text))
+
+
+def scrub_message(text: str, known: frozenset[str] = frozenset()) -> str:
+    """An exception's text with each quoted literal and each number taken out and each word that
+    is not known to be safe replaced by ``_``, so a value of the data cannot ride on it. A word
+    stays when it is in ``known`` (the request's columns and the bundle's own identifiers), on
+    ``MESSAGE_WORDS`` or the name of an exception type; the punctuation of a message stays. Only
+    plain ASCII stays, and the text is cut to one line."""
     text = _QUOTED.sub("", text)
     text = _NUMBER.sub("", text)
     text = _ALLOWED.sub("", text)
-    return " ".join(text.split())[:MESSAGE_CHARS]
+
+    def keep(match: re.Match[str]) -> str:
+        word = match.group()
+        if word in known or word.lower() in MESSAGE_WORDS or word in _ERROR_TYPES:
+            return word
+        return WITHHELD_WORD
+
+    return " ".join(_WORD.sub(keep, text).split())[:MESSAGE_CHARS]
 
 
 def known_module(name: str | None) -> str | None:
@@ -204,20 +258,28 @@ def _check_bundle(result: JobResult, request: JobRequest) -> None:
         raise FirewallError("a bundle estimate rests on fewer rows than min_cell")
     if (found.estimate is None) != (found.support is None):
         raise FirewallError("a bundle estimate carries who vouches for its support, and only it")
+    known = message_vocabulary(request.bundle)
     lines = request.bundle.code.count("\n") + 1
-    if found.error is not None and found.error.line is not None and found.error.line > lines:
+    for failure in (found.error, found.diagnostics.fold_error if found.diagnostics else None):
+        if failure is not None:
+            _check_failure(failure, lines, known)
+
+
+def _check_failure(failure: BundleError, lines: int, known: frozenset[str]) -> None:
+    """The failure of a bundle, or of one of its folds, names a line the bundle has, a module on
+    the closed list only for a failed import, a hook only for a missing attribute, and a text
+    that holds only words known to be safe."""
+    if failure.line is not None and failure.line > lines:
         raise FirewallError("a bundle failure names a line the bundle does not have")
-    if found.error is not None and found.error.module is not None:
-        if found.error.type not in ("ImportError", "ModuleNotFoundError"):
+    if failure.module is not None:
+        if failure.type not in ("ImportError", "ModuleNotFoundError"):
             raise FirewallError("a bundle failure names a module but is not an import failure")
-        if known_module(found.error.module) is None:
+        if known_module(failure.module) is None:
             raise FirewallError("a bundle failure names a module that is not on the closed list")
-    if found.error is not None and found.error.hook and found.error.type != "AttributeError":
+    if failure.hook and failure.type != "AttributeError":
         raise FirewallError("a bundle failure names a hook but is not a missing attribute")
-    shown = [found.error, found.diagnostics.fold_error if found.diagnostics else None]
-    for failure in shown:
-        if failure and failure.message and failure.message != scrub_message(failure.message):
-            raise FirewallError("a bundle failure's text holds a number or a quoted value")
+    if failure.message and failure.message != scrub_message(failure.message, known):
+        raise FirewallError("a bundle failure's text holds a value of the data")
 
 
 def _check_table(result: JobResult, request: JobRequest, names: TableNames) -> None:

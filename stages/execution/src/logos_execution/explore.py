@@ -49,6 +49,7 @@ from logos_execution.tree import (
     explore_round,
 )
 from logos_execution.workspace import (
+    all_rows_chosen,
     card_for,
     held,
     hypothesis_of,
@@ -373,7 +374,7 @@ def analyze_node(
         raise search.Refused("the tree has ended; no node is added to it")
     found = tree.state(ws)
     if not found["rows"]:
-        raise search.Refused("the tree reads no rows: the table could not be read")
+        raise search.Refused("the tree reads no rows: its limits say why")
     parent = tree.node_of(found, parent_id) if parent_id else None
     if parent_id and (parent is None or parent["hypothesis_id"] != hid):
         raise search.Refused(f"{parent_id} is not a node of {hid}")
@@ -476,7 +477,20 @@ def start_tree(ctx: RunContext, ws: Workspace) -> None:
         return
     try:
         data = held(ctx, ws)
-        part = "exploration" if (data.labels == 0).any() else "all"
+        if (data.labels == 0).any():
+            part = "exploration"
+        elif all_rows_chosen(ws):
+            part = "all"  # the researcher chose to explore every row: no part is held back
+        else:
+            # no exploration row and no choice to explore all: the rows left are the test's, so the
+            # tree reads none of them
+            found["limits"].append(
+                "the table has no exploration rows and the researcher did not choose to explore "
+                "every row; no node ran"
+            )
+            found["ended"] = now()
+            tree.save(ws, found)
+            return
         found["rows"] = {"part": part, "n": int(part_rows(data.labels, part).sum())}
     except RunInterrupted:
         raise
