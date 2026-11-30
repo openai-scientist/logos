@@ -60,6 +60,7 @@ not the Platform Admin.
 | Rename or delete a connection | yes | **only one they created** | no |
 | Abandon a run | yes | no | no |
 | Add or remove a member, change a role, archive the project | yes | no | no |
+| Leave the project (remove your own membership) | yes, unless you own it or are the last Project Manager | yes | yes |
 
 The comment is the Reviewer's one write. That is the role: read everything, change nothing, say
 what you think in a place that is recorded.

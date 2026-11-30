@@ -793,7 +793,11 @@ async def update_project_member_role(
 @router.delete(
     "/{project_id}/members/{membership_id}",
     response_model=ApiResponse[None],
-    summary="Remove a member from the project, or cancel a pending invitation",
+    summary="Remove a member, cancel a pending invitation, or leave the project",
+    description=(
+        "A member may remove their own active membership. The Project Manager removes anyone else. "
+        "The owner and the last Project Manager cannot be removed."
+    ),
     responses=PROJECT_ERRORS,
 )
 async def remove_project_member(
@@ -805,10 +809,15 @@ async def remove_project_member(
 ) -> ApiResponse[None]:
     ensure_recent_auth(request, principal)
     await lock_project_scope(db, project_id)
-    await require_project_access(db, principal, project_id, manage=True)
+    await require_project_access(db, principal, project_id)
     membership, user = await _locked_member(db, project_id, membership_id)
-    project, _ = await require_project_access(db, principal, project_id, manage=True, lock=True)
-    ensure_writable_project(project)
+    # Any member may remove themselves (leave); removing someone else is for the Project Manager.
+    leaving = membership.user_id == principal.user.id and membership.status == "active"
+    project, _ = await require_project_access(
+        db, principal, project_id, manage=not leaving, lock=True
+    )
+    if not leaving:
+        ensure_writable_project(project)
     was_invitation = membership.status == "invited"
     if (
         not was_invitation
@@ -831,7 +840,11 @@ async def remove_project_member(
     record_audit(
         db,
         actor_user_id=principal.user.id,
-        action="project.member_invite_cancelled" if was_invitation else "project.member_revoked",
+        action="project.member_invite_cancelled"
+        if was_invitation
+        else "project.member_left"
+        if leaving
+        else "project.member_revoked",
         resource_type="project_membership",
         resource_id=membership.id,
         project_id=project_id,
@@ -851,4 +864,6 @@ async def remove_project_member(
             actor_user_id=principal.user.id,
         )
     await db.flush()
+    if leaving:
+        return ok(None, "You left the project")
     return ok(None, "Invitation cancelled" if was_invitation else "Project member removed")
