@@ -23,12 +23,12 @@ router = APIRouter(prefix="/projects", tags=["project-activity"])
     response_model=ApiResponse[list[ActivityItem]],
     summary="Project activity",
     description=(
-        "Newest first. For the Project Manager and Platform Admins, also on archived projects. "
+        "Newest first. For the Project Manager, Researchers and Platform Admins, also on archived projects. "
         "Covers the actions listed in the handoff; events from before an action was recorded "
         "are not shown, so an empty page does not mean nothing ever happened."
     ),
     responses={
-        403: {"model": ErrorResponse, "description": "Project Manager role is required"},
+        403: {"model": ErrorResponse, "description": "Project Manager or Researcher role is required"},
         404: {"model": ErrorResponse, "description": "The project does not exist or is not yours"},
         422: {
             "model": ErrorResponse,
@@ -55,7 +55,7 @@ async def read_activity(
         raise APIError(422, "TIMEZONE_REQUIRED", "Activity time filters must include a timezone")
     if from_time is not None and to_time is not None and from_time >= to_time:
         raise APIError(422, "INVALID_TIME_RANGE", "The 'from' filter must be before 'to'")
-    project, _ = await require_project_access(db, principal, project_id, manage=True)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
     items, total = await list_activity(
         db,
         project_id=project.id,
