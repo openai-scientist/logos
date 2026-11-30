@@ -828,7 +828,9 @@ async def remove_project_member(
         raise APIError(409, "LAST_PROJECT_MANAGER", "The last Project Manager cannot be removed")
     if not was_invitation and membership.user_id == project.owner_user_id:
         raise APIError(
-            409, "OWNER_CANNOT_BE_REMOVED", "Transfer the project to another member before removing its owner"
+            409,
+            "OWNER_CANNOT_BE_REMOVED",
+            "Transfer the project to another member before removing its owner",
         )
     membership.status = "revoked"
     membership.revoked_at = datetime.now(UTC)
