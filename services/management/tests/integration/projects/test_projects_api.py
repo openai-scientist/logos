@@ -170,9 +170,21 @@ async def test_member_management_rules(harness: Harness) -> None:
         assert removed.json()["data"] is None
         assert (await colleague_client.get(url)).status_code == 404
         # A removed member can be added again.
-        await add_member(
+        again = await add_member(
             manager_client, manager, project["id"], "colleague@example.com", "reviewer"
         )
+
+        # With a second Project Manager the owner still cannot be removed: nobody could then
+        # transfer or delete the project.
+        promoted = await manager_client.put(
+            f"{url}/members/{again['id']}", json={"role": "project_manager"}, headers=headers
+        )
+        assert promoted.status_code == 200
+        owner_leave = await manager_client.delete(
+            f"{url}/members/{own_membership['id']}", headers=headers
+        )
+        assert owner_leave.status_code == 409
+        assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
 
 
 @pytest.mark.asyncio
