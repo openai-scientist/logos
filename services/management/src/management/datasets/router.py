@@ -1,10 +1,16 @@
+import asyncio
 import logging
+import re
+import tempfile
+import zipfile
+from os import path as os_path
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
 from management.access.service import (
     ensure_writable_project,
@@ -47,6 +53,10 @@ from management.datasets.dataset_ingest import (
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import mask, read_rows
 from management.datasets.schemas import (
+    BulkDatasetIds,
+    BulkDeletedItem,
+    BulkDeleteResult,
+    BulkFailedItem,
     DatasetItem,
     DatasetPatch,
     DatasetPreview,
@@ -370,33 +380,20 @@ async def update_dataset(
     return ok(_dataset_item(dataset, latest.get(dataset.id)), "Dataset updated")
 
 
-@router.delete(
-    "/{dataset_id}",
-    response_model=ApiResponse[None],
-    summary="Delete a dataset and all its versions",
-    description=(
-        "Only the member who uploaded the dataset, or a Project Manager: anyone else gets "
-        "`DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must "
-        "always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use "
-        "it instead."
-    ),
-    responses=DATASET_ERRORS,
-)
-async def delete_dataset(
+async def _remove_dataset(
+    db: AsyncSession,
+    *,
     project_id: UUID,
-    dataset_id: UUID,
+    principal: Principal,
+    membership,
+    dataset: Dataset,
     request: Request,
-    principal: Principal = Depends(require_recent_auth),
-    db: AsyncSession = Depends(get_db, scope="function"),
-    store: FileStore = Depends(get_file_store),
-) -> ApiResponse[None]:
-    await lock_project_scope(db, project_id)
-    project, membership = await require_project_access(
-        db, principal, project_id, contribute=True, lock=True
-    )
-    ensure_writable_project(project)
-    await ensure_no_legal_hold(db, project_id)
-    dataset = await _get_dataset(db, project_id, dataset_id)
+) -> list[str]:
+    """Delete one dataset's rows and say which stored files to remove once the commit is done.
+
+    Every refusal is raised before anything changes, so a refused dataset leaves the session
+    as it was and a caller may go on with the next one.
+    """
     # Deleting data somebody else brought in is not a Researcher's call to make.
     if dataset.created_by_user_id != principal.user.id and not manages(membership):
         raise APIError(
@@ -438,20 +435,251 @@ async def delete_dataset(
         actor_user_id=principal.user.id,
         action="dataset.deleted",
         resource_type="dataset",
-        resource_id=dataset_id,
+        resource_id=dataset.id,
         project_id=project_id,
         request_id=getattr(request.state, "request_id", None),
         details={"name": dataset.name, "versions": len(versions)},
     )
-    await refresh_project_status(db, project)
-    # Commit first: a row pointing at a missing file is worse than a file nothing points at.
-    await db.commit()
-    for key in storage_keys:
+    return storage_keys
+
+
+async def _remove_files(store: FileStore, keys: list[str]) -> None:
+    # The rows are committed first: a row pointing at a missing file is worse than a file
+    # nothing points at.
+    for key in keys:
         try:
             await store.delete(key)
         except Exception:
             logger.warning("stored file was not removed", exc_info=True, extra={"key": key})
+
+
+@router.delete(
+    "/{dataset_id}",
+    response_model=ApiResponse[None],
+    summary="Delete a dataset and all its versions",
+    description=(
+        "Only the member who uploaded the dataset, or a Project Manager: anyone else gets "
+        "`DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must "
+        "always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use "
+        "it instead."
+    ),
+    responses=DATASET_ERRORS,
+)
+async def delete_dataset(
+    project_id: UUID,
+    dataset_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_recent_auth),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[None]:
+    await lock_project_scope(db, project_id)
+    project, membership = await require_project_access(
+        db, principal, project_id, contribute=True, lock=True
+    )
+    ensure_writable_project(project)
+    await ensure_no_legal_hold(db, project_id)
+    dataset = await _get_dataset(db, project_id, dataset_id)
+    storage_keys = await _remove_dataset(
+        db,
+        project_id=project_id,
+        principal=principal,
+        membership=membership,
+        dataset=dataset,
+        request=request,
+    )
+    await refresh_project_status(db, project)
+    await db.commit()
+    await _remove_files(store, storage_keys)
     return ok(None, "Dataset deleted")
+
+
+@router.post(
+    "/bulk-delete",
+    response_model=ApiResponse[BulkDeleteResult],
+    summary="Delete several datasets at once",
+    description=(
+        "Up to 50 datasets. Each one follows the rules of a single delete: only its uploader "
+        "or a Project Manager (`DATASET_OWNER_ONLY`), and only a dataset no research run has "
+        "used (`DATASET_IN_USE`). A dataset that is refused or missing does not stop the "
+        "others: the answer lists `deleted` and `failed`, each failure with its code. "
+        "The project being archived, or under a legal hold, refuses the whole request, as it "
+        "does a single delete. Needs a recent sign-in, like a single delete."
+    ),
+    responses=DATASET_ERRORS,
+)
+async def bulk_delete_datasets(
+    project_id: UUID,
+    body: BulkDatasetIds,
+    request: Request,
+    principal: Principal = Depends(require_recent_auth),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[BulkDeleteResult]:
+    await lock_project_scope(db, project_id)
+    project, membership = await require_project_access(
+        db, principal, project_id, contribute=True, lock=True
+    )
+    ensure_writable_project(project)
+    await ensure_no_legal_hold(db, project_id)
+    deleted: list[BulkDeletedItem] = []
+    failed: list[BulkFailedItem] = []
+    storage_keys: list[str] = []
+    for dataset_id in body.dataset_ids:
+        try:
+            dataset = await _get_dataset(db, project_id, dataset_id)
+        except APIError as error:
+            failed.append(
+                BulkFailedItem(
+                    id=str(dataset_id), name=None, code=error.code, message=error.message
+                )
+            )
+            continue
+        name = dataset.name
+        try:
+            storage_keys.extend(
+                await _remove_dataset(
+                    db,
+                    project_id=project_id,
+                    principal=principal,
+                    membership=membership,
+                    dataset=dataset,
+                    request=request,
+                )
+            )
+        except APIError as error:
+            failed.append(
+                BulkFailedItem(
+                    id=str(dataset_id), name=name, code=error.code, message=error.message
+                )
+            )
+            continue
+        deleted.append(BulkDeletedItem(id=str(dataset_id), name=name))
+    if deleted:
+        await refresh_project_status(db, project)
+    await db.commit()
+    await _remove_files(store, storage_keys)
+    count = len(deleted)
+    return ok(
+        BulkDeleteResult(deleted=deleted, failed=failed),
+        f"{count} dataset{'s' if count != 1 else ''} deleted",
+    )
+
+
+# One archive may hold this much: a download is read from the store and written to a temporary file.
+BULK_DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def _archive_name(taken: set[str], dataset_name: str, filename: str) -> str:
+    """`<dataset name><extension of the uploaded file>`, made safe and unique inside the zip."""
+    extension = os_path.splitext(filename)[1]
+    stem = _UNSAFE_NAME.sub("_", dataset_name).strip(" .") or "dataset"
+    name, number = f"{stem}{extension}", 1
+    while name.casefold() in taken:
+        number += 1
+        name = f"{stem} ({number}){extension}"
+    taken.add(name.casefold())
+    return name
+
+
+def _read_chunks(spool, size: int = 1024 * 1024):
+    spool.seek(0)
+    while chunk := spool.read(size):
+        yield chunk
+
+
+@router.post(
+    "/bulk-download",
+    summary="Download several datasets as one zip",
+    description=(
+        "The latest version of each dataset, as uploaded, in one zip named after the "
+        "datasets. Same access as a single download, and one `data.delivered` audit event "
+        "per file. A dataset not in this project is `NOT_FOUND` (404) and nothing is sent. "
+        "A dataset without a stored file is left out and named in `_not_included.txt` in "
+        "the zip; when none has a file, `NOTHING_TO_DOWNLOAD` (409). The files may add up to "
+        "1 GiB at most (`DOWNLOAD_TOO_LARGE`, 413)."
+    ),
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"application/zip": {}}, "description": "The zip"},
+        **READ_ERRORS_403,
+        409: {"model": ErrorResponse, "description": "No dataset has a stored file"},
+        413: {"model": ErrorResponse, "description": "The files are too large for one zip"},
+    },
+)
+async def bulk_download_datasets(
+    project_id: UUID,
+    body: BulkDatasetIds,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> StreamingResponse:
+    await require_dataset_reader(db, principal, project_id)
+    datasets = []
+    for dataset_id in body.dataset_ids:
+        datasets.append(await _get_dataset(db, project_id, dataset_id))
+    latest = await _latest_versions(db, [dataset.id for dataset in datasets])
+    files: list[tuple[Dataset, DatasetVersion]] = []
+    left_out: list[str] = []
+    for dataset in datasets:
+        version = latest.get(dataset.id)
+        if (
+            version is None
+            or version.storage == "local"
+            or not await store.exists(version.storage_key)
+        ):
+            left_out.append(dataset.name)
+        else:
+            files.append((dataset, version))
+    if not files:
+        raise APIError(409, "NOTHING_TO_DOWNLOAD", "None of these datasets has a stored file.")
+    if sum(version.size_bytes for _, version in files) > BULK_DOWNLOAD_MAX_BYTES:
+        raise APIError(
+            413, "DOWNLOAD_TOO_LARGE", "These files are too large for one zip. Select fewer."
+        )
+    for dataset, version in files:
+        record_audit(
+            db,
+            actor_user_id=principal.user.id,
+            action="data.delivered",
+            resource_type="dataset_version",
+            resource_id=version.id,
+            project_id=project_id,
+            details={"what": "dataset_file", "dataset_id": str(dataset.id)},
+        )
+    # End the transaction now so a slow download does not hold a database connection.
+    await db.commit()
+
+    spool = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)  # noqa: SIM115
+    try:
+        archive = zipfile.ZipFile(spool, "w", compression=zipfile.ZIP_DEFLATED)
+        taken: set[str] = set()
+        for dataset, version in files:
+            entry = archive.open(
+                _archive_name(taken, dataset.name, version.original_filename),
+                "w",
+                force_zip64=True,
+            )
+            async for chunk in store.open(version.storage_key):
+                await asyncio.to_thread(entry.write, chunk)
+            entry.close()
+        if left_out:
+            note = "These datasets have no stored file and are not in this zip:\n"
+            archive.writestr("_not_included.txt", note + "\n".join(f"- {n}" for n in left_out))
+        archive.close()
+    except BaseException:
+        spool.close()
+        raise
+    return StreamingResponse(
+        _read_chunks(spool),
+        media_type="application/zip",
+        headers={
+            **attachment_headers(f"datasets-{len(files)}.zip"),
+            **NO_STORE,
+        },
+        background=BackgroundTask(spool.close),
+    )
 
 
 @router.get(
@@ -657,7 +885,9 @@ async def _get_version(
         "names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, "
         "`passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. "
         "Masking applies to previews only; a download is the file as uploaded, for those "
-        "allowed to read raw data. Same access as a download."
+        "allowed to read raw data. Same access as a download. `reveal=true` skips the masking "
+        "for this preview: whoever may download the file may see its values here, and the "
+        "audit event says the preview was unmasked."
     ),
     responses=READ_ERRORS_403,
 )
@@ -667,6 +897,7 @@ async def preview_dataset_version(
     version_id: UUID,
     response: Response,
     limit: int = Query(default=100, ge=1, le=500),
+    reveal: bool = Query(default=False, description="Show the original values, unmasked."),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
@@ -678,6 +909,9 @@ async def preview_dataset_version(
     data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    available = bool(data["pii"] and data["mask"])
+    # A reveal changes nothing when the project does not mask: the preview is raw anyway.
+    masking = available and not reveal
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -685,11 +919,15 @@ async def preview_dataset_version(
         resource_type="dataset_version",
         resource_id=version.id,
         project_id=project_id,
-        details={"what": "dataset_preview", "dataset_id": str(dataset_id), "limit": limit},
+        details={
+            "what": "dataset_preview",
+            "dataset_id": str(dataset_id),
+            "limit": limit,
+            **({"unmasked": True} if available and reveal else {}),
+        },
     )
     await db.commit()
     columns, rows = await read_rows(store, version.storage_key, limit)
-    masking = data["pii"] and data["mask"]
     masked = mask(columns, rows) if masking else None
     response.headers.update(NO_STORE)
     return ok(
@@ -701,6 +939,7 @@ async def preview_dataset_version(
             truncated=len(rows) < version.row_count,
             masking_applied=masking,
             masked_cells=masked.masked_cells if masked else 0,
+            masking_available=available,
             detection_status="ready" if masking else "off",
         )
     )

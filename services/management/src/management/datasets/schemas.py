@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from management.connections.connectors.base import (
     Source,
@@ -91,9 +91,50 @@ class DatasetPreview(BaseModel):
         description="True when `data.pii` and `data.mask` are both on and the rows were masked."
     )
     masked_cells: int = Field(description="Cells replaced by `[REDACTED]`.")
+    masking_available: bool = Field(
+        default=False,
+        description="True when `data.pii` and `data.mask` are both on, whether or not this answer "
+        "applied them: `reveal=true` shows the original values to those who may read raw data.",
+    )
     detection_status: Literal["ready", "off"] = Field(
         description="`ready`: detection ran on these rows. `off`: no masking was asked for."
     )
+
+
+BULK_DATASET_LIMIT = 50
+
+
+class BulkDatasetIds(BaseModel, extra="forbid"):
+    dataset_ids: list[UUID] = Field(
+        min_length=1,
+        max_length=BULK_DATASET_LIMIT,
+        description=f"The datasets to act on, at most {BULK_DATASET_LIMIT}. Repeats count once.",
+    )
+
+    @model_validator(mode="after")
+    def drop_repeats(self) -> "BulkDatasetIds":
+        self.dataset_ids = list(dict.fromkeys(self.dataset_ids))
+        return self
+
+
+class BulkDeletedItem(BaseModel):
+    id: str
+    name: str
+
+
+class BulkFailedItem(BaseModel):
+    id: str
+    name: str | None = Field(description="Null when the dataset was not found in this project.")
+    code: str = Field(
+        description="NOT_FOUND, DATASET_OWNER_ONLY or DATASET_IN_USE: the same codes as a "
+        "single delete."
+    )
+    message: str
+
+
+class BulkDeleteResult(BaseModel):
+    deleted: list[BulkDeletedItem]
+    failed: list[BulkFailedItem]
 
 
 class DatasetPatch(BaseModel):

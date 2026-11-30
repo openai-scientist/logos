@@ -828,6 +828,33 @@
         "title": "ApiResponse[AssignmentItem]",
         "type": "object"
       },
+      "ApiResponse_BulkDeleteResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/BulkDeleteResult"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[BulkDeleteResult]",
+        "type": "object"
+      },
       "ApiResponse_ClassificationOut_": {
         "properties": {
           "data": {
@@ -4418,6 +4445,106 @@
         "title": "BudgetIn",
         "type": "object"
       },
+      "BulkDatasetIds": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_ids": {
+            "description": "The datasets to act on, at most 50. Repeats count once.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Dataset Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "dataset_ids"
+        ],
+        "title": "BulkDatasetIds",
+        "type": "object"
+      },
+      "BulkDeleteResult": {
+        "properties": {
+          "deleted": {
+            "items": {
+              "$ref": "#/components/schemas/BulkDeletedItem"
+            },
+            "title": "Deleted",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/BulkFailedItem"
+            },
+            "title": "Failed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "deleted",
+          "failed"
+        ],
+        "title": "BulkDeleteResult",
+        "type": "object"
+      },
+      "BulkDeletedItem": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "BulkDeletedItem",
+        "type": "object"
+      },
+      "BulkFailedItem": {
+        "properties": {
+          "code": {
+            "description": "NOT_FOUND, DATASET_OWNER_ONLY or DATASET_IN_USE: the same codes as a single delete.",
+            "title": "Code",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the dataset was not found in this project.",
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "code",
+          "message"
+        ],
+        "title": "BulkFailedItem",
+        "type": "object"
+      },
       "BundleAsk": {
         "description": "Analysis code run in the sandbox over the exploration rows of one table.\n\n``code`` defines ``analyze(frame) -> dict``; the frame holds the ``columns`` of the\nexploration rows only.",
         "properties": {
@@ -7158,6 +7285,12 @@
           "masking_applied": {
             "description": "True when `data.pii` and `data.mask` are both on and the rows were masked.",
             "title": "Masking Applied",
+            "type": "boolean"
+          },
+          "masking_available": {
+            "default": false,
+            "description": "True when `data.pii` and `data.mask` are both on, whether or not this answer applied them: `reveal=true` shows the original values to those who may read raw data.",
+            "title": "Masking Available",
             "type": "boolean"
           },
           "rows": {
@@ -28398,6 +28531,180 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/bulk-delete": {
+      "post": {
+        "description": "Up to 50 datasets. Each one follows the rules of a single delete: only its uploader or a Project Manager (`DATASET_OWNER_ONLY`), and only a dataset no research run has used (`DATASET_IN_USE`). A dataset that is refused or missing does not stop the others: the answer lists `deleted` and `failed`, each failure with its code. The project being archived, or under a legal hold, refuses the whole request, as it does a single delete. Needs a recent sign-in, like a single delete.",
+        "operationId": "bulk_delete_datasets_api_v1_projects__project_id__datasets_bulk_delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDatasetIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_BulkDeleteResult_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required (ROLE_REQUIRED), or a Reviewer while `access.reviewers_see_data` is off (DATASET_ACCESS_DENIED)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or dataset was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or the name is taken"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Delete several datasets at once",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/bulk-download": {
+      "post": {
+        "description": "The latest version of each dataset, as uploaded, in one zip named after the datasets. Same access as a single download, and one `data.delivered` audit event per file. A dataset not in this project is `NOT_FOUND` (404) and nothing is sent. A dataset without a stored file is left out and named in `_not_included.txt` in the zip; when none has a file, `NOTHING_TO_DOWNLOAD` (409). The files may add up to 1 GiB at most (`DOWNLOAD_TOO_LARGE`, 413).",
+        "operationId": "bulk_download_datasets_api_v1_projects__project_id__datasets_bulk_download_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDatasetIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {}
+            },
+            "description": "The zip"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required (ROLE_REQUIRED), or a Reviewer while `access.reviewers_see_data` is off (DATASET_ACCESS_DENIED)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or dataset was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No dataset has a stored file"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The files are too large for one zip"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Download several datasets as one zip",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/from-connection": {
       "post": {
         "description": "Reads one table, one SELECT statement or one time series through a saved connection and stores the rows as version 1, a CSV file checked the way an upload is. The request stays open until the rows are in, which can take minutes: when it times out on the way, list the datasets before trying again, since the import may still have finished. A result too large for a dataset file is refused (413), never cut. Project Manager or Researcher only. Rows read from a connection are a table, not an uploaded file, so `data.types` does not apply. A name the project already has (ignoring case) follows `data.same_name`: `version` adds the file as that dataset's next version, `copy` makes a dataset named `<name> (2)`, `(3)`, ... `meta.upload.outcome` says which happened; `data` is always the dataset with its new `latest_version`.",
@@ -29287,7 +29594,7 @@
     },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/preview": {
       "get": {
-        "description": "Up to `limit` rows (at most 500) from the start of the file, read from no more than 1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both on, personal data is replaced by `[REDACTED]` before it leaves the server: cells holding an email address or a phone number, and every cell of a column whose header names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, `passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. Masking applies to previews only; a download is the file as uploaded, for those allowed to read raw data. Same access as a download.",
+        "description": "Up to `limit` rows (at most 500) from the start of the file, read from no more than 1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both on, personal data is replaced by `[REDACTED]` before it leaves the server: cells holding an email address or a phone number, and every cell of a column whose header names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, `passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. Masking applies to previews only; a download is the file as uploaded, for those allowed to read raw data. Same access as a download. `reveal=true` skips the masking for this preview: whoever may download the file may see its values here, and the audit event says the preview was unmasked.",
         "operationId": "preview_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__preview_get",
         "parameters": [
           {
@@ -29330,6 +29637,18 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Show the original values, unmasked.",
+            "in": "query",
+            "name": "reveal",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Show the original values, unmasked.",
+              "title": "Reveal",
+              "type": "boolean"
             }
           }
         ],

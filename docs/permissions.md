@@ -52,6 +52,8 @@ not the Platform Admin.
 | Upload a dataset, import one from a connection | yes | yes | no |
 | Edit a dataset | yes | yes | no |
 | Delete a dataset | yes | **only one they uploaded** | no |
+| Delete several datasets at once | yes | **only those they uploaded**; the rest are named as refused | no |
+| Download several datasets as one zip | yes | yes | yes, while `access.reviewers_see_data` is on |
 | Create, test or reauthorize a connection | yes | yes | no |
 | Start a run, answer a stage gate, accept or send back | yes | yes | no |
 | Rename or delete a connection | yes | **only one they created** | no |
