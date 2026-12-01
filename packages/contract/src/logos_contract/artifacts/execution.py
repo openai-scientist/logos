@@ -68,7 +68,9 @@ class ExecutionStatus(ContractModel):
 #: with the first code ``weak_confirmation``. Under ``assessment/11`` the codes ``exploratory_all``,
 #: ``weak_confirmation``, ``not_fresh`` and ``no_margin`` also qualify an ``unsupported`` value,
 #: which stays ``unsupported``: a negative result under those ceilings is not a confirmed
-#: refutation.
+#: refutation. Under ``assessment/12`` a missing margin no longer makes a supported verdict
+#: ``inconclusive``: the value follows the verdict and ``no_margin`` says that the practical size
+#: is not assessed.
 AssessmentValue = Literal[
     "supported", "unsupported", "inconclusive", "invalid", "conditional", "exploratory"
 ]
@@ -138,6 +140,7 @@ class ClaimAssessment(ContractModel):
         "assessment/9",
         "assessment/10",
         "assessment/11",
+        "assessment/12",
     ] = "assessment/1"
     #: For a ``conditional`` value: the answers locked before the unseal, each under the premise it
     #: holds, and the question that selects between them with its owner.

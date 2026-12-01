@@ -66,7 +66,7 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/11")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/12")
 
 
 @pytest.mark.parametrize(
@@ -101,6 +101,14 @@ def test_a_negative_verdict_under_any_ceiling_of_a_supported_one_carries_its_cod
     found = assess(COMPUTED, "contradicted", **given)
     assert (found["value"], found["codes"]) == ("unsupported", [code])
     assert assess(COMPUTED, "contradicted")["codes"] == []  # control: no ceiling, no code
+
+
+def test_a_supported_verdict_with_no_margin_is_a_supported_direction_with_its_code():
+    found = assess(COMPUTED, "supported", claim={"margin": False})
+    assert (found["value"], found["codes"]) == ("supported", ["no_margin"])
+    # the other ceilings still hold: with no margin a result on every row is not confirmed
+    held = assess(COMPUTED, "supported", claim={"margin": False}, all_rows=True)
+    assert (held["value"], held["codes"]) == ("exploratory", ["exploratory_all", "no_margin"])
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():

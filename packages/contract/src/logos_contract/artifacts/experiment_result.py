@@ -829,6 +829,8 @@ class ResultReading(_Open):
     reason."""
 
     hypothesis_id: str = Field(min_length=1)
+    #: The researcher's question answered in plain words, with how far the answer holds.
+    answer: ReadingPart | None = Field(default=None, exclude_if=lambda value: value is None)
     explanations: list[Explanation]
     rests_on: list[Assumption] = Field(default_factory=list, exclude_if=lambda value: not value)
     ruled_out: list[RuledOut] = Field(default_factory=list, exclude_if=lambda value: not value)

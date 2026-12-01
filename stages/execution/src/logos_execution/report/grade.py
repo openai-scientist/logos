@@ -52,8 +52,8 @@ CLAIM_LIMITS = {
     "no further than an association",
     "no_diagram": "the causal diagram is missing or does not hold: the claim goes no further "
     "than an association",
-    "no_margin": "no smallest effect that matters was stated: the estimate has an interval and "
-    "no verdict of supported",
+    "no_margin": "no smallest effect that matters was stated: the claim is about the direction, "
+    "and whether the size matters in practice is not assessed",
     "not_fresh": "earlier runs already unsealed this claim on these rows: this run is a second "
     "look, not a new test",
     "weak_confirmation": "the confirmation is weak: the claim is exploratory, not confirmed",

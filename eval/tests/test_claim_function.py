@@ -96,14 +96,14 @@ CASES = [
         ("supported", [], "write_paper", []),
     ),
     (
-        # nobody stated the smallest effect that matters: the estimate stands with its interval
-        # and no verdict of supported
+        # nobody stated the smallest effect that matters: the supported direction stands and the
+        # code says its practical size is not assessed
         "no margin was stated",
         "supported",
         [],
         {"severity": "confirmed"},
         [],
-        ("inconclusive", ["no_margin"], "write_paper", []),
+        ("supported", ["no_margin"], "write_paper", []),
         {"sesoi": None},
     ),
     (

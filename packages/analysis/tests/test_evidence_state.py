@@ -115,7 +115,7 @@ def refused(code: str) -> dict:
             "supported",
             "supported",
         ),
-        # the planned test reads supported, the claim is assessed inconclusive (no margin)
+        # the planned test reads supported, an older rule assessed the claim inconclusive
         (
             {
                 "status": COMPUTED,

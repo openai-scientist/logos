@@ -23,9 +23,10 @@ HYPOTHESIS, RIVAL, UNRESOLVED = "hypothesis", "rival", "unresolved"
 Z95 = 1.959964
 METHOD = "estimate normal about the expected value, standard error of the design on those rows"
 ASSUMPTIONS = [
-    "the standard error is the exploration rows' own, narrowed to the rows read",
+    "for confirmation, usable fractions and information per usable row are similar across splits",
     "the estimate is normal about the value the agent expected for each explanation",
-    "the expected values are the agent's choice, so the power is an upper bound",
+    "the expected effects are the agent's choice; the shares are conditional on them and on the "
+    "standard error",
 ]
 
 
@@ -76,8 +77,8 @@ def _shares(contrast: dict[str, Any], mean: float, se: float) -> dict[str, float
 
 def discrimination(contrast: dict[str, Any], se: float) -> dict[str, Any]:
     """How often each world puts the estimate in each region at standard error ``se``. ``power`` is
-    the mean over the two worlds of the share that reads the world right; a result in neither region
-    counts as wrong, so a contrast whose two worlds give the same estimate is at 0.5, chance. A
+    the mean over the two worlds of the share read correctly, with unresolved results counted
+    against that share. Identical distributions give at most 0.5. A
     result reads in a region only when its whole 95% interval lies in it (``reading``)."""
     if not se > 0 or not math.isfinite(se):
         raise ValueError("the standard error must be above zero")
