@@ -620,6 +620,26 @@ async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can
     assert stop["repair"] is None
 
 
+@pytest.mark.parametrize("broken", ["dataset", "hypothesis", "experiment_design", "execution"])
+async def test_a_failure_at_any_research_stage_still_tells_the_researcher_where_they_stand(
+    flow, broken
+):
+    run = await flow.start("research")
+    for key in RESEARCH[: RESEARCH.index(broken)]:
+        await flow.finish(run, key)
+    row = await flow.newest(run, broken)
+    await flow.fakes[broken].fail(row.engine_run_id, "ENGINE_BROKE", "the engine broke")
+
+    shown = (await flow.client.get(flow.url(run))).json()["data"]
+    assert shown["status"] == "failed"
+    outcome = shown["outcome"]
+    assert shown["case"]["problem"]["text"] in outcome["learned"][0]
+    assert outcome["stopped"] and outcome["next_step"]
+    # what the finished design would compare is kept once it exists
+    planned = any("hours" in line and "score" in line for line in outcome["learned"][1:])
+    assert planned == (broken == "execution")
+
+
 async def test_a_send_back_after_a_confirm_round_goes_on_with_the_findings_it_confirmed(flow):
     chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
     execution = flow.fakes["execution"]
