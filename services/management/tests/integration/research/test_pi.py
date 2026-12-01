@@ -1,6 +1,7 @@
 """The AI PI in the Platform: charter, routing by authority, applying, overriding."""
 
 import json
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -8,6 +9,7 @@ from logos_contract import Anchor, ConsultationResult, Finding, ReviewFindings, 
 from sqlalchemy import select
 
 from management.research import explorations, orchestrator
+from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal
 from management.research.models import (
     ExplorationNote,
@@ -17,7 +19,7 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
-from management.research.pi import apply
+from management.research.pi import apply, context
 from management.research.pi.service import flush_consultations, request_consultation
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
@@ -377,6 +379,34 @@ async def _design_outcome(env):
     outcome = next_outcome(env)
     assert outcome.situation.stage_key == "experiment_design"
     return outcome
+
+
+async def test_the_pi_is_not_offered_a_rerun_of_a_stage_that_already_opened_its_results(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        outcome = await _design_outcome(env)
+        stage_id = UUID(outcome.situation.stage_run_id)
+
+        async def targets():
+            async with env.harness.factory() as db:
+                stage = await db.get(StageRun, stage_id)
+                run = await db.get(ResearchRun, env.run_id)
+                found, _ = await context.outcome_options(db, env.harness.app.state, run, stage)
+            return found
+
+        assert await targets() == ["hypothesis", "experiment_design"]
+        async with env.harness.factory() as db:
+            now = datetime.now(UTC)
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=env.run_id,
+                    lock_id="analysis-lock",
+                    unsealed_at=now,
+                    last_confirmatory_at=now,
+                    approved_by="user",
+                )
+            )
+            await db.commit()
+        assert await targets() == ["hypothesis"]  # an earlier stage can still be repaired
 
 
 async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path):
