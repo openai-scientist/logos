@@ -17,6 +17,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import adjustment, ledger, releases, rival_tests
+from logos_experiment_design.plan import main_program
 from logos_experiment_design.tools.common import refuse
 from logos_experiment_design.tools.workbench_rules import (
     CONTROL_RULES,
@@ -24,7 +25,7 @@ from logos_experiment_design.tools.workbench_rules import (
     POPULATION_RULES,
     call_of,
 )
-from logos_experiment_design.workbench import build, choices, outlook, state
+from logos_experiment_design.workbench import build, choices, state
 from logos_experiment_design.workspace import (
     hypothesis_of,
     mapping,
@@ -283,33 +284,6 @@ def _unknown_rival(ws: Any, hid: str) -> str:
     )
 
 
-def _contrast_of(
-    ctx: RunContext, ws: Any, args: ForkArgs, row: dict[str, Any]
-) -> tuple[dict[str, Any] | None, str | None]:
-    """The structured contrast of the rival test with how well the design tells the two worlds
-    apart at its rows (``logos_analysis.rival_contrast``), or the reason the regions cannot be
-    locked. When the design has no answer on the exploration rows, the plan says the power is not
-    computed and why; nothing here blocks the choice."""
-    assert args.contrast is not None
-    contrast = args.contrast.model_dump(mode="json")
-    if why := rival_contrast.problem(contrast):
-        return None, why
-    split = releases.rows_arg(ws)
-    answer = build.explore_row(ctx, ws, args.hypothesis_id, row, split) if split else None
-    if not answer or "error" in answer:
-        reason = (answer or {}).get("error", "the table has no exploration rows")
-        return {**contrast, "discrimination": {"not_computed": reason}}, None
-    if contrast["rows"] == "confirmation":
-        found = outlook.projected(ws, answer)
-        se = found["se"] if found else None
-    else:
-        width = answer["ci_high"] - answer["ci_low"]
-        se = width / (2 * 1.959964) if width > 0 else None
-    if se is None:
-        return {**contrast, "discrimination": {"not_computed": "the answer has no interval"}}, None
-    return {**contrast, "discrimination": rival_contrast.discrimination(contrast, se)}, None
-
-
 def _rival_design(ws: Any, args: ForkArgs) -> tuple[dict[str, Any] | None, str | None]:
     """The part of a fork choice that says which rival it tells from the hypothesis and what each
     explanation predicts, or the reason it cannot be made."""
@@ -321,9 +295,6 @@ def _rival_design(ws: Any, args: ForkArgs) -> tuple[dict[str, Any] | None, str |
         return None, _unknown_rival(ws, hid)
     if len(args.predicts_hypothesis.strip()) < 20 or len(args.predicts_rival.strip()) < 20:
         return None, "say what the hypothesis and what the rival each predict, in plain sentences"
-    held = rival_tests.untested(ws, hid)
-    if held.pop(rival_tests.key_of(words), None) is not None:
-        _put(ws, rival_tests.UNTESTED, hid, held or None)
     return {
         "statement": words,
         "predicts_hypothesis": args.predicts_hypothesis.strip(),
@@ -368,11 +339,12 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         tells, why = _rival_design(ws, args)
         if why:
             return refuse(why)
-        if tells and args.contrast is not None:
-            contrast, why = _contrast_of(ctx, ws, args, row)
-            if why:
-                return refuse(why)
-            tells = {**tells, "contrast": contrast}
+        asked = args.contrast.model_dump(mode="json") if tells and args.contrast else None
+        if asked and (why := rival_contrast.problem(asked)):
+            return refuse(why)
+        if asked:
+            # its forecast follows the rows of the plan (``build.refresh_forecasts``)
+            tells = {**tells, "contrast": asked}
         purpose = adjustment.RIVAL_TEST if tells else args.purpose
         held[args.name] = {
             "change": args.change.strip(),
@@ -381,8 +353,14 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
             **({"rival": tells} if tells else {}),
             **({"purpose": purpose} if purpose else {}),
         }
+        if tells:
+            untested = rival_tests.untested(ws, hid)
+            if untested.pop(rival_tests.key_of(tells["statement"]), None) is not None:
+                _put(ws, rival_tests.UNTESTED, hid, untested or None)
     _put(ws, state.FORKS, hid, held or None)
     choices.apply_robustness(ws, hid)
+    build.refresh_cohort_diagnosis(ctx, ws, hid)
+    main = main_program(ws, hid)
     changed = (
         {
             "purpose_set_by_code": f"you gave {args.purpose}; a design that tells a rival from the "
@@ -395,9 +373,10 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         hypothesis_id=hid,
         **changed,
         forks=[f["name"] for f in (mapping(ws, "robustness").get(hid) or {}).get("forks") or []],
+        main_complete_on=main.complete_on if main is not None else [],
         gaps=_gaps(ws, hid),
-        note="the execution stage runs it beside the design of the plan; it never changes the "
-        "test of the claim, and the lock question lists it with your reason",
+        note="the lock question lists the comparison and your reason. The main fit also "
+        "requires observed values for columns in main_complete_on to compare on shared rows",
     )
 
 

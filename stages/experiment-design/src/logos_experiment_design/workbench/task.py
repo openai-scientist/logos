@@ -117,7 +117,11 @@ only. Judge the design as a methodologist would and improve it where it helps th
 your tools. Timing, the smallest effect, the comparison, forecasts and the prior look can wait: \
 they stay gaps the plan states, and the next round asks them before a test is locked, so a \
 question put now costs the researcher a second answer. Ask one now only when its answer changes \
-what this round computes. Then call lock_plan: it asks one short question, the direction to try. \
+what this round computes or what its results would mean: when a program or a comparison design \
+adjusts for a column, or leaves it out, only because nobody established when it was recorded, the \
+answer decides whether the round's findings are worth confirming, so ask it now with \
+confirm_timing; the answer is the researcher's record and later rounds reuse it. Then call \
+lock_plan: it asks one short question, the direction to try. \
 If your tools cannot finish, call cannot_repair with the reason, then finish."""
 
 

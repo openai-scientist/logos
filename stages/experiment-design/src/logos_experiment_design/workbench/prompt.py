@@ -48,10 +48,14 @@ what the researcher answered, and the researcher may decline any of it. What is 
   relation there warns of bias; or your reason that no column can be one;
 - comparison designs of your own (set_fork): the same question under another family, adjustment
   or set of rows, run beside the design of the plan, never instead of it. A design can also be the
-  test of a rival explanation the hypothesis lists (set_fork with rival): a design on which the
-  hypothesis and the rival predict different things, with each prediction in words. When no design
-  of this table can tell a rival from the hypothesis, say why with set_fork (rival,
-  no_test_reason); the plan then says so instead of holding a test that cannot decide;
+  test of a rival explanation the hypothesis lists (set_fork with rival). Say what each
+  explanation predicts and how the test bears on it. In a confirmation round use contrast when
+  you can justify distinct numerical regions on the same estimate scale before unsealing. Draw the
+  predictions and bounds from the study question, external evidence, or a stated model assumption.
+  Those numbers describe the two expectations and should be presented that way to the researcher.
+  Inspect the estimated discrimination and explain when the test will likely leave both open.
+  When the table cannot tell them apart, say which measurement or comparison is missing with
+  set_fork (rival, no_test_reason);
 Questions only the researcher can answer: which columns were measured before the exposure
 (confirm_timing), the smallest effect that would matter (ask_margin, the primary hypothesis
 first; you pass no value and never suggest one), and their forecasts (record_student_forecasts).

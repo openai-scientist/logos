@@ -72,6 +72,7 @@ from logos_experiment_design.timing import (
     adjusting_ids,
     answered_cannot_tell,
     candidates_of,
+    cannot_place_orders,
     held_in_plan,
     impact_of,
     open_orders,
@@ -819,8 +820,10 @@ def _settle(
     if missing := [h["id"] for h in hypotheses_of(ws) if h["id"] not in mapping(ws, "programs")]:
         return refuse(f"set the program of {', '.join(missing)} first; the question names its set")
     # a family changed after the answer would leave a related column that was never asked
-    orders = open_orders(ws)
-    if not adjusting_ids(ws) and not orders and not ranked_columns(ws):
+    every = open_orders(ws)
+    unplaced = cannot_place_orders(ws)
+    orders = [item for item in every if item.column not in unplaced]
+    if not adjusting_ids(ws) and not every and not ranked_columns(ws):
         if only_carried:
             return {"ok": True, "carried": False}
         put(
@@ -851,6 +854,18 @@ def _settle(
 
     def keep(item: Ranked, kind: str, why: str, **flag: str) -> None:
         lines.append(_line(kind, item.column, item.hypotheses, "", why) | flag)
+
+    def held_open(item: Ranked, why: str) -> dict[str, Any]:
+        decision = (
+            f"Held the claim at an association at most: the order {item.column} is not confirmed."
+        )
+        return _line("order", item.column, item.hypotheses, decision, why)
+
+    lines += [
+        held_open(item, "The researcher said earlier that they cannot place it.")
+        for item in every
+        if item.column in unplaced
+    ]
 
     # An order and a column that a verdict can flip on are always listed; the budget bounds the
     # other columns.
@@ -963,15 +978,11 @@ def _settle(
                 if word == BEFORE
                 else not_said(item.column)
             )
+            if word == UNKNOWN and item.column in unsure and item.column not in carried:
+                # their "cannot tell" is on record, so a later round does not ask it again
+                ledger.researcher_order(ws, _order_pair(ws, item)[1], UNKNOWN)
         lines.append(
-            _line(
-                "order",
-                item.column,
-                item.hypotheses,
-                f"Held the claim at an association at most: the order {item.column} is not "
-                "confirmed.",
-                why,
-            )
+            held_open(item, why)
             | (
                 {"unread": refusal}
                 if text and refusal and answers[item.column]["choice"] == UNKNOWN

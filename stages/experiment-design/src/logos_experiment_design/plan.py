@@ -66,6 +66,7 @@ from logos_experiment_design.workspace import (
     findings_of,
     floor_dated,
     hypotheses_of,
+    hypothesis_of,
     intent_ceiling,
     label_limits_of,
     limits_of,
@@ -100,10 +101,12 @@ def current_diagnosis(ws: Workspace, hid: str) -> dict[str, Any] | None:
     """The design diagnosis of ``hid`` when it was made for the program, SESOI, direction and test
     level the plan states now; a diagnosis made for an earlier one is not part of the plan."""
     entry = mapping(ws, "diagnosis").get(hid)
-    program = programs.current(ws, hid)
     rule = mapping(ws, "decision_rules").get(hid)
     # a light diagnosis (the twin and the golden output) needs no decision rule
-    if entry is None or program is None or (rule is None and not entry.get("light")):
+    if entry is None or (rule is None and not entry.get("light")):
+        return None
+    program = main_program(ws, hid)
+    if program is None:
         return None
     made_for = (entry.get("program_sha256"), entry.get("sesoi"), entry.get("direction"))
     states = (
@@ -608,11 +611,14 @@ def main_program(ws: Workspace, hid: str) -> IndexedExperiment | None:
 
 def on_common_rows(ws: Workspace, hid: str, program: dict[str, Any]) -> dict[str, Any]:
     """``program`` (a dump, as the workbench tries it) on the rows the plan reads for the main
-    program and its forks; the wide adjustment keeps its own."""
+    program and its comparable forks."""
     main = programs.current(ws, hid)
     if main is None or set(program["covariates"]) == set(adjustment.wide_set(ws, program)):
         return program
-    shared = _common_rows(IndexedExperiment.model_validate(program), _used_columns(ws, hid, main))
+    comparison = IndexedExperiment.model_validate(program)
+    if not _can_share_rows(ws, hid, main, comparison):
+        return program
+    shared = _common_rows(comparison, _used_columns(ws, hid, main))
     return {**program, "complete_on": shared.complete_on}
 
 
@@ -620,26 +626,52 @@ def _is_wide(fork: dict[str, Any]) -> bool:
     return adjustment.WIDE_ADJUSTMENT in (fork["name"], *fork.get("also", []))
 
 
+def _can_share_rows(
+    ws: Workspace, hid: str, main: IndexedExperiment, comparison: IndexedExperiment
+) -> bool:
+    """A sensitivity fit on another population or with a barred adjustment has its own rows.
+    Requiring a value in a later measurement in the main fit would itself select on that variable.
+    """
+    if comparison.population != main.population:
+        return False
+    extra = set(comparison.covariates) - set(main.covariates)
+    if not extra:
+        return True
+    timeline = timeline_of(ws)
+    exposures = (hypothesis_of(ws, hid) or {}).get("exposure") or main.exposure
+    return not any(
+        ledger.barred_by_role(ws, hid, column)
+        or any(timeline.precedes(exposure, column) for exposure in exposures)
+        for column in extra
+    )
+
+
 def _used_columns(ws: Workspace, hid: str, main: IndexedExperiment) -> set[str]:
-    """The covariates of the main program and of its forks, but not of the wide adjustment: it is
-    a sensitivity design that keeps its own complete cases."""
+    """The covariates of the main program and the forks that share its complete cases."""
     return {
         *main.covariates,
-        *(c for f in _forks(ws, hid) if not _is_wide(f) for c in f["program"].covariates),
+        *(
+            c
+            for f in _forks(ws, hid)
+            if not _is_wide(f) and _can_share_rows(ws, hid, main, f["program"])
+            for c in f["program"].covariates
+        ),
     }
 
 
 def robustness_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
-    """The forks of ``hid`` as the plan carries them, each on the rows of the main program and of
-    every other fork but the wide adjustment (``main_program``). Programs are models;
-    ``plan_forks`` dumps them."""
+    """The forks of ``hid``, with shared complete cases applied where appropriate.
+    Programs are models; ``plan_forks`` dumps them."""
     forks = _forks(ws, hid)
     main = programs.current(ws, hid)
     if main is None:
         return forks
     columns = _used_columns(ws, hid, main)
     return [
-        f if _is_wide(f) else {**f, "program": _common_rows(f["program"], columns)} for f in forks
+        f
+        if _is_wide(f) or not _can_share_rows(ws, hid, main, f["program"])
+        else {**f, "program": _common_rows(f["program"], columns)}
+        for f in forks
     ]
 
 

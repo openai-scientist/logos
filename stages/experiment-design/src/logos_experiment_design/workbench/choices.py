@@ -322,8 +322,7 @@ def choice_lines(ws: Workspace) -> list[str]:
         for fork in entry.get("forks") or []:
             chosen_fork = fork_choices(ws, hid).get(fork["name"]) or {}
             lines.append(
-                f"{hid} comparison design '{fork['name']}': {fork['change']}. It runs beside the "
-                f"design of the plan and does not change its test. Reason: "
+                f"{hid} comparison design '{fork['name']}': {fork['change']}. Reason: "
                 f"{chosen_fork.get('reason', '')}"
             )
             if made := chosen_fork.get("rival"):
@@ -361,9 +360,10 @@ def contrast_line(contrast: dict[str, Any]) -> str:
     return (
         f"{said} It reads the right world in {found['power']:.0%} of results "
         f"(hypothesis world {found['hypothesis_world']['hypothesis']:.0%}, rival world "
-        f"{found['rival_world']['rival']:.0%}); 50% is chance. This holds if the standard error is "
-        "the one the exploration rows give and the estimate is normal about the values you "
-        "expected; those values are your choice, so read it as an upper bound."
+        f"{found['rival_world']['rival']:.0%}). The expected effects are the agent's choice, "
+        "so these shares hold only as far as those values do. The forecast assumes a normal "
+        "estimate and, for confirmation, a similar usable fraction and information per row "
+        "across the split."
     )
 
 

@@ -294,6 +294,7 @@ def _beside_approved(
     held[AGENT_SET_FORK] = {"change": change, "reason": reason.strip(), "overrides": overrides}
     ws.put(state.FORKS, {**(ws.get(state.FORKS) or {}), hid: held}, Actor.code)
     choices.apply_robustness(ws, hid)
+    build.refresh_cohort_diagnosis(ctx, ws, hid)
     return accepted(
         hypothesis_id=hid,
         covariates=(mapping(ws, "programs").get(hid) or {}).get("covariates"),

@@ -97,6 +97,8 @@ def _no_margin_rows(
     """The table of a hypothesis whose plan sets no smallest effect that matters. The test can
     say a direction and nothing about size, so ``trivial`` and ``equivalent`` never hold, and the
     supported row says that it does not show an effect large enough to matter."""
+    if direction == "≈ 0":
+        return _no_margin_equivalence_rows(hid, lead)
     estimate, interval, p_value = _ref(hid, "estimate"), _ref(hid, "interval"), _ref(hid, "p_value")
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
     opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
@@ -169,6 +171,31 @@ def _no_margin_rows(
                 f"level.{no_margin}"
             ),
             "next_step": _NEXT_STEP["inconclusive"].value,
+        },
+        _not_computed(lead),
+    ]
+
+
+def _no_margin_equivalence_rows(hid: str, lead: str) -> list[dict[str, Any]]:
+    reason = "The plan set no equivalence margin, so the equivalence hypothesis cannot be tested."
+    return [
+        *(
+            {
+                "verdict": verdict,
+                "condition": {"never": True},
+                "statement": f"{lead}{reason}",
+                "next_step": NextStepKind.revise_plan.value,
+            }
+            for verdict in ("supported", "trivial", "contradicted", "equivalent")
+        ),
+        {
+            "verdict": "inconclusive",
+            "condition": {"otherwise": True},
+            "statement": (
+                f"{lead}{reason} The estimate is {_ref(hid, 'estimate')} with interval "
+                f"{_ref(hid, 'interval')}. Set a justified margin before testing on fresh rows."
+            ),
+            "next_step": NextStepKind.revise_plan.value,
         },
         _not_computed(lead),
     ]

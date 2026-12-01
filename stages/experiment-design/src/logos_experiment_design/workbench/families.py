@@ -46,13 +46,17 @@ def against_rest(ws: Workspace, hid: str) -> bool:
     return len((ws.get(state.EVENT_OPTIONS) or {}).get(hid) or []) > 2
 
 
-def event_options(ctx: Any, ws: Workspace) -> dict[str, list[str]]:
+def event_options(
+    ctx: Any, ws: Workspace, *, hypothesis_id: str | None = None
+) -> dict[str, list[str]]:
     """The labels of the outcome of each hypothesis whose outcome has two labels or more, the more
     frequent first. With more than two, the label named as the event is read against all the
     others together. A hypothesis whose labels cannot be released, or with one label,
     has no entry, so no family of an event is on its menu."""
     found: dict[str, list[str]] = {}
     for h in hypotheses_of(ws):
+        if hypothesis_id is not None and h["id"] != hypothesis_id:
+            continue
         measures = mapping(ws, "measures").get(h["id"]) or {}
         offered = {o["family"] for options in measures.values() for o in options}
         if len(h["outcome"]) != 1 or not offered & state.NEEDS_EVENT:
@@ -65,6 +69,31 @@ def event_options(ctx: Any, ws: Workspace) -> dict[str, list[str]]:
             ordered = sorted(levels, key=lambda x: (-x["count"], str(x["label"])))
             found[h["id"]] = [str(x["label"]) for x in ordered]
     return found
+
+
+def event_choice(
+    ws: Workspace, hid: str, labels: list[str], named: str | None = None
+) -> str | None:
+    """Keep a named label, or default to the rarer of two with a visible gap. Never guess among
+    several labels."""
+    if named in labels:
+        return named
+    if len(labels) > 2:
+        state.add_gap(
+            ws,
+            state.EVENT_NOT_CHOSEN,
+            hid,
+            say("event_not_chosen_many", hid=hid, labels=", ".join(map(repr, labels))),
+        )
+        return None
+    chosen = labels[-1]
+    state.add_gap(
+        ws,
+        state.EVENT_NOT_CHOSEN,
+        hid,
+        say("event_not_chosen", hid=hid, event=repr(chosen)),
+    )
+    return chosen
 
 
 def menu(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -253,25 +282,8 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
     named: dict[str, str] = {}
     for hid, labels in events.items():
         said = output.events.get(hid) if output is not None else None
-        if said in labels:
-            named[hid] = said
-        elif len(labels) > 2:
-            # several labels hold no neutral default: code never guesses the label of a claim, so
-            # no family of an event is built for it
-            state.add_gap(
-                ws,
-                state.EVENT_NOT_CHOSEN,
-                hid,
-                say("event_not_chosen_many", hid=hid, labels=", ".join(map(repr, labels))),
-            )
-        else:
-            named[hid] = labels[-1]
-            state.add_gap(
-                ws,
-                state.EVENT_NOT_CHOSEN,
-                hid,
-                say("event_not_chosen", hid=hid, event=repr(named[hid])),
-            )
+        if (chosen_event := event_choice(ws, hid, labels, said)) is not None:
+            named[hid] = chosen_event
     ws.put(state.EVENTS, named, Actor.code)
     chosen = {}
     for hid, options in open_ids.items():

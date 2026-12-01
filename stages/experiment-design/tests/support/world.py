@@ -594,7 +594,7 @@ PRELUDE_WITHOUT_H3_DEFAULT = [
 ]
 
 
-def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
+def call(ctx: StubCtx, ws: Workspace, name: str, /, **args: Any) -> Any:
     """Run the tool ``name`` on the workspace, as the agent loop does without the pipeline."""
     held = next(t for t in design_tools() if t.tool.name == name)
     with bound_workspace(ws):

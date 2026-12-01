@@ -138,16 +138,26 @@ REOPEN = (
 
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
-    """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
-    so it needs no asking; or the researcher confirmed its tier in an earlier stage of this run
-    (``_owner_confirmed``); or the researcher's role for the column implies its order
-    (a common cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's
-    answer to the timing question is no part of this: it is what asking produced."""
+    """Whether some ground already places ``name`` relative to the exposure of ``hid``.
+
+    That ground can be the published timeline, an independently checked passage, or the
+    researcher's earlier tier or causal role. Answers given at this stage's timing question
+    are tracked separately.
+    """
     held = ledger.records(ws)
     if ledger.implied_time(held, name) is not None or _owner_confirmed(held, name):
         return True
-    timeline = dataset_timeline(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    document = grounded_time(held, name)
+    if (
+        document is not None
+        and document.status == "standing"
+        and document.value in (BEFORE, AFTER)
+        and exposure
+        and set(exposure).issubset(exposures_for(ws, name))
+    ):
+        return True
+    timeline = dataset_timeline(ws)
     return bool(exposure) and all(
         timeline.precedes(name, e) or timeline.precedes(e, name) for e in exposure
     )
@@ -160,8 +170,7 @@ _EARLIER_STAGES = ("dataset", "hypothesis")
 
 def _owner_confirmed(held: list[Decision], name: str) -> bool:
     """Whether the order in force of ``name`` is a tier the researcher confirmed in an earlier
-    stage of this run. Only the researcher's word counts: an agent's order, standing on a passage
-    or not, is still asked. This stage's own answers are the timing question's (it is asked once),
+    stage of this run. This stage's own answers are the timing question's (it is asked once),
     and an answer of the researcher in an earlier stage is theirs whether the Platform handed it
     on as carried from this run or from an earlier one: asking the same column again is what the
     researcher already answered upstream. A "cannot tell" places nothing, so it gives no column
@@ -461,6 +470,18 @@ def open_orders(ws: Workspace) -> list[Ranked]:
     return sorted(found.values(), key=lambda r: r.column)
 
 
+def cannot_place_orders(ws: Workspace) -> set[str]:
+    """The open orders whose outcome the researcher said they cannot place: each stays open, a
+    stated limit, and is not asked again."""
+    held = ledger.records(ws)
+    return {
+        order_key(exposure, outcome)
+        for h in hypotheses_of(ws)
+        for exposure, outcome in product(h["exposure"], h["outcome"])
+        if answered_cannot_tell(held, outcome)
+    }
+
+
 def ranked_columns(ws: Workspace) -> list[Ranked]:
     """The lines of the question: every open order of an exposure and outcome first, then one entry
     per column with impact on some adjusting hypothesis, lowest p value first. Code computes the
@@ -492,7 +513,9 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
             old = found.get(name)
             held_by = [*(old.hypotheses if old else []), h["id"]]
             found[name] = Ranked(name, min(p, old.p_value) if old else p, held_by)
-    return [*open_orders(ws), *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
+    unplaced = cannot_place_orders(ws)
+    orders = [item for item in open_orders(ws) if item.column not in unplaced]
+    return [*orders, *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
 
 
 def timing_of(ws: Workspace, hid: str) -> tuple[bool, str]:

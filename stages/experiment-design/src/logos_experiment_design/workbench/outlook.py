@@ -93,16 +93,19 @@ def needed(ws: Workspace, hid: str) -> list[list[str]]:
 def projected(ws: Workspace, answer: dict[str, Any]) -> dict[str, Any] | None:
     """The estimate the confirmation rows would give if they gave the same value as the
     exploration rows: the value of ``answer`` with the standard error its interval implies,
-    narrowed to the number of confirmation rows; the intervals and the p value the judge reads
-    follow from them on the normal distribution. None without an estimate."""
+    scaled to the expected number of usable confirmation rows. This assumes the usable fraction
+    and information per usable row are similar across the split. None without an estimate."""
     if "estimate" not in answer:
         return None
     se = (answer["ci_high"] - answer["ci_low"]) / (2 * _Z95)
     if not se > 0:
         return None
-    rows = (split_of(ws).get("sizes") or {}).get("confirmation")
-    if rows and answer.get("n_used"):
-        se *= math.sqrt(answer["n_used"] / rows)
+    sizes = split_of(ws).get("sizes") or {}
+    exploration = answer.get("n_rows") or sizes.get("exploration")
+    confirmation = sizes.get("confirmation")
+    if exploration and confirmation:
+        # The ratio of usable counts under the same usable fraction is the split size ratio.
+        se *= math.sqrt(exploration / confirmation)
     value = answer["estimate"]
     return {
         "metric": answer.get("metric"),

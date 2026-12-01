@@ -109,6 +109,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: họ {family} cần biết số mức của yếu tố nghiên cứu; hãy gọi show_levels với "
         "[{quoted}] trước",
     ),
+    "population_filters_empty": (
+        "{hid}: the row filters on {column} keep no row together, because every filter holds at "
+        "once; give one filter that lists every level or the range to keep",
+        "{hid}: các bộ lọc dòng trên {column} cộng lại không giữ dòng nào, vì mọi bộ lọc cùng "
+        "áp dụng; hãy dùng một bộ lọc liệt kê đủ các mức hoặc khoảng cần giữ",
+    ),
     "exposure_levels_dropped": (
         "{hid}: the population filter on {exposure} drops {dropped}, which the contrast "
         "compares; keep the reference and comparison levels ({kept} are kept now)",

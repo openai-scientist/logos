@@ -24,7 +24,7 @@ from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import names, programs, releases
-from logos_experiment_design.plan import current_diagnosis
+from logos_experiment_design.plan import current_diagnosis, main_program
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.science import diagnosis as science
@@ -277,7 +277,9 @@ def _needed(
     Every release keeps the ``rows`` argument of the main release."""
     found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
     for hid in ids:
-        main = mapping(ws, "programs")[hid]
+        program = main_program(ws, hid)
+        assert program is not None
+        main = program.model_dump(mode="json")
         main_args = releases.relations_args(ws, main)
         held = {c["name"] for c in main_args["columns"]}
         rows = [("main", main, main_args)]
@@ -354,8 +356,9 @@ def _diagnose_one(
     settings = ctx.settings
     limits = limits_of(ws)
     variables = ws.get("variables")
-    program = programs.current(ws, hid)
-    assert program is not None
+    current = programs.current(ws, hid)
+    program = main_program(ws, hid)
+    assert current is not None and program is not None
     rule = mapping(ws, "decision_rules")[hid]
     seed = settings.golden_seed
 
@@ -368,7 +371,7 @@ def _diagnose_one(
         card = twin.twin_card(answer, variables, limits.min_cell)
         return release, card, answer, twin_size(ws, int(answer["complete"]))
 
-    status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
+    status: dict[str, Any] = {"program_sha256": programs.sha(current), "forks": {}}
     release, card, answer, n = twin_of(rows[0][2])
     exposures = releases.exposures_of_all(ws)
     sent = program.model_copy(
@@ -390,7 +393,7 @@ def _diagnose_one(
     # every different program of this hypothesis that did not compute: set_aside needs two
     failed = (mapping(ws, "compile_status").get(hid) or {}).get("failed_shas") or []
     status["failed_shas"] = sorted(
-        {*failed, programs.repair_sha(program)} if status["main"] != "ok" else failed
+        {*failed, programs.repair_sha(current)} if status["main"] != "ok" else failed
     )
     fork_programs = dict(programs.fork_programs(ws, hid))
     for name, _, args in rows[1:]:
@@ -525,12 +528,25 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             return refuse(reason)
         if hid not in mapping(ws, "programs"):
             return refuse(f"{hid}: set the program first")
-        if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is None:
-            return refuse(
-                f"{hid}: no smallest effect that matters is stated yet, and the diagnosis needs "
-                "it; ask_margin asks the researcher"
-            )
+    rules = mapping(ws, "decision_rules")
+    no_margin = [hid for hid in ids if (rules.get(hid) or {}).get("sesoi") is None]
+    ids = [hid for hid in ids if hid not in no_margin]
     done: dict[str, Any] = {}
+    # no smallest effect that matters: nothing is wrong, the power just has no effect to be
+    # measured at, so the call says what the design already has and what a margin would add
+    unpowered = {
+        hid: (
+            "no power computed: no smallest effect that matters is stated. The program "
+            + (
+                "was already checked on a twin table. "
+                if current_diagnosis(ws, hid)
+                else "has no check on a twin table yet; set it again to run it. "
+            )
+            + "The plan can go on without a margin; ask_margin only when the researcher can "
+            "say which size would matter to them."
+        )
+        for hid in no_margin
+    }
     # a light diagnosis (the twin and the golden output, no power) is diagnosed in full
     stored = [
         hid
@@ -557,6 +573,8 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
         if settle_label(ws, hid, entry):
             done[hid]["label_set_by_code"] = label_for(ws, hid, entry)
     result: dict[str, Any] = {"diagnosed": done}
+    if unpowered:
+        result["not_powered"] = unpowered
     if stored:
         result["stored"] = (
             f"{', '.join(stored)}: the diagnosis already matches the program, SESOI, direction and "

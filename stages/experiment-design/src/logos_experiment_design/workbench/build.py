@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from logos_analysis import twin
+from logos_analysis import rival_contrast, twin
 from logos_analysis.finding import DIAGRAM_GAPS
 from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
@@ -40,8 +40,11 @@ from logos_experiment_design import (
 )
 from logos_experiment_design.plan import (
     PLAN_ID,  # noqa: F401  (the plan the design feeds)
+    current_diagnosis,
     label_reason,
+    main_program,
     on_common_rows,
+    robustness_forks,
 )
 from logos_experiment_design.problem_words import say as say_problem
 from logos_experiment_design.science.diagnosis import DiagnosisError
@@ -77,11 +80,13 @@ from logos_experiment_design.workspace import (
     DIRECTIONS,
     diagnosis_alpha,
     hypotheses_of,
+    hypothesis_of,
     limits_of,
     mapping,
     margin_said,
     population_choice,
     put,
+    timeline_of,
     variables_of,
     word_labels,
 )
@@ -295,6 +300,84 @@ def _proposal_limits(ws: Workspace, h: dict[str, Any], refused: dict[str, str]) 
             f"{hid}.{column}",
             say("proposed_column_refused", hid=hid, column=column, why=why),
         )
+
+
+def _population_order_limits(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
+    """The limit of rows chosen by a column the timeline places after the exposure: the exposure
+    may have changed who is kept. The filter stays; the plan states it. Only a recorded order
+    counts, never the name of a column."""
+    # the columns of the hypothesis itself: the timeline does not place a derived exposure
+    exposures = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    own = {*exposures, *row.get("exposure", []), *row.get("outcome", [])}
+    timeline = timeline_of(ws)
+    for column in dict.fromkeys(f["variable"] for f in row.get("population") or []):
+        before = [e for e in exposures if column not in own and timeline.precedes(e, column)]
+        if before:
+            state.add_gap(
+                ws,
+                "population_after_exposure",
+                f"{hid}.{column}",
+                say(
+                    "population_after_exposure",
+                    hid=hid,
+                    column=column,
+                    exposure=", ".join(before),
+                ),
+            )
+
+
+def refresh_forecasts(ctx: RunContext, ws: Workspace, hid: str) -> None:
+    """How well each rival test of ``hid`` tells its two worlds apart, forecast on the rows the
+    plan carries for it now (``logos_analysis.rival_contrast``). A design that did not change keeps
+    its forecast and costs nothing. A design with no answer on the exploration rows says that the
+    forecast is not computed and why; nothing here blocks."""
+    held = choices.fork_choices(ws, hid)
+    changed = False
+    for fork in robustness_forks(ws, hid):
+        names = [
+            n
+            for n in (fork["name"], *fork.get("also", []))
+            if ((held.get(n) or {}).get("rival") or {}).get("contrast")
+        ]
+        if not names:
+            continue
+        program = fork["program"]
+        key = programs.sha(program.model_copy(update={"experiment_id": hid}))
+        row = programs.versioned(program.model_dump(mode="json"))
+        for name in names:
+            chosen = held[name]
+            contrast = chosen["rival"]["contrast"]
+            if chosen.get("forecast_for") == key:
+                continue
+            asked = {k: v for k, v in contrast.items() if k != "discrimination"}
+            found = {**asked, "discrimination": _discrimination(ctx, ws, hid, asked, row)}
+            held[name] = {
+                **chosen,
+                "rival": {**chosen["rival"], "contrast": found},
+                "forecast_for": key,
+            }
+            changed = True
+    if changed:
+        ws.put(state.FORKS, {**(ws.get(state.FORKS) or {}), hid: held}, Actor.code)
+        choices.apply_robustness(ws, hid)
+
+
+def _discrimination(
+    ctx: RunContext, ws: Workspace, hid: str, contrast: dict[str, Any], row: dict[str, Any]
+) -> dict[str, Any]:
+    split = releases.rows_arg(ws)
+    answer = explore_row(ctx, ws, hid, row, split) if split else None
+    if not answer or "error" in answer:
+        return {"not_computed": (answer or {}).get("error", "the table has no exploration rows")}
+    if contrast["rows"] == "confirmation":
+        found = outlook.projected(ws, answer)
+        se = found["se"] if found else None
+    else:
+        width = answer["ci_high"] - answer["ci_low"]
+        se = width / (2 * 1.959964) if width > 0 else None
+    if se is None:
+        return {"not_computed": "the answer has no interval"}
+    return rival_contrast.discrimination(contrast, se)
 
 
 def _population_words(h: dict[str, Any]) -> str:
@@ -537,9 +620,14 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     statement = margin.read(ws, hid, ctx) or {}
     stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
+    margin_state = ledger.margin_state(ws, hid)
+    source = None
     if has_margin:
+        source = _margin_source(ws, hid)
         state.drop_gaps(ws, "sesoi_not_set", hid)
     else:
+        if margin_state == "asked_none":
+            source = "the researcher stated no smallest effect that matters"
         state.add_gap(
             ws,
             "sesoi_not_set",
@@ -547,16 +635,11 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
             say("sesoi_not_set", hid=hid),
         )
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
-    if not has_margin and direction == "≈ 0":
-        # a prediction of no effect beyond a margin cannot be tested without the margin
-        direction = "!= 0"
     rule = {
         "sesoi": float(stated) if has_margin else None,
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
-        "sesoi_state": ledger.margin_state(ws, hid),
-        "sesoi_source": _margin_source(ws, hid)
-        if has_margin
-        else "the researcher stated no smallest effect that matters",
+        "sesoi_state": margin_state,
+        "sesoi_source": source,
         # where the researcher gave the margin when it is an earlier answer used again
         **(
             {"sesoi_carried": statement["carried"]}
@@ -611,7 +694,7 @@ def _without_one(program: Any, card: Any, frame: Any, seed: int) -> str:
 def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any] | None:
     """The twin and the golden output of the program of ``hid``; the card and the program when it
     computes, else ``None`` with the gap."""
-    program = programs.current(ws, hid)
+    program = main_program(ws, hid)
     assert program is not None
     args = releases.relations_args(ws, program.model_dump(mode="json"))
     if reason := releases.release_missing(ctx, ws, [args]):
@@ -689,7 +772,7 @@ def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
     program, smallest effect, direction and level. The rows, the seed and the settings of a stage
     run do not change, so measuring again would give the same entry after the same minutes. None
     when the design or what it is judged on differs from every diagnosis made."""
-    program = programs.current(ws, hid)
+    program = main_program(ws, hid)
     rule = mapping(ws, "decision_rules").get(hid) or {}
     if program is None:
         return None
@@ -854,6 +937,44 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
             )
         state.add_gap(ws, kind, hid, text)
     ws.put(state.FIRST_ANSWERS, {**(ws.get(state.FIRST_ANSWERS) or {}), hid: stored}, Actor.code)
+
+
+def refresh_cohort_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
+    """Rebuild the twin and first answer when a comparison changes the main program's rows, and
+    the forecast of each rival test whose rows changed."""
+    refresh_forecasts(ctx, ws, hid)
+    if current_diagnosis(ws, hid) is not None or main_program(ws, hid) is None:
+        return
+    for name in ("diagnosis", state.FIRST_ANSWERS, state.TRIED):
+        held = mapping(ws, name)
+        if hid in held:
+            put(ws, name, {key: value for key, value in held.items() if key != hid}, Actor.code)
+    for kind in (
+        "diagnosis_not_done",
+        "power_not_measured",
+        SYNTHETIC_OUTCOME,
+        state.NO_EXPLORATION_ROWS,
+        state.FIRST_ANSWER_NOT_COMPUTED,
+    ):
+        state.drop_gaps(ws, kind, hid)
+    made = _light_diagnosis(ctx, ws, hid)
+    rules = mapping(ws, "decision_rules")
+    if rule := rules.get(hid):
+        reason = NOT_MEASURED_YET if rule.get("sesoi") is not None else label_reason(ws, hid, rule)
+        put(
+            ws,
+            "decision_rules",
+            {**rules, hid: {**rule, "label": "exploratory", "label_reason": reason}},
+            Actor.code,
+        )
+    if made is not None:
+        _first_answer(ctx, ws, hid, *made)
+        _reuse_measured(ws, hid)
+        # the tried designs went with the old rows; the researcher still sees what adjusting changes
+        program = main_program(ws, hid)
+        if program is not None and program.covariates and releases.rows_arg(ws) is not None:
+            try_adjustment(ctx, ws, hid, [], "code")
+    sync_diagnosis_gap(ws)
 
 
 def _computes_without_one(
@@ -1329,6 +1450,7 @@ def build_hypothesis(
         return
     put(ws, "programs", {**mapping(ws, "programs"), hid: row}, Actor.code)
     _diagram_gap(ws, h)
+    _population_order_limits(ws, hid, row)
     # with an entry code adds its comparison designs to the plan (no adjustment, every column that
     # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit; the
     # entry holds the agent's own forks and negative control that hold on this program
@@ -1361,6 +1483,7 @@ def build_hypothesis(
             # the power is measured for the design that is locked, not after every answer; a
             # design this stage run measured already keeps its power
             _reuse_measured(ws, hid)
+    refresh_forecasts(ctx, ws, hid)
     sync_diagnosis_gap(ws)
 
 

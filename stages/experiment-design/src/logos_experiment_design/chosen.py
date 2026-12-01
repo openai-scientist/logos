@@ -113,6 +113,11 @@ def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[s
     out = []
     for found in findings_for(ws, hid):
         method = found.get("method")
+        if method and method.get("program"):
+            # the node ran on the exploration rows; what the plan takes from it is the method, and
+            # the rows of the confirmatory analysis are the plan's own
+            kept = {k: v for k, v in method["program"].items() if k != "rows"}
+            method = {**method, "program": kept}
         entry: dict[str, Any] = {
             "node_id": found["node_id"],
             "line": found.get("line") or found["node_id"],
@@ -147,7 +152,7 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
             lines.append(
                 w["code"].format(
                     nid=a["node_id"],
-                    line=f'{w["tag"]}: {a["line"]}',
+                    line=f"{w['tag']}: {a['line']}",
                     sha=(method.get("code_sha256") or "")[:12],
                     mods=", ".join(method.get("imports") or []) or w["no_module"],
                     aid=a["analysis_id"],
@@ -158,7 +163,7 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
         lines.append(
             w["differs" if a["differs"] else "same"].format(
                 nid=a["node_id"],
-                line=f'{w["tag"]}: {a["line"]}',
+                line=f"{w['tag']}: {a['line']}",
                 family=str(ran.get("family") or "").replace("_", " "),
                 covs=", ".join(ran.get("covariates") or []) or w["nothing"],
                 hid=hid,

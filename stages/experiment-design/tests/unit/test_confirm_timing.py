@@ -435,6 +435,41 @@ def test_a_column_the_researcher_called_a_common_cause_is_placed_before_the_expo
         assert "Country" in ledger.order_conflicts(ws)
 
 
+def test_only_independently_supported_document_timing_is_left_out_of_the_question(at_timing):
+    from logos_contract.handoff_decisions import TimeReading, grounded_time
+    from logos_engine.decisions import note
+    from logos_engine.harness import bound_workspace
+
+    ctx, ws = at_timing
+    with bound_workspace(ws):
+        for column, agrees in (("Country", True), ("WorkExp", False)):
+            note(
+                ws,
+                kind=COLUMN_TIME,
+                subject=column,
+                value="before",
+                by="agent",
+                stage="dataset",
+                reason="The documentation places the measurement before the exposure.",
+                evidence_refs=[f"codebook:{column}"],
+                verified=True,
+                time_reading=TimeReading(
+                    ref=f"codebook:{column}",
+                    tier="before" if agrees else "unknown",
+                    sentence="The measurement was taken before exposure." if agrees else "",
+                    agrees=agrees,
+                ),
+            )
+        assert grounded_time(ledger.records(ws), "Country") is not None
+        assert grounded_time(ledger.records(ws), "WorkExp") is None
+
+    result = asked(ctx, ws, ("agent", "approve", ""))
+
+    assert result["ok"]
+    assert "Country" not in ws.get("timing")["asked"]
+    assert "WorkExp" in ws.get("timing")["asked"]
+
+
 @pytest.mark.parametrize(
     ("said", "stage", "in_force_by", "asked_again"),
     [
@@ -492,6 +527,34 @@ def test_a_tier_the_researcher_confirmed_in_an_earlier_stage_is_not_asked_again(
     assert "WorkExp" in ws.get(KEY)["asked"]
     limits = entry_of(ws).get("timing_cannot_tell") or []
     assert ("Country" in limits) is (said == "unknown")
+
+
+def test_an_order_the_researcher_cannot_tell_is_not_asked_again_and_stays_open(at_timing):
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design.timing import KEY, open_orders, order_key, ranked_columns
+    from logos_experiment_design.workspace import hypothesis_of
+
+    ctx, ws = at_timing
+    with bound_workspace(ws):
+        hypothesis = hypothesis_of(ws, "H1")
+        exposure, outcome = hypothesis["exposure"][0], hypothesis["outcome"][0]
+    line = order_key(exposure, outcome)
+    world.open_timeline(ws, exposure, outcome)
+
+    asked(ctx, ws, ("researcher", "reject", "I do not know this."))
+    assert line in ws.get(KEY)["asked"]  # positive control: an open order is asked
+
+    ws.put(KEY, None, Actor.code)  # a redo of the stage: the records stay, the question not
+    with bound_workspace(ws):
+        assert line in {item.column for item in open_orders(ws)}  # nothing was confirmed
+        assert line not in {item.column for item in ranked_columns(ws)}
+
+    asked(ctx, ws)
+
+    held = ws.get(KEY)
+    assert line not in held["asked"]
+    assert line in {entry["column"] for entry in held["decided_by_code"]}  # still a stated limit
 
 
 def test_timing_is_confirmed_when_the_researcher_answered_even_if_the_plan_does_not_follow(

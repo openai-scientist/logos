@@ -206,6 +206,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: các dòng agent đã chọn không còn đúng với thiết kế hiện tại ({why}), nên thiết "
         "kế đọc mọi dòng; set_population sẽ chọn lại",
     ),
+    "population_after_exposure": (
+        "{hid}: the rows are chosen by {column}, which the timeline places after {exposure}; "
+        "{exposure} may have changed who is kept, so choosing rows by it can bias the estimate; "
+        "this stays a limit",
+        "{hid}: các dòng được chọn theo {column}, cột mà dòng thời gian xếp sau {exposure}; "
+        "{exposure} có thể đã làm thay đổi ai được giữ lại, nên chọn dòng theo cột này có thể "
+        "làm lệch ước lượng; đây vẫn là một giới hạn",
+    ),
     "population_not_filtered": (
         "{problem}; in this run set_population sets it. Left as it is, the plan locks and says "
         "that the result speaks for every row",
@@ -318,6 +326,7 @@ KIND_LABELS = {
     "family_ignores_covariates": "họ mô hình không điều chỉnh",
     "choice_not_applied": "lựa chọn chưa áp dụng được",
     "population_not_filtered": "chưa lọc dòng",
+    "population_after_exposure": "chọn dòng theo cột sau yếu tố nghiên cứu",
     "few_rows_per_parameter": "ít dòng cho mỗi tham số",
     "protocol_missing": "thiếu quy trình",
     "student_forecast_missing": "thiếu dự đoán của học sinh",

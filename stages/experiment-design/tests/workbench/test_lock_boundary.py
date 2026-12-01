@@ -146,6 +146,7 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
         # positive control: with no statement and no record the design has no margin
         assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
         states = [mapping(ws, "decision_rules")["H1"]["sesoi_state"]]
+        assert assemble(ws).hypotheses[0]["decision_rule"]["sesoi_source"] is None
         for value, reason in ((None, "not known"), (1.0, "1 point on the scale")):
             ledger.write(
                 ws,
@@ -159,6 +160,7 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
             build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
             rule = mapping(ws, "decision_rules")["H1"]
             states.append(rule["sesoi_state"])
+            assert assemble(ws).hypotheses[0]["decision_rule"]["sesoi_source"]
     assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
     assert states == ["not_asked", "asked_none", "stated"]
 

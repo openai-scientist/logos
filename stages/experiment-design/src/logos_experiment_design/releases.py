@@ -529,7 +529,23 @@ def level_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str
     for variable, field, labels in wanted:
         if variable not in made and variable in known:
             found += label_problems(ws, hid, variable, field, labels)
-    return found or exposure_level_problems(ws, hid, program)
+    return found or empty_row_problems(hid, program) or exposure_level_problems(ws, hid, program)
+
+
+def empty_row_problems(hid: str, program: dict[str, Any]) -> list[str]:
+    """The filters of one column that no row can meet together: every filter holds at once, so two
+    level sets that share no label, or ranges that do not overlap, keep nothing."""
+    by_column: dict[str, list[dict[str, Any]]] = {}
+    for item in program.get("population") or []:
+        by_column.setdefault(item["variable"], []).append(item)
+    found = []
+    for column, filters in by_column.items():
+        kept = [{str(x).strip() for x in f["levels"]} for f in filters if f.get("levels")]
+        lows = [f["min"] for f in filters if f.get("min") is not None]
+        highs = [f["max"] for f in filters if f.get("max") is not None]
+        if (kept and not set.intersection(*kept)) or (lows and highs and max(lows) > min(highs)):
+            found.append(say("population_filters_empty", hid=hid, column=column))
+    return found
 
 
 def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:

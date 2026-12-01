@@ -51,6 +51,61 @@ def test_a_column_the_researcher_said_the_exposure_changed_is_refused_whatever_t
     assert ws.get(state.ADJUSTMENT) is None
 
 
+def test_a_fork_with_a_later_column_does_not_condition_the_main_cohort(tmp_path):
+    from logos_experiment_design.plan import current_diagnosis, main_program, robustness_forks
+
+    ctx, ws, columns = _open_country(tmp_path, "changed")
+    main = main_program(ws, "H1")
+    diagnosis = current_diagnosis(ws, "H1")
+    result = world.call(
+        ctx,
+        ws,
+        "set_fork",
+        hypothesis_id="H1",
+        name="later_adjustment",
+        covariates=[*main.covariates, *columns],
+        change="Adds the later column to the model.",
+        reason="Checks the result of deliberately conditioning on a later measurement.",
+    )
+
+    assert "error" not in result
+    fork = next(f for f in robustness_forks(ws, "H1") if f["name"] == "later_adjustment")
+    assert set(columns) <= set(fork["program"].covariates)
+    assert result["main_complete_on"] == main.complete_on
+    assert main_program(ws, "H1") == main
+    assert current_diagnosis(ws, "H1") == diagnosis
+
+
+def test_a_fork_that_changes_shared_complete_cases_refreshes_the_lock_evidence(tmp_path):
+    from logos_experiment_design.plan import current_diagnosis, main_program
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, _ = _open_country(tmp_path, "changed")
+    main = main_program(ws, "H1")
+    before = current_diagnosis(ws, "H1")
+    assert before is not None and before["light"]
+    assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
+    result = world.call(
+        ctx,
+        ws,
+        "set_fork",
+        hypothesis_id="H1",
+        name="different_adjustment",
+        covariates=[*main.covariates[:-1], "AISelect"],
+        change="Trades an adjustment column for AI selection.",
+        reason="Compares the two adjustment sets on the same complete rows.",
+    )
+
+    assert "error" not in result
+    assert "AISelect" in result["main_complete_on"]
+    assert "AISelect" in main_program(ws, "H1").complete_on
+    new = current_diagnosis(ws, "H1")
+    assert new is not None and new["light"]
+    assert new["program_sha256"] != before["program_sha256"]
+    assert ws.get(state.FIRST_ANSWERS)["H1"]["program_sha256"] == new["program_sha256"]
+    assert world.lock(ctx, ws)["ok"]
+
+
 @pytest.mark.parametrize("agent_set", [True, False])
 def test_the_agents_set_is_the_main_set_and_only_what_it_chose_becomes_the_researchers(
     tmp_path, agent_set
@@ -564,6 +619,13 @@ def test_a_rival_has_a_locked_design_with_its_predictions_or_the_agents_reason_o
         assert "error" in fork(send)
     assert ws.get(state.FORKS) is None and ws.get("rival_untested") is None
 
+    about_country = "The table does not establish whether country precedes pay."
+    assert "error" not in fork(
+        {"hypothesis_id": "H1", "rival": design["rival"], "no_test_reason": about_country}
+    )
+    assert "error" in fork({**design, "contrast": overlapping})
+    assert assemble(ws).hypotheses[0]["rivals"][0]["test"] == {"none": about_country}
+
     distinct = {
         "unit": "points",
         "hypothesis": {"expected": 1.0, "low": 0.5},
@@ -571,6 +633,7 @@ def test_a_rival_has_a_locked_design_with_its_predictions_or_the_agents_reason_o
     }
     told_contrast = fork({**design, "contrast": distinct})
     assert "error" not in told_contrast
+    assert assemble(ws).hypotheses[0]["rivals"][0]["test"]["contrast"]["unit"] == "points"
     held = mapping(ws, "robustness")["H1"]["forks"][0]["rival"]["contrast"]
     assert held["rows"] == "confirmation" and held["rival"]["high"] == 0.25
     assert 0.5 < held["discrimination"]["power"] <= 1.0

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from logos_analysis.verdict import verdict_at_alpha
 from logos_contract.handoff_decisions import EXPOSURE_FORM
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
@@ -118,6 +119,30 @@ def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
         assert 0 < answer["n_used"] <= answer["n_rows"]
 
 
+@pytest.mark.parametrize(
+    ("prediction", "expected"), [("≈ 0", "inconclusive"), ("!= 0", "supported")]
+)
+def test_a_locked_question_with_no_margin_keeps_its_original_prediction(
+    tmp_path, prediction, expected
+):
+    hypotheses = world.set_dict()
+    hypotheses["hypotheses"][0]["prediction"] = prediction
+    _, ws, _ = _built(tmp_path, hypothesis_set=hypotheses)
+    hypothesis = assemble(ws).hypotheses[0]
+    rule = hypothesis["decision_rule"]
+    estimate = {
+        "value": 2.0,
+        "se": 0.2,
+        "p_value": 1e-20,
+        "ci_low": 1.61,
+        "ci_high": 2.39,
+        "ci90_low": 1.67,
+        "ci90_high": 2.33,
+    }
+    assert (rule["direction"], rule["sesoi"]) == (prediction, None)
+    assert verdict_at_alpha(estimate, hypothesis["interpretation"], rule) == expected
+
+
 def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_design(tmp_path):
     from logos_experiment_design.tools.family import ColumnGround, SetArgs, _set
     from logos_experiment_design.tools.workbench_rules import candidates_of
@@ -141,6 +166,27 @@ def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_d
     assert claim(after)["covariates"] == [] and claim(after)["value"]
     # positive control: the plan before the change foresaw the claim of its own design
     assert claim(before)["covariates"] != []
+    fitted = next(h["program"] for h in after.hypotheses if h["id"] == hid)
+    assert fitted["complete_on"]
+    diagnosis = after.design_diagnosis
+    release_id = diagnosis["hypotheses"][hid]["twin"]["releases"][0]
+    release = next(r["args"] for r in diagnosis["releases"] if r["id"] == release_id)
+    assert set(fitted["complete_on"]) <= {c["name"] for c in release["columns"]}
+    assert set(release["rows"]["parts"]) == {"exploration", "reserve"}
+
+
+def test_confirmation_projection_keeps_the_complete_case_fraction(tmp_path):
+    from logos_experiment_design.workbench.outlook import projected
+
+    _, ws = world.world(tmp_path)
+    ws.put("split", {"sizes": {"exploration": 400, "confirmation": 600}}, state.Actor.code)
+    exploration = {"estimate": 0.5, "ci_low": 0.108, "ci_high": 0.892, "n_rows": 400}
+    full = projected(ws, {**exploration, "n_used": 400})
+    filtered = projected(ws, {**exploration, "n_used": 80})
+    expected_se = 0.2 * (80 / 120) ** 0.5
+    assert full["se"] == pytest.approx(expected_se, abs=1e-5)
+    assert filtered["se"] == pytest.approx(expected_se, abs=1e-5)
+    assert filtered["ci_low"] == pytest.approx(0.5 - 0.392 * (80 / 120) ** 0.5)
 
 
 def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
@@ -248,7 +294,7 @@ def test_a_confounder_role_stands_only_on_a_confirmed_order_and_every_adjusted_c
     ctx, ws, _ = _built(tmp_path)
     grounds = timing.covariate_grounds(ws, "H1")
     assert grounds  # positive control: the default set adjusts for some column
-    for column, row in grounds.items():
+    for row in grounds.values():
         assert {"role", "by", "ground", "timing"} <= set(row)
         if row["role"] == "confounder":
             assert row["timing"] == "confirmed"
@@ -278,7 +324,9 @@ def test_a_design_that_does_not_adjust_still_asks_the_timing_of_a_column_related
     column = "ZZ_unplaced"
     with bound_workspace(ws):
         assert column not in {r.column for r in timing.ranked_columns(ws)}  # control
-        monkeypatch.setattr(timing, "impact_of", lambda _ws, hid: {column: 0.01} if hid == "H1" else {})
+        monkeypatch.setattr(
+            timing, "impact_of", lambda _ws, hid: {column: 0.01} if hid == "H1" else {}
+        )
         assert "H1" in next(r for r in timing.ranked_columns(ws) if r.column == column).hypotheses
         assert timing.unadjusted_columns(ws, "H1") == [column]
         assert column in confirm_words(ws)
@@ -291,7 +339,14 @@ def _all_families():
 
 
 def _rate_world(
-    tmp_path, claim_type="association", *, measures=None, family="linear_regression", drop=()
+    tmp_path,
+    claim_type="association",
+    *,
+    measures=None,
+    family="linear_regression",
+    drop=(),
+    raw_pair=False,
+    outcome="ConvertedCompYearly",
 ):
     """H2 asks whether more satisfaction goes with more pay; the question is about satisfaction per
     year of experience, which no column holds."""
@@ -300,7 +355,11 @@ def _rate_world(
         h["outcome"] = ["ConvertedCompYearly"]
         h["variables"] = [v if v != "JobSat" else "ConvertedCompYearly" for v in h["variables"]]
     h2 = body["hypotheses"][1]
-    h2["exposure"] = ["JobSat"]
+    h2["outcome"] = [outcome]
+    if outcome == "RemoteWork":
+        body["hypotheses"][0]["exposure"] = ["WorkExp"]
+    h2["variables"] = list(dict.fromkeys([*h2["variables"], outcome]))
+    h2["exposure"] = ["JobSat", "WorkExp"] if raw_pair else ["JobSat"]
     h2["variables"] = ["JobSat", *[v for v in h2["variables"] if v != "RemoteWork"]]
     h2["claim_type"] = claim_type
     if claim_type == "causal":
@@ -311,8 +370,19 @@ def _rate_world(
 
 
 @pytest.mark.parametrize("claim_type", ["association", "causal"])
+@pytest.mark.parametrize(
+    ("raw_pair", "outcome", "event"),
+    [
+        (False, "ConvertedCompYearly", None),
+        (True, "ConvertedCompYearly", None),
+        (True, "RemoteWork", "Remote"),
+        (True, "RemoteWork", None),
+        (True, "EdLevel", "Master"),
+        (True, "EdLevel", None),
+    ],
+)
 def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as_the_agents(
-    tmp_path, claim_type
+    tmp_path, claim_type, raw_pair, outcome, event
 ):
     """The agent derives the exposure of H2 as a ratio: the estimand, the program and the plan name
     the derived column, the program holds the transform, and the lock question lists the choice as
@@ -321,18 +391,77 @@ def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as
 
     from logos_experiment_design.plan import lock_for
 
-    ctx, ws, _ = _rate_world(tmp_path, claim_type)
+    ctx, ws, _ = _rate_world(tmp_path, claim_type, raw_pair=raw_pair, outcome=outcome)
+    if event is not None:
+        ws.put(state.EVENTS, {**(ws.get(state.EVENTS) or {}), "H2": event}, state.Actor.code)
     into, why = "JobSat_per_year", "the claim is about satisfaction for each year worked"
     send = {"hypothesis_id": "H2", "kind": "ratio", "variables": ["JobSat", "WorkExp"]}
     send["into"] = into
     # positive control: a name the table already has is refused and nothing changes
     refused = world.call(ctx, ws, "derive_variable", **{**send, "into": "WorkExp"}, reason=why)
     assert "error" in refused and ws.get("derived_choices") is None
-    assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+    if raw_pair:
+        assert ws.get("programs").get("H2") is None
+        assert ws.get(state.MENU)["H2"] == []
+        # A failed first design must not publish partial estimands or disturb other hypotheses.
+        prior = {
+            name: ws.get(name)
+            for name in (
+                "estimands",
+                "protocols",
+                "dags",
+                "programs",
+                "robustness",
+                "decision_rules",
+                "diagnosis",
+                state.FIRST_ANSWERS,
+                state.TRIED,
+                state.KEY,
+                state.MENU,
+                "families",
+                "measures",
+                state.GAPS,
+                state.EVENT_OPTIONS,
+                state.EVENTS,
+            )
+        }
+        shifts = ws.get("unit_shifts")
+        ws.put(
+            "unit_shifts",
+            [{"column": "JobSat", "by": "Country", "levels": ["US"]}],
+            state.Actor.code,
+        )
+        failed = world.call(ctx, ws, "derive_variable", **send, reason=why)
+        assert "error" in failed
+        assert ws.get("derived_choices").get("H2") is None
+        for name, value in prior.items():
+            assert ws.get(name) == value, name
+        ws.put("unit_shifts", shifts, state.Actor.code)
+    else:
+        assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
     made = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    if outcome == "EdLevel" and event is None:
+        assert "error" in made
+        assert ws.get("programs").get("H2") is None
+        assert "H2" not in (ws.get(state.EVENTS) or {})
+        return
     assert "error" not in made, made
     program = ws.get("programs")["H2"]
     assert program["exposure"] == [into]
+    if outcome != "ConvertedCompYearly":
+        labels = ws.get(state.EVENT_OPTIONS)["H2"]
+        assert event in labels if event is not None else len(labels) == 2
+        assert ws.get(state.EVENTS)["H2"] == (event if event is not None else labels[-1])
+        assert program["family"] == "logistic_regression"
+        if event is None:
+            assert any(
+                g["kind"] == state.EVENT_NOT_CHOSEN and g["field"] == "H2"
+                for g in state.stored_gaps(ws)
+            )
+        if len(labels) == 2:
+            assert program["event_level"] == ws.get(state.EVENTS)["H2"]
+        else:
+            assert program["event_level"] == "1"
     assert ws.get("estimands")["H2"]["exposure"] == {"variable": into, "contrast": "per unit"}
     assert {"kind": "ratio", "variables": ["JobSat", "WorkExp"], "into": into} in [
         {k: t[k] for k in ("kind", "variables", "into")} for t in program["transforms"]
@@ -341,7 +470,7 @@ def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as
     assert not [g for g in state.stored_gaps(ws) if g["kind"] == "design_not_built"]
     if claim_type == "causal":
         dag = ws.get("dags")["H2"]
-        assert [into, "ConvertedCompYearly"] in [list(e) for e in dag["edges"]]
+        assert [into, outcome] in [list(e) for e in dag["edges"]]
         assert "WorkExp" not in dag["adjustment_set"] and "JobSat" not in dag["adjustment_set"]
     with bound_workspace(ws):
         record = in_force(ledger.records(ws), EXPOSURE_FORM, "H2")
@@ -352,9 +481,30 @@ def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as
     assert listed[record.id]["by"] == "agent" and listed[record.id]["subject"] == "H2"
     item = next(h for h in plan.hypotheses if h["id"] == "H2")
     assert item["program"]["exposure"] == [into] and lock.program_hash
-    # taking it away puts the raw column back
-    assert "error" not in world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
-    assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+    # Invalid and repeated requests leave the derived program and its family consistent.
+    menu = ws.get(state.MENU)["H2"]
+    refused = world.call(ctx, ws, "derive_variable", **{**send, "into": "WorkExp"}, reason=why)
+    assert "error" in refused
+    repeated = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    assert "error" not in repeated, repeated
+    assert ws.get("programs")["H2"] == program
+    assert ws.get(state.MENU)["H2"] == menu
+    removed = world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
+    if raw_pair:
+        # Removing the ratio cannot produce a raw design: the valid ratio is restored.
+        assert "error" in removed
+        assert ws.get("programs")["H2"] == program
+        assert ws.get(state.MENU)["H2"] == menu
+        assert ws.get(state.KEY)["families"]["H2"] == program["family"]
+        assert ws.get("derived_choices")["H2"]["into"] == into
+        if outcome == "RemoteWork" and event is None:
+            assert any(
+                g["kind"] == state.EVENT_NOT_CHOSEN and g["field"] == "H2"
+                for g in state.stored_gaps(ws)
+            )
+    else:
+        assert "error" not in removed, removed
+        assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
 
 
 def test_a_derived_exposure_takes_the_menu_of_a_scale_and_the_family_that_no_longer_fits_goes(

@@ -68,12 +68,32 @@ def _put(ws: Any, hid: str, value: dict[str, Any] | None) -> None:
     ws.put(derived.KEY, {**held, **({hid: value} if value is not None else {})}, Actor.code)
 
 
-def _refit(ws: Any, hid: str) -> str | None:
+def _refit(ctx: RunContext, ws: Any, hid: str) -> str | None:
     """The families and the menu of ``hid`` read the derived column's dictionary row, as a number on
     a scale, in place of the raw column's. A family the new menu does not hold is replaced by the
     first of it, as code does when nobody chose; the replaced family is returned."""
     derived.refit(ws, hid)
+    events = mapping(ws, state.EVENT_OPTIONS)
+    labels = events.get(hid)
+    needs_event = any(
+        o["family"] in state.NEEDS_EVENT
+        for options in (mapping(ws, "measures").get(hid) or {}).values()
+        for o in options
+    )
+    if labels is None and needs_event:
+        labels = families.event_options(ctx, ws, hypothesis_id=hid).get(hid)
+        if labels:
+            ws.put(state.EVENT_OPTIONS, {**events, hid: labels}, Actor.code)
+    named = mapping(ws, state.EVENTS)
+    if (
+        labels
+        and hid not in named
+        and (event := families.event_choice(ws, hid, labels)) is not None
+    ):
+        ws.put(state.EVENTS, {**named, hid: event}, Actor.code)
     menus = {**(ws.get(state.MENU) or {}), hid: families.menu(ws, hid)}
+    if labels and hid not in (ws.get(state.EVENTS) or {}):
+        menus[hid] = [o for o in menus[hid] if o["family"] not in state.NEEDS_EVENT]
     ws.put(state.MENU, menus, Actor.code)
     held = dict(ws.get(state.KEY) or {})
     options = menus[hid]
@@ -123,11 +143,24 @@ def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
                 **who,
             },
         )
-    if mapping(ws, "programs").get(hid) is None:
-        _put(ws, hid, before)
-        return refuse(f"{hid} has no design yet; choose its family first")
-    held = {name: ws.get(name) for name in (state.KEY, state.MENU, "families", "measures")}
-    replaced = _refit(ws, hid)
+    held = {
+        name: ws.get(name)
+        for name in (
+            state.KEY,
+            state.MENU,
+            "families",
+            "measures",
+            state.EVENT_OPTIONS,
+            state.EVENTS,
+        )
+    }
+    held_gaps = state.stored_gaps(ws)
+    replaced = _refit(ctx, ws, hid)
+    event_gaps = [
+        g
+        for g in state.stored_gaps(ws)
+        if g["kind"] == state.EVENT_NOT_CHOSEN and g["field"] == hid
+    ]
     build.rebuild(ctx, ws, hypothesis)
     program = mapping(ws, "programs").get(hid) or {}
     wanted = [args.into.strip()] if not args.remove else hypothesis["exposure"]
@@ -140,12 +173,20 @@ def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
         _put(ws, hid, before)
         for name, value in held.items():
             ws.put(name, value, Actor.code)
+        if not ((held[state.KEY] or {}).get("families") or {}).get(hid):
+            build.clear(ws, hid)
+            ws.put(state.GAPS, held_gaps, Actor.code)
         build.rebuild(ctx, ws, hypothesis)
+        for gap in held_gaps:
+            if gap["kind"] == state.EVENT_NOT_CHOSEN and gap["field"] == hid:
+                state.add_gap(ws, gap["kind"], gap["field"], gap["text"])
         return refuse(unheld)
     if replaced is not None:
         state.add_gap(
             ws, state.FAMILY_NOT_CHOSEN, hid, say("family_not_chosen", hid=hid, family=replaced)
         )
+    for gap in event_gaps:
+        state.add_gap(ws, gap["kind"], gap["field"], gap["text"])
     ledger.settle_objection(ws, EXPOSURE_FORM, hid)
     return accepted(
         hypothesis_id=hid,
