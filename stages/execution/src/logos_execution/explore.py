@@ -26,7 +26,9 @@ from logos_contract.events import EXPLORATION_NODE_ADDED
 from logos_contract.handoff import EvidenceBundle, content_hash
 from logos_contract.jobs import INPUT_VERSION
 from logos_engine import RunContext, research_ledger
+from logos_engine.ask_text import show_marks
 from logos_engine.context import RunInterrupted
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import Workspace
 from logos_engine.jobs import NO_RUNNER
 
@@ -55,6 +57,7 @@ from logos_execution.workspace import (
     held,
     hypothesis_of,
     limits_of,
+    mapping,
     now,
     plan_of,
     snapshot_of,
@@ -537,9 +540,16 @@ def output_for(confirm_build, explore_build=None):
 
 
 def _labelled(text: str, ws: Workspace) -> str:
-    """``text`` with the sentence that says the numbers are exploratory under its title."""
+    """``text`` with, under its title, the sentence that says the numbers are exploratory and
+    then what the Engineer concluded: what was found first, what is still missing after."""
     title, _, rest = text.partition("\n")
-    return f"{title}\n\n{say('f_exploratory', ws.ctx.language)}\n{rest}"
+    lang = ws.ctx.language
+    proposal = mapping(ws, "finding_choice").get("proposal") or {}
+    said = ""
+    for heading, key in (("x_found", "reasons"), ("x_missing", "next_step")):
+        if words := proposal.get(key):
+            said += f"\n{say(heading, lang)}\n\n{show_marks(words)}\n"
+    return f"{title}\n\n{say('f_exploratory', lang)}\n{said}{rest}"
 
 
 def build_records(ws: Workspace) -> dict[str, Any]:
@@ -576,6 +586,7 @@ def build_bundle(ws: Workspace):
         "id": handoff.BUNDLE_ID,
         "version": ws.ctx.request.round,
         "pinned": {snapshot.id: content_hash(snapshot), plan.id: content_hash(plan)},
+        "decisions": of_workspace(ws, plan.decisions),
         "ledger": research_ledger.carry(ws),
     }
     if "research_tree" in EvidenceBundle.model_fields:

@@ -43,6 +43,7 @@ from logos_execution import names, programs, rivals
 from logos_execution.report.claims import held_claim_of
 from logos_execution.report.rivals import finding, name_of
 from logos_execution.story import build_story
+from logos_execution.tools.acceptance import accepted_ids, open_hypotheses
 from logos_execution.workspace import listing, mapping, plan_of, put, snapshot_of, upstream_of
 
 #: The words that state a cause. A reading of a claim that is not causal uses none of them.
@@ -108,14 +109,15 @@ RESULT, FORK, FLAG, LIMIT, CARD, RIVAL, DECISION, STUDY = (
     "study",
 )
 #: The parts of a reading. Each is written or left out with its reason.
-RESTS_ON, EXPLANATIONS, SIZE, AGAINST_KNOWN, WOULD_CHANGE = (
+ANSWER, RESTS_ON, EXPLANATIONS, SIZE, AGAINST_KNOWN, WOULD_CHANGE = (
+    "answer",
     "rests_on",
     "explanations",
     "size",
     "against_known",
     "would_change",
 )
-PARTS = (RESTS_ON, EXPLANATIONS, SIZE, AGAINST_KNOWN, WOULD_CHANGE)
+PARTS = (ANSWER, RESTS_ON, EXPLANATIONS, SIZE, AGAINST_KNOWN, WOULD_CHANGE)
 RULED_OUT = "ruled_out"
 #: The most characters of one text of a part.
 MAX_CHARS = 500
@@ -137,6 +139,11 @@ write a reading. Reason about the result, do not fill boxes: a part with nothing
 out, with the reason in a word in left_out.
 
 The parts of a reading:
+- answer: what you would tell the person who asked, who may be new to research, in two or three
+  plain sentences: what the data show about their question (with the size and its interval as
+  marks), how far that holds, and the one thing that most limits it (for example an adjustment the
+  result depends on). A result that cannot settle the question says so and says why. Use no term
+  the sentence does not explain.
 - rests_on: the one or two assumptions that would change the conclusion if they were wrong (for
   example whether an adjusted column comes before the exposure and the outcome, or is shaped by
   them). For each: who made it (made_by: the researcher, code, the agent, or no_one when nobody
@@ -164,8 +171,8 @@ that differs, an exploratory lead whose sign the confirmatory result does not sh
 moves the answer, a rival test that leaves an estimate, a limit of the table), name it, say what
 in the records speaks for each way it could have come about and what would settle it, and do not
 smooth it over. A rival the researcher put forward (put forward by the researcher) is discussed
-under its own name, whether or not the result favours it. Finish each hypothesis with a premortem:
-suppose the next study contradicts this reading, which assumption most likely broke it. A fork
+under its own name, whether or not the result favours it. In would_change, consider which assumption
+would most likely have failed if the next study contradicted this reading. A fork
 sealed as reported_only or rival_test never bears on the claim (a rival_test is read beside the
 rival it answers, with what each explanation predicted); one sealed as adjustment_comparison or
 robustness_check does, as its record says.
@@ -175,6 +182,9 @@ the text state), the verdict that code decided, the facts you may quote, each wi
 paste, and the records you may cite. The claim_assessment is what code let the claim state: your
 text claims no more. Unless it is supported, never write that the result is supported or
 confirmed. Never write "prove", "proof" or "chứng minh": a statistical result is never a proof.
+Use previous_findings, when present, to fix the previous answer's blocking checks. Submit a full
+reading again. Use left_out only for answer, rests_on, explanations, size, against_known and
+would_change.
 Answer by calling finish with readings (one for each hypothesis of the task)."""
 
 #: The kinds of rule an answer can break: each problem of the check names the rule it breaks, so
@@ -231,9 +241,10 @@ RULES = (
         "give one reading for each hypothesis of the task",
     ),
     HarnessRule(
-        "Each part of a reading (rests_on, explanations, size, against_known, would_change) is "
-        "either written or named in left_out with its reason in a word or a short phrase of at "
-        f"most {MAX_REASON} characters. rests_on names at most {MAX_ASSUMPTIONS} assumptions, each "
+        "Each part of a reading (answer, rests_on, explanations, size, against_known, "
+        "would_change) is either written or named in left_out with its reason in a word or a "
+        f"short phrase of at most {MAX_REASON} characters. rests_on names at most "
+        f"{MAX_ASSUMPTIONS} assumptions, each "
         "with at least two alternatives. A kind is live once at most, and is not both live and "
         "ruled out.",
         _kind_check(SHAPE),
@@ -329,6 +340,7 @@ class _Change(_Part):
 
 class _Reading(BaseModel):
     hypothesis_id: str
+    answer: _Part | None = None
     rests_on: list[_Assumption] = Field(default_factory=list)
     explanations: list[_Explanation] = Field(default_factory=list)
     ruled_out: list[_RuledOut] = Field(default_factory=list)
@@ -709,7 +721,7 @@ def _units(reading: _Reading) -> list[_Unit]:
         found.append(_Unit(_name(hid, EXPLANATIONS, i, e.kind), EXPLANATIONS, texts, e.refs))
     for i, r in enumerate(reading.ruled_out):
         found.append(_Unit(_name(hid, RULED_OUT, i, r.kind), RULED_OUT, [("why", r.why)], r.refs))
-    for part in (SIZE, AGAINST_KNOWN):
+    for part in (ANSWER, SIZE, AGAINST_KNOWN):
         if (given := getattr(reading, part)) is not None:
             found.append(_Unit(_name(hid, part), part, [("text", given.text)], given.refs))
     if (change := reading.would_change) is not None:
@@ -1000,7 +1012,7 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
             },
             "not_published": dropped,
         }
-        for part in (SIZE, AGAINST_KNOWN, WOULD_CHANGE):
+        for part in (ANSWER, SIZE, AGAINST_KNOWN, WOULD_CHANGE):
             if getattr(reading, part) is not None and kept(part):
                 out[part] = getattr(reading, part).model_dump(mode="json")
         readings.append(out)
@@ -1017,18 +1029,127 @@ def _nothing(findings: list[str]) -> dict[str, Any]:
     return {"readings": [], "findings": findings}
 
 
+def _blocking(interpretation: dict[str, Any]) -> list[str]:
+    findings = interpretation.get("findings") or []
+    return [finding for finding in findings if not finding.startswith("wording to review")]
+
+
+#: The parts that replace a held one together: a kind is never both live and ruled out, so the
+#: two lists come from the same answer.
+_GROUPS = (
+    (ANSWER,),
+    (RESTS_ON,),
+    (EXPLANATIONS, RULED_OUT),
+    (SIZE,),
+    (AGAINST_KNOWN,),
+    (WOULD_CHANGE,),
+)
+
+
+def _dropped(reading: dict[str, Any], group: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The entries of ``not_published`` that belong to the parts of ``group``."""
+    hid = reading["hypothesis_id"]
+    return [
+        d
+        for d in reading.get("not_published") or []
+        if re.split(r"[\[ ]", d["part"].removeprefix(f"{hid} ").removeprefix("left_out."))[0]
+        in group
+    ]
+
+
+def _passes(reading: dict[str, Any], group: tuple[str, ...]) -> bool:
+    left = reading.get("left_out") or {}
+    return not _dropped(reading, group) and all(
+        bool(reading.get(part)) != (part in left) for part in group if part in PARTS
+    )
+
+
+def _holds(reading: dict[str, Any], group: tuple[str, ...]) -> bool:
+    left = reading.get("left_out") or {}
+    return any(reading.get(part) or part in left for part in group)
+
+
+def _merged(
+    task: Task, previous: dict[str, Any], new: dict[str, Any], frozen: set[str]
+) -> dict[str, Any]:
+    """The held interpretation with each part of ``new`` that passes put in its place. A part
+    that fails keeps what was held; the reading of a hypothesis in ``frozen`` stays as it is."""
+    old_by = {r["hypothesis_id"]: r for r in previous.get("readings") or []}
+    new_by = {r["hypothesis_id"]: r for r in new["readings"]}
+    readings: list[dict[str, Any]] = []
+    findings: list[str] = []
+    review: list[str] = []
+    for hypothesis, _ in task.hypotheses:
+        hid = hypothesis["id"]
+        old = old_by.get(hid)
+        fresh = None if hid in frozen else new_by.get(hid)
+        if old is None and fresh is None:
+            findings.append(f"{hid} reading: no reading is published")
+            continue
+        out: dict[str, Any] = {
+            "hypothesis_id": hid,
+            "rests_on": [],
+            "explanations": [],
+            "ruled_out": [],
+            "left_out": {},
+            "not_published": [],
+        }
+        for group in _GROUPS:
+            take_new = fresh is not None and (
+                _passes(fresh, group) or old is None or not _holds(old, group)
+            )
+            source, written = (fresh, new) if take_new else (old, previous)
+            out |= {part: source[part] for part in group if part in source}
+            left = source.get("left_out") or {}
+            out["left_out"] |= {part: left[part] for part in group if part in left}
+            dropped = _dropped(source, group)
+            out["not_published"] += dropped
+            findings += [
+                f"{d['part']} is not published: it still broke code's checks after "
+                f"{REPAIRS} repairs: {d['reason']}"
+                for d in dropped
+            ]
+            for part in group:
+                if part not in PARTS:
+                    continue
+                if out.get(part) and part in out["left_out"]:
+                    findings.append(f"{hid} reading: {part} is both written and left out")
+                elif not out.get(part) and part not in out["left_out"] and not dropped:
+                    findings.append(f"{hid} reading: write {part} or name it in left_out")
+            heads = tuple(
+                f"wording to review: {hid} {name}{end}"
+                for part in group
+                for name in (part, f"left_out.{part}")
+                for end in (" ", "[")
+            )
+            review += [f for f in written.get("findings") or [] if f.startswith(heads)]
+        readings.append(out)
+    quoted = {f["key"]: f for f in [*(previous.get("facts") or []), *(new.get("facts") or [])]}
+    used = set(MARK.findall(json.dumps(readings, ensure_ascii=False)))
+    return {
+        "readings": readings,
+        "findings": [*findings, *review],
+        "facts": [quoted[key] for key in sorted(used) if key in quoted],
+    }
+
+
 # -- the call ------------------------------------------------------------------------------------
 
 
 async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
-    """Write the object ``interpretation`` once. A try whose parts fail goes back with the exact
-    problems, up to ``REPAIRS`` times; on the last try each part that still fails is dropped alone
-    and the rest is published. A call that gave no answer is a finding."""
+    """Write the checked interpretation. A retry replaces only the parts that pass, and never the
+    reading of a hypothesis whose claim the researcher accepted."""
+    previous = mapping(ws, KEY)
     if not mains(ws):
         stored = _nothing(["no main result has a verdict to interpret"])
-        put(ws, KEY, stored, Actor.agent)
+        if not previous.get("readings"):
+            put(ws, KEY, stored, Actor.agent)
         return {"ok": False, "findings": stored["findings"]}
     task = task_for(ctx, ws)
+    nonce = nonce_for(ctx, "interpretation")
+    request = task_of(task, nonce)
+    if problems := _blocking(previous):
+        request["previous_findings"] = [frame(problem, nonce) for problem in problems]
 
     def validate(args: dict[str, Any], trace: Any) -> tuple[_Answer | None, list[str]]:
         """The rules check each try but the last: the last try is kept and each part that still
@@ -1054,7 +1175,7 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         system=PROSE,
         whole=True,
         role="stage",
-        task=json.dumps(task_of(task, nonce_for(ctx, "interpretation")), ensure_ascii=False),
+        task=json.dumps(request, ensure_ascii=False),
         finish=Finish(_Answer, lambda answer, trace: [], validate=validate),
         repairs=REPAIRS,
     )
@@ -1063,16 +1184,23 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         stored = _nothing([f"the model gave no interpretation: {why}"])
     else:
         stored = published(task, result.output)
-    put(ws, KEY, stored, Actor.agent)
-    blocking = [f for f in stored["findings"] if not f.startswith("wording to review")]
-    return {"ok": not blocking, "findings": stored["findings"]}
+    frozen = accepted_ids(ws)
+    if not (previous.get("readings") or frozen):
+        put(ws, KEY, stored, Actor.agent)
+    elif stored["readings"]:
+        stored = _merged(task, previous, stored, frozen)
+        put(ws, KEY, stored, Actor.agent)
+    return {"ok": not _blocking(stored), "findings": stored["findings"]}
 
 
 def interpret_tool(ws: Workspace) -> Tool[Any]:
     async def run(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
         if ws.get("unseal") is None:
             return {"error": "the results are sealed until request_unseal succeeds"}
-        if (ws.get(KEY) or {}).get("readings"):
+        if accepted_ids(ws) and not open_hypotheses(ws):
+            return {"error": "the researcher has accepted every claim; keep the interpretation"}
+        previous = mapping(ws, KEY)
+        if previous.get("readings") and not _blocking(previous):
             return {"error": "the interpretation is written already"}
         return await interpret(ctx, ws)
 
@@ -1082,8 +1210,9 @@ def interpret_tool(ws: Workspace) -> Tool[Any]:
         "explanations, its size, how it stands against the literature and what would "
         "change it, in one model call checked part by part by code. Call it once the "
         "results are judged and you have read the verdicts, flags, replication and "
-        "rival tests; call it again when it published no reading. It changes no "
-        "verdict, grade or tier.",
+        "rival tests. Call it again if its checks left blocking findings: each part that "
+        "passes replaces the held one and a part that fails keeps it; the reading of an "
+        "accepted claim stays as it is. It changes no verdict, grade or tier.",
         NoArgs,
         run,
         mutates=True,

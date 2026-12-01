@@ -292,6 +292,7 @@ def build(
     power: float = 1.0,
     masked: bool = False,
     h1_covariates: tuple[str, ...] = ("age",),
+    h1_complete_on_site: bool = False,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -300,9 +301,12 @@ def build(
     ``MASKED`` and two hypotheses on them: H3, ``dose`` on ``m`` with no adjustment and a
     comparison that adds ``severity``, whose order nobody stated; H4, ``hours`` on ``r`` adjusted
     for ``need``, whose order an agent stated, and a comparison that takes it out; H5, ``dose``
-    on ``m`` on rows no row matches, so it computes no estimate."""
+    on ``m`` on rows no row matches, so it computes no estimate. With ``h1_complete_on_site``,
+    every seventh row lacks the site and H1 requires a known site to include a row."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra, masked=masked)
+    if h1_complete_on_site:
+        frame.loc[frame.index % 7 == 0, "site"] = None
     dictionary = [*DICTIONARY, *(MASKED if masked else [])]
     primary_csv = frame.to_csv(index=False).encode()
     validation_csv = validation_frame(extra=extra).to_csv(index=False).encode()
@@ -352,7 +356,11 @@ def build(
 
     mains = {
         "H1": make_program(
-            "H1-main", covariates=list(h1_covariates), hypothesis_ids=["H1"], rows="confirmation"
+            "H1-main",
+            covariates=list(h1_covariates),
+            complete_on=["site"] if h1_complete_on_site else [],
+            hypothesis_ids=["H1"],
+            rows="confirmation",
         ),
         "H2": make_program(
             "H2-main",
@@ -442,7 +450,7 @@ def build(
                         "levels": [],
                         "missing": [],
                     }
-                    for c in (*covariates, main.outcome[0])
+                    for c in dict.fromkeys([*covariates, *main.complete_on, *main.outcome])
                 ),
             ],
             "related": [exposure, *covariates],

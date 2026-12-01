@@ -293,18 +293,27 @@ class ChooseArgs(BaseModel):
     reasons: str = Field(
         min_length=1,
         max_length=_REASONS_MAX,
-        description="Why these findings, or why none, in the run language and in plain words: "
-        "what each rests on, what the tree tried against it (a rival, a negative control, a "
-        "signal) and what it could not tell. A number appears only as a {{ref:...}} mark; the "
-        "researcher reads each finding's computed numbers beside it.",
+        description="In the run language and in plain words. Open with what the exploration "
+        "found about the researcher's question, then how far that holds (what each finding "
+        "rests on, what the tree tried against it and what it could not tell), then why these "
+        "findings or none. A number appears only as a {{ref:...}} mark; the researcher reads "
+        "each finding's computed numbers beside it.",
+    )
+    next_step: str = Field(
+        default="",
+        max_length=_REASONS_MAX,
+        description="What is still missing to answer the question and how the researcher can "
+        "get it (a fact only they know, a column to record, data to collect, an analysis to "
+        "run). Same language and number rule as reasons.",
     )
 
 
 def _precheck(ws: Workspace, args: ChooseArgs) -> str | None:
     if ws.get(KEY) is not None:
         return "the findings to confirm are chosen already"
-    if reason := words_refusal(ws, args.reasons):
-        return reason
+    for text in (args.reasons, args.next_step):
+        if text and (reason := words_refusal(ws, text)):
+            return reason
     offered = [n["node_id"] for n in kept_nodes(ws)]
     if len(set(args.findings)) != len(args.findings):
         return "a finding is named twice"
@@ -325,12 +334,16 @@ def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
         # choosing is the agent's own word that the exploration is done
         explore.end_tree(ws, "")
     nodes = kept_nodes(ws)
+    proposal = {
+        "findings": list(args.findings),
+        "reasons": args.reasons,
+        **({"next_step": args.next_step} if args.next_step else {}),
+    }
     if not nodes:
-        _put(ws, [], [], "code", "the tree kept no finding to confirm")
+        _put(ws, [], [], "code", "the tree kept no finding to confirm", proposal)
         return {"ok": True, "chosen": []}
     ids = [n["node_id"] for n in nodes]
     proposed = [ids.index(i) + 1 for i in args.findings]
-    proposal = {"findings": list(args.findings), "reasons": args.reasons}
     answer = None
     for attempt in range(2):
         ask = _ask(ws, nodes, proposed, args.reasons, bool(attempt))
@@ -399,10 +412,12 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
         "p adjusted over every direction tried, and whether it answers the question the "
         "plan asked. Do not propose a finding for the size of its effect or the "
         "smallness of its p: the search tried many directions, and the winner of many "
-        "tries is optimistic. Propose none when no finding is worth the sealed rows. 0 "
-        "chosen ends the run with the exploration package; 1 or 2 send the run back to "
-        "the design stage to lock and confirm them. Call it once, when the search is "
-        "done: it ends the tree.",
+        "tries is optimistic. 0 chosen ends the run with the exploration package; 1 or 2 "
+        "send the run back to the design stage to lock and confirm them. An estimate near "
+        "zero, or one that moves with a choice of adjustment, still answers part of the "
+        "question: propose none only when confirming would tell the researcher nothing "
+        "about it, and then say in reasons what they did learn and in next_step what would "
+        "settle the rest. Call it once, when the search is done: it ends the tree.",
         ChooseArgs,
         run,
         mutates=True,

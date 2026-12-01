@@ -38,6 +38,7 @@ class ReadArgs(BaseModel):
         default_factory=list, description="Several objects to read in one call, from the list."
     )
     offset: int = Field(0, ge=0, description="Where to start, for the next part of a long object.")
+    key: str | None = Field(None, description="One entry within a single named object.")
 
 
 class HypothesisArgs(BaseModel):
@@ -52,13 +53,18 @@ class PowerArgs(HypothesisArgs):
     )
 
 
-def _read_one(ws: Workspace, name: str, offset: int) -> dict[str, Any]:
+def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> dict[str, Any]:
     value = ws.get(name) if name in VIEWS else None
     if value is None:
         shown = sorted(n for n in ws.names() if n in VIEWS)
         return {"error": f"no object named {name!r} is written", "objects": shown}
-    view = VIEWS[name]
-    text = json.dumps(view(ws, value), ensure_ascii=False, default=str)
+    shown = VIEWS[name](ws, value)
+    if key is not None:
+        if not isinstance(shown, dict) or key not in shown:
+            keys = sorted(shown) if isinstance(shown, dict) else []
+            return {"error": f"no entry named {key!r} in {name!r}", "keys": keys}
+        shown = shown[key]
+    text = json.dumps(shown, ensure_ascii=False, default=str)
     end = offset + READ_CHARS
     return {
         "name": name,
@@ -75,6 +81,10 @@ def read_object_tool(ws: Workspace) -> Tool[Any]:
             dict.fromkeys(part.strip() for n in [args.name, *args.names] for part in n.split(","))
         )
         given = [n for n in given if n]
+        if args.key is not None:
+            if len(given) != 1:
+                return {"error": "name one object when selecting an entry with key"}
+            return _read_one(ws, given[0], args.offset, args.key)
         if len(given) <= 1 and not args.names:
             return _read_one(ws, given[0] if given else args.name, args.offset)
         return {"objects": [_read_one(ws, n, 0) for n in given]}
@@ -82,8 +92,8 @@ def read_object_tool(ws: Workspace) -> Tool[Any]:
     return Tool(
         "read_object",
         "Read the latest version of workspace objects by name: one with name, or several in one "
-        "call with names. A long object comes in parts: when the answer says truncated, read it "
-        "again alone with next_offset as the offset.",
+        "call with names. Use key to read one entry of an object. When the answer says truncated, "
+        "read it again alone with next_offset as the offset.",
         ReadArgs,
         run,
         memo=False,

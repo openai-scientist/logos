@@ -4,6 +4,8 @@ it does not cover as ``unproven``, and leaves no number in the workspace before 
 
 import json
 
+import numpy as np
+import pytest
 from logos_contract.artifacts import AnalysisFamily, IndexedExperiment, Transform
 
 from logos_execution import programs
@@ -36,13 +38,29 @@ def run_world(folder, monkeypatch=None, bend=None):
     return world.prepared(world.build(folder))
 
 
-def test_linear_and_mean_difference_mains_agree_with_their_second_computation(tmp_path):
-    ctx, ws = run_world(tmp_path)
+@pytest.mark.parametrize("require_site", [False, True])
+def test_linear_and_mean_difference_mains_agree_with_their_second_computation(
+    tmp_path, require_site
+):
+    fixture = world.build(tmp_path, h1_complete_on_site=require_site)
+    ctx, ws = world.prepared(fixture)
     for entry_id in ("H1-main", "H2-main"):
         found = posted(ctx, entry_id)["second_path"]
         assert found["status"] == EQUAL, found
         assert {f["status"] for f in found["fields"]} == {"match"}
         assert ws.get("envelope")[entry_id]["second_path"] == EQUAL
+
+    # A known site controls eligibility of the main fit. It contributes no model coefficient.
+    frame = fixture.frame.iloc[part_rows(fixture.labels, "confirmation")]
+    if require_site:
+        assert frame["site"].isna().any()
+        frame = frame[frame["site"].notna()]
+    assert "site" not in ws_program(ws)["covariates"]
+    matrix = np.column_stack([np.ones(len(frame)), frame["group"] == "b", frame["age"]])
+    expected = np.linalg.lstsq(matrix, frame["y"], rcond=None)[0][1]
+    estimate = posted(ctx, "H1-main")["estimate"]
+    assert estimate["n_used"] == len(frame)
+    assert estimate["value"] == pytest.approx(expected)
 
 
 def logistic(ctx, ws):

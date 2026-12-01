@@ -47,6 +47,7 @@ def good_answer(ws) -> dict:
                 "left_out": {
                     "rests_on": "nothing",
                     "size": "nothing",
+                    "answer": "not asked",
                     "against_known": "no cards",
                     "would_change": "nothing",
                 },

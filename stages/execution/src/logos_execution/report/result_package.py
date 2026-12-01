@@ -2301,13 +2301,19 @@ def result_package(
         )
     target = assurance_target(plan)
     spec["assurance_target"] = target
+    exploration = bundle.research_tree
+    has_exploratory_estimates = (
+        plan.row_mode == "explore"
+        and exploration is not None
+        and any(node.estimate and node.status == "good" for node in exploration.nodes)
+    )
 
     package: dict[str, Any] = {
         "schema": PACKAGE_SCHEMA,
         "erp_id": f"ERP-{spec_sha[:8]}",
         "version": bundle.version,
         "supersedes_version": bundle.version - 1 if bundle.version > 1 else None,
-        "status": "partial" if verdicts else "blocked",
+        "status": "partial" if verdicts or has_exploratory_estimates else "blocked",
         "generated_at": clock.isoformat(),
         "generated_by": _generated_by(),
         "conventions": {
@@ -2996,7 +3002,8 @@ def assemble(
     the second computation, the trace of the session); the verdict of a program is the locked
     rule's; the readings and the claim acceptances are the agent's and the researcher's own. A
     run that stopped before the unseal, or before it finished, still has a package: its status
-    says what is missing (``blocked`` with no verdict, never ``complete`` after a ``STOP``), and a
+    says what is missing (``partial`` can carry computed exploration, never ``complete`` after a
+    ``STOP``), and a
     package that fails its own check is ``blocked`` with the problems stated. The package is never
     None: when it cannot be built, ``minimal_package`` is published, ``blocked`` with the reason as
     a condition, and ``package_gaps`` says why. The bundle is None when it could not be built.
@@ -3061,8 +3068,20 @@ def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
     """The package as the engine publishes it: with its next steps listed, the limit that no blind
     check ran before the unseal, and each quoted fact printed."""
     package = built.model_dump(mode="json", by_alias=True)
-    package["results"]["next_steps"] = _next_steps(package)
     lang = ws.ctx.language
+    package["results"]["next_steps"] = _next_steps(package)
+    choice = mapping(ws, "finding_choice")
+    proposal = choice.get("proposal") or {}
+    if proposal and not choice.get("chosen"):
+        # a study that ends at exploration still says what was learned and what would add to it;
+        # a reference mark names a value the tree holds and is no quoted fact of the package
+        why, test = (
+            re.sub(r"\{\{ref:([^}]*)\}\}", r"\1", str(proposal.get(key) or ""))
+            for key in ("reasons", "next_step")
+        )
+        package["results"]["next_steps"].append(
+            {"what": say("x_next_what", lang), "why": why, "test": test}
+        )
     line = say("condition_no_blind_checks", lang)
     package["quality"]["assurance"]["conditions"].append(line)
     return resolve_marks(package, lang=lang)

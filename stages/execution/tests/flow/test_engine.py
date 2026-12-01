@@ -98,11 +98,13 @@ def full_script(accepted: tuple[str, ...] = ("H1", "H2")) -> list[list[tuple[str
     ]
 
 
-def interpretation_answer(task: str) -> dict[str, Any]:
-    """The interpretation of the task the single call is shown, the same on every try: one live
-    explanation for each hypothesis citing the first record of its own hypothesis, the other
-    parts left out, except that the first hypothesis's size types a number."""
-    hypotheses = json.loads(task[task.index("{") :])["hypotheses"]
+def interpretation_answer(task: str, retry: str = "") -> dict[str, Any]:
+    """Each first reading types an ungrounded number; a retry fixes it or returns no readings."""
+    request = json.loads(task[task.index("{") :])
+    repairing = bool(request.get("previous_findings"))
+    if repairing and retry == "failed":
+        return {"readings": []}
+    hypotheses = request["hypotheses"]
     readings = []
     for i, h in enumerate(hypotheses):
         ref = h["records"][0]["id"]
@@ -122,14 +124,19 @@ def interpretation_answer(task: str) -> dict[str, Any]:
             "left_out": {
                 "rests_on": "nothing",
                 "size": "nothing",
+                "answer": "not asked",
                 "against_known": "no cards",
                 "would_change": "nothing",
             },
         }
         if i == 0:
             del reading["left_out"][TYPED_NUMBER]
+            text = "The gap is 0.4 points, under the margin."
+            if repairing:
+                mark = next(f["mark"] for f in h["facts"] if f["mark"].endswith(".value}}"))
+                text = f"The estimate is {mark}."
             reading[TYPED_NUMBER] = {
-                "text": "The gap is 0.4 points, under the margin.",
+                "text": text,
                 "refs": [ref],
             }
         readings.append(reading)
@@ -142,14 +149,17 @@ class ScriptedModel:
 
     max_tokens = 1
 
-    def __init__(self, script: list[list[tuple[str, dict[str, Any]]]] | None = None) -> None:
+    def __init__(
+        self, script: list[list[tuple[str, dict[str, Any]]]] | None = None, *, retry: str = ""
+    ) -> None:
         self._ids = 0
         self.script = script if script is not None else full_script()
+        self.retry = retry
         self.seen: list[str] = []
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
         if messages[0]["content"].startswith(INTERPRETER[:40]):
-            answer = interpretation_answer(messages[1]["content"])
+            answer = interpretation_answer(messages[1]["content"], self.retry)
             call = ToolCall("call-interpretation", "finish", json.dumps(answer))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
         self.seen.append(json.dumps(messages))
@@ -264,8 +274,14 @@ def _saved(runs: Path, name: str) -> list[Any]:
     ]
 
 
-async def test_a_full_run_posts_unseals_through_the_researcher_judges_and_publishes(tmp_path):
-    model = ScriptedModel()
+@pytest.mark.parametrize("retry", ["", "before", "failed", "after"])
+async def test_a_full_run_posts_unseals_through_the_researcher_judges_and_publishes(
+    tmp_path, retry
+):
+    script = full_script()
+    if retry:
+        script.insert(5 if retry == "after" else 4, turn(("interpret", {})))
+    model = ScriptedModel(script, retry=retry)
     h, model, made = await start(tmp_path, model)
     asked: list[str] = []
     async with h:
@@ -332,13 +348,27 @@ async def test_a_full_run_posts_unseals_through_the_researcher_judges_and_publis
         for name, record in listed.items():
             assert record["sha256"] == hashlib.sha256(files[name][1]).hexdigest()
             assert record["size_bytes"] == len(files[name][1]) and record["checksum_verified"]
-        # one call after the exploration wrote the readings of both main results; the part that
-        # typed a number on every try is dropped alone, and the clean parts are published
+        # The ungrounded part stays out unless it is repaired before claim acceptance.
         written = package["results"]["interpretation"]
-        assert bundle.interpretation == written
+        assert bundle.interpretation is not None
         first, second = written["readings"]
-        assert TYPED_NUMBER not in first
-        assert [d["part"] for d in first["not_published"]] == [f"H1 {TYPED_NUMBER}"]
+        if retry == "before":
+            (fact,) = written["facts"]
+            assert fact["key"] == "v.H1.value"
+            assert first[TYPED_NUMBER]["refs"] == ["H1-main"]
+            assert first[TYPED_NUMBER]["text"] == bundle.interpretation["readings"][0][
+                TYPED_NUMBER
+            ]["text"].replace("{{v.H1.value}}", f"{fact['value']:.3g}")
+            assert {k: v for k, v in first.items() if k != TYPED_NUMBER} == {
+                k: v for k, v in bundle.interpretation["readings"][0].items() if k != TYPED_NUMBER
+            }
+            assert second == bundle.interpretation["readings"][1]
+            assert written["facts"] == bundle.interpretation["facts"]
+            assert not first.get("not_published")
+        else:
+            assert bundle.interpretation == written
+            assert TYPED_NUMBER not in first
+            assert [d["part"] for d in first["not_published"]] == [f"H1 {TYPED_NUMBER}"]
         assert [e["kind"] for e in second["explanations"]] == [KINDS[0]]
     # the finding the Engineer recorded holds the numbers code filled in, never a mark
     (recorded,) = _saved(tmp_path / "runs", "findings")[-1:]
@@ -584,41 +614,63 @@ def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_de
     assert ws.get(KEY)["chosen"]
 
 
-@pytest.mark.parametrize(("chosen", "delivered"), [(False, True), (True, False)])
+@pytest.mark.parametrize(
+    ("tried", "chosen", "status"),
+    [(True, False, "partial"), (False, False, "blocked"), (True, True, None)],
+)
 def test_an_explore_round_that_confirms_nothing_ends_with_an_exploratory_result_package(
-    tmp_path, chosen, delivered
+    tmp_path, tried, chosen, status
 ):
     """No finding chosen: the round hands over the result package the Platform asks for, every
     analysis exploratory, no lock and no verdict. A finding chosen: the package comes from the
     round that tests it, so none is made here."""
     import dataclasses
 
+    from logos_contract.handoff_decisions import Decision, TimeReading
     from logos_engine.harness import Workspace, bound_workspace
 
     from logos_execution import assembly, tree
     from logos_execution.engine import ROUND_PRELUDE
     from logos_execution.tools.choose import kept_nodes
 
+    grounded_order = Decision(
+        id="column_time:severity#1",
+        kind="column_time",
+        subject="severity",
+        value="before",
+        status="standing",
+        by="agent",
+        stage="dataset",
+        at="2026-12-01",
+        reason="Severity was measured before the exposure.",
+        evidence_refs=["passage:codebook"],
+        time_reading=TimeReading(ref="passage:codebook", tier="before", agrees=True),
+    ).model_dump(mode="json")
     built = world.build(tmp_path)
-    built = dataclasses.replace(built, plan={**built.plan, "row_mode": "explore"})
+    plan = {**built.plan, "row_mode": "explore"}
+    plan["decisions"] = [*(plan.get("decisions") or []), grounded_order]
+    built = dataclasses.replace(built, plan=plan)
     ctx = world.StubCtx(built, [i for i in built.inputs() if i.ref.schema_id != names.LOCK], None)
     ws = Workspace(ctx)
     with bound_workspace(ws):
         for step in ROUND_PRELUDE:
             step(ctx, ws)
     assert tree.explore_round(ws) and ws.get("lock") is None
-    for hid in ("H1", "H2"):
-        world.call(ctx, ws, "analyze", hypothesis_id=hid)
+    if tried:
+        for hid in ("H1", "H2"):
+            world.call(ctx, ws, "analyze", hypothesis_id=hid)
     offered = [n["node_id"] for n in kept_nodes(ws)]
-    assert offered
+    assert bool(offered) is tried
     ctx.reply = ("researcher", "proposal" if chosen else "none")
     world.call(
         ctx, ws, "choose_findings", findings=offered[:1] if chosen else [], reasons="a reason"
     )
     assembly.assemble(ctx, ws, assembly.SessionEnd("done"))
     assert (names.RECORDS_FILE in ctx.files) and (names.BUNDLE_FILE in ctx.files)
-    assert (assembly.result_package.PACKAGE_FILE in ctx.files) is delivered
-    if not delivered:
+    bundle = json.loads(ctx.files[names.BUNDLE_FILE])
+    assert grounded_order in bundle["decisions"]
+    assert (assembly.result_package.PACKAGE_FILE in ctx.files) is (status is not None)
+    if status is None:
         return
     package = json.loads(ctx.files[assembly.result_package.PACKAGE_FILE])
     classes = {a["analysis_class"] for a in package["protocol"]["specification"]["analyses"]}
@@ -627,8 +679,9 @@ def test_an_explore_round_that_confirms_nothing_ends_with_an_exploratory_result_
     assert package["protocol"]["lock"] is None
     assert not package["results"]["verdicts"]
     assert package["protocol"]["specification"]["classification"]["strategy"] == "exploratory"
-    assert package["status"] != "complete"
-    assert package["results"]["added_analyses"], "the tries of the tree are in the package"
+    assert package["status"] == status
+    assert bool(package["results"]["added_analyses"]) is tried
+    assert any(n["estimate"] is not None for n in package["research_tree"]["nodes"]) is tried
 
 
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(

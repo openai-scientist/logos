@@ -1382,6 +1382,18 @@ def _evidence_lines(bundle: EvidenceBundle, plan: AnalysisPlan, language: str) -
     return [*lines, ""]
 
 
+def _answer_lines(interpretation: dict[str, Any] | None, language: str) -> list[str]:
+    """Each reading's short answer, at the top of the record: what was learned comes before how
+    it was checked and what it lacks."""
+    facts = {f["key"]: f for f in (interpretation or {}).get("facts") or []}
+    out = [
+        f"- {r['hypothesis_id']}: {_resolved(r['answer']['text'], facts)}"
+        for r in (interpretation or {}).get("readings") or []
+        if r.get("answer")
+    ]
+    return [say("r_answer", language), "", *out, ""] if out else []
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1404,6 +1416,7 @@ def results_md(
         say("r_bundle_line", language, id=bundle.id, version=bundle.version),
         "",
     ]
+    out += _answer_lines(bundle.interpretation, language)
     out += _road_lines(bundle, plan, split, language)
     out += _tree_lines(bundle, language)
     out += _method_lines(bundle)

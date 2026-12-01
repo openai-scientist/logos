@@ -924,6 +924,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     # results.md
     "r_title": ("# Results", "# Kết quả"),
+    "r_answer": ("## The answer in short", "## Trả lời ngắn gọn"),
+    "x_found": ("## What this exploration found", "## Phần khám phá đã tìm thấy gì"),
+    "x_missing": (
+        "## What is still missing, and how to get it",
+        "## Còn thiếu gì và cách bổ sung",
+    ),
+    "x_next_what": ("after this exploration", "sau phần khám phá"),
     "r_bundle_line": (
         "Evidence bundle {id}, version {version}.",
         "Gói bằng chứng {id}, phiên bản {version}.",

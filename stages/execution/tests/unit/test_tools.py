@@ -3,6 +3,7 @@ when the call is sound."""
 
 import copy
 import dataclasses
+import json
 
 import pytest
 from logos_contract import AnalysisPlan
@@ -10,6 +11,7 @@ from logos_contract.handoff import content_hash
 
 from logos_execution import handoff, prelude, tree
 from logos_execution.data import lockcheck
+from logos_execution.tools.look import read_object_tool
 from logos_execution.workspace import put
 from tests.support import world
 
@@ -32,6 +34,19 @@ def unsealed(w):
 
 
 SEALED = "results are sealed until request_unseal succeeds"
+
+
+def test_read_object_returns_planned_comparisons_from_a_long_plan(sealed):
+    ctx, ws = sealed
+    plan = ws.get("plan")
+    long_plan = {"design_diagnosis": None, **plan}
+    long_plan["design_diagnosis"] = "x" * 15_000
+    put(ws, "plan", long_plan)
+    read = read_object_tool(ws)
+    assert read.run(ctx, read.args(name="plan"))["truncated"]
+
+    shown = read.run(ctx, read.args(name="plan", key="robustness"))
+    assert json.loads(shown["value"]) == plan["robustness"]
 
 
 @pytest.mark.parametrize(

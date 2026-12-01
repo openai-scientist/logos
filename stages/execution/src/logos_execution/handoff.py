@@ -343,7 +343,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             update={
                 "ended_blind": True,
                 "next_step": NextStepKind.revise_plan,
-                "ledger": research_ledger.carry(ws),
+                "ledger": research_ledger.entries(ws),
             }
         )
     # the plan's records, with the challenges of this stage's review and their answers once the
@@ -367,7 +367,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             "findings": findings,
             "verdicts": verdicts,
             "next_step": step,
-            "ledger": research_ledger.carry(
+            "ledger": research_ledger.entries(
                 ws,
                 case=research_ledger.finding_entries(findings, mapping(ws, "envelope")),
             ),

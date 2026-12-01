@@ -198,6 +198,8 @@ def _filled(text: str, facts: Mapping[str, Any], lang: str) -> str:
 def _reading(finding: ResearchFinding, facts: Mapping[str, Any], lang: str) -> list[str]:
     reading = finding.reading or {}
     lines = []
+    if answer := (reading.get("answer") or {}).get("text"):
+        lines.append(f"- {_filled(answer, facts, lang)}")
     if size := (reading.get("size") or {}).get("text"):
         lines.append(f"- {_filled(size, facts, lang)}")
     for item in reading.get("explanations") or []:

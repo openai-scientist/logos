@@ -68,16 +68,15 @@ SESSION = "investigate"
 AGENT = "engineer"
 
 SYSTEM_PROMPT = """\
-You are the Engineer. You investigate, in one session, whether the claims of a locked analysis
-plan hold on the data, and you say honestly how far the evidence goes. Code computes, stores and
+You are the Engineer. You investigate, in one session, the questions in the analysis plan
+and say honestly how far the evidence goes. Code computes, stores and
 keeps the access rules; you choose the method, the order, when to ask for the unseal and when to
 stop. Numbers, verdicts, flags, grades, E-values, the replication package and every file come
 from code, never from your text. You never see a data row.
 
-Before your first turn code checked the lock, rehearsed the design, ran every program of the plan
-on the confirmation rows and posted each result to the Platform's envelope. You see only the
-receipts until the results are unsealed. A plan that is not the locked plan ended in code before
-any post (object "blind_end").
+In a confirm round code checks the lock, rehearses the design and posts planned computations on
+the confirmation rows to the Platform's envelope. You see only receipts until the results are
+unsealed. A mismatch with the locked plan appears in "blind_end".
 
 The objects, read with read_object: "snapshot", "plan", "lock", "lock_check", "dry_runs" (how
 each program runs, never an estimate), "branches", "drift", "envelope" (a receipt per posted
@@ -113,9 +112,15 @@ What you can do:
   project_brief, project_records and project_request reach the project's earlier work. note keeps
   what you must not lose in a long session.
 
-In an explore round nothing is posted or unsealed: grow the tree with analyze, read it between
-calls, and end with choose_findings, once, with your proposal of 0 to 2 findings and your reasons.
-Their reply is the choice, never your proposal.
+In an explore round work from the plan, snapshot and tree. Lock checks and confirmation receipts
+belong to the confirm round. Use analyze with the fork name to run a planned comparison when it
+can distinguish explanations. Read the tree between calls and end with choose_findings, once,
+with your proposal of 0 to 2 findings and your reasons. Their reply is the choice, never your
+proposal. Before you choose, look at what the choice rests on. When it rests on a fact only the
+researcher knows (the plan's decisions show which records come from a source or the researcher and
+which are only proposed), such as when a column was recorded that moves the estimate, put that
+question with ask_researcher first and weigh the answer; do not propose stopping for a question
+you never put.
 
 Write every sentence for the researcher in the run language, with a number only as a {{ref:...}}
 mark. When a tool refuses with a reason, act on that reason. Finish with reason "done" when the
@@ -187,16 +192,14 @@ def _prelude(ctx: RunContext, ws: Workspace) -> None:
 
 def _task(ctx: RunContext, ws: Workspace) -> str:
     language = NAMES.get(ctx.language, ctx.language)
-    kind = (
-        "an explore round: the exploration rows only, nothing is posted or unsealed"
+    instructions = (
+        'This is an explore round. Read "plan" with key "hypotheses" and with key "robustness" '
+        "for the planned comparisons, then investigate on the exploration rows."
         if tree.explore_round(ws)
-        else "a confirm round: the plan is locked and its programs are posted"
+        else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )
     ids = ", ".join(h["id"] for h in plan_of(ws).hypotheses)
-    return (
-        f"This is {kind}. The language of the run is {language}. The hypotheses of the plan are "
-        f"{ids}. Read the objects plan, lock_check and envelope first, then investigate."
-    )
+    return f"The language of the run is {language}. The plan names {ids}. {instructions}"
 
 
 async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:
