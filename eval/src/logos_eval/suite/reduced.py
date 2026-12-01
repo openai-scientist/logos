@@ -196,7 +196,7 @@ def reduced_erp(
         "provenance": {
             "data": [dataset],
             "code": [{"code_id": r["run_id"]} for r in runs],
-            "environments": [{"environment_id": "env-1", "software": software or {}}],
+            "environments": [{"environment_id": "env-1", "library_versions": software or {}}],
         },
         "design": {"randomization": {"seeds": seeds or [], "method": "random_rows"}},
         "figures": [{"figure_id": "F1", "chart": "table", "chart_key": "flow_diagram",

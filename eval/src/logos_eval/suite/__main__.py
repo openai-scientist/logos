@@ -74,8 +74,12 @@ def cmd_reference(args: argparse.Namespace) -> int:
 
 
 def cmd_rescore(args: argparse.Namespace) -> int:
+    source = args.source or args.out / "outcomes"
+    if not any(source.rglob("*.json")):
+        print(f"No saved outcomes under {source}", file=sys.stderr)
+        return 1
     args.out.mkdir(parents=True, exist_ok=True)
-    rows = runner.regrade(args.out, args.source)
+    rows = runner.regrade(args.out, source)
     path = report.write(args.out, rows)
     print(f"{len(rows)} outcomes graded; report: {path}")
     return 0

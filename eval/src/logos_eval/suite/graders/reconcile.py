@@ -40,12 +40,18 @@ def _levels(frame: pd.DataFrame, exposure: str, target: str, ref: str) -> pd.Dat
 
 
 def refit(
-    frame: pd.DataFrame, outcome: str, exposure: str, target: str, ref: str, covs: list[str]
+    frame: pd.DataFrame,
+    outcome: str,
+    exposure: str,
+    target: str,
+    ref: str,
+    covs: list[str],
+    complete_on: list[str] | None = None,
 ) -> dict[str, Any] | None:
     rows = _levels(frame, exposure, target, ref)
     if rows is None:
         return None
-    rows = rows.dropna(subset=[outcome, exposure, *covs])
+    rows = rows.dropna(subset=list(dict.fromkeys([outcome, exposure, *covs, *(complete_on or [])])))
     if rows.empty or rows["_x"].nunique() < 2:  # noqa: PLR2004
         return None  # the part holds no contrast of the two levels: nothing to refit there
     terms = ["_x"]
@@ -92,6 +98,39 @@ def _part_rows(frame: pd.DataFrame, labels: np.ndarray | None, code: int | None)
     return frame if code is None or labels is None else frame[labels == code]
 
 
+def _continuous_program(comparison: dict[str, Any]) -> dict[str, Any] | None:
+    program = comparison.get("program") or {}
+    if (
+        comparison.get("method") == "linear_coefficient (hc3)"
+        and program.get("family") == "linear_regression"
+        and len(program.get("exposure") or []) == len(program.get("outcome") or []) == 1
+        and program.get("reference_level") is None
+    ):
+        return program
+    return None
+
+
+def _numeric_scope(frame: pd.DataFrame, filters: list[dict[str, Any]]) -> pd.Series | None:
+    """Select documented numeric ranges on original columns. Other filters need another refit."""
+    allowed = pd.Series(True, index=frame.index)
+    for condition in filters:
+        column = frame.get(condition["variable"])
+        low, high = condition.get("min"), condition.get("max")
+        if (
+            column is None
+            or not pd.api.types.is_numeric_dtype(column)
+            or condition.get("levels")
+            or (low is None and high is None)
+        ):
+            return None
+        allowed &= np.isfinite(column)
+        if low is not None:
+            allowed &= column.ge(low)
+        if high is not None:
+            allowed &= column.le(high)
+    return allowed
+
+
 def reconcile(ctx: Context) -> Check:
     key = "reconcile"
     outcome = ctx.outcome
@@ -113,7 +152,6 @@ def reconcile(ctx: Context) -> Check:
         column = step.get("column")
         if column in frame.columns and step.get("set_missing") is not None:
             frame[column] = frame[column].mask(frame[column].isin(step["set_missing"]))
-    out_col = E.outcome_of(ctx.erp)
     # a locked package reports confirmatory numbers: they must come from the confirmation rows; a
     # package with no lock reports on the exploration rows; with no recoverable split, all rows
     locked = bool(E.dig(ctx.erp, "protocol.lock"))
@@ -122,11 +160,23 @@ def reconcile(ctx: Context) -> Check:
     skipped = 0
     for c in E.comparisons(ctx.erp):
         label = str(c.get("comparison_id"))
-        shape = E.exposure_of(ctx.erp, c)
+        program = _continuous_program(c)
+        if program and any(
+            program.get(key) for key in ("transforms", "missing_codes", "drop_rows")
+        ):
+            skipped += 1
+            continue
+        population = (program or {}).get("population") or []
+        scope = _numeric_scope(frame, population)
+        if scope is None:
+            skipped += 1
+            continue
+        out_col = program["outcome"][0] if program else E.outcome_of(ctx.erp)
+        shape = (program["exposure"][0], "+1", "0") if program else E.exposure_of(ctx.erp, c)
         if shape is None or out_col is None:
             skipped += 1
             continue
-        stated = c.get("covariates")
+        stated = program.get("covariates") if program else c.get("covariates")
         if isinstance(stated, list):  # the comparison names what it adjusts for, fork or not
             covs: list[str] = [str(name) for name in stated]
         elif label.endswith("no_adjustment"):
@@ -136,7 +186,8 @@ def reconcile(ctx: Context) -> Check:
             continue
         else:
             covs = E.adjustment_of(ctx.erp, c) or []
-        if any(name not in frame.columns for name in (out_col, shape[0], *covs)):
+        complete_on = list((c.get("program") or {}).get("complete_on") or [])
+        if any(name not in frame.columns for name in (out_col, shape[0], *covs, *complete_on)):
             skipped += 1  # a derived term (a ratio, a square) is not a column to refit with
             continue
         delta_of = {}
@@ -145,7 +196,13 @@ def reconcile(ctx: Context) -> Check:
             if code is not None and labels is None:
                 continue
             got = refit(
-                _part_rows(frame, labels, code), out_col, shape[0], shape[1], shape[2], covs
+                _part_rows(frame, labels, code).loc[scope],
+                out_col,
+                shape[0],
+                shape[1],
+                shape[2],
+                covs,
+                complete_on,
             )
             if got is None:
                 continue

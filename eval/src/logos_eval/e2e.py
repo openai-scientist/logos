@@ -40,6 +40,7 @@ from logos_eval.env import EnvError, RunEnv, load_run_env
 
 STAGES = ("dataset", "hypothesis", "experiment_design", "execution", "writing")
 RUN_FILE = "run.json"
+RUN_PENDING_FILE = "run.pending.json"
 EVENTS_FILE = "events.jsonl"
 OBJECTS_DIR = "objects"
 #: The tag that marks a project as one the eval created, and the action of the unseal gate.
@@ -85,7 +86,7 @@ SCRIPTED_LOCK_TEACH_BACK = (
 #: The option of the timing question to answer column by column, and the start of each line that
 #: lists a column.
 TIMING_OPTION = "answer"
-TIMING_LINE = re.compile(r"^- (\S+?)(?: \(|:)", re.MULTILINE)
+TIMING_LINE = re.compile(r"^- ([^\n]+?)(?: \(|:)", re.MULTILINE)
 #: The option of the student's claim question to state it.
 STATE_CLAIM_OPTION = "state"
 #: The id of the margin question's option for a researcher with no value in mind.
@@ -639,6 +640,7 @@ def write_run_files(record: Record, out: Path) -> None:
     (out / RUN_FILE).write_text(json.dumps(run, indent=2), encoding="utf-8")
     lines = (json.dumps(e, ensure_ascii=False, sort_keys=True) for e in record.events)
     (out / EVENTS_FILE).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    (out / RUN_PENDING_FILE).unlink(missing_ok=True)
 
 
 def append_events(out: Path, events: Sequence[dict[str, Any]]) -> None:
@@ -754,6 +756,14 @@ def drive(
     accepted, the run ends, a stage fails or the limit passes. Fills ``record``."""
     assert record.project_id and record.run_id
     project_id, run_id = record.project_id, record.run_id
+    out.mkdir(parents=True, exist_ok=True)
+    pending = out / RUN_PENDING_FILE
+    pending_tmp = pending.with_suffix(".tmp")
+    pending_tmp.write_text(
+        json.dumps({"project_id": project_id, "run_id": run_id, "commit": record.commit}),
+        encoding="utf-8",
+    )
+    pending_tmp.replace(pending)
     deadline = clock() + config.limit_seconds
     endorsed: set[str] = set()
     declined: set[str | None] = set()  # stages whose PI advice the Platform refused
@@ -934,7 +944,10 @@ def drive(
                 print(f"accepted {key}")
         last = "execution" if config.pipeline == RESEARCH_PIPELINE else LAST_STAGE
         if any(s["stage_key"] == last and s["stage_run_id"] in accepted for s in record.stages):
-            await_close(platform, record, config, out, sleep=sleep, clock=clock)
+            if (run.get("interaction_mode") or config.mode) == "auto":
+                await_close(platform, record, config, out, sleep=sleep, clock=clock)
+            else:
+                record.close = {"status": "not_requested", "report": False}
             record.stages = platform.stages(project_id, run_id)
             tail = platform.events(project_id, run_id, seq)
             record.events.extend(tail)
@@ -964,19 +977,24 @@ def drive(
 
 def _logged_code(container: str, email: str, label: str) -> str | None:
     """The newest code of this label mailed to this address in the container's last minutes."""
-    log = subprocess.run(
-        ["docker", "logs", "--since", "3m", container],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    # another driver may sign in with the same address meanwhile: keep this label's mail only
-    lines = [
-        x for x in (log.stdout + log.stderr).splitlines() if f"to {email}" in x and f"{label}:" in x
-    ]
-    found = re.findall(rf"{label}: (\d{{6}})", lines[-1]) if lines else []
-    return found[0] if found else None
+    # After a Docker restart, a bounded tail can find mail in the newly active log segment.
+    newest: tuple[str, str] | None = None
+    for tail in ([], ["--tail", "50"]):
+        log = subprocess.run(
+            ["docker", "logs", "--timestamps", "--since", "3m", *tail, container],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        for line in (log.stdout + log.stderr).splitlines():
+            if f"to {email}," not in line:
+                continue
+            if found := re.search(rf"{label}: (\d{{6}})", line):
+                candidate = (line.partition(" ")[0], found[1])
+                if newest is None or candidate > newest:
+                    newest = candidate
+    return newest[1] if newest else None
 
 
 def read_code(container: str | None, email: str, label: str, ask: Callable[[], Any]) -> str:

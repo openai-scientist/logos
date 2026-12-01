@@ -20,6 +20,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from logos_eval.e2e import TIMING_LINE
+
 #: Option ids and headers on the wire that this researcher reads.
 APPROVE, REJECT, OTHER = "approve", "reject", "other"
 STATE, SKIP = "state", "skip"
@@ -213,7 +215,11 @@ class Researcher:
             }
             return {"action": "answer", "option_id": STATE, "params": params}, "own question", None
         if action == TIMING and ANSWER in options:
-            known = {c: w for c, w in self.knowledge.orders.items() if c in self.named(prompt)}
+            listed = set(TIMING_LINE.findall(prompt))
+            known = {c: w for c, w in self.knowledge.orders.items() if c in listed}
+            pair = f"{q['exposure']} before {q['outcome']}"
+            if pair in listed and (order := self.knowledge.orders.get(q["outcome"])):
+                known[pair] = order
             if known:
                 return (
                     {"action": "answer", "option_id": ANSWER, "params": known},

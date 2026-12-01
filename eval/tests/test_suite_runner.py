@@ -3,14 +3,13 @@ the run, and a trial that finished is kept."""
 
 import json
 
-import numpy as np
 import pytest
 from logos_engine.provider import ProviderUnavailable
 
 from logos_eval.suite import report, runner
 from logos_eval.suite import tasks as T
 from logos_eval.suite.graders.stages import STAGES
-from logos_eval.suite.outcome import INFRA_FAILURE, SCIENCE_RESULT, Outcome
+from logos_eval.suite.outcome import INFRA_FAILURE, SCIENCE_RESULT, Outcome, from_saved_run
 
 
 def test_a_provider_outage_is_an_infra_failure_row_and_the_run_goes_on(tmp_path):
@@ -62,9 +61,13 @@ def test_a_trial_that_left_nothing_to_judge_keeps_its_place_in_the_denominator()
     assert other["coverage"]["stage_execution"][0] == other["coverage"]["stage_execution"][1]
 
 
-def test_an_infrastructure_failure_is_counted_and_not_scored():
+@pytest.mark.parametrize("code", ["CODE_REQUIRED", "STAGE_TIME_LIMIT"])
+def test_an_infrastructure_failure_is_counted_and_not_scored(tmp_path, code):
     task = T.BY_ID["null"]
-    infra = Outcome(task_id="null", branch="platform", model="m", kind=INFRA_FAILURE)
+    (tmp_path / "run.json").write_text(
+        json.dumps({"run_id": "r1", "failure": {"code": code}}), encoding="utf-8"
+    )
+    infra = from_saved_run(tmp_path, [], task_id="null", model="m")
     row = runner.row_of(infra, task)
     assert row["metrics"] == {}
     assert row["coverage"]["score"] == [0, 1]
@@ -98,25 +101,44 @@ def test_no_package_is_an_honest_stop_only_when_the_run_ended():
     ]  # fmt: skip
 
 
-def test_the_pair_is_the_trials_that_are_science_in_both_columns():
+@pytest.mark.parametrize(
+    ("other_draw", "retry_failed", "unpaired"),
+    [("draw-2", False, 1), ("another-draw", False, 2), ("another-draw", True, 2)],
+)
+def test_the_pair_uses_science_trials_with_matching_datasets(other_draw, retry_failed, unpaired):
     task = T.BY_ID["null"]
 
-    def column(branch, kinds):
+    def column(branch, kinds, draws):
         rows = []
-        for trial, kind in enumerate(kinds):
-            o = Outcome(task_id="null", branch=branch, model="m", trial=trial, kind=kind)
+        for trial, (kind, draw) in enumerate(zip(kinds, draws, strict=True)):
+            o = Outcome(
+                task_id="null",
+                branch=branch,
+                model="m",
+                trial=trial,
+                kind=kind,
+                datasets=[{"id": "primary", "path": "table.csv", "sha256": draw}],
+            )
             rows.append(runner.row_of(o, task))
         return rows
 
-    a = column("a", [SCIENCE_RESULT, INFRA_FAILURE, SCIENCE_RESULT])
-    b = column("b", [SCIENCE_RESULT, SCIENCE_RESULT, SCIENCE_RESULT])
-    keys = {(r["task"], r["trial"]) for r in a + b}
-    got = report.paired(
-        report.by_trial(a, "score"),
-        report.by_trial(b, "score"),
-        np.random.default_rng(1),
-        True,
-        keys,
+    a = column("a", [SCIENCE_RESULT, INFRA_FAILURE, SCIENCE_RESULT], ("draw-0", "draw-1", "draw-2"))
+    b = column(
+        "b", [SCIENCE_RESULT, SCIENCE_RESULT, SCIENCE_RESULT], ("draw-0", "draw-1", other_draw)
     )
-    # trial 1 is not science in column a: it is unpaired, not read as a difference
-    assert got["n"] == 1 and got["unpaired"] == 1
+    if retry_failed:
+        retry = Outcome(
+            task_id="null",
+            branch="a",
+            model="m",
+            trial=2,
+            kind=INFRA_FAILURE,
+            datasets=[{"id": "primary", "path": "table.csv", "sha256": other_draw}],
+        )
+        a.append(runner.row_of(retry, task))
+    pima = T.BY_ID["pima"]
+    a.append(runner.row_of(Outcome(task_id=pima.id, branch="a", model="m"), pima))
+    b.append(runner.row_of(Outcome(task_id=pima.id, branch="b", model="m"), pima))
+    rows = [line.strip("|").split("|") for line in report.render(a + b).splitlines()]
+    (cells,) = [row for row in rows if len(row) == 7 and row[0].strip() == "score"]
+    assert (int(cells[3]), int(cells[-1])) == (1, unpaired)

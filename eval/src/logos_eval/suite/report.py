@@ -7,8 +7,8 @@ averaged in as 0, but it is counted (``infra_failure``, ``cov`` = graders judged
 every attempted trial) and a lower bound with infrastructure failures as 0 is given beside the
 scores. Inside a science trial a grader a task owes whose evidence the trial did not leave counts
 as not passed, so a branch that fails the hard cases does not look better on the rest. A paired
-difference pairs by task and trial (the seed) over the trials that are science in both columns; the
-rest are ``unpaired``.
+difference pairs by task and trial over science results on the same input data in both columns.
+The rest are ``unpaired``.
 
 Intervals resample tasks (the unit; the trials of a task are first averaged), 2000 times, with a
 fixed seed. A paired difference resamples the same tasks for both columns.
@@ -112,20 +112,31 @@ def mde_of(sd: float, n: int) -> float:
 
 
 def paired(
-    a: dict[tuple[str, int], float],
-    b: dict[tuple[str, int], float],
+    a_rows: list[dict[str, Any]],
+    b_rows: list[dict[str, Any]],
+    metric: str,
     rng: np.random.Generator,
     rate: bool,
-    attempted: set[tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
-    """The difference of two columns on the trials (task and seed) both ran, averaged per task,
-    with its interval and the smallest difference that many tasks can detect (``None`` where it
-    cannot be estimated). A trial only one column has is left out of the pair and counted in
-    ``unpaired``."""
-    keys = sorted(set(a) & set(b))
+    """Estimate paired task differences, using only trials with values on identical input data."""
+    a = {(r["task"], r["trial"]): r for r in a_rows if metric in r["metrics"]}
+    b = {(r["task"], r["trial"]): r for r in b_rows if metric in r["metrics"]}
+    keys = sorted(
+        key
+        for key in a.keys() & b.keys()
+        if (digests := a[key].get("dataset_sha256"))
+        and all(digests)
+        and digests == b[key].get("dataset_sha256")
+    )
+    attempted = {
+        (r["task"], r["trial"])
+        for r in a_rows + b_rows
+        if metric in r["metrics"] or metric in (r.get("coverage") or {})
+    }
+    unpaired = len(attempted) - len(keys)
     if not keys:
-        return {"n": 0}
-    per = _by_task({k: a[k] - b[k] for k in keys})
+        return {"n": 0, "unpaired": unpaired}
+    per = _by_task({k: a[k]["metrics"][metric] - b[k]["metrics"][metric] for k in keys})
     shared = sorted(per)
     diff = np.array([per[t] for t in shared])
     mean, low, high = bootstrap(diff, rng)
@@ -135,7 +146,7 @@ def paired(
     mde = mde_of(sd, len(diff))
     return {"n": len(shared), "mean": mean, "low": low, "high": high,
             "mde": mde if mde == mde else None,
-            "unpaired": len((attempted or set(a) | set(b)) - set(keys))}  # fmt: skip
+            "unpaired": unpaired}  # fmt: skip
 
 
 def mde_for(n_tasks: int) -> float:
@@ -266,23 +277,21 @@ def render(rows: list[dict[str, Any]]) -> str:
     if len(columns) < 2:
         lines.append("Only one column: no pair to compare.")
     else:
-        lines += ["| measure | A | B | tasks | A - B [95% CI] | smallest detectable | unpaired |",
+        lines += ["Trials pair when their input file digests match. Rescore older outcomes to "
+                  "recover input digests missing from their score rows.", "",
+                  "| measure | A | B | tasks | A - B [95% CI] | smallest detectable | unpaired |",
                   "|---|---|---|---|---|---|---|"]  # fmt: skip
         for metric in runner.METRICS:
             for a, b in combinations(columns, 2):
-                got = paired(
-                    by_trial(by_col[a], metric),
-                    by_trial(by_col[b], metric),
-                    rng,
-                    metric in RATES,
-                    {(r["task"], r["trial"]) for r in by_col[a] + by_col[b]},
-                )
+                got = paired(by_col[a], by_col[b], metric, rng, metric in RATES)
                 if got["n"]:
                     mde = "not estimable" if got["mde"] is None else f"{got['mde']:.2f}"
                     lines.append(
                         f"| {metric} | {a} | {b} | {got['n']} | {got['mean']:+.2f} "
                         f"[{got['low']:+.2f}, {got['high']:+.2f}] | {mde} | {got['unpaired']} |"
                     )
+                elif any(metric in r["metrics"] for r in by_col[a] + by_col[b]):
+                    lines.append(f"| {metric} | {a} | {b} | 0 | - | - | {got['unpaired']} |")
     detect_tasks = [t for t in T.TASKS if "truth_in_ci" in t.graders]
     lines += [
         "",

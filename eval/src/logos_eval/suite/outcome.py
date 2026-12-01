@@ -33,6 +33,7 @@ INFRA_CODES = frozenset(
     {
         "UNREACHABLE",
         "E2E_TIMEOUT",
+        "STAGE_TIME_LIMIT",
         "INTERRUPTED",
         "RUN_BUDGET_EXCEEDED",
         "RUN_STOPPED",

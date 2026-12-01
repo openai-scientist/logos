@@ -422,7 +422,7 @@ def test_e2e_driver_waits_for_the_close_and_saves_the_report(tmp_path: Path) -> 
         return real(request)
 
     fake.handle = handle  # type: ignore[method-assign]
-    record, out = run_flow(fake, tmp_path)
+    record, out = run_flow(fake, tmp_path, mode="auto")
     assert record.failure is None
     assert record.close == {"status": "applied", "failure": None, "report": True}
     assert (out / "report.json").read_bytes() == REPORT_FILES["report.json"]
@@ -435,11 +435,30 @@ def test_e2e_driver_records_a_close_that_never_arrives_and_does_not_fail_the_run
 ) -> None:
     fake = FakePlatform()
     fake.close_rows = []
-    record, out = run_flow(fake, tmp_path, pi_seconds=30)
+    record, out = run_flow(fake, tmp_path, mode="auto", pi_seconds=30)
     assert record.failure is None
     assert record.close == {"status": "not_requested", "report": False}
     assert not (out / "report.md").exists()
     assert "close report did not arrive" in capsys.readouterr().err
+
+
+def test_light_run_saves_its_result_without_a_pi_close(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    fake.close_rows = []
+    real = fake.handle
+    empty_close = iter([True])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pi/consultations") and not next(empty_close, False):
+            return httpx.Response(503)
+        return real(request)
+
+    fake.handle = handle  # type: ignore[method-assign]
+    _, out = run_flow(fake, tmp_path)
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert saved["failure"] is None
+    assert saved["stages"][-1]["status"] == "ACCEPTED"
+    assert saved["close"] == {"status": "not_requested", "report": False}
 
 
 def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_the_out_folder(
@@ -469,6 +488,33 @@ def test_e2e_driver_reports_the_stage_code_and_message_of_a_failed_stage(
     assert "stage=hypothesis code=ENGINE_BOOM" in capsys.readouterr().err
     saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert saved["failure"]["code"] == "ENGINE_BOOM" and saved["stages"]
+
+
+def test_e2e_driver_keeps_run_ids_if_polling_is_interrupted(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    platform = signed_in(fake)
+    record = e2e.Record()
+    table = tmp_path / "table.csv"
+    table.write_text("a,b\n1,2\n", encoding="utf-8")
+    config = e2e.Config()
+    e2e.start(platform, record, env(), table, config, "tag")
+    out = tmp_path / "out"
+
+    def interrupted() -> float:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        e2e.drive(platform, record, config, out, clock=interrupted)
+
+    pending = out / "run.pending.json"
+    checkpoint = json.loads(pending.read_text(encoding="utf-8"))
+    assert (checkpoint["project_id"], checkpoint["run_id"]) == ("p1", "r1")
+    assert not (out / "run.json").exists()
+
+    e2e.write_run_files(record, out)
+    completed = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert completed["run_id"] == checkpoint["run_id"]
+    assert not pending.exists()
 
 
 def test_e2e_driver_ends_with_a_clear_failure_when_the_time_limit_passes(
@@ -883,9 +929,7 @@ def test_the_scripted_researcher_does_not_take_an_escalated_advice(
     assert e2e.endorses(row, [])[0] is takes
 
 
-def test_the_simulated_researcher_gives_no_answer_when_the_question_declares_no_usable_default() -> (
-    None
-):
+def test_the_simulated_researcher_gives_no_answer_without_a_usable_default() -> None:
     from logos_eval.suite.researcher import Knowledge, Researcher
 
     researcher = Researcher(
@@ -985,6 +1029,39 @@ def test_e2e_the_timing_question_is_known_by_its_action_in_the_runs_language() -
     assert (
         e2e.decide({**gate, "action": "x.y"}, timing={"age": "before"})[0]["option_id"] == "other"
     )
+
+
+def test_the_simulated_researcher_answers_only_the_requested_timing_subjects() -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={"exposure": "work hours", "outcome": "quality score"},
+        columns=["work hours", "quality score", "machine age", "site"],
+        knowledge=Knowledge(
+            orders={"machine age": "before", "quality score": "changed", "site": "before"}
+        ),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    gate = {
+        "kind": "question",
+        "action": e2e.CONFIRM_TIMING,
+        "prompt": (
+            "Decision: which measurements came first at the site?\n"
+            "- work hours before quality score: say the order of the two measurements\n"
+            "- machine age (at the site): say when this was recorded."
+        ),
+        "options": [{"option_id": "answer"}, {"option_id": "reject"}],
+    }
+
+    body = researcher.answer(gate, "experiment_design")
+
+    assert body == {
+        "action": "answer",
+        "option_id": "answer",
+        "params": {"work hours before quality score": "changed", "machine age": "before"},
+    }
 
 
 @pytest.mark.parametrize(

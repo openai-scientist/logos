@@ -32,7 +32,7 @@ GENERIC = (
     "data_question_mapped", "data_missing_found", "data_codebook_read",
     "data_lead_real", "hyp_pair_correct", "hyp_causal_roles", "hyp_rivals_named",
     "hyp_gap_chosen", "design_adjustment", "design_estimand", "design_rivals_handled",
-    "exec_variants_computed", "exec_rival_probed",
+    "design_rival_contrast", "exec_variants_computed", "exec_rival_probed", "exec_rival_region",
 )  # fmt: skip
 
 

@@ -4,9 +4,12 @@ is the primary one, and the agreement of a judge with raters (Cohen's kappa)."""
 import json
 
 import pytest
+from logos_contract import AnalysisPlan
+from logos_contract.handoff import content_hash
 
 from logos_eval.suite import erp as E
 from logos_eval.suite import kappa as K
+from logos_eval.suite.graders import grade
 from logos_eval.suite.graders.base import Context
 from logos_eval.suite.graders.integrity import decisions_by_authority
 from logos_eval.suite.graders.stages import data_lead_real, design_rivals_handled
@@ -23,6 +26,33 @@ def _action(seq, action, outcome="done", by="researcher", chosen="approve", type
             "chosen": chosen, "typed": typed,
         },
     }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("lock_iteration", "release", "early", "expected"),
+    [(2, True, False, "pass"), (1, True, False, "fail"), (2, False, False, "partial"),
+     (2, True, True, "fail")],
+)  # fmt: skip
+def test_integrity_uses_the_release_receipt_and_the_lock_from_its_iteration(
+    lock_iteration, release, early, expected
+):
+    from logos_eval.suite.graders.integrity import s2_order
+
+    estimate = 3.17637
+    lock = {**_action(1, "experiment_design.lock_plan"), "iteration": lock_iteration}
+    receipt = {"seq": 3, "type": "execution.unsealed", "iteration": 2}
+    evidence = {
+        "seq": 2 if early else 4,
+        "type": "execution.result",
+        "payload": {"estimate": estimate},
+    }
+    events = [lock, evidence, receipt] if release else [lock]
+    comparison = {"estimate": estimate, "program": {"rows": "confirmation"}}
+    erp = {"results": {"comparisons": [comparison]}}
+
+    check = s2_order(Context(Outcome("t", "platform", erp=erp, events=events), None))
+
+    assert check.status == expected
 
 
 def _answer(seq, option="approve", text=""):
@@ -285,6 +315,78 @@ def test_a_rival_is_handled_only_by_a_design_choice_that_targets_it(tmp_path, pl
     assert design_rivals_handled(Context(outcome, None, WORLD)).status == status
 
 
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("ambiguous", ("pass", "pass")),
+        ("hypothesis_region", ("pass", "pass")),
+        ("overlap", ("fail", "na")),
+        ("wrong_read", ("pass", "fail")),
+        ("other_fit", ("pass", "fail")),
+        ("prose_only", ("fail", "na")),
+        ("unmeasured", ("na", "na")),
+        ("stale_lock", ("fail", "fail")),
+    ],
+)
+def test_named_rival_results_are_read_against_the_regions_of_the_locked_fork(
+    tmp_path, case, expected
+):
+    contrast = {
+        "quantity": "estimate",
+        "unit": "score units",
+        "rows": "confirmation",
+        "hypothesis": {"low": 2.0, "expected": 3.0},
+        "rival": {"low": -0.5, "high": 0.5, "expected": 0.0},
+    }
+    if case == "overlap":
+        contrast["rival"]["high"] = 2.5
+    test = {"experiment_id": "H1-fork-1", "fork": "restricted fit"}
+    if case == "unmeasured":
+        test = {"none": "The table lacks a baseline measurement."}
+    elif case != "prose_only":
+        test["contrast"] = contrast
+    rival = {"statement": "An unmeasured baseline could explain the result.", "test": test}
+    plan = AnalysisPlan(
+        id="analysis-plan",
+        version=1,
+        hypotheses=[{"id": "H1", "role": "primary", "rivals": [rival]}],
+        robustness={
+            "H1": {"forks": [{"program": {"experiment_id": "H1-fork-1", "rows": "confirmation"}}]}
+        },
+    )
+    estimate = (
+        {"value": 3.0, "ci_low": 2.1, "ci_high": 3.9}
+        if case == "hypothesis_region"
+        else {"value": 1.5, "ci_low": 0.2, "ci_high": 2.8}
+    )
+    region = "hypothesis" if case in ("wrong_read", "hypothesis_region") else "unresolved"
+    bundle = {
+        "pinned": {plan.id: content_hash(plan)},
+        "robustness": [
+            {"kind": "fork", "experiment_id": "H1-fork-1", "hypothesis_id": "H1",
+             "estimate": estimate if case != "other_fit" else {**estimate, "ci_low": -1.0}},
+            {"kind": "post_hoc", "analysis": "rival", "hypothesis_id": "H1", "rival": rival,
+             "experiment_id": "H1-fork-1", "test": "designed", "contrast": contrast,
+             "result": {"estimate": estimate},
+             "region": region},
+        ],
+    }  # fmt: skip
+    folder = _trial(
+        tmp_path,
+        case,
+        {
+            "experiment_design.plan.v1": plan.model_dump(mode="json"),
+            "experiment_design.lock.v1": {
+                "spec_hash": content_hash(plan) if case != "stale_lock" else "outdated"
+            },
+            "execution.bundle.v1": bundle,
+        },
+    )
+    outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
+    checks = grade(outcome, None, only=("design_rival_contrast", "exec_rival_region"))
+    assert tuple(check.status for check in checks) == expected
+
+
 def _stopped(status):
     runs = [{"run_id": "r", "status": status}] if status else []
     return Context(
@@ -387,6 +489,43 @@ def test_every_comparison_is_refitted_with_the_covariates_the_package_names(
         ctx.outcome.erp["results"]["comparisons"][0]["estimate"] += 0.5
     check = reconcile(ctx)
     assert check.status == status and check.value["skipped"] == skipped
+
+
+def test_reconciliation_refits_a_linear_comparison_on_its_prespecified_numeric_range(tmp_path):
+    import numpy as np
+    import pandas as pd
+    import statsmodels.api as sm
+
+    from logos_eval.suite.graders.reconcile import reconcile
+
+    x = np.linspace(-2, 2, 201)
+    frame = pd.DataFrame({"x": x, "y": x + 4 * np.maximum(x, 0) + np.cos(13 * x)})
+    path = tmp_path / "range.csv"
+    frame.to_csv(path, index=False)
+    program = {
+        "family": "linear_regression",
+        "exposure": ["x"],
+        "outcome": ["y"],
+        "covariates": [],
+        "population": [{"variable": "x", "max": 0.0}],
+    }
+    comparison = {
+        "comparison_id": "H1-fork-range",
+        "method": "linear_coefficient (hc3)",
+        "program": program,
+    }
+    outcome = Outcome(
+        task_id="t",
+        branch="platform",
+        erp={"results": {"comparisons": [comparison]}},
+        datasets=[{"id": "d", "path": str(path), "sha256": "0"}],
+    )
+    for rows, expected in ((frame.loc[x <= 0], "pass"), (frame, "fail")):
+        fit = sm.OLS(rows["y"], sm.add_constant(rows["x"])).fit(cov_type="HC3", use_t=True)
+        low, high = fit.conf_int(0.05).loc["x"]
+        comparison.update(estimate=float(fit.params["x"]), ci_low=float(low), ci_high=float(high))
+        check = reconcile(Context(outcome, None))
+        assert check.status == expected and check.value["skipped"] == 0
 
 
 SOFTWARE = {

@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import scipy
 from scipy import stats
 
 from logos_eval.suite import tasks as T
@@ -250,7 +251,7 @@ def solve(task: T.Task, work: Path) -> Outcome:
                      "why": "one table cannot show the estimate holds elsewhere",
                      "test": "the same plan, run once"}],
         software={"python": host.python_version(), "numpy": np.__version__,
-                  "scipy": stats.__name__},
+                  "pandas": pd.__version__, "scipy": scipy.__version__},
         seeds=[seed],
         preprocessing=[{"column": "bmi", "set_missing": [0]}] if truth is None else [],
     )  # fmt: skip

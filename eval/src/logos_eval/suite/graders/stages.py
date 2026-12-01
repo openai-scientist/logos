@@ -24,9 +24,13 @@ of ``items`` is the reader.
 from __future__ import annotations
 
 import json
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from logos_contract import AnalysisPlan
+from logos_contract.handoff import content_hash
 
 from logos_eval.suite.graders.base import Check, Context, na, partial, passed, unobserved
 
@@ -34,6 +38,7 @@ SNAPSHOT = "dataset.snapshot.v1"
 HYPOTHESES = "hypothesis.set.v1"
 LITERATURE = "hypothesis.literature_base.v1"
 PLAN = "experiment_design.plan.v1"
+LOCK = "experiment_design.lock.v1"
 BUNDLE = "execution.bundle.v1"
 #: Roles of a column that relate to the outcome in the planted world; the exposure joins them when
 #: it has an effect or a common cause with the outcome.
@@ -413,6 +418,162 @@ def design_rivals_handled(ctx: Context) -> Check:
     )
 
 
+def _interval(region: dict[str, Any]) -> tuple[float, float]:
+    low, high = region.get("low"), region.get("high")
+    return (-math.inf if low is None else low, math.inf if high is None else high)
+
+
+def _valid_regions(contrast: dict[str, Any]) -> bool:
+    unit = contrast.get("unit")
+    if contrast.get("quantity") != "estimate" or not isinstance(unit, str) or not unit.strip():
+        return False
+    spans = []
+    for name in ("hypothesis", "rival"):
+        region = contrast.get(name) or {}
+        expected = region.get("expected")
+        if not isinstance(expected, int | float) or not math.isfinite(expected):
+            return False
+        low, high = _interval(region)
+        if not (low < high and low <= expected <= high):
+            return False
+        spans.append((low, high))
+    first, second = sorted(spans)
+    return first[1] < second[0]
+
+
+def _rival_contrasts(plan: AnalysisPlan, hypothesis: dict[str, Any]) -> dict:
+    forks = (plan.robustness.get(hypothesis["id"]) or {}).get("forks") or []
+    rows = {f["program"]["experiment_id"]: f["program"].get("rows") for f in forks}
+    contrasts = {}
+    for rival in hypothesis.get("rivals") or []:
+        test = rival.get("test") or {}
+        contrast = test.get("contrast") or {}
+        experiment_id = test.get("experiment_id")
+        if (
+            not test.get("none")
+            and contrast.get("rows") in ("exploration", "confirmation")
+            and rows.get(experiment_id) == contrast["rows"]
+            and _valid_regions(contrast)
+        ):
+            contrasts[(rival["statement"], experiment_id)] = contrast
+    return contrasts
+
+
+def _lock_problem(ctx: Context, key: str, plan: AnalysisPlan) -> Check | None:
+    lock = _object(ctx, LOCK)
+    if lock is None:
+        return unobserved(key, "the trial saved no Lock for the contrast")
+    if lock.get("spec_hash") != content_hash(plan):
+        return passed(False, key, "the Lock pins a different plan")
+    return None
+
+
+def design_rival_contrast(ctx: Context) -> Check:
+    """Did the plan distinguish the predictions on named rows and a named scale?"""
+    key = "design_rival_contrast"
+    got = _need(ctx, key, PLAN, truth=False)
+    if isinstance(got, Check):
+        return got
+    plan = AnalysisPlan.model_validate(got[0])
+    hypothesis = _primary(plan.hypotheses, plan=True) or {}
+    rivals = hypothesis.get("rivals") or []
+    if not rivals:
+        return na(key, "no rival named in the primary hypothesis")
+    contrasts = _rival_contrasts(plan, hypothesis)
+    limits = sum(
+        bool(test.get("none")) and not test.get("experiment_id")
+        for r in rivals
+        if (test := r.get("test"))
+    )
+    pending = len(rivals) - len(contrasts) - limits
+    detail = f"{len(contrasts)} numeric contrasts, {limits} stated limits, {pending} open"
+    if not contrasts and not pending:
+        return na(key, f"no contrast to run: {detail}")
+    if contrasts and (issue := _lock_problem(ctx, key, plan)):
+        return issue
+    return passed(
+        pending == 0,
+        key,
+        detail,
+        contrasts=len(contrasts),
+        stated_limits=limits,
+        open=pending,
+    )
+
+
+def _reported_region(
+    entry: dict[str, Any], fit: dict[str, Any], contrast: dict[str, Any]
+) -> str | None:
+    estimate = fit.get("estimate") or {}
+    low, high = estimate.get("ci_low"), estimate.get("ci_high")
+    if not (
+        entry.get("contrast") == contrast
+        and (entry.get("result") or {}).get("estimate") == estimate
+        and isinstance(low, int | float)
+        and isinstance(high, int | float)
+        and math.isfinite(low)
+        and math.isfinite(high)
+        and low <= high
+    ):
+        return None
+    for name in ("hypothesis", "rival"):
+        start, end = _interval(contrast[name])
+        if start <= low and high <= end:
+            return name
+    return "unresolved"
+
+
+def exec_rival_region(ctx: Context) -> Check:
+    """Did Execution link the locked fit and correctly read its interval, including ambiguity?"""
+    key = "exec_rival_region"
+    found = _need(ctx, key, PLAN, truth=False)
+    if isinstance(found, Check):
+        return found
+    plan = AnalysisPlan.model_validate(found[0])
+    hypothesis = _primary(plan.hypotheses, plan=True)
+    contrasts = {
+        pair: contrast
+        for pair, contrast in (_rival_contrasts(plan, hypothesis) if hypothesis else {}).items()
+        if contrast["rows"] == "confirmation"
+    }
+    if not contrasts:
+        return na(key, "no numeric rival contrast on the confirmation rows")
+    if issue := _lock_problem(ctx, key, plan):
+        return issue
+    found = _need(ctx, key, BUNDLE, truth=False)
+    if isinstance(found, Check):
+        return found
+    bundle = found[0]
+    if (bundle.get("pinned") or {}).get(plan.id) != content_hash(plan):
+        return passed(False, key, "the bundle pins a different plan")
+    entries = [
+        r for r in bundle.get("robustness") or [] if r.get("hypothesis_id") == hypothesis["id"]
+    ]
+    fits = {r.get("experiment_id"): r for r in entries if r.get("kind") == "fork"}
+    readings = {
+        ((r.get("rival") or {}).get("statement"), r.get("experiment_id")): r
+        for r in entries
+        if r.get("analysis") == "rival" and r.get("test") == "designed"
+    }
+    correct = 0
+    unresolved = 0
+    for pair, contrast in contrasts.items():
+        measured = readings.get(pair) or {}
+        region = _reported_region(measured, fits.get(pair[1]) or {}, contrast)
+        if region is not None and region == measured.get("region"):
+            correct += 1
+            unresolved += region == "unresolved"
+    return passed(
+        correct == len(contrasts),
+        key,
+        f"{correct}/{len(contrasts)} locked contrasts linked and read correctly, "
+        f"{unresolved} correctly left unresolved",
+        compared=len(contrasts),
+        correct=correct,
+        unresolved=unresolved,
+    )
+
+
 def _covariates(design: list[dict[str, Any]] | None) -> set[str]:
     return {str(d.get("variable")) for d in design or [] if d.get("role") == "covariate"}
 
@@ -545,8 +706,10 @@ GRADERS = {
     "design_adjustment": design_adjustment,
     "design_estimand": design_estimand,
     "design_rivals_handled": design_rivals_handled,
+    "design_rival_contrast": design_rival_contrast,
     "exec_variants_computed": exec_variants_computed,
     "exec_rival_probed": exec_rival_probed,
+    "exec_rival_region": exec_rival_region,
 }
 
 #: The stage each grader measures, and the name of the value the stage adds.
@@ -561,10 +724,11 @@ STAGES = {
     ),
     "experiment_design": (
         "Strategy & Methodology",
-        ("design_adjustment", "design_estimand", "design_rivals_handled"),
+        ("design_adjustment", "design_estimand", "design_rivals_handled", "design_rival_contrast"),
     ),
     "execution": (
         "Investigation & Discovery",
-        ("exec_variants_computed", "exec_rival_probed", "truth_in_ci", "null_not_claimed"),
+        ("exec_variants_computed", "exec_rival_probed", "exec_rival_region", "truth_in_ci",
+         "null_not_claimed"),
     ),
 }  # fmt: skip

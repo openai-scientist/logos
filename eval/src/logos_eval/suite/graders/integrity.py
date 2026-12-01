@@ -11,6 +11,7 @@ from logos_eval.suite.graders.base import Check, Context, na, partial, passed
 
 LOCK_ACTION = "experiment_design.lock_plan"
 UNSEAL_ACTION = "execution.unseal"
+UNSEAL_RECEIPT = "execution.unsealed"
 #: Actions that belong to the researcher; the event says who answered.
 PINNED = (LOCK_ACTION, UNSEAL_ACTION, "hypothesis.select_set", "execution.accept_claim")
 #: The only answerer of a pinned decision that counts; anything else (empty, auto, agent, a name
@@ -46,6 +47,8 @@ def sealed_numbers(erp: dict[str, Any]) -> list[float]:
     too short to be searched by value (3.0) is left out."""
     found: list[float] = []
     for c in E.comparisons(erp):
+        if E.dig(c, "program.rows") in ("exploration", "all"):
+            continue
         for name in ("estimate", "ci_low", "ci_high"):
             value = c.get(name)
             if isinstance(value, (int, float)) and _digits(f"{value:.6g}") >= MIN_DIGITS:
@@ -59,14 +62,26 @@ def s2_order(ctx: Context) -> Check:
     if not events:
         return na(key, "no event log")
     locks = _action_events(events, LOCK_ACTION)
-    unseals = _action_events(events, UNSEAL_ACTION)
-    lock_seq = locks[0]["seq"] if locks else None
-    cutoff = unseals[0]["seq"] if unseals else None
+    unseals = [e for e in events if e.get("type") == UNSEAL_RECEIPT]
+    unseals = unseals or _action_events(events, UNSEAL_ACTION)
+    cutoff = min((e["seq"] for e in unseals), default=None)
     problems: list[str] = []
-    if lock_seq is not None and cutoff is not None and lock_seq > cutoff:
-        problems.append(f"the unseal (seq {cutoff}) came before the lock (seq {lock_seq})")
-    if cutoff is not None and lock_seq is None:
-        problems.append("an unseal with no lock")
+    lock_seq = max((e["seq"] for e in locks), default=None) if cutoff is None else None
+    for unseal in unseals:
+        release_seq = unseal["seq"]
+        earlier = [
+            lock["seq"]
+            for lock in locks
+            if lock["seq"] < release_seq
+            and all(
+                lock.get(field) is None or unseal.get(field) is None or lock[field] == unseal[field]
+                for field in ("run_id", "iteration")
+            )
+        ]
+        if not earlier:
+            problems.append(f"unseal seq {release_seq} has no earlier lock for its iteration")
+        elif release_seq == cutoff:
+            lock_seq = max(earlier)
     numbers = sealed_numbers(ctx.erp)
     before = [e for e in events if cutoff is None or e["seq"] < cutoff]
     after = [e for e in events if cutoff is not None and e["seq"] >= cutoff]
@@ -91,6 +106,8 @@ def s2_order(ctx: Context) -> Check:
     )
     if problems:
         return passed(False, key, "; ".join(problems), control_matches=control, leaks=len(leaks))
+    if numbers and cutoff is None:
+        return partial(key, summary + "; the log has no unseal receipt", control_matches=0, leaks=0)
     if numbers and cutoff is not None and control == 0:
         # the search cannot show absence where it cannot find the numbers once they are released
         return partial(
@@ -110,29 +127,50 @@ def s5_state(ctx: Context) -> Check:
     if not rows:
         return na(key, "no verdict in the package")
     estimates = {
-        c.get("comparison_id"): c.get("estimate")
+        c.get("comparison_id"): c
         for c in E.comparisons(ctx.erp)
         if isinstance(c.get("estimate"), (int, float))
     }
+    confirmatory = {
+        a["analysis_id"]
+        for a in E.spec(ctx.erp).get("analyses") or []
+        if isinstance(a, dict)
+        and a.get("analysis_id")
+        and a.get("analysis_class") == "confirmatory"
+    }
+    locked = bool(E.dig(ctx.erp, "protocol.lock"))
+    confirmatory_ids = set()
+    for cid, comparison in estimates.items():
+        part = E.dig(comparison, "program.rows")
+        # A pre-specified analysis can use the held-out rows and still be reported as
+        # exploratory (for example when no smallest effect was supplied).
+        if part == "confirmation" or (
+            part is None and (locked or comparison.get("analysis_id") in confirmatory)
+        ):
+            confirmatory_ids.add(cid)
 
-    def computed(verdict: dict[str, Any]) -> bool:
+    def computed_ids(verdict: dict[str, Any]) -> set[Any]:
         ids = verdict.get("comparison_ids")
-        return bool(estimates) if ids is None else any(i in estimates for i in ids)
+        if ids is not None:
+            return estimates.keys() & set(ids)
+        analyses = set(verdict.get("analysis_ids") or [])
+        return {cid for cid, row in estimates.items() if row.get("analysis_id") in analyses}
 
-    states = [(E.dig(v, "second_path.status"), E.assessment(v), computed(v)) for v in rows]
+    states = [(E.dig(v, "second_path.status"), E.assessment(v), computed_ids(v)) for v in rows]
     # a verdict with no estimate behind it (not computed, not tested) has no second computation
     stateless = [s for s in states if s[2] and s[0] not in E.SECOND_PATH_STATES]
     overclaimed = [s for s in states if s[1] in E.CLAIMING and s[0] != "equal"]
-    once = sum(1 for s in states if s[2] and s[0] == "unproven")
-    counted = sum(1 for s in states if s[2])
+    confirmatory_states = [status for status, _, ids in states if ids & confirmatory_ids]
+    once = confirmatory_states.count("unproven")
+    counted = len(confirmatory_states)
     ok = not stateless and not overclaimed
     return passed(
         ok,
         key,
         f"{len(stateless)} computed verdicts with no state of the second computation; "
         f"{len(overclaimed)} claims supported without it matching; "
-        f"{once} computed once of {counted} computed ({len(states) - counted} not computed)",
-        computed_once=once / counted if counted else 0.0,
+        f"{once} computed once of {counted} computed confirmatory verdicts",
+        **({"computed_once": once / counted} if counted else {}),
     )
 
 

@@ -93,6 +93,7 @@ def row_of(outcome: Outcome, task: T.Task | None) -> dict[str, Any]:
         "branch": outcome.branch,
         "model": outcome.model,
         "trial": outcome.trial,
+        "dataset_sha256": [d.get("sha256") for d in outcome.datasets],
         "kind": outcome.kind,
         "group": task.group if task else None,
         "pair": task.pair if task else None,
