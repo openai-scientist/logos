@@ -4,6 +4,7 @@ import re
 import tempfile
 import zipfile
 from os import path as os_path
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
@@ -77,6 +78,7 @@ from management.datasets.service import (
     _import_csv,
     _latest_versions,
     _version_item,
+    decider_names,
     receive_csv,
     require_dataset_reader,
 )
@@ -130,12 +132,16 @@ READ_ERRORS_403 = {403: DATASET_ERRORS[403], 404: DATASET_ERRORS[404]}
 NO_STORE = {"Cache-Control": "private, no-store"}
 
 
-def _upload_response(
-    dataset: Dataset, version: DatasetVersion, outcome: UploadOutcome, message: str
+async def _upload_response(
+    db: AsyncSession,
+    dataset: Dataset,
+    version: DatasetVersion,
+    outcome: UploadOutcome,
+    message: str,
 ) -> DatasetUploadResponse:
     return DatasetUploadResponse(
         message=message,
-        data=_dataset_item(dataset, version),
+        data=_dataset_item(dataset, version, await decider_names(db, [dataset])),
         meta=DatasetUploadMeta(
             request_id=request_id_context.get(),
             upload=UploadResult(
@@ -177,7 +183,8 @@ IMPORT_ERRORS = {
     response_model=ApiResponse[list[DatasetItem]],
     summary="List the project's datasets",
     description=(
-        "Each dataset comes with its newest version. Any project member can read, except a "
+        "Each dataset comes with its newest version and its `approval`. Any project member can "
+        "read, except a "
         "Reviewer while `access.reviewers_see_data` is off (403 DATASET_ACCESS_DENIED)."
     ),
     responses=READ_ERRORS_403,
@@ -185,6 +192,10 @@ IMPORT_ERRORS = {
 async def list_datasets(
     project_id: UUID,
     q: SearchTerm = None,
+    approval_status: Literal["pending", "approved", "rejected"] | None = Query(
+        default=None,
+        description="Only datasets with this approval status.",
+    ),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
@@ -194,6 +205,8 @@ async def list_datasets(
     filters = [Dataset.project_id == project_id]
     if q:
         filters.append(matches(q, Dataset.name))
+    if approval_status is not None:
+        filters.append(Dataset.approval_status == approval_status)
     total = int(await db.scalar(select(func.count()).select_from(Dataset).where(*filters)) or 0)
     datasets = (
         await db.scalars(
@@ -205,8 +218,9 @@ async def list_datasets(
         )
     ).all()
     latest = await _latest_versions(db, [dataset.id for dataset in datasets])
+    names = await decider_names(db, list(datasets))
     return paginated(
-        [_dataset_item(dataset, latest.get(dataset.id)) for dataset in datasets],
+        [_dataset_item(dataset, latest.get(dataset.id), names) for dataset in datasets],
         total=total,
         limit=limit,
         offset=offset,
@@ -272,7 +286,7 @@ async def create_dataset(
         csv=csv,
         request_id=getattr(request.state, "request_id", None),
     )
-    return _upload_response(dataset, version, outcome, "Dataset uploaded")
+    return await _upload_response(db, dataset, version, outcome, "Dataset uploaded")
 
 
 @router.post(
@@ -320,7 +334,7 @@ async def import_dataset(
         csv=csv,
         request_id=getattr(request.state, "request_id", None),
     )
-    return _upload_response(dataset, version, outcome, "Dataset imported")
+    return await _upload_response(db, dataset, version, outcome, "Dataset imported")
 
 
 @router.get(
@@ -338,7 +352,7 @@ async def get_dataset(
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
     latest = await _latest_versions(db, [dataset.id])
-    return ok(_dataset_item(dataset, latest.get(dataset.id)))
+    return ok(_dataset_item(dataset, latest.get(dataset.id), await decider_names(db, [dataset])))
 
 
 @router.patch(
@@ -380,7 +394,10 @@ async def update_dataset(
     )
     await db.flush()
     latest = await _latest_versions(db, [dataset.id])
-    return ok(_dataset_item(dataset, latest.get(dataset.id)), "Dataset updated")
+    return ok(
+        _dataset_item(dataset, latest.get(dataset.id), await decider_names(db, [dataset])),
+        "Dataset updated",
+    )
 
 
 async def _remove_dataset(

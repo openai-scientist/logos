@@ -15,7 +15,7 @@ router = APIRouter(prefix="/inbox/platform", tags=["inbox"])
     summary="What is waiting for me",
     description=(
         "My open items that are not research-run decisions: project invitations to accept or "
-        "decline, and data-use requests I may answer. Newest first; `meta.pagination.total` is "
+        "decline. Newest first; `meta.pagination.total` is "
         "the count for a badge. Other services add their own kinds."
     ),
 )

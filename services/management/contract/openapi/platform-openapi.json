@@ -187,6 +187,35 @@
         "title": "AccountOut",
         "type": "object"
       },
+      "ActivityAction": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "research",
+              "data",
+              "members",
+              "settings"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "summary",
+          "category"
+        ],
+        "title": "ActivityAction",
+        "type": "object"
+      },
       "ActivityActor": {
         "properties": {
           "avatar_url": {
@@ -1639,6 +1668,33 @@
         "title": "ApiResponse[OutboxStatus]",
         "type": "object"
       },
+      "ApiResponse_PersonalColumns_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PersonalColumns"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[PersonalColumns]",
+        "type": "object"
+      },
       "ApiResponse_PiOverview_": {
         "properties": {
           "data": {
@@ -2449,6 +2505,37 @@
         "title": "ApiResponse[VerifyOut]",
         "type": "object"
       },
+      "ApiResponse_list_ActivityAction__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityAction"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ActivityAction]]",
+        "type": "object"
+      },
       "ApiResponse_list_ActivityItem__": {
         "properties": {
           "data": {
@@ -2790,6 +2877,37 @@
         "title": "ApiResponse[list[DatasetVersionItem]]",
         "type": "object"
       },
+      "ApiResponse_list_DatasetVersionUsage__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetVersionUsage"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[DatasetVersionUsage]]",
+        "type": "object"
+      },
       "ApiResponse_list_EventItem__": {
         "properties": {
           "data": {
@@ -2943,37 +3061,6 @@
           "meta"
         ],
         "title": "ApiResponse[list[HoldItem]]",
-        "type": "object"
-      },
-      "ApiResponse_list_InboxItem__": {
-        "properties": {
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/InboxItem"
-            },
-            "title": "Data",
-            "type": "array"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[list[InboxItem]]",
         "type": "object"
       },
       "ApiResponse_list_InvitationItem__": {
@@ -3782,6 +3869,35 @@
         "title": "ApiResponse[list[str]]",
         "type": "object"
       },
+      "ApprovalDecision": {
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "ApprovalDecision",
+        "type": "object"
+      },
       "ApprovalItem": {
         "properties": {
           "approver_roles": {
@@ -3916,6 +4032,24 @@
           "votes"
         ],
         "title": "ApprovalItem",
+        "type": "object"
+      },
+      "ApprovalPerson": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name"
+        ],
+        "title": "ApprovalPerson",
         "type": "object"
       },
       "ArchiveIn": {
@@ -7060,6 +7194,63 @@
         "title": "DataSource",
         "type": "object"
       },
+      "DatasetApproval": {
+        "properties": {
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalPerson"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Project Manager who decided, or who uploaded it; null while pending."
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The deciding manager's note, if they wrote one.",
+            "title": "Note"
+          },
+          "status": {
+            "description": "`pending`: a member who is not a Project Manager added it, or a new version, and a Project Manager has not decided yet. Only `approved` data may start a run (409 DATASET_NOT_APPROVED); the project can still read and download it.",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "decided_by",
+          "decided_at",
+          "note"
+        ],
+        "title": "DatasetApproval",
+        "type": "object"
+      },
       "DatasetImport": {
         "properties": {
           "citation": {
@@ -7162,6 +7353,9 @@
       },
       "DatasetItem": {
         "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/DatasetApproval"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -7218,6 +7412,7 @@
           "created_by_user_id",
           "created_at",
           "updated_at",
+          "approval",
           "latest_version"
         ],
         "title": "DatasetItem",
@@ -7256,6 +7451,12 @@
       },
       "DatasetPreview": {
         "properties": {
+          "classification_stored": {
+            "default": false,
+            "description": "True when a person's decisions on the dataset's columns were used for the columns they cover.",
+            "title": "Classification Stored",
+            "type": "boolean"
+          },
           "columns": {
             "description": "In file order.",
             "items": {
@@ -7506,6 +7707,81 @@
           "created_at"
         ],
         "title": "DatasetVersionItem",
+        "type": "object"
+      },
+      "DatasetVersionRun": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run's research question, as the run states it; may be null.",
+            "title": "Label"
+          },
+          "role": {
+            "description": "`validation`: the run used the version as its validation file.",
+            "enum": [
+              "analysis",
+              "validation"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "label",
+          "role",
+          "created_at"
+        ],
+        "title": "DatasetVersionRun",
+        "type": "object"
+      },
+      "DatasetVersionUsage": {
+        "properties": {
+          "run_count": {
+            "description": "Runs that used this version as analysis or validation data.",
+            "title": "Run Count",
+            "type": "integer"
+          },
+          "runs": {
+            "description": "Newest first, at most 5.",
+            "items": {
+              "$ref": "#/components/schemas/DatasetVersionRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "version_id": {
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_id",
+          "run_count",
+          "runs"
+        ],
+        "title": "DatasetVersionUsage",
         "type": "object"
       },
       "Decision": {
@@ -9997,62 +10273,6 @@
           "source"
         ],
         "title": "ImportVersion",
-        "type": "object"
-      },
-      "InboxItem": {
-        "properties": {
-          "approval": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ApprovalItem"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "kind": {
-            "description": "vote: a request waits for your vote. revise: your request came back with changes asked. answer_gate: a run of the project waits for a researcher's answer.",
-            "enum": [
-              "vote",
-              "revise",
-              "answer_gate"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "project_id": {
-            "title": "Project Id",
-            "type": "string"
-          },
-          "project_name": {
-            "title": "Project Name",
-            "type": "string"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
-          "since": {
-            "format": "date-time",
-            "title": "Since",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "project_id",
-          "project_name",
-          "since"
-        ],
-        "title": "InboxItem",
         "type": "object"
       },
       "InfluxConfig": {
@@ -12626,6 +12846,28 @@
             "title": "Created At",
             "type": "string"
           },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "dataset_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Name"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -12645,10 +12887,25 @@
               "budget_warning",
               "budget_exceeded",
               "approval_requested",
-              "release_shared"
+              "release_shared",
+              "dataset_pending_approval",
+              "dataset_approved",
+              "dataset_rejected"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A Project Manager's note on a dataset decision.",
+            "title": "Note"
           },
           "project_id": {
             "title": "Project Id",
@@ -12688,6 +12945,9 @@
           "project_id",
           "project_name",
           "run_id",
+          "dataset_id",
+          "dataset_name",
+          "note",
           "actor_user_id",
           "actor_display_name",
           "actor_avatar_url",
@@ -13005,6 +13265,118 @@
           }
         },
         "title": "PasswordSecret",
+        "type": "object"
+      },
+      "PersonalColumn": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "decided_by_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By User Id"
+          },
+          "personal": {
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "`detected`: nobody decided, this is the guess from the header. `confirmed`: a person decided.",
+            "enum": [
+              "detected",
+              "confirmed"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "column",
+          "personal",
+          "source"
+        ],
+        "title": "PersonalColumn",
+        "type": "object"
+      },
+      "PersonalColumnChange": {
+        "properties": {
+          "column": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Column",
+            "type": "string"
+          },
+          "personal": {
+            "title": "Personal",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "column",
+          "personal"
+        ],
+        "title": "PersonalColumnChange",
+        "type": "object"
+      },
+      "PersonalColumns": {
+        "properties": {
+          "can_edit": {
+            "description": "True for the member who uploaded the dataset and for a Project Manager.",
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "columns": {
+            "description": "The columns of the latest version, in file order.",
+            "items": {
+              "$ref": "#/components/schemas/PersonalColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "columns",
+          "can_edit"
+        ],
+        "title": "PersonalColumns",
+        "type": "object"
+      },
+      "PersonalColumnsUpdate": {
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalColumnChange"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Columns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "columns"
+        ],
+        "title": "PersonalColumnsUpdate",
         "type": "object"
       },
       "Phase": {
@@ -20099,6 +20471,124 @@
         "title": "WithdrawIn",
         "type": "object"
       },
+      "management__authority__router__InboxItem": {
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "description": "vote: a request waits for your vote. revise: your request came back with changes asked. answer_gate: a run of the project waits for a researcher's answer.",
+            "enum": [
+              "vote",
+              "revise",
+              "answer_gate"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_name": {
+            "title": "Project Name",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "project_id",
+          "project_name",
+          "since"
+        ],
+        "title": "InboxItem",
+        "type": "object"
+      },
+      "management__core__responses__ApiResponse_list_InboxItem____1": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/management__authority__router__InboxItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[InboxItem]]",
+        "type": "object"
+      },
+      "management__core__responses__ApiResponse_list_InboxItem____2": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/management__inbox__service__InboxItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[InboxItem]]",
+        "type": "object"
+      },
       "management__datasets__governance_router__GrantIn": {
         "additionalProperties": false,
         "properties": {
@@ -20125,6 +20615,79 @@
           "expires_at"
         ],
         "title": "GrantIn",
+        "type": "object"
+      },
+      "management__inbox__service__InboxItem": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": true,
+            "description": "What the client needs to act on it; depends on `kind`.",
+            "title": "Data",
+            "type": "object"
+          },
+          "id": {
+            "description": "Unique within its kind.",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What it is: `project_invitation`, or a kind another service registered. A client that does not know a kind shows `title` and `summary`.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Name"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "created_at",
+          "project_id",
+          "project_name",
+          "title",
+          "data"
+        ],
+        "title": "InboxItem",
         "type": "object"
       },
       "management__notifications__preferences__Capability": {
@@ -23967,7 +24530,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_list_InboxItem__"
+                  "$ref": "#/components/schemas/management__core__responses__ApiResponse_list_InboxItem____1"
                 }
               }
             },
@@ -23987,6 +24550,38 @@
         "summary": "What waits for you to decide, across your projects",
         "tags": [
           "authority"
+        ]
+      }
+    },
+    "/api/v1/inbox/platform": {
+      "get": {
+        "description": "My open items that are not research-run decisions: project invitations to accept or decline. Newest first; `meta.pagination.total` is the count for a badge. Other services add their own kinds.",
+        "operationId": "read_inbox_api_v1_inbox_platform_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/management__core__responses__ApiResponse_list_InboxItem____2"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "What is waiting for me",
+        "tags": [
+          "inbox"
         ]
       }
     },
@@ -25083,7 +25678,10 @@
                     "budget_warning",
                     "budget_exceeded",
                     "approval_requested",
-                    "release_shared"
+                    "release_shared",
+                    "dataset_pending_approval",
+                    "dataset_approved",
+                    "dataset_rejected"
                   ],
                   "type": "string"
                 },
@@ -25772,7 +26370,7 @@
     },
     "/api/v1/projects/{project_id}/activity": {
       "get": {
-        "description": "Newest first. For the Project Manager and Platform Admins, also on archived projects. Covers the actions listed in the handoff; events from before an action was recorded are not shown, so an empty page does not mean nothing ever happened.",
+        "description": "Newest first. For the Project Manager, Researchers and Platform Admins, also on archived projects. Covers the actions listed in the handoff; events from before an action was recorded are not shown, so an empty page does not mean nothing ever happened. Filter by `category`, by `action` (a code from `/activity/actions`), by the person who did it (`actor`) and by time.",
         "operationId": "read_activity_api_v1_projects__project_id__activity_get",
         "parameters": [
           {
@@ -25805,6 +26403,42 @@
                 }
               ],
               "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "description": "The user who did it",
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The user who did it",
+              "title": "Actor"
             }
           },
           {
@@ -25888,7 +26522,7 @@
                 }
               }
             },
-            "description": "Project Manager role is required"
+            "description": "Project Manager or Researcher role is required"
           },
           "404": {
             "content": {
@@ -25912,6 +26546,223 @@
           }
         },
         "summary": "Project activity",
+        "tags": [
+          "project-activity"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/activity/actions": {
+      "get": {
+        "description": "For the action filter: each code with its plain-English summary and category.",
+        "operationId": "read_activity_actions_api_v1_projects__project_id__activity_actions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ActivityAction__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "TIMEZONE_REQUIRED or INVALID_TIME_RANGE for the time filters"
+          }
+        },
+        "summary": "The actions the activity feed can show",
+        "tags": [
+          "project-activity"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/activity/export": {
+      "get": {
+        "description": "The same filters and the same access as the feed, newest first, at most 10000 rows. Times are UTC. The export itself is recorded in the audit log.",
+        "operationId": "export_activity_api_v1_projects__project_id__activity_export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "research",
+                    "data",
+                    "members",
+                    "settings"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/csv": {}
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "TIMEZONE_REQUIRED or INVALID_TIME_RANGE for the time filters"
+          }
+        },
+        "summary": "Export the project activity as CSV",
         "tags": [
           "project-activity"
         ]
@@ -28324,7 +29175,7 @@
     },
     "/api/v1/projects/{project_id}/datasets": {
       "get": {
-        "description": "Each dataset comes with its newest version. Any project member can read, except a Reviewer while `access.reviewers_see_data` is off (403 DATASET_ACCESS_DENIED).",
+        "description": "Each dataset comes with its newest version and its `approval`. Any project member can read, except a Reviewer while `access.reviewers_see_data` is off (403 DATASET_ACCESS_DENIED).",
         "operationId": "list_datasets_api_v1_projects__project_id__datasets_get",
         "parameters": [
           {
@@ -28355,6 +29206,29 @@
               ],
               "description": "Case-insensitive text to find, at least 3 characters. Several words narrow the result: each one must appear in one of the searched fields.",
               "title": "Q"
+            }
+          },
+          {
+            "description": "Only datasets with this approval status.",
+            "in": "query",
+            "name": "approval_status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pending",
+                    "approved",
+                    "rejected"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only datasets with this approval status.",
+              "title": "Approval Status"
             }
           },
           {
@@ -29066,6 +29940,100 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/approval": {
+      "post": {
+        "description": "Project Manager only. An approved dataset may be used in a run by the whole project; a rejected or pending one may not (409 DATASET_NOT_APPROVED when a run asks for it). The decision can be changed later. The uploader is notified.",
+        "operationId": "decide_dataset_approval_api_v1_projects__project_id__datasets__dataset_id__approval_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_DatasetItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or dataset was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Approve or reject a dataset",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/classification": {
       "get": {
         "operationId": "get_classification_api_v1_projects__project_id__datasets__dataset_id__classification_get",
@@ -29178,6 +30146,172 @@
         "summary": "Raise a dataset's classification at once, or ask to lower it",
         "tags": [
           "data governance"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/personal-columns": {
+      "get": {
+        "description": "Every column of the latest version with the decision in force: the stored one, or the guess from the header when nobody decided. Same access as a preview.",
+        "operationId": "read_personal_columns_api_v1_projects__project_id__datasets__dataset_id__personal_columns_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PersonalColumns_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not a member who may read this data"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The dataset does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Which columns of a dataset hold personal data",
+        "tags": [
+          "datasets"
+        ]
+      },
+      "put": {
+        "description": "Only the member who uploaded the dataset or a Project Manager. Each column named is stored as a decision; columns not named keep what they had. Previews follow the stored decisions from then on.",
+        "operationId": "update_personal_columns_api_v1_projects__project_id__datasets__dataset_id__personal_columns_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalColumnsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PersonalColumns_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not a member who may read this data"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The dataset does not exist or is not yours"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "PROJECT_ARCHIVED"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "UNKNOWN_COLUMN"
+          }
+        },
+        "summary": "Confirm or change which columns hold personal data",
+        "tags": [
+          "datasets"
         ]
       }
     },
@@ -29508,6 +30642,80 @@
           }
         },
         "summary": "Import a new version of a dataset from a data connection",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/usage": {
+      "get": {
+        "description": "Read-only. For every version of the dataset (newest first, at most 100): how many runs used it and the five most recent. Same access as listing the versions.",
+        "operationId": "dataset_version_usage_api_v1_projects__project_id__datasets__dataset_id__versions_usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_DatasetVersionUsage__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required (ROLE_REQUIRED), or a Reviewer while `access.reviewers_see_data` is off (DATASET_ACCESS_DENIED)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or dataset was not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Which research runs used each version of a dataset",
         "tags": [
           "datasets"
         ]
@@ -30550,6 +31758,7 @@
     },
     "/api/v1/projects/{project_id}/members/{membership_id}": {
       "delete": {
+        "description": "A member may remove their own active membership. The Project Manager removes anyone else. The owner and the last Project Manager cannot be removed.",
         "operationId": "remove_project_member_api_v1_projects__project_id__members__membership_id__delete",
         "parameters": [
           {
@@ -30625,7 +31834,7 @@
             "description": "Request validation failed"
           }
         },
-        "summary": "Remove a member from the project, or cancel a pending invitation",
+        "summary": "Remove a member, cancel a pending invitation, or leave the project",
         "tags": [
           "projects"
         ]

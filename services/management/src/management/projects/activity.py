@@ -107,15 +107,10 @@ ACTIONS: dict[str, Entry] = {
     ),
     "dataset.updated": Entry("data", "dataset", _fixed("dataset.updated", "updated a dataset")),
     "dataset.deleted": Entry("data", "dataset", _fixed("dataset.deleted", "deleted a dataset")),
-    "dataset.use_requested": Entry(
-        "data", "dataset", _fixed("dataset.use_requested", "asked to use a dataset")
+    "dataset.approved": Entry(
+        "data", "dataset", _fixed("dataset.approved", "approved a dataset for use")
     ),
-    "dataset.use_approved": Entry(
-        "data", "dataset", _fixed("dataset.use_approved", "approved a request to use a dataset")
-    ),
-    "dataset.use_rejected": Entry(
-        "data", "dataset", _fixed("dataset.use_rejected", "rejected a request to use a dataset")
-    ),
+    "dataset.rejected": Entry("data", "dataset", _fixed("dataset.rejected", "rejected a dataset")),
     "project_file.uploaded": Entry(
         "data", "project_file", _fixed("file.uploaded", "uploaded a file")
     ),

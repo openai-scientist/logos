@@ -23,6 +23,7 @@ from management.access.service import (
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.sessions import Principal
+from management.datasets.approval_state import settle_new_dataset, settle_new_version
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.table_inspection import inspect_by_extension
@@ -357,6 +358,7 @@ async def _add_dataset(
     )
     db.add(dataset)
     await db.flush()
+    await settle_new_dataset(db, dataset, user_id)
     version = _version(dataset_id, 1, csv, user_id)
     db.add(version)
     record_audit(
@@ -423,6 +425,7 @@ async def _add_version(
     )
     version = _version(dataset_id, int(newest or 0) + 1, csv, user_id)
     db.add(version)
+    await settle_new_version(db, dataset_id, user_id)
     record_audit(
         db,
         actor_user_id=user_id,

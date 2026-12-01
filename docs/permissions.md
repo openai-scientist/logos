@@ -55,6 +55,7 @@ not the Platform Admin.
 | Delete a dataset | yes | **only one they uploaded** | no |
 | Delete several datasets at once | yes | **only those they uploaded**; the rest are named as refused | no |
 | Download several datasets as one zip | yes | yes | yes, while `access.reviewers_see_data` is on |
+| Approve or reject a dataset (when the project asks for approval) | yes | no | no |
 | Create, test or reauthorize a connection | yes | yes | no |
 | Start a run, answer a stage gate, accept or send back | yes | yes | no |
 | Rename or delete a connection | yes | **only one they created** | no |
@@ -84,6 +85,27 @@ A connection of kind `google` is the member's own Google account, and `listed_fo
 The reason is in the grant: an account opens the member's **whole** Drive, so it is theirs alone.
 What they then pick with it — a spreadsheet (`google_sheets`) or a folder (`google_drive`) — is
 the project's, and every member sees those like any other connection.
+
+## Dataset approval
+
+A Project Manager chooses in the project settings (`sections.data.approval`) whether a dataset
+must be approved before a run may use it. A project that never saved the setting uses `none`.
+
+| `data.approval` | Who uploads | The dataset is |
+|---|---|---|
+| `none` (default) | anyone who may upload | `approved` at once |
+| `manager` | a Project Manager | `approved` at once, decided by the uploader |
+| `manager` | a Researcher | `pending` until a Project Manager approves it |
+
+- Only a Project Manager decides (`POST .../datasets/{id}/approval`, `approve` or `reject`, with an
+  optional note). A decision can be changed later. The Project Managers are told when a dataset
+  becomes `pending`, and the uploader is told of the decision and its note.
+- With `manager`, a new version from a Researcher (an upload or a refresh from a connection) puts an
+  approved dataset back to `pending`; a Project Manager's new version leaves the status as it is.
+- Only an `approved` dataset may start a run (409 `DATASET_NOT_APPROVED`). Every member who may read
+  the data can still preview, download and list a `pending` or `rejected` dataset.
+- Changing the setting touches no existing dataset: turning it off leaves a `pending` dataset
+  pending, which a Project Manager can still approve; turning it on leaves approved ones approved.
 
 ## Known limits
 

@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 import pytest
 
 from management.inbox.service import _PROVIDERS, InboxItem, register_inbox_provider
-from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
@@ -20,8 +19,8 @@ async def test_the_inbox_lists_invitations_and_requests_waiting_for_me(harness: 
         harness.client() as guest_client,
     ):
         manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        steward = await login(harness, steward_client, uid="steward", email="steward@example.com")
-        asker = await login(harness, asker_client, uid="asker", email="asker@example.com")
+        await login(harness, steward_client, uid="steward", email="steward@example.com")
+        await login(harness, asker_client, uid="asker", email="asker@example.com")
         await login(harness, guest_client, uid="guest", email="guest@example.com")
         project = await create_project(manager_client, manager)
         pid = project["id"]
@@ -42,33 +41,10 @@ async def test_the_inbox_lists_invitations_and_requests_waiting_for_me(harness: 
         assert item["data"]["role"] == "reviewer"
         assert item["data"]["expired"] is False
 
-        # Nothing waits for the others yet.
+        # Nothing waits for the others.
         assert (await steward_client.get(INBOX)).json()["data"] == []
-
-        dataset = (await upload_dataset(steward_client, steward, pid)).json()["data"]
-        base = f"{PROJECTS}/{pid}/datasets/{dataset['id']}"
-        asked = await asker_client.post(
-            f"{base}/use-requests",
-            json={"purpose": "Check the school effect"},
-            headers=mutation_headers(asker["csrf_token"]),
-        )
-        assert asked.status_code == 201, asked.text
-
-        # The steward is asked; the asker and the manager are not.
-        waiting = (await steward_client.get(INBOX)).json()
-        assert waiting["meta"]["pagination"]["total"] == 1
-        assert waiting["data"][0]["kind"] == "data_use_request"
-        assert waiting["data"][0]["data"]["dataset_id"] == dataset["id"]
         assert (await asker_client.get(INBOX)).json()["data"] == []
         assert (await manager_client.get(INBOX)).json()["data"] == []
-
-        # Once answered it leaves the list.
-        answered = await steward_client.post(
-            f"{base}/use-requests/{asked.json()['data']['id']}/approve",
-            headers=mutation_headers(steward["csrf_token"]),
-        )
-        assert answered.status_code == 200, answered.text
-        assert (await steward_client.get(INBOX)).json()["data"] == []
 
 
 @pytest.mark.asyncio

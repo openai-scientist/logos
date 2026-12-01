@@ -68,6 +68,31 @@ class DatasetVersionUsage(BaseModel):
     runs: list[DatasetVersionRun] = Field(description="Newest first, at most 5.")
 
 
+class ApprovalPerson(BaseModel):
+    user_id: str
+    display_name: str
+
+
+class DatasetApproval(BaseModel):
+    status: Literal["pending", "approved", "rejected"] = Field(
+        description=(
+            "`pending`: a member who is not a Project Manager added it, or a new version, and "
+            "a Project Manager has not decided yet. Only `approved` data may start a run "
+            "(409 DATASET_NOT_APPROVED); the project can still read and download it."
+        )
+    )
+    decided_by: ApprovalPerson | None = Field(
+        description="The Project Manager who decided, or who uploaded it; null while pending."
+    )
+    decided_at: datetime | None
+    note: str | None = Field(description="The deciding manager's note, if they wrote one.")
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["approve", "reject"]
+    note: str | None = Field(default=None, max_length=1000)
+
+
 class DatasetItem(BaseModel):
     id: str
     project_id: str
@@ -76,6 +101,7 @@ class DatasetItem(BaseModel):
     created_by_user_id: str
     created_at: datetime
     updated_at: datetime
+    approval: DatasetApproval
     latest_version: DatasetVersionItem | None
 
 
