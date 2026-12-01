@@ -104,6 +104,16 @@ def findings_for(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     return [c for c in chosen_of(ws) if c.get("hypothesis_id") == hid]
 
 
+def method_of(found: dict[str, Any]) -> dict[str, Any] | None:
+    """The method of a chosen finding as the confirmation plan takes it. The node ran on the
+    exploration rows; the rows of the confirmatory analysis are the plan's own."""
+    method = found.get("method")
+    if not method or not method.get("program"):
+        return method
+    kept = {k: v for k, v in method["program"].items() if k != "rows"}
+    return {**method, "program": kept}
+
+
 def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[str, Any]]:
     """One analysis per chosen finding of ``hid``, for the plan: the node, its line, the method it
     ran and the analysis that tests it. A registry node is the main program when the method is the
@@ -112,12 +122,7 @@ def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[s
     main_id = program.get("experiment_id") or f"{hid}-main"
     out = []
     for found in findings_for(ws, hid):
-        method = found.get("method")
-        if method and method.get("program"):
-            # the node ran on the exploration rows; what the plan takes from it is the method, and
-            # the rows of the confirmatory analysis are the plan's own
-            kept = {k: v for k, v in method["program"].items() if k != "rows"}
-            method = {**method, "program": kept}
+        method = method_of(found)
         entry: dict[str, Any] = {
             "node_id": found["node_id"],
             "line": found.get("line") or found["node_id"],

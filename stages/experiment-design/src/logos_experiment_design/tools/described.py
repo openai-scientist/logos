@@ -49,11 +49,11 @@ def words(hid: str, missing: list[str], extra: list[str]) -> str:
     parts = []
     if missing:
         parts.append(
-            f"the review says the design adjusts for {', '.join(missing)}; the program does not"
+            f"the screen reads {', '.join(missing)} as a common cause; the program does not adjust for it"
         )
     if extra:
         parts.append(
-            f"the review says the design does not adjust for {', '.join(extra)}; the program does"
+            f"the screen does not read {', '.join(extra)} as a common cause; the program adjusts for it"
         )
     return f"{hid}: " + "; ".join(parts)
 

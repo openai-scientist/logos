@@ -188,10 +188,9 @@ def grounds(ws: Workspace, hid: str) -> dict[str, dict[str, Any]]:
             + " and "
             + _end_words(with_outcome, related[1], f"{outcome} given {exposure}")
             + (
-                ", so the main design adjusts for it as a common cause fixed before the exposure"
+                ", so it meets this screen of a common cause fixed before the exposure"
                 if enters
-                else ", so it does not meet the criterion of a common cause and the main design "
-                "does not adjust for it"
+                else ", so it does not meet this screen of a common cause"
             )
         )
         found[column] = {

@@ -20,6 +20,7 @@ from logos_contract.actions import ActionType
 from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, current_workspace, object_guard
 
+from logos_experiment_design.chosen import method_of
 from logos_experiment_design.ledger import records
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.lock import LOCK_PLAN
@@ -92,7 +93,10 @@ def _round(ws: Workspace) -> dict[str, Any]:
             if exploring
             else ["hypotheses.*.first_answer", "hypotheses.*.tried_designs", "hypotheses.*.outlook"]
         ),
-        "chosen_findings": chosen_of(ws),
+        "chosen_findings": [
+            {**found, "method": method_of(found)} if found.get("method") else found
+            for found in chosen_of(ws)
+        ],
     }
 
 
