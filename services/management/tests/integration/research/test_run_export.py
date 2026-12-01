@@ -164,6 +164,136 @@ async def test_a_closed_run_exports_every_file_with_its_hash(harness: Harness) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "execution", ["none", "waiting", "started", "artifact_without_event", "trace_without_event"]
+)
+async def test_a_run_that_failed_before_execution_exports_an_accepted_recovery_record(
+    harness: Harness,
+    execution: str,
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
+        accepted = await add_stage(harness, run["id"], "dataset", "dataset")
+        hypothesis = await add_stage(harness, run["id"], "hypothesis", "hypothesis")
+        failed = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        pending = (
+            await add_stage(harness, run["id"], "execution", "execution")
+            if execution != "none"
+            else None
+        )
+        body = b'{"id": "dataset-snapshot"}'
+        artifact = await add_artifact(
+            harness,
+            run["id"],
+            accepted,
+            "snapshot.json",
+            body,
+            schema_id="dataset.snapshot/v1",
+            version=2,
+        )
+        await add_artifact(
+            harness,
+            run["id"],
+            accepted,
+            "snapshot.json",
+            b'{"id": "older-snapshot"}',
+            schema_id="dataset.snapshot/v1",
+            version=1,
+        )
+        missing = await add_artifact(
+            harness,
+            run["id"],
+            hypothesis,
+            "hypothesis.json",
+            b'{"id": "hypothesis-set"}',
+            schema_id="hypothesis.set/v1",
+            version=1,
+            stored=False,
+        )
+        await add_artifact(
+            harness,
+            run["id"],
+            failed,
+            "draft.json",
+            b'{"id": "draft-lock"}',
+            schema_id="experiment_design.lock/v1",
+            version=1,
+        )
+        outputs = {
+            "artifact_without_event": "execution.bundle/v1",
+            "trace_without_event": "execution.session_trace/v1",
+        }
+        if execution in outputs:
+            await add_artifact(
+                harness,
+                run["id"],
+                pending,
+                "execution-output.json",
+                b'{"id": "execution-output"}',
+                schema_id=outputs[execution],
+            )
+        elif execution == "waiting":
+            await add_artifact(
+                harness,
+                run["id"],
+                pending,
+                "project-views.json",
+                b"{}",
+                schema_id="platform.project_views/v1",
+            )
+        async with harness.factory() as db:
+            stage = await db.get(StageRun, failed)
+            stage.status = "FAILED"
+            row = await db.get(ResearchRun, UUID(run["id"]))
+            row.current_stage_key = "experiment_design"
+            if pending is not None:
+                stage = await db.get(StageRun, pending)
+                stage.status = "STOPPED"
+                if execution == "started":
+                    stage.engine_run_id = "execution-job"
+                row.current_stage_key = "execution"
+            await db.commit()
+        reason = "The Execution handoff requires a Design lock."
+        await report(client, run["id"], status="failed", message=reason)
+
+        response = await client.get(f"{base}/artifacts/export")
+        assert response.status_code == 200, response.text
+        archive, metadata = read_zip(response.content)
+        assert (await client.get(f"{base}/research-package")).status_code == 404
+        if execution == "started" or execution in outputs:
+            assert "research-recovery.json" not in archive.namelist()
+            return
+        manifest_body = archive.read("research-recovery.json")
+        manifest = json.loads(manifest_body)
+        assert manifest["schema"] == "platform.research_recovery/v1"
+        assert manifest["run_id"] == run["id"]
+        assert manifest["run_status"] == "failed"
+        assert manifest["stopped_at_stage"] == (
+            "experiment_design" if execution == "none" else "execution"
+        )
+        assert manifest["failure_message"] == reason
+        assert manifest["execution_status"] == (
+            "not_started" if execution == "none" else "start_unconfirmed"
+        )
+        members = {member["artifact_id"]: member for member in manifest["accepted_artifacts"]}
+        assert set(members) == {str(artifact), str(missing)}
+        member = members[str(artifact)]
+        assert member["schema"] == "dataset.snapshot/v1"
+        assert member["version"] == 2
+        assert member["available"]
+        assert member["sha256"] == hashlib.sha256(archive.read(member["path"])).hexdigest()
+        assert archive.read(member["path"]) == body
+        assert not members[str(missing)]["available"]
+        assert members[str(missing)]["path"] not in archive.namelist()
+        described = entity(metadata, "research-recovery.json")
+        assert described["@type"] == "File"
+        assert described["sha256"] == hashlib.sha256(manifest_body).hexdigest()
+
+
+@pytest.mark.asyncio
 async def test_an_active_run_cannot_be_exported(harness: Harness) -> None:
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")

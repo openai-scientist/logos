@@ -2832,11 +2832,10 @@ async def send_back(
         else None
     )
     chosen = sent or []
-    # A send-back that sends no selection, out of a round that confirmed findings, goes on with
-    # those findings: the target's last run holds them, and only a send-back to an earlier stage
-    # (the question reopened) lets the round start again from exploration. A selection the
-    # researcher cleared (an empty list) is sent, and nothing is carried.
-    carried = sent is None and target_stage_key != stage_run.stage_key
+    # A send-back with no selection uses the target's last selection on a cross-stage return
+    # or when revising that result in place. A same-stage redo starts fresh. An empty list
+    # explicitly sent by the researcher clears the prior selection.
+    carried = sent is None and (target_stage_key != stage_run.stage_key or mode == "revise")
     if carried:
         chosen = list(Inputs.model_validate(last.config_snapshot["inputs"]).chosen_findings)
     decision = StageDecision(

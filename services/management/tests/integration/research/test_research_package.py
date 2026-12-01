@@ -461,7 +461,7 @@ class Flow:
                 .limit(1)
             )
 
-    async def finish(self, run_id, key):
+    async def finish(self, run_id, key, *, accept=True):
         row = await self.newest(run_id, key)
         stage_url = self.url(run_id, f"/stages/{row.id}")
         await self.fakes[key].open_review_gate(row.engine_run_id)
@@ -471,6 +471,8 @@ class Flow:
             f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=self.headers
         )
         assert approved.status_code == 200, approved.text
+        if not accept:
+            return
         body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
         accepted = await self.client.post(f"{stage_url}/accept", json=body, headers=self.headers)
         assert accepted.status_code == 200, accepted.text
@@ -600,6 +602,13 @@ async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can
     assert [s["missing"] for s in stops] == [[PLATFORM_EXPERIMENT_RESULT]]
     assert "target_stage_key" not in stops[0]
     assert await flow.run_status(bare) == "completed"
+    # the run read says what was learned; a run with a package has no such card (positive control)
+    assert (await flow.client.get(flow.url(handed))).json()["data"]["outcome"] is None
+    shown = (await flow.client.get(flow.url(bare))).json()["data"]
+    learned = shown["outcome"]["learned"]
+    assert shown["case"]["problem"]["text"] in learned[0]
+    assert any("hours" in line and "score" in line for line in learned[1:])
+    assert shown["outcome"]["stopped"] and shown["outcome"]["next_step"]
 
     # an explore round whose researcher chose findings: they go back to the design stage
     chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
@@ -616,6 +625,7 @@ async def test_a_send_back_after_a_confirm_round_goes_on_with_the_findings_it_co
     execution = flow.fakes["execution"]
     execution.extra_artifacts = []
     execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    await flow.harness.set_platform(max_iterations=5)
     run = await flow.start("research")
     await flow.through_execution(run)  # the explore round: the researcher chose a finding
 
@@ -631,6 +641,21 @@ async def test_a_send_back_after_a_confirm_round_goes_on_with_the_findings_it_co
         return design.config_snapshot["inputs"]["chosen_findings"]
 
     assert await send_back_to_design() == [chosen]
+    await flow.finish(run, "experiment_design", accept=False)
+    before = await flow.newest(run, "experiment_design")
+    revision = await flow.client.post(
+        flow.url(run, f"/stages/{before.id}/send-back"),
+        json={
+            "target_stage_key": "experiment_design",
+            "mode": "revise",
+            "note": "Clarify the reason for the adjustment already planned.",
+        },
+        headers=flow.headers,
+    )
+    assert revision.status_code == 200, revision.text
+    after = await flow.newest(run, "experiment_design")
+    assert after.config_snapshot["inputs"]["chosen_findings"] == [chosen]
+
     await flow.finish(run, "experiment_design")
     execution.extra_artifacts = [(PLATFORM_EXPERIMENT_RESULT, blob({"results": []}))]
     execution.primary_content = blob(BUNDLE)  # the confirm round names no finding of its own
@@ -1045,6 +1070,7 @@ async def test_a_send_back_carries_findings_when_none_were_sent_and_none_when_th
     execution = flow.fakes["execution"]
     execution.extra_artifacts = []
     execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    await flow.harness.set_platform(max_iterations=5)  # three send-backs below
     run = await flow.start("research")
     await flow.through_execution(run)
 
