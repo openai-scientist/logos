@@ -414,6 +414,39 @@ async def test_results_stay_sealed_and_the_gap_is_stated_when_the_researcher_doe
         assert any("left work open" in g for g in meta.metadata["gaps"]), meta.metadata["gaps"]
 
 
+class _DiesAfterTheUnseal(ScriptedModel):
+    """Once the results are open the model's call fails, or it spends the budget."""
+
+    def __init__(self, how: str) -> None:
+        super().__init__([turn(("request_unseal", {}))])
+        self.how = how
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        if not any(m["role"] == "assistant" for m in messages):
+            return super().complete(messages, tools, **kw)
+        if self.how == "error":
+            raise ValueError("the model call failed")
+        call = ToolCall("call-big", "read_object", json.dumps({"name": "results"}))
+        return Reply(tool_calls=(call,), usage=Usage(10**9, 5))
+
+
+@pytest.mark.parametrize("how", ["error", "tokens"])
+async def test_a_session_that_dies_after_the_unseal_still_delivers_the_computed_results(
+    tmp_path, how
+):
+    h, _, made = await start(tmp_path, _DiesAfterTheUnseal(how))
+    async with h:
+        state = await drive(h, made)
+        assert state["phase"] == "published", state
+        assert len(h.platform.unseal_log) == 1  # positive control: the results were opened
+        meta, body = uploaded(h)["evidence_bundle.json"]
+        bundle = EvidenceBundle.model_validate(json.loads(body))
+        assert {v["hypothesis_id"] for v in bundle.verdicts} >= {"H1", "H2"}
+        assert bundle.confirmatory_results
+        assert bundle.claim_acceptances == []  # nobody was asked, so nothing is in their name
+        assert meta.metadata["gaps"], "the package says the work was cut"
+
+
 @pytest.mark.parametrize(
     ("refuses", "dropped", "named_search"),
     [
