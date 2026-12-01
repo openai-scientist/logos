@@ -96,7 +96,17 @@ class _NoArgs(BaseModel):
 class MapColumnsArgs(BaseModel):
     exposure: str = Field(description="The dataset column the claim says is the exposure.")
     outcome: str = Field(description="The dataset column the claim says is the outcome.")
-    direction: str = Field(description=f"One of {', '.join(DIRECTION_WORDS)}.")
+    direction: str = Field(
+        description=f"One of {', '.join(DIRECTION_WORDS)}. Carry the direction in the student's "
+        "question through to this contrast. With the named reference, higher means > 0 and lower "
+        "means < 0. Use != 0 for a question about a difference or association with no direction. "
+        "Report doubts about a directional claim separately from mapping its direction."
+    )
+    direction_reason: str = Field(
+        default="",
+        description="Quote the words that set the direction and identify the reference group or "
+        "level. If the question leaves the direction open, say so.",
+    )
     claim_type: Literal["association", "causal"] = Field(
         default="association",
         description="causal when the student's words ask whether the exposure changes the "
@@ -182,7 +192,6 @@ def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     stored = case_hypothesis(ws, entry)
     with ws.exclusive():
         ws.put("hypotheses", [*_hypotheses(ws), stored], Actor.code)
-    ledger.record_hypothesis(ws, stored, "researcher")  # the student stated it
     known_gaps(ws)
     return {"id": stored["id"]}
 
@@ -223,6 +232,7 @@ def _map(ctx: RunContext, args: MapColumnsArgs) -> dict[str, Any]:
         "statement": first["statement"],
         "basis": first["basis"],
         "student_words": first["student_words"],
+        "direction_reason": args.direction_reason.strip(),
     }
     # what the question asks and how its exposure was assigned is the agent's reading, not the
     # student's word: it is recorded apart, by the agent
@@ -241,8 +251,9 @@ def _map(ctx: RunContext, args: MapColumnsArgs) -> dict[str, Any]:
         [{**mapped, **reading} if h["id"] == first["id"] else h for h in found],
         Actor.code,
     )
-    ledger.record_hypothesis(ws, mapped, "researcher")  # the student stated the pair and direction
-    ledger.record_kind(ws, {**mapped, **reading}, "agent")
+    # The words are the researcher's. The contrast, its direction and its kind are the agent's
+    # reading of those words.
+    ledger.record_hypothesis(ws, {**mapped, **reading}, "agent")
     known_gaps(ws)
     return {"id": mapped["id"], "claim_key": mapped["claim_key"]}
 

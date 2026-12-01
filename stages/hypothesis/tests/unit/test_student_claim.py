@@ -5,6 +5,7 @@ from typing import Any
 
 from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import Origin
+from logos_contract.handoff_decisions import DIRECTION
 from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
@@ -296,9 +297,17 @@ def test_the_columns_of_a_case_claim_are_mapped_and_the_claim_keeps_the_students
         tools[entry.RECORD_TOOL].run(None, tools[entry.RECORD_TOOL].args())  # type: ignore[arg-type]
         result = tools[entry.MAP_TOOL].run(
             None,
-            entry.MapColumnsArgs(exposure="RemoteWork", outcome="JobSat", direction="> 0"),  # type: ignore[arg-type]
+            entry.MapColumnsArgs(  # type: ignore[arg-type]
+                exposure="RemoteWork",
+                outcome="JobSat",
+                direction="> 0",
+                direction_reason='"happier" predicts higher satisfaction than office staff',
+            ),
         )
     assert "error" not in result, result
     [h1] = [h for h in ws.get("hypotheses") if h["id"] == "H1"]
     assert h1["variables"]["exposure"] == ["RemoteWork"]
     assert h1["draft_estimand"]["student_quote"] == "Remote staff are happier."
+    handed = build_hypothesis_set(ws)
+    assert handed is not None
+    assert [(d.value, d.by) for d in handed.decisions if d.kind == DIRECTION] == [("> 0", "agent")]
