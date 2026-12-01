@@ -69,6 +69,7 @@ _FILE_REASON = "the file states it"
 _SENSITIVE_REASON = "the name or the values of the column match a listed sensitive kind"
 #: The prefix of an evidence ref that names the passage of a tier.
 _PASSAGE = "passage"
+_ROW_CLAIMS = {"time_axis": "time_claim", "unit": "unit_claim"}
 
 
 def held(ws: Workspace) -> list[Decision]:
@@ -191,7 +192,7 @@ def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, 
 def _row_fact(row: Mapping[str, Any], attr: str) -> tuple[Any, ...]:
     marks = row.get("source_marks") or {}
     reasons = row.get("reasons") or {}
-    claim = row.get("time_claim") if attr == "time_axis" else None
+    claim = row.get(_ROW_CLAIMS.get(attr, ""))
     reason = row.get("measure_reason") if attr == "measure" else reasons.get(attr)
     return (row.get(attr), marks.get(attr), reason, repr(claim))
 
@@ -204,9 +205,7 @@ def _earlier_run_reason(ws: Workspace, column: str) -> str:
         {a["from_run_id"] for a in answers if a.get("column") == column and a.get("from_run_id")}
     )
     where = f"at run {', '.join(runs)}" if runs else "at an earlier run on the same file"
-    return (
-        f"the researcher answered this {where}; no answer of theirs at this run backs it"
-    )
+    return f"the researcher answered this {where}; no answer of theirs at this run backs it"
 
 
 def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
@@ -226,9 +225,9 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
     if mark == EARLIER_RUN_MARK:
         reason = _earlier_run_reason(ws, row["column"])
     refs: list[str] = []
-    claim = row.get("time_claim") if attr == "time_axis" else None
+    claim = row.get(_ROW_CLAIMS.get(attr, ""))
     if claim and claim.get("evidence"):
-        # the passage that places the column on the timeline is the agent's reason, or the file's;
+        # the passage for the timing or unit is the agent's reason, or the file's;
         # a researcher's answer shown with that passage stays theirs
         evidence = claim["evidence"]
         source = claim.get("source") or "document"

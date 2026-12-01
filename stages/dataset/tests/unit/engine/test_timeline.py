@@ -2,7 +2,7 @@
 
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_decisions import COLUMN_TIME, TimeReading
+from logos_contract.handoff_decisions import COLUMN_TIME, COLUMN_UNIT, TimeReading, in_force
 from logos_engine.testing.gate import answered
 
 from logos_dataset import confirmations, documents, ledger
@@ -106,6 +106,35 @@ def test_a_time_quote_that_is_not_in_the_documents_is_refused(state):
     result = one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=invented)
     assert "not in the documentation" in result["error"]
     assert row_of(ws, "RemoteWork").get("time_axis") is None
+
+
+def test_a_unit_quote_follows_its_own_column_in_the_snapshot(state):
+    ctx, ws = state
+    own = _about("Pay", _top(ws))
+    other = _about("Bonus", _top(ws))
+    assert "error" in one_row(ctx, ws, column="Pay", unit="USD", unit_quote=other)
+    assert "error" in one_row(ctx, ws, column="Pay", unit="USD", unit_quote=own + " invented")
+    assert one_row(ctx, ws, column="Pay", unit="USD", unit_quote=own)["ok"]
+    assert one_row(ctx, ws, column="Pay", unit="USD")["ok"]
+    published = in_force(build_snapshot(ws).decisions, COLUMN_UNIT, "Pay")
+    assert published is not None
+    assert (published.value, published.by) == ("USD", "agent")
+    assert published.evidence_refs == ["passage:document:guide.txt"]
+
+
+def test_a_document_search_passage_near_a_page_edge_can_back_a_unit(state):
+    ctx, ws = state
+    pay = "Pay: yearly money in USD for each respondent."
+    text = documents.PAGE_BREAK.join(["Survey documentation for the first wave.", pay, AFTER])
+    records, _ = documents.stored([documents.Member("guide.txt", "document", text.encode())], 9999)
+    put(ws, documents.DOCUMENTS, records)
+
+    (quote,) = call(ctx, ws, "read_document", query="Pay")["passages"]
+    stored = one_row(ctx, ws, column="Pay", unit="USD", unit_quote=quote)
+    assert stored.get("ok"), stored
+    published = in_force(build_snapshot(ws).decisions, COLUMN_UNIT, "Pay")
+    assert published is not None and published.value == "USD"
+    assert published.evidence_refs == ["passage:document:guide.txt, page 2"]
 
 
 def test_a_series_and_an_occasion_are_stored_marked_model_and_published_on_the_row(state):

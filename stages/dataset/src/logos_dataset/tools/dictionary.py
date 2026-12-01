@@ -312,6 +312,11 @@ class SetRowArgs(BaseModel):
     meaning: str | None = Field(None, description="What the column holds, in words.")
     type: Literal["numeric", "string", "date", "categorical", "ordinal", "boolean"] | None = None
     unit: str | None = None
+    unit_quote: str | None = Field(
+        None,
+        description="With unit: copy the passage from read_document that states this column's "
+        "unit, including any denominator or normalization. Leave out when the source is unknown.",
+    )
     role: Literal["key", "exposure", "outcome", "covariate", "filter", "other"] | None = None
     time_axis: Literal["before", "concurrent", "after", "unknown"] | None = Field(
         None,
@@ -551,6 +556,19 @@ def _time_quote(call: _Row) -> str | None:
     return _time_refusal(call.ctx, call.ws, call.args)
 
 
+def _unit_quote(call: _Row) -> str | None:
+    quote = call.args.unit_quote
+    if quote is None:
+        return None
+    if not (call.args.unit or "").strip():
+        return "unit_quote backs a unit: give the unit stated in the passage"
+    if reason := documents.quote_refusal(call.ws, quote, call.ctx.settings.quote_min_chars):
+        return reason
+    if not documents.names_columns(call.ws, quote, [call.column]):
+        return f"unit_quote must name {call.column}: quote the passage of this column"
+    return None
+
+
 def _rule_has_source(call: _Row) -> str | None:
     if _rules_given(call.args) and call.args.rule_source is None:
         return "a rule (min, max, levels, unique) needs a rule_source"
@@ -684,6 +702,11 @@ ROW_RULES = (
         "copy the passage exactly from read_document, or leave time_quote out",
     ),
     ToolRule(
+        "A unit_quote accompanies a unit and quotes the documentation of that column.",
+        _unit_quote,
+        "copy the passage exactly from read_document, or leave unit_quote out",
+    ),
+    ToolRule(
         "A rule (min, max, levels, unique) needs a rule_source.",
         _rule_has_source,
         "add the rule_source: file, codebook or model",
@@ -775,6 +798,10 @@ def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str
     new["reasons"] = {k: v for k, v in reasons.items() if v}
     if args.meaning is not None:
         new["key_confirmed"] = False  # a new meaning is confirmed again
+    if args.unit_quote:
+        new["unit_claim"] = documents.claim_of(ws, args.column, args.unit_quote)
+    elif args.unit is not None and new["unit"] != row.get("unit"):
+        new.pop("unit_claim", None)
     if args.time_axis is not None:
         new.pop("time_claim", None)  # a new reading stands on its own passage or on none
         claim = documents.claim_of(ws, args.column, args.time_quote) if args.time_quote else None

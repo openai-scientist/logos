@@ -91,7 +91,7 @@ _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "f
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 #: What of a dictionary row stays in the workspace: the timeline publishes the time order, and the
 #: decisions publish who read each attribute and why.
-_WORKING_FIELDS = ("time_axis", "time_claim", "source_marks", "reasons")
+_WORKING_FIELDS = ("time_axis", "time_claim", "unit_claim", "source_marks", "reasons")
 #: The fields of a dictionary row whose source a later stage may need: the snapshot row carries
 #: ``origin``, the source mark of each (code, model, file, codebook or researcher).
 _ORIGIN_FIELDS = ("type", "meaning", "unit", "role", "measure")

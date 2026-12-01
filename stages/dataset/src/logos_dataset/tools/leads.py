@@ -158,25 +158,31 @@ def _scan_refusal(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str])
     named = [args.target, *args.columns, *args.given, *args.treat_as_missing]
     if unknown := [c for c in named if c not in kinds]:
         return f"not columns of the table: {', '.join(dict.fromkeys(unknown))}"
-    if args.target in args.columns:
-        return f"columns names the target {args.target}: leave the target out of columns"
-    if repeated := _repeated(args.columns):
-        return f"columns names {', '.join(repeated)} more than once: name each column once"
-    if both := [c for c in args.given if c == args.target or c in args.columns]:
-        return (
-            f"given names {', '.join(dict.fromkeys(both))}, which the scan already reads as the "
-            "target or in columns: given holds only other columns, which group the rows or are "
-            "held fixed"
-        )
-    if repeated := _repeated(args.given):
-        return f"given names {', '.join(repeated)} more than once: name each column once"
-    if "partial" in args.reads and not args.given:
-        return "partial tests the target given other columns: name them in given"
+    if not args.columns:
+        return f"name at least one column other than the target {args.target}"
     if set(args.reads) - {"association"} and not declared_outcomes(ws):
         return "this read needs the outcome of the question named first"
     if any(not codes for codes in args.treat_as_missing.values()):
         return "treat_as_missing names at least one value for each column it lists"
     return None
+
+
+def _tidied(args: ScanRelationsArgs) -> tuple[ScanRelationsArgs, list[str]]:
+    """The call with the slips that leave no doubt about what was asked put right, and what was
+    changed: a column named twice or in two places, and a partial read with nothing to hold
+    fixed. The scan then answers the rest instead of refusing it all."""
+    columns = [c for c in dict.fromkeys(args.columns) if c != args.target]
+    given = [c for c in dict.fromkeys(args.given) if c != args.target and c not in columns]
+    reads = [r for r in args.reads if r != "partial" or given]
+    notes = []
+    if columns != args.columns:
+        notes.append("columns is read without the target and without repeats")
+    if given != args.given:
+        notes.append("given is read without the target, the columns already read and repeats")
+    if reads != args.reads:
+        notes.append("partial is skipped: given names no other column to hold fixed")
+    update = {"columns": columns, "given": given, "reads": reads or ["association"]}
+    return args.model_copy(update=update), notes
 
 
 def _what_if(ws: Workspace, args: ScanRelationsArgs) -> TableRecipe:
@@ -261,12 +267,14 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, ScanRelationsArgs) else ScanRelationsArgs.model_validate(raw)
     ws = current_workspace()
     kinds = _kinds(ws)
+    args, notes = _tidied(args)
     if why_not := _scan_refusal(ws, args, kinds):
         return refuse(why_not)
     calls = _scan_calls(ws, args, kinds)
     answers = tables.ask(ctx, ws, PRIMARY, calls, _what_if(ws, args))
     return accepted(
         rows="exploration",
+        **({"read_as": notes} if notes else {}),
         **{
             c.op: a.get(c.op, {"error": a.get("error", "no answer")})
             for c, a in zip(calls, answers, strict=True)
