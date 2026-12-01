@@ -202,6 +202,7 @@ def run_trial(
     python: Tool | None = None,
     search: Callable[[str], str] | None = None,
     env: RunEnv | None = None,
+    seed_offset: int = 0,
 ) -> Outcome:
     """One trial of ``task`` on ``model``. ``client`` is an LLM client with ``complete``; with
     none, the stage model of ``env`` (the default run env when none is given) is called with
@@ -210,7 +211,8 @@ def run_trial(
 
     from logos_eval import env as run_env  # noqa: PLC0415
 
-    frame, truth = T.build(task)
+    seed = T.trial_seed(task, seed_offset, trial)
+    frame, truth = T.build(task, seed=seed)
     out.mkdir(parents=True, exist_ok=True)
     table = out / "source" / f"{task.id}.csv"
     table.parent.mkdir(exist_ok=True)
@@ -311,7 +313,10 @@ def run_trial(
     (out / "report.md").write_text(
         (finished or {}).get("report", "(no report: turn limit)"), encoding="utf-8"
     )
-    return outcome_from_transcript(task, out, table, model=model, trial=trial)
+    outcome = outcome_from_transcript(task, out, table, model=model, trial=trial)
+    if seed is not None:
+        outcome.aux["data_seed"] = seed
+    return outcome
 
 
 #: A number of a report: it has a decimal point or at least three digits (a count of one or two

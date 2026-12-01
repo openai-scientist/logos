@@ -122,7 +122,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             runner.run(
                 out, "probe", model, args.trials, _ids(args.tasks),
                 lambda task, trial, folder, m=model: probe.run_trial(
-                    task, m, trial, folder, env=env
+                    task, m, trial, folder, env=env, seed_offset=args.seed_offset
                 ),
             )  # fmt: skip
     else:
@@ -234,7 +234,7 @@ def parser() -> argparse.ArgumentParser:
         "--seed-offset",
         type=int,
         default=0,
-        help="platform: draw each trial's rows with the world seed + offset + trial; the "
+        help="draw each trial's rows with the world seed + offset + trial, in both branches; the "
         "confirmation rows of one file can be opened once, so a new trial needs new rows",
     )
     from logos_eval import e2e  # noqa: PLC0415

@@ -118,6 +118,12 @@ def build(
     return worlds.build(structure_of(data), data.seed if seed is None else seed, data.n, data.docs)
 
 
+def trial_seed(task: Task, offset: int, trial: int) -> int | None:
+    """The rows of one trial. Both branches use it, so they are compared on the same rows."""
+    base = task.datasets[0].seed
+    return None if base is None else base + offset + trial
+
+
 def topic_of(task: Task, truth: dict[str, Any] | None) -> str:
     """The problem the researcher brings."""
     if task.topic:

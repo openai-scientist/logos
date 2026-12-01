@@ -138,8 +138,7 @@ def run_trial(
 ) -> O.Outcome:
     """One trial of ``task``: a new tagged project, the run driven to the end of execution, the
     outcome read from ``out``. ``args`` carries the Platform flags (``add_platform_flags``)."""
-    base = task.datasets[0].seed
-    seed = None if base is None else base + getattr(args, "seed_offset", 0) + trial
+    seed = T.trial_seed(task, getattr(args, "seed_offset", 0), trial)
     frame, truth = T.build(task, seed=seed)
     out.mkdir(parents=True, exist_ok=True)
     table = out / "source" / "table.csv"
