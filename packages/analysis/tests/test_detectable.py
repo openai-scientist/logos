@@ -11,6 +11,8 @@ from logos_tables.power import (
     normal_power,
     normal_shift,
     scale_power,
+    slope_mde,
+    slope_power,
     t_power,
     two_sample_t_mde,
     two_sample_t_power,
@@ -80,6 +82,28 @@ def test_the_f_test_power_matches_statsmodels():
     f2 = r2 / (1 - r2)
     reference = FTestPower().power(f2**0.5, df_den, df_num, 0.05)
     assert f_test_power(r2, df_num, df_den, 0.05) == pytest.approx(reference, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("slope", "n", "covariates", "sd_y", "sd_x", "r2_x", "r2_y", "power", "mde"),
+    [
+        # partial R2 0.0896; pwr.f2.test(u = 1, v = 115, f2 = 0.0896 / (1 - 0.0896),
+        # sig.level = 0.05); the literals are the statsmodels FTestPower values (R is not
+        # installed here)
+        (0.8, 120, 3, 10.0, 4.0, 0.3, 0.2, 0.9199790548, 0.6754123827),
+        # partial R2 0.017578125; v = 293
+        (0.25, 300, 5, 2.0, 1.5, 0.5, 0.0, 0.6292964424, 0.3045331300),
+    ],
+)
+def test_the_slope_power_and_mde_match_the_f_test_of_the_partial_r2(
+    slope, n, covariates, sd_y, sd_x, r2_x, r2_y, power, mde
+):
+    got = slope_power(slope, n, 0.05, covariates, sd_y, sd_x, r2_x, r2_y)
+    assert got == pytest.approx(power, abs=1e-6)
+    found = slope_mde(n, 0.05, 0.8, covariates, sd_y, sd_x, r2_x, r2_y)
+    assert found == pytest.approx(mde, abs=1e-6)
+    f2_power = slope_power(found, n, 0.05, covariates, sd_y, sd_x, r2_x, r2_y)
+    assert f2_power == pytest.approx(0.8, abs=1e-8)  # the inverse lands on the target
 
 
 @pytest.mark.parametrize("two_sided", [True, False])
