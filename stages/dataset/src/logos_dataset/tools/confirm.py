@@ -8,7 +8,7 @@ not stated by the researcher. The contract item ``confirmations`` lists what is 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_engine import Tool
@@ -125,6 +125,16 @@ class AskArgs(BaseModel):
     )
 
 
+class CodesArgs(AskArgs):
+    recommend: Literal["missing", "keep"] | None = Field(
+        default=None,
+        description="The reading you recommend to the researcher from what you found: 'missing' "
+        "when the values look like a measure nobody took, 'keep' when they look real. Say why in "
+        "your question. Empty: code recommends 'missing', which keeps the values in the table "
+        "and lets a later stage analyse the column both ways.",
+    )
+
+
 def _words(ctx: RunContext, ws: Workspace, args: AskArgs) -> str | dict[str, Any]:
     """The agent's question when it passes the one gate of text written for the researcher
     (numbers of the workspace only, the run's language), else the observation that refuses it."""
@@ -167,7 +177,7 @@ def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
-def _codes(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
+def _codes(ctx: RunContext, args: CodesArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(CODES_RULES, ws):
         return observation(found)
@@ -175,7 +185,7 @@ def _codes(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     if isinstance(said, dict):
         return said
     asked = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
-    confirmations.ask_codes(ctx, ws, said)
+    confirmations.ask_codes(ctx, ws, said, args.recommend or "")
     left = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
@@ -271,9 +281,12 @@ def confirm_tools() -> list[HarnessTool]:
                 describe(
                     _CODES_SUMMARY,
                     CODES_RULES,
-                    ['confirm_codes(question="<your question, in the run\'s language>")'],
+                    [
+                        'confirm_codes(question="<your question, in the run\'s language>", '
+                        'recommend="missing" or "keep")'
+                    ],
                 ),
-                AskArgs,
+                CodesArgs,
                 _codes,
                 mutates=True,
             ),

@@ -813,11 +813,15 @@ def _codes_options(each: bool = True) -> list[AskOption]:
     return options
 
 
-def _put_codes(ctx: Any, question: str, words: dict[str, Any], each: bool = True) -> Any:
+def _put_codes(
+    ctx: Any, question: str, words: dict[str, Any], each: bool = True, recommend: str = ""
+) -> Any:
     return ctx.ask(
         question,
         _codes_options(each),
-        CODE_KEEP,
+        # the agent's reading, else the reversible choice: Missing keeps the values in the table
+        # and a later stage analyses the column both ways, Keep ends the inquiry
+        recommend if recommend in (CODE_MISSING, CODE_KEEP) else CODE_MISSING,
         _CODES_WHY,
         header=CODES_HEADER,
         action=CODES_ACTION,
@@ -860,14 +864,18 @@ def _finish_codes(ws: Workspace, items: list[dict[str, Any]], answer: Any, now: 
             _record_codes(ws, said, now, False, {}, answer)
 
 
-def _ask_codes(ctx: Any, ws: Workspace, items: list[dict[str, Any]], said: str, now: str) -> None:
+def _ask_codes(
+    ctx: Any, ws: Workspace, items: list[dict[str, Any]], said: str, now: str, recommend: str = ""
+) -> None:
     facts = _code_facts(items)
     question = agent_question(said, facts) if said else f"{_CODES_ASK}\n\n{facts}"
-    answer = _put_codes(ctx, question, agent_words(ws, said, facts))
+    answer = _put_codes(ctx, question, agent_words(ws, said, facts), recommend=recommend)
     if answer is not None and answer.by == "researcher" and answer.option_id == ONE_BY_ONE:
         for item in items:
             one = f"{_CODES_ASK}\n\n{_code_facts([item])}"
-            _finish_codes(ws, [item], _put_codes(ctx, one, {}, each=False), now)
+            _finish_codes(
+                ws, [item], _put_codes(ctx, one, {}, each=False, recommend=recommend), now
+            )
         return
     _finish_codes(ws, items, answer, now)
     if not _answered_codes(answer):
@@ -875,7 +883,7 @@ def _ask_codes(ctx: Any, ws: Workspace, items: list[dict[str, Any]], said: str, 
         ctx.assume(question, [o.label for o in _codes_options()], "keep the values", why)
 
 
-def ask_codes(ctx: Any, ws: Workspace, said: str = "") -> None:
+def ask_codes(ctx: Any, ws: Workspace, said: str = "", recommend: str = "") -> None:
     """Ask once, for the suspect codes of the question, whether they stand for a missing answer:
     reuse what an earlier run said on the same file about the same value, else put one card for all
     of them, or one card each when the researcher asks for it. A researcher who is away, an answer
@@ -898,7 +906,7 @@ def ask_codes(ctx: Any, ws: Workspace, said: str = "") -> None:
             )
     left = [i for i in items if (i["column"], i["value"]) not in earlier]
     if left and policy_for(ctx.request).presence is not Presence.away:
-        _ask_codes(ctx, ws, left, said, datetime.now(UTC).date().isoformat())
+        _ask_codes(ctx, ws, left, said, datetime.now(UTC).date().isoformat(), recommend)
     held = recorded(ws)
     put(ws, OBJECT, {**held, "asked": [*held["asked"], *(_code_key(i) for i in items)]}, Actor.code)
 
