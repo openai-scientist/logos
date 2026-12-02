@@ -58,9 +58,9 @@ from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design.workspace import (
     dataset_timeline,
+    dated_before,
     hypotheses_of,
     hypothesis_of,
-    dated_before,
     mapping,
     timeline_of,
     variables_of,

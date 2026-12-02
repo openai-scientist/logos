@@ -199,7 +199,7 @@ def test_the_syntheses_and_the_ideas_reach_the_published_objects():
     ws.put(gaps.SELECTED, {"ids": [], "by": "code", "confirmed": False}, Actor.code)
     ok = {"idea": "Test the effect among people changing jobs.", "source": "gap", "refs": ["G2"],
           "why": "The set studies only people who stayed in one job.",
-          "would_change": {"target": "H1", "reason": "A null here would weaken the claim of H1."}}  # fmt: skip
+          "would_change": {"target": "H1", "reason": "A null would weaken the claim."}}  # fmt: skip
     with bound_workspace(ws):
         stored = _record(None, RecordIdeasArgs(ideas=[IdeaArgs(**ok)]))  # type: ignore[arg-type]
     assert stored["ok"] and stored["ideas"][0]["id"] == "R1"
@@ -220,7 +220,11 @@ def test_the_syntheses_and_the_ideas_reach_the_published_objects():
         {"source": "conflict", "refs": ["card-p-1"]},
         {"source": "conflict", "refs": ["card-p-1", "card-gone"]},
         {"source": "gap", "refs": ["G2"], "why": "It was found in 2019 by 12 teams."},
-        {"source": "gap", "refs": ["G2"], "would_change": {"target": "H9", "reason": "Moves it up."}},
+        {
+            "source": "gap",
+            "refs": ["G2"],
+            "would_change": {"target": "H9", "reason": "Moves it up."},
+        },
     ],
     ids=["no_gap", "no_rival", "one_card", "no_card", "number", "no_target"],
 )
