@@ -412,8 +412,12 @@ def _changes(
     before: Sequence[Mapping[str, str]], after: Sequence[Mapping[str, str]]
 ) -> list[Mapping[str, str]]:
     """The contract items whose state or reason a call changed, as they stand after it."""
-    earlier = {row["key"]: (row["state"], row["reason"]) for row in before}
-    return [row for row in after if earlier.get(row["key"]) != (row["state"], row["reason"])]
+
+    def seen(row: Mapping[str, str]) -> tuple[str, str, str]:
+        return row["state"], row["reason"], row.get("empty", "")
+
+    earlier = {row["key"]: seen(row) for row in before}
+    return [row for row in after if earlier.get(row["key"]) != seen(row)]
 
 
 def _picked(
@@ -714,8 +718,16 @@ def peek(items: Sequence[ContractItem], ws: Workspace) -> list[dict[str, str]]:
             rows.append({"key": item.key, "state": "red", "reason": reason})
             continue
         state = "not_applicable" if checked.not_applicable else ("green" if checked.ok else "red")
-        rows.append({"key": item.key, "state": state, "reason": checked.reason})
+        row = {"key": item.key, "state": state, "reason": checked.reason}
+        if checked.empty and state != "red":
+            row["empty"] = checked.empty
+        rows.append(row)
     return rows
+
+
+def _said(row: Mapping[str, str]) -> str:
+    """The state of a row as the agent reads it: a met row that holds nothing says so."""
+    return f"{row['state']} (empty: {row['empty']})" if row.get("empty") else row["state"]
 
 
 class _ReadArgs(BaseModel):
@@ -834,7 +846,10 @@ def _builtins(
         wait_for_derived(spec.look_needs)
         if spec.settle is not None:
             run_settle(spec.settle, ctx, ws)
-        return peek(spec.contract, ws)
+        return [
+            {k: v for k, v in row.items() if k != "empty"} | {"state": _said(row)}
+            for row in peek(spec.contract, ws)
+        ]
 
     def cannot_repair(ctx: Any, args: _GiveUpArgs) -> dict[str, str]:
         target = item
@@ -1029,7 +1044,7 @@ def _outcome_task(
     lines = []
     for m in sorted(members, key=lambda m: rows[m.key]["state"] != "red"):
         row = rows[m.key]
-        line = f"- {m.key}: {row['state']}" + (f" ({row['reason']})" if row["reason"] else "")
+        line = f"- {m.key}: {_said(row)}" + (f" ({row['reason']})" if row["reason"] else "")
         lines.append(line if m.key in owned else line + _aside(m, keys, status, limited))
     red = [m for m in scope if rows[m.key]["state"] == "red"]
     objects = list(dict.fromkeys(m.covers.partition(".")[0] for m in red))
@@ -1097,7 +1112,7 @@ def _shown(spec: "HarnessSpec", ws: Workspace, obj: str, nonce: str) -> str:
 
 def _rows(spec: "HarnessSpec", ws: Workspace) -> str:
     return "\n".join(
-        f"- {row['key']}: {row['state']}" + (f" ({row['reason']})" if row["reason"] else "")
+        f"- {row['key']}: {_said(row)}" + (f" ({row['reason']})" if row["reason"] else "")
         for row in peek(spec.contract, ws)
     )
 
@@ -1146,7 +1161,11 @@ def _scope(
 
 
 def _emit_change(ctx: RunContext, before: ItemStatus | None, after: ItemStatus) -> None:
-    if before is not None and (before.state, before.reason) == (after.state, after.reason):
+    if before is not None and (before.state, before.reason, before.empty) == (
+        after.state,
+        after.reason,
+        after.empty,
+    ):
         return
     ctx.emit(
         f"{ctx.engine_key}.item",
@@ -1155,6 +1174,7 @@ def _emit_change(ctx: RunContext, before: ItemStatus | None, after: ItemStatus) 
             "state": after.state.value,
             "reason": after.reason,
             "spent_tokens": after.spent_tokens,
+            **({"empty": after.empty} if after.empty else {}),
         },
         summary=narrate(
             ctx, f"item.{after.state.value}", f"{after.key}: {after.state.value}", key=after.key
@@ -1632,6 +1652,7 @@ async def _repairs_once(
                     state.status = status
             _release_answered(state, pipeline, status)
             _release_limited(state, status, ws)
+            _sync_empty(ws, items, status)
             stable.maybe_start(status)
             held_by = questions.held() if questions.background else set()
             if budgets is not None and state.pending is None and clock.over(budgets.stage_s):
@@ -1686,6 +1707,24 @@ async def _repairs_once(
                         status = await settled_refresh(ctx, spec, ws, status, state.limited)
                         state.status = status
                         journal.save()
+                        continue
+                    if due := _empty_due(status, state):
+                        # nothing is red and ready: a met row that holds nothing gets its one task
+                        status = await _fill_empty(
+                            ctx,
+                            spec,
+                            ws,
+                            state,
+                            journal,
+                            status,
+                            items[due[0]],
+                            wrapped_now(),
+                            pipeline,
+                            allowance,
+                            budgets,
+                            clock,
+                            concurrency,
+                        )
                         continue
                     break
                 batch = _code_batch(spec, ready, items, ws, coded) if concurrency > 1 else []
@@ -1927,6 +1966,7 @@ async def _repairs_once(
             await derivations.settle_all()
             status = await settled_refresh(ctx, spec, ws, status, state.limited)
             state.status = status
+        _sync_empty(ws, items, status)
         state.active_s = clock.active_s()
         journal.save()
     return status
@@ -2258,11 +2298,19 @@ def _release_limited(
             del state.limited[key]
     if ws is not None and ws.get(LIMITS) is not None:
         met = (ItemState.green, ItemState.not_applicable)
-        back = {k for k, s in status.items() if s.state in met}
-        if any(row.get("item") in back for row in ws.get(LIMITS)):
+        empty = {k for k, s in status.items() if s.state in met and s.empty}
+        back = {k for k, s in status.items() if s.state in met} - empty
+
+        def gone(row: Mapping[str, Any]) -> bool:
+            # a row of an empty item stays while the item is empty; a row marked empty goes
+            # as soon as the item holds something
+            item = row.get("item")
+            return item in back or (bool(row.get("empty")) and item not in empty)
+
+        if any(gone(row) for row in ws.get(LIMITS)):
             ws.update(
                 LIMITS,
-                lambda rows: [r for r in rows or [] if r.get("item") not in back],
+                lambda rows: [r for r in rows or [] if not gone(r)],
                 Actor.code,
             )
 
@@ -2279,6 +2327,150 @@ def _record_limit(ws: Workspace, item: ContractItem, reason: str) -> None:
         lambda rows: [*(r for r in rows or [] if r.get("item") != item.key), row],
         Actor.code,
     )
+
+
+def _sync_empty(
+    ws: Workspace, items: Mapping[str, ContractItem], status: Mapping[str, ItemStatus]
+) -> None:
+    """Give each met item that holds nothing its row in the ledger of limits, written by code with
+    the count first. The row is the stage's honest state: the item stays met. A reason the agent
+    gave earlier for the same fact stays on the row, as the agent's."""
+    met = (ItemState.green, ItemState.not_applicable)
+    empty = {k: s.empty for k, s in status.items() if s.state in met and s.empty and k in items}
+    held = {r.get("item"): r for r in ws.get(LIMITS) or [] if r.get("empty")}
+    if not empty or all(held.get(k, {}).get("empty") == fact for k, fact in empty.items()):
+        return
+
+    def rows(current: Any) -> list[dict[str, Any]]:
+        kept = [r for r in current or [] if r.get("item") not in empty]
+        for key, fact in empty.items():
+            earlier = held.get(key, {})
+            agent = earlier.get("agent_reason", "") if earlier.get("empty") == fact else ""
+            row: dict[str, Any] = {
+                "item": key,
+                "label": items[key].plain_label,
+                "reason": _empty_reason(fact, agent),
+                "boundary": "",
+                "empty": fact,
+            }
+            if agent:
+                row["agent_reason"] = agent
+            kept.append(row)
+        return kept
+
+    ws.update(LIMITS, rows, Actor.code)
+
+
+def _empty_reason(fact: str, agent: str) -> str:
+    return f"{fact}; the agent's reason: {agent}" if agent else fact
+
+
+def _empty_due(status: Mapping[str, ItemStatus], state: HarnessState) -> list[str]:
+    """The met items that hold nothing and have not had their one task yet."""
+    met = (ItemState.green, ItemState.not_applicable)
+    return [k for k, s in status.items() if s.state in met and s.empty and k not in state.emptied]
+
+
+def _empty_task(
+    spec: "HarnessSpec",
+    item: ContractItem,
+    status: ItemStatus,
+    ws: Workspace,
+    guidance: Sequence[str],
+    standing: Sequence[str],
+    nonce: str,
+) -> str:
+    obj = item.covers.partition(".")[0]
+    return (
+        f"Task of contract item {item.key}: the row is {status.state.value} but empty.\n"
+        f"Code counted what it holds: {status.empty}\n"
+        f"The row stays {status.state.value} whatever you do, and the stage can finish as it "
+        f"stands. Fill it with work the data supports, or say in your finish note why it stays "
+        f"empty. Either is a good end; one task is all this row gets, and what stays empty is "
+        f"stated as a limit of the study.\n"
+        f"{_shared(spec, ws, guidance, standing)}"
+        f"Field it covers: {item.covers}\n"
+        f"Current value of {obj}: {_shown(spec, ws, obj, nonce)}\n"
+        f"Contract status:\n{_rows(spec, ws)}\n"
+    )
+
+
+async def _fill_empty(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    ws: Workspace,
+    state: HarnessState,
+    journal: Journal,
+    status: dict[str, ItemStatus],
+    item: ContractItem,
+    tools: Sequence[Tool[Any]],
+    pipeline: ActionPipeline,
+    allowance: int,
+    budgets: Any,
+    clock: StageClock,
+    concurrency: int,
+) -> dict[str, ItemStatus]:
+    """The one task of a met item that holds nothing. It never turns the item red and never
+    refuses ``finish``. What the agent says in its note is kept on the limit row as its own
+    reason when the item is still empty; code does not grade it."""
+    key = item.key
+    with journal.changing():
+        state.emptied.append(key)
+    unit = f"empty-{key}"
+    task = _empty_task(
+        spec,
+        item,
+        status[key],
+        ws,
+        _guidance(ctx),
+        ws.researcher_words(),
+        nonce_for(ctx, f"{unit}.value"),
+    )
+    builtins = [t for t in _builtins(spec, ws, [], item) if t.name != "cannot_repair"]
+    unit_token = current_unit.set(unit)
+    try:
+        result = await run_agent(
+            ctx,
+            unit,
+            key=unit,
+            role="stage",
+            system=(
+                spec.system_prompt_for(ws)
+                if spec.system_prompt_for is not None
+                else spec.system_prompt
+            ),
+            task=task,
+            frame_results=True,
+            tools=[*tools, *builtins, request_tool(pipeline.entries)],
+            finish=Finish(Repaired, lambda _, __: []),
+            limits=AgentLimits(
+                max_turns=item.turns or spec.repair_turns,
+                max_tokens=max(1, _item_allowance(ctx, allowance, item)),
+            ),
+            time_limit_s=budgets.task_s if budgets is not None else None,
+            clock=clock.active_s,
+            parallel_reads=concurrency > 1,
+        )
+        status = await settled_refresh(ctx, spec, ws, dict(status), state.limited)
+    finally:
+        current_unit.reset(unit_token)
+    why = result.output.note.strip() if result.output is not None else ""
+    if why and status[key].empty:
+        fact = status[key].empty
+
+        def keep(rows: Any) -> list[dict[str, Any]]:
+            return [
+                r | {"agent_reason": why, "reason": _empty_reason(fact, why)}
+                if r.get("item") == key and r.get("empty") == fact
+                else r
+                for r in rows or []
+            ]
+
+        _sync_empty(ws, {key: item}, status)
+        ws.update(LIMITS, keep, Actor.code)
+    with journal.changing():
+        state.status = status
+    return status
 
 
 #: The end of the reason of a red item a stage limit ended.

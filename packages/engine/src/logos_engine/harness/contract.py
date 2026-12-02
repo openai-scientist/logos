@@ -231,6 +231,10 @@ class CheckResult:
     ok: bool
     reason: str = ""
     not_applicable: bool = False
+    #: One sentence, written by code with its count (``0 records``, ``no column named``), saying
+    #: that a met row (green, or not applicable over a gap) holds nothing. The row stays met;
+    #: the loop shows the fact, opens one task to fill it and states it as a limit.
+    empty: str = ""
 
 
 class ItemState(StrEnum):
@@ -346,6 +350,8 @@ class ItemStatus(BaseModel):
     state: ItemState
     reason: str = ""
     spent_tokens: int = 0
+    #: What ``CheckResult.empty`` said of a met row; empty when the row holds something.
+    empty: str = ""
 
 
 def evaluate(
@@ -375,7 +381,11 @@ def evaluate(
         else:
             state = ItemState.green if checked.ok else ItemState.red
         result[item.key] = ItemStatus(
-            key=item.key, state=state, reason=checked.reason, spent_tokens=spent
+            key=item.key,
+            state=state,
+            reason=checked.reason,
+            spent_tokens=spent,
+            empty=checked.empty if state is not ItemState.red else "",
         )
     return result
 

@@ -88,7 +88,24 @@ async def lease_pi_models(db: AsyncSession, settings, consultation, run, models)
     )
 
 
+def _with_effort(settings, models, roles):
+    """The roles' configs carry the Platform's reasoning effort in ``extra``; a profile's own
+    value stays."""
+    effort = settings.model_reasoning_effort
+    if effort is None:
+        return models
+    changed = {}
+    for field in roles:
+        config = getattr(models, field, None)
+        if config is not None:
+            changed[field] = config.model_copy(
+                update={"extra": {"reasoning_effort": effort} | config.extra}
+            )
+    return models.model_copy(update=changed)
+
+
 async def _lease(db, settings, run, models, roles, *, as_role=None, **owner):
+    models = _with_effort(settings, models, roles)
     if not settings.model_gateway_enabled:
         return models
     expires = datetime.now(UTC) + timedelta(seconds=settings.model_gateway_lease_ttl_seconds)

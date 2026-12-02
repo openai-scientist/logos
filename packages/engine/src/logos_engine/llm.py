@@ -11,10 +11,11 @@ import dataclasses
 import json
 import logging
 import random
+import re
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -45,6 +46,8 @@ class LLMConfig(BaseModel):
     #: None: no ``temperature`` is sent (gpt-5 and o-series reject any value but 1).
     temperature: float | None = None
     max_tokens: int = Field(default=4096, gt=0)
+    #: Sent to reasoning models only; None sends none (the provider's own default applies).
+    reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
     #: ``timeout_sec``.
     deadline_sec: float | None = Field(default=None, gt=0)
@@ -62,7 +65,14 @@ class ConfigError(ValueError):
     pass
 
 
-_MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens", "deadline_sec")
+_MODEL_OVERRIDES = (
+    "timeout_sec",
+    "max_retries",
+    "temperature",
+    "max_tokens",
+    "deadline_sec",
+    "reasoning_effort",
+)
 
 
 def llm_config_from(model: ModelConfig, base: LLMConfig) -> LLMConfig:
@@ -199,27 +209,44 @@ def _parse_sse(text: str) -> dict:
 
 
 # Reasoning models want ``max_completion_tokens`` with room to think; o3/o4-mini reject temperature.
-_REASONING_MODELS = ("o1", "o3", "o4-mini", "gpt-5")
+_REASONING_MODELS = ("o1", "o3", "o4-mini")
 _NO_TEMPERATURE_MODELS = ("o1", "o3", "o4-mini")
 REASONING_MIN_TOKENS = 32768
+_GPT_GENERATION = re.compile(r"gpt-(\d+)")
+
+
+def _is_reasoning(name: str) -> bool:
+    """An o-series model, or a ``gpt-N`` of generation 5 or later (``gpt-6-luna``)."""
+    if name.startswith(_REASONING_MODELS):
+        return True
+    found = _GPT_GENERATION.match(name)
+    return found is not None and int(found.group(1)) >= 5
 
 
 def request_max_tokens(model: str, max_tokens: int) -> int:
     """The reply limit a request to ``model`` really sends (reasoning models get room to think)."""
     name = model.rsplit("/", 1)[-1].lower()
-    if name.startswith(_REASONING_MODELS):
+    if _is_reasoning(name):
         return max(max_tokens, REASONING_MIN_TOKENS)
     return max_tokens
 
 
-def sampling(model: str, temperature: float | None, max_tokens: int) -> dict[str, Any]:
-    """The temperature and token-limit fields the model accepts (a ``provider/`` prefix ignored).
-    ``temperature`` None sends none: the provider's own default applies."""
+def sampling(
+    model: str,
+    temperature: float | None,
+    max_tokens: int,
+    reasoning_effort: str | None = None,
+) -> dict[str, Any]:
+    """The temperature, token-limit and reasoning-effort fields the model accepts (a
+    ``provider/`` prefix ignored). ``temperature`` None sends none: the provider's own default
+    applies. ``reasoning_effort`` is sent to a reasoning model only; None sends none."""
     name = model.rsplit("/", 1)[-1].lower()
-    if not name.startswith(_REASONING_MODELS):
+    if not _is_reasoning(name):
         fields: dict[str, Any] = {"max_tokens": max_tokens}
     else:
         fields = {"max_completion_tokens": request_max_tokens(model, max_tokens)}
+        if reasoning_effort is not None:
+            fields["reasoning_effort"] = reasoning_effort
         if name.startswith(_NO_TEMPERATURE_MODELS):
             return fields
     if temperature is not None:
@@ -487,6 +514,7 @@ class OpenAIClient:
             self.cfg.model,
             self.cfg.temperature if temperature is None else temperature,
             request_max,
+            self.cfg.reasoning_effort,
         )
         if response_format is not None:
             request["response_format"] = response_format

@@ -99,6 +99,8 @@ class HarnessState(BaseModel):
     #: The reason of the agent's latest ``cannot_repair`` call in this stage; empty when its latest
     #: repair task did not give up. The next question to the researcher shows it.
     cannot_repair: str = ""
+    #: Met items that held nothing and got their one task to fill them (or say why not).
+    emptied: list[str] = Field(default_factory=list)
     review: dict[str, Any] | None = None
     stage_review: StageReview | None = None
     #: The scheduled unit that made each version, by object name and version number, for the
