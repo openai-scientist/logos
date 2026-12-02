@@ -6,8 +6,9 @@ causes in force. One question lists every third column whose role is not the res
 conflicts first (two readings that disagree, a role the parts leave open, a role that a rival of
 another kind contradicts), each with what the records say of it and the sources they rest on. The
 researcher confirms the roles as they stand, or types their own words, which are read and recorded
-through the stage's statement frame. Only a researcher's answer writes a record: an away
-researcher or an auto run records nothing. The question is asked once."""
+through the stage's statement frame. Only a researcher's answer writes a record in their name: with
+an away researcher, an auto run or no answer the roles stay the agent's proposals, as the agent's
+records. The question is asked once."""
 
 from __future__ import annotations
 
@@ -173,8 +174,8 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     options = [
         AskOption(
             id=LEAVE,
-            label="Leave them: record nothing",
-            description="the roles stay proposals; the design adjusts only for what you confirmed",
+            label="Leave them as the agent's proposals",
+            description="nothing is recorded in your name; the roles stay the agent's proposals",
         ),
         AskOption(
             id=CONFIRM,
