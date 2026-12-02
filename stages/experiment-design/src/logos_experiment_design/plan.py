@@ -816,6 +816,8 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
 
 
 def assemble(ws: Workspace) -> AnalysisPlan:
+    from logos_experiment_design.tools import bank_design  # noqa: PLC0415  (tools import plan)
+
     inputs = mapping(ws, "inputs")
     hypotheses = [_hypothesis(ws, h) for h in hypotheses_of(ws)]
     external = {
@@ -839,8 +841,19 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
         not_studied=list(ws.get("not_studied") or []),
         if_then=if_then.build(limits_of(ws)),
+        design=design_of(ws),
+        threat_readings=mapping(ws, bank_design.THREAT_READINGS),
         open_gaps=[
             *workbench.gaps_of(ws),
+            # what the plan owes the question asked and the bank's design of the study
+            *(
+                {"kind": "question", "field": "question", "text": t}
+                for t in bank_design.question_gaps(ws)
+            ),
+            *(
+                {"kind": "design_threat", "field": "design", "text": t}
+                for t in bank_design.threat_gaps(ws)
+            ),
             # the first-round intent a chosen finding no longer lets cap the label, kept as a limit
             *(
                 {"kind": INTENT_GAP, "field": h["id"], "text": text}
@@ -853,6 +866,20 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         ledger=research_ledger.carry(ws),
         earlier_judgements=research_ledger.earlier_judgements(ws),
     )
+
+
+def design_of(ws: Workspace) -> dict[str, Any] | None:
+    """The study's design as the plan chose it among the bank's, with the bank's release."""
+    from logos_experiment_design.tools import bank_design  # noqa: PLC0415  (tools import plan)
+
+    chosen = bank_design.chosen_design(ws)
+    if chosen is None:
+        return None
+    return {
+        "design": chosen["design"],
+        "reason": chosen["reason"],
+        "release": mapping(ws, bank_design.BANK_DESIGN).get("release"),
+    }
 
 
 def program_hashes(ws: Workspace) -> list[str]:

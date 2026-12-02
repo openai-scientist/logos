@@ -48,7 +48,7 @@ from logos_writing.synthesis import (
     plan_problems,
 )
 
-from .support.data import erp_bytes
+from .support.data import bank_metrics, erp_bytes
 
 EVIDENCE = build_evidence(ExperimentResultPackage.model_validate_json(erp_bytes()))
 PKG = EVIDENCE.pkg
@@ -384,13 +384,18 @@ def test_a_gap_that_names_a_measure_no_tested_hypothesis_reports_is_sent_back():
 
     # The stored run's gap named calibration and discrimination; its tested hypotheses are
     # judged on recall at 20% flagged alone.
-    (told,) = from_gap_problems(gap(GAP1_TEXT), {}, PKG)
+    metrics = bank_metrics()
+    (told,) = from_gap_problems(gap(GAP1_TEXT), {}, PKG, metrics)
     assert "“discrimination”" in told and "“calibration”" in told
     asked = "It is not known whether first-semester records raise recall at 20% flagged."
-    assert from_gap_problems(gap(asked), {}, PKG) == []
+    assert from_gap_problems(gap(asked), {}, PKG, metrics) == []
     # A metric the protocol names only for an exploratory analysis is not promised either.
     (told,) = from_gap_problems(gap("It is not known whether they raise the AUROC."), {}, PKG)
     assert "“AUROC”" in told
+    # The aspects are the bank's: without its metric entries no aspect word is read.
+    assert from_gap_problems(gap("It is not known how well calibrated they are."), {}, PKG) == []
+    (told,) = from_gap_problems(gap("Their errors are unknown."), {}, PKG, metrics)
+    assert "“error”" in told
     assert "calibration for the Brier score or ECE" in STATEMENTS
 
 
@@ -450,20 +455,35 @@ IMPORTANCE = _atom(
 )
 
 
+#: A result on a measure the bank relates to neither recall at k nor a neighbour of it.
+ERROR = _atom("card-lee", "lee2022", 1, "The RMSE of the predicted grade fell to 0.31.")
+
+
 def test_a_prior_result_is_comparable_only_on_the_metric_of_a_finding():
-    pairs = comparable_results([RECALL, F1_SCORE, IMPORTANCE], STATEMENTS_OF_RUN, PKG)
+    metrics = bank_metrics()
+    pairs = comparable_results(
+        [RECALL, F1_SCORE, IMPORTANCE, ERROR], STATEMENTS_OF_RUN, PKG, metrics
+    )
+    # Recall is related to recall at k; the F1 score is another measure of the same performance
+    # (the bank relates both to recall): each compares in direction. A result that names no
+    # measure, or one on an unrelated measure, is not compared.
     assert {(p["finding"], p["source"]) for p in pairs} == {
-        ("F1", "andikaputra2025"),
-        ("F2", "andikaputra2025"),
-        ("F3", "andikaputra2025"),
+        (f, key) for f in ("F1", "F2", "F3") for key in ("andikaputra2025", "chow2024")
     }
+    assert {p["comparability"] for p in pairs} == {"direction"}
+    other = next(p for p in pairs if p["source"] == "chow2024")
+    assert "different measures the bank relates to Recall" in other["reason"]
+    assert "never set against each other" in other["reason"]
+    # Recall for the dropout class beside recall at 20% flagged: a related measure at another
+    # point, so the two are compared in direction only (the bank's entry for recall).
+    assert {p["comparability"] for p in pairs} == {"direction"}
     # A card's own words that the study read, not its other atoms, decide it.
     unquoted = CardAtom("CARD:card-x.finding1", "card-x", "x2020", "finding", "recall rose", "")
-    assert comparable_results([unquoted], STATEMENTS_OF_RUN, PKG) == []
+    assert comparable_results([unquoted], STATEMENTS_OF_RUN, PKG, metrics) == []
 
 
 def test_a_comparison_statement_cites_one_source_on_the_metric_of_its_finding():
-    pairs = comparable_results([RECALL, IMPORTANCE], STATEMENTS_OF_RUN, PKG)
+    pairs = comparable_results([RECALL, IMPORTANCE], STATEMENTS_OF_RUN, PKG, bank_metrics())
     given = {"F1": StatementOut(statement_id="F1", type="finding", status="supported", text="F1.")}
 
     def cmp(sources: list[str], text: str = "") -> StatementOut:
@@ -759,3 +779,201 @@ def test_what_three_or_more_reviewed_studies_show_together_is_a_locked_backgroun
     assert reviewed_together_problems(blocked, reviewed)
     assert reviewed_together_problems(one_each, reviewed[:2]) == []
     assert "how they stand together" in STATEMENTS
+
+
+def test_a_conclusion_drawn_only_from_exploratory_results_is_sent_back():
+    from logos_writing.steps.axis import exploratory_claim_problems
+
+    statements = {
+        "FX": Statement(
+            statement_id="FX", type="finding", status="tested", text="x", keys=["X1-gain"]
+        ),
+        "F1": Statement(
+            statement_id="F1", type="finding", status="tested", text="y", keys=["H1-main"]
+        ),
+        "C2": Statement(
+            statement_id="C2", type="conclusion", status="proposed", text="z", links_from=["FX"]
+        ),
+        "C1": Statement(
+            statement_id="C1",
+            type="conclusion",
+            status="proposed",
+            text="w",
+            keys=["H1.verdict"],
+            links_from=["F1", "FX"],
+        ),
+    }
+    (told,) = exploratory_claim_problems("C2", statements, {"X1-gain"})
+    assert "rests only on exploratory analyses (X1-gain)" in told
+    # one confirmatory finding under it is enough; a verdict alone is no result
+    assert exploratory_claim_problems("C1", statements, {"X1-gain"}) == []
+
+
+def test_a_conclusion_that_draws_on_another_s_findings_says_its_point_again():
+    """v139: C1 was drawn from F1, F2 and F3 and ended on what C2 concluded from F2 and F3.
+    Conclusions drawn from findings of their own stand, and so do two drawn from the same
+    findings, which may claim different things."""
+    from types import SimpleNamespace as St
+
+    from logos_writing.steps.axis import twin_conclusion_problems
+
+    def given(**links):
+        made = {
+            f: St(statement_id=f, type="finding", status="supported", links_from=[])
+            for f in ("F1", "F2", "F3")
+        }
+        for sid, drawn in links.items():
+            made[sid] = St(
+                statement_id=sid, type="conclusion", status="supported", links_from=drawn
+            )
+        return made
+
+    (told,) = twin_conclusion_problems(given(C1=["F1", "F2", "F3"], C2=["F2", "F3"]))
+    assert told.startswith("statement C1: it is drawn from F2, F3, which C2 concludes from")
+    for apart in (
+        {"C1": ["F1"], "C2": ["F2", "F3"]},
+        {"C1": ["F1", "F2"], "C2": ["F2", "F3"]},
+        {"C1": ["F1"], "C2": ["F1"]},
+    ):
+        assert twin_conclusion_problems(given(**apart)) == []
+
+
+def test_each_line_of_prior_work_the_evidence_gives_is_reviewed():
+    """v139: the evidence gave four lines of prior work and the paper reviewed two, so its
+    Related work was two short paragraphs. A line with two readable studies or more is said in
+    a gap or a background that cites at least two of them."""
+    from types import SimpleNamespace as St
+
+    from logos_writing.paper import ResearchGap
+    from logos_writing.steps.axis import unreviewed_work_problems
+
+    research = {
+        "G1": ResearchGap("G1", "what the first semester adds", ["feng2026", "putra2025"]),
+        "G2": ResearchGap("G2", "leakage", ["kaufman2012", "kapoor2023", "feng2026"]),
+        "G3": ResearchGap("G3", "one study", ["glandorf2024"]),
+    }
+
+    def given(*cited):
+        return {
+            f"BG{n}": St(type="background", status="supported", sources=list(keys))
+            for n, keys in enumerate(cited, 1)
+        }
+
+    (told,) = unreviewed_work_problems(given(["feng2026", "putra2025"]), research, set())
+    assert told.startswith("no gap or background says how the studies of G2 stand together")
+    reviewed = given(["feng2026", "putra2025"], ["kaufman2012", "kapoor2023"])
+    assert unreviewed_work_problems(reviewed, research, set()) == []
+    # A study whose content could not be read is no study to review.
+    assert (
+        unreviewed_work_problems(
+            given(["feng2026", "putra2025"]), research, {"kapoor2023", "kaufman2012"}
+        )
+        == []
+    )
+
+
+def test_every_study_of_a_gap_the_paper_words_its_own_from_is_cited_by_a_statement():
+    """v141: the record's gap rested on six studies, one of which already reported triage under
+    limited capacity; the paper's gap left that study out, and the Introduction cited it for
+    what it never said."""
+    from types import SimpleNamespace as St
+
+    from logos_writing.paper import ResearchGap
+    from logos_writing.steps.axis import left_out_study_problems
+
+    research = {
+        "G1": ResearchGap("G1", "the gain at a fixed share", ["feng2026", "putra2025", "wiji2026"]),
+        "G2": ResearchGap("G2", "leakage", ["kaufman2012", "kapoor2023"]),
+    }
+    gap = St(type="gap", status="established", sources=["feng2026", "putra2025"], from_gaps=["G1"])
+    (told,) = left_out_study_problems({"GAP1": gap}, research, set())
+    assert told.startswith("G1 rests on 3 studies and no gap or background cites wiji2026")
+    # A background that says what the study reports answers it; so does leaving it unreadable.
+    said = St(type="background", status="established", sources=["wiji2026"], from_gaps=[])
+    assert left_out_study_problems({"GAP1": gap, "BG7": said}, research, set()) == []
+    assert left_out_study_problems({"GAP1": gap}, research, {"wiji2026"}) == []
+    # A gap of the record the paper's gap is not worded from is held to nothing here.
+    assert not any("G2" in p for p in left_out_study_problems({"GAP1": gap}, research, set()))
+
+
+def test_a_source_whose_sentence_does_not_bear_a_statement_out_is_not_cited_for_it():
+    """v139: the gap cited six studies; the reader found the sentences of three did not say
+    what the gap said of them, and the paper cited all six. A sentence read as off its source
+    is dropped, and its source with it when no other sentence of that source bears the
+    statement out."""
+    from logos_writing.steps.axis import borne_out
+
+    spans = {
+        "feng#1": {"source": "feng"},
+        "feng#2": {"source": "feng"},
+        "putra#1": {"source": "putra"},
+        "behr#1": {"source": "behr"},
+    }
+    sources, rests = ["feng", "putra", "behr"], ["feng#1", "feng#2", "putra#1", "behr#1"]
+    labels = {"feng#1": "unsupported", "feng#2": "supported", "putra#1": "supported"}
+    # One sentence of a source is off, another bears it out: the source stays on that one.
+    assert borne_out(sources, rests, labels, spans) == (sources, ["feng#2", "putra#1", "behr#1"])
+    labels["behr#1"] = "contradicted"
+    assert borne_out(sources, rests, labels, spans) == (["feng", "putra"], ["feng#2", "putra#1"])
+    # Nothing bears it out: it keeps what it was given, and the finding stays an open issue.
+    none = dict.fromkeys(rests, "unsupported")
+    assert borne_out(sources, rests, none, spans) == (sources, rests)
+
+
+def test_the_reader_of_a_citation_reads_the_source_sentence_in_its_abstract(monkeypatch):
+    """v139: "The ROC-AUC values were 0.836, 0.917 and 0.935, respectively." was read alone and
+    found to say nothing of first-semester records; the sentences before it say which model
+    each value is of. The reader is given the abstract the sentence stands in."""
+    from types import SimpleNamespace as St
+
+    from logos_writing.steps import axis
+
+    asked = {}
+
+    def ask(ctx, name, *, role, system, task, schema, check):
+        asked.update(task)
+        return schema(checks=[]), []
+
+    monkeypatch.setattr(axis, "ask", ask)
+    sentence = "The ROC-AUC values were 0.836, 0.917 and 0.935, respectively."
+    abstract = "Model E used enrolment data. Model S1 added the first semester. " + sentence
+    gap = St(
+        statement_id="GAP1", type="gap", status="open", text="t", spans=["feng#1"], from_gaps=[]
+    )
+    spans = {"feng#1": {"source": "feng", "text": sentence}}
+    axis.source_checks(None, "source-check-0", [gap], spans, {}, {"feng": abstract})
+    (pair,) = asked["pairs"]
+    assert pair["source_sentence"] == sentence and pair["source_context"] == abstract
+    assert "read the sentence in it" in axis.SOURCE_CHECK
+
+
+def test_a_finding_with_prior_results_beside_it_is_compared_or_the_writer_says_why_not():
+    """v139: three findings had prior results beside them and the paper compared one. A finding
+    the task gives prior results for is set beside one of them, or named with why none of them
+    is on its own question; a finding with no prior result beside it needs neither."""
+    from types import SimpleNamespace as St
+
+    from logos_writing.steps.axis import left_uncompared, uncompared_problems
+
+    pairs = [
+        {"finding": "F1", "source": "putra2025"},
+        {"finding": "F2", "source": "feng2026"},
+        {"finding": "F2", "source": "behr2020"},
+        {"finding": "F2", "source": "feng2026"},
+    ]
+    given = {
+        "F1": St(type="finding", status="supported", links_from=[]),
+        "F2": St(type="finding", status="supported", links_from=[]),
+        "F3": St(type="finding", status="supported", links_from=[]),
+        "CMP1": St(type="comparison", status="proposed", links_from=["F1"]),
+    }
+    assert left_uncompared(given, pairs) == {"F2": ["feng2026", "behr2020"]}
+    (told,) = uncompared_problems(given, pairs, {})
+    assert told.startswith("finding F2: comparable_results give prior results beside it (feng2026")
+    assert uncompared_problems(given, pairs, {"F2": " "}) == [told]
+    assert uncompared_problems(given, pairs, {"F2": "they score single models"}) == []
+    given["CMP2"] = St(type="comparison", status="proposed", links_from=["F2"])
+    assert uncompared_problems(given, pairs, {}) == []
+    # A blocked comparison compares nothing.
+    given["CMP2"].status = "blocked"
+    assert uncompared_problems(given, pairs, {}) == [told]

@@ -198,6 +198,10 @@ class Skeleton:
 SCOPE, MAIN, OTHER_CLAIMS, DEVIATION, GROUPS, DEFERRED, ELSE = range(7)
 
 
+#: How a Limitations slot of one kind of validity is named, before the kind.
+VALIDITY = "validity "
+
+
 def same_limit(condition: str, other: str) -> bool:
     """Another limit says the condition again: the two share three words of their content at
     least, half the shorter one's, whatever the longer adds ("observed hourly weather stands in
@@ -261,7 +265,22 @@ def limitation_slots(mine: list, frame: Frame, moves: list[str]) -> list[Slot]:
     claimed = {c.statement_id for c in kin.values() if c is not None}
 
     def threat(s) -> tuple[int, str, str]:
-        """Its rank, the threat it belongs to and the move its paragraph makes."""
+        """Its rank, the threat it belongs to and the move its paragraph makes. Limits the
+        weighing read as cases of threats to one kind of validity are one threat to the reader
+        (to whom the results apply; whether the result is what it seems; how far its intervals
+        can be trusted): they share a paragraph, whatever part of the record each comes from.
+        A question the plan put off and a change to the plan keep their own."""
+        rank, key, move = by_record(s)
+        owner = kin.get(s.statement_id)
+        kind = frame.validity.get(s.statement_id) or (
+            frame.validity.get(owner.statement_id) if owner is not None else None
+        )
+        if kind and key not in ("deferred", "deviation"):
+            return rank, f"{VALIDITY}{kind}", move
+        return rank, key, move
+
+    def by_record(s) -> tuple[int, str, str]:
+        """The threat a limit belongs to by where the record holds it."""
         sid = s.statement_id
         if sid in checks:
             c = checks[sid]
@@ -289,8 +308,12 @@ def limitation_slots(mine: list, frame: Frame, moves: list[str]) -> list[Slot]:
             # What the ceiling bounds and what brings a model near it are one threat: the most
             # the data allow.
             return MAIN, "LIM-ceiling", "data"
-        if sid in flags or kinds.get(sid) in ("missing_item", "failure"):
+        if sid in flags:
             return MAIN, sid, "data"
+        if kinds.get(sid) in ("missing_item", "failure"):
+            # What the record lacks, and the runs that failed, are each one threat: limits of
+            # one kind are said in one paragraph, never one here and one there.
+            return MAIN, f"kind {kinds[sid]}", "data"
         if sid == "LIM-groups-checked":
             return MAIN, sid, "design"
         if sid in deviations:
@@ -303,6 +326,9 @@ def limitation_slots(mine: list, frame: Frame, moves: list[str]) -> list[Slot]:
             return SCOPE, "scope", "scope"
         if s.origin == "library":
             return GROUPS, "groups", "conditions"
+        if kinds.get(sid):
+            # Any other kind the record gives its limits (the claims it withholds): one threat.
+            return ELSE, f"kind {kinds[sid]}", "conditions"
         return ELSE, sid, "conditions"
 
     groups: dict[str, tuple[int, str, list[str]]] = {}
@@ -315,7 +341,8 @@ def limitation_slots(mine: list, frame: Frame, moves: list[str]) -> list[Slot]:
     named = ("scope", "deferred", "deviation", "groups")
     slots = [
         Slot(
-            f"limit {key if key in named else ids[0].removeprefix('LIM-')}",
+            "limit "
+            + (key if key in named or key.startswith(VALIDITY) else ids[0].removeprefix("LIM-")),
             [move if move in moves else moves[0]],
             ids,
             together=True,
@@ -608,6 +635,24 @@ def gather_discussion(out: Skeleton, frame: Frame, message: str | None) -> None:
         drawn = list(dict.fromkeys(drawn))
         slot.statements += drawn
         held |= set(drawn)
+    # One objection to the claim the answer argues is raised and answered there, after the
+    # claim's evidence (The Craft of Research, 13.4: an acknowledgment stands where the claim it
+    # doubts is argued). Apart it is a paragraph of an objection and its answer, two sentences
+    # that develop no point of their own. Only while the answer's paragraph stays one a reader
+    # can hold: each statement a sentence, each objection one more for its answer.
+    if answer is not None and answer in out.slots:
+        for doubt in [s for s in out.slots if s.name.startswith("acknowledgment ")]:
+            raised = [x for x in doubt.statements if x.startswith("ACK-")]
+            targets = {x.removeprefix("ACK-").split(".")[0] for x in raised}
+            fits = (
+                len(answer.statements) + len(doubt.statements) + len(raised)
+                <= frame.limits.paragraph_sentences[1]
+            )
+            if len(raised) == 1 and targets <= set(answer.statements) and fits:
+                answer.statements += [x for x in doubt.statements if x not in answer.statements]
+                answer.moves = [*answer.moves, *(m for m in doubt.moves if m not in answer.moves)]
+                answer.together = True
+                out.slots.remove(doubt)
 
 
 def explain(out: Skeleton, reasons: list, frame: Frame) -> None:
@@ -758,6 +803,7 @@ def skeleton(plan: OutlineSection, frame: Frame) -> Skeleton:
     out.slots = [x for x in out.slots if x.statements]
     if plan.section_id == "results":
         with_its_checks(out, frame)
+        planned_again(out, frame)
     if plan.section_id == "discussion":
         gather_discussion(out, frame, message)
         explain(out, [s for s in mine if s.statement_id.startswith(EXPLAIN[:4])], frame)
@@ -900,11 +946,11 @@ def material(slot: Slot, frame: Frame, section_id: str) -> int:
     if section_id == "limitations":
         limits = [st for st in held if st.type == "limitation"]
         checked = any(o.startswith("check-") for st in limits for o in st.obligations)
-        deferred = [st for st in limits if st.hypothesis_id]
+        # The hypotheses the study put off are one limit, said once, together: why each was put
+        # off is said in Methods, so they give the paragraph one sentence, however many they are.
         return (
             (1 if limits else 0)
             + (1 if checked else 0)
-            + (len(deferred) if len(deferred) > 1 else 0)
             + kinds.count("acknowledgment")
             + 1  # what of the claim still stands, or what this threat bounds
         )
@@ -1066,6 +1112,45 @@ def with_its_checks(out: Skeleton, frame: Frame) -> None:
         ]
         cases = [f"{c}.cases" for c in primary if f"{c}.cases" in frame.ledger]
         slot.values = list(dict.fromkeys([*slot.values, *components, *cases]))
+
+
+#: The slot of the exploratory analyses that estimate a planned comparison again.
+AGAIN = "exploratory planned comparisons"
+
+
+def planned_again(out: Skeleton, frame: Frame) -> None:
+    """The exploratory analyses that estimate a planned comparison again (another run, another
+    interval, another set of units) are one paragraph, apart from those that ask a question of
+    their own: the first bear on whether the planned results hold, the others on something
+    else, and one paragraph listing both has no point. An analysis estimates a planned
+    comparison again when the record gives it the ``comparison`` of a confirmatory analysis;
+    they stand in the order of the planned analyses."""
+    pkg = frame.evidence.pkg
+    planned = [a for a in pkg.analyses() if a.analysis_class == "confirmatory"]
+    order = {a.comparison.strip().lower(): n for n, a in enumerate(planned)}
+    compared = {a.analysis_id: a.comparison.strip().lower() for a in pkg.analyses()}
+
+    def again(sid: str) -> int | None:
+        st = frame.statements.get(sid)
+        found = [
+            order[compared[a]]
+            for a in getattr(st, "analysis_ids", None) or []
+            if compared.get(a) in order
+        ]
+        return min(found) if found else None
+
+    for i, slot in enumerate(out.slots):
+        if slot.name != "exploratory":
+            continue
+        ranked = {x: n for x in slot.statements if (n := again(x)) is not None}
+        rest = [x for x in slot.statements if x not in ranked]
+        # One of either kind develops no paragraph of its own: the slot stays whole.
+        if len(ranked) < 2 or len(rest) < 2:
+            return
+        slot.statements = rest
+        first = sorted(ranked, key=lambda x: ranked[x])
+        out.slots.insert(i, Slot(AGAIN, list(slot.moves), first, together=True))
+        return
 
 
 def values_problems(paragraphs: list[tuple[str, set[str], set[str]]], sk: Skeleton) -> list[str]:

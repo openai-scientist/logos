@@ -1109,6 +1109,8 @@ def _specification(
             "strategy": labels.pop() if len(labels) == 1 else "confirmatory",
             "result_kinds": ["empirical_finding"],
             "templates": [],
+            # the study's design among the Writing Bank's, as the plan chose it before the lock
+            **({"design": design} if (design := (plan.design or {}).get("design")) else {}),
         },
         "assurance_target": None,  # set from the bundle once the results are read
         "units": [],
@@ -1952,15 +1954,18 @@ def result_package(
             evidence = say("check_value", lang, value=d.get("value"))
             if d["check"] == "heteroscedasticity" and d.get("bad") and se_of.get(eid) == "hc3":
                 evidence += say("check_hc3", lang, value=d.get("value"))
-            checks.append(
-                {
-                    "check_id": f"{eid}-{d['check']}",
-                    "analysis_id": f"{hypothesis_of[eid]}-analysis",
-                    "assumption": str(d["check"]).replace("_", " "),
-                    "status": "violated" if d.get("bad") else "met",
-                    "evidence": evidence,
-                }
-            )
+            check = {
+                "check_id": f"{eid}-{d['check']}",
+                "analysis_id": f"{hypothesis_of[eid]}-analysis",
+                "assumption": str(d["check"]).replace("_", " "),
+                "status": "violated" if d.get("bad") else "met",
+                "evidence": evidence,
+            }
+            # the measured number as a number, so a reader of the package cites it from here
+            value = d.get("value")
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                check["value"] = float(value)
+            checks.append(check)
     for entry in bundle.robustness:
         if entry.get("kind") == "negative_control":
             estimate = entry.get("estimate")

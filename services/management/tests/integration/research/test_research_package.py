@@ -178,6 +178,7 @@ async def test_the_research_package_is_stable_pinned_to_its_artifacts_and_holds_
         }
         assert all(f["sha256"] in stored for f in first["files"])
         assert sorted(archive.namelist()) == [
+            "README.md",
             "files/results.md",
             "objects/execution.bundle.v1.json",
             "objects/experiment_design.plan.v1.json",
@@ -186,6 +187,55 @@ async def test_the_research_package_is_stable_pinned_to_its_artifacts_and_holds_
             "research_package.json",
             "research_report.md",
         ]
+
+
+@pytest.mark.asyncio
+async def test_the_plan_as_written_and_the_data_card_are_members_and_no_other_stage_file_is(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/research-package"
+        dataset = await add_stage(harness, run["id"], "dataset", "dataset")
+        design = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        execution = await add_stage(harness, run["id"], "execution", "execution")
+        await add_artifact(
+            harness,
+            run["id"],
+            dataset,
+            "data_card.md",
+            b"# Data card\n",
+            version=1,
+            schema_id="dataset.data_card_markdown/v1",
+        )
+        await add_artifact(
+            harness,
+            run["id"],
+            design,
+            "exp_plan.md",
+            b"# Plan\n",
+            version=1,
+            schema_id="experiment_design.exp_plan/v1",
+        )
+        await add_artifact(harness, run["id"], design, "notes.md", b"# A note\n")
+        await add_artifact(
+            harness,
+            run["id"],
+            execution,
+            "bundle.json",
+            blob(BUNDLE),
+            version=1,
+            schema_id="execution.bundle/v1",
+        )
+
+        paths = {f["path"] for f in (await client.get(base)).json()["data"]["files"]}
+        archive = zipfile.ZipFile(io.BytesIO((await client.get(f"{base}/export")).content))
+
+        assert {"files/exp_plan.md", "files/data_card.md"} <= paths
+        assert "files/notes.md" not in paths
+        assert archive.read("files/exp_plan.md") == b"# Plan\n"
 
 
 @pytest.mark.asyncio

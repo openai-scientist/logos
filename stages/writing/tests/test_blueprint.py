@@ -523,6 +523,7 @@ def _gathering_frame():
         return NS(links_from=list(links))
 
     return NS(
+        limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
@@ -559,24 +560,22 @@ def test_a_discussion_argues_its_conclusion_rather_than_going_through_the_findin
     gather_discussion(out, _gathering_frame(), "C1")
     held = {s.name: s.statements for s in out.slots}
     # The only finding the main point rests on stands with the answer.
-    assert held["answer"] == ["C1", "F1"]
+    assert held["answer"][:2] == ["C1", "F1"]
     # The hypotheses the study could not settle, with what is concluded from them, are one point.
     assert held["reason open"] == ["F2", "F3", "C2"]
-    # One doubt raised about two claims is answered once; another doubt keeps its own paragraph.
+    # One doubt raised about two claims is answered once, in a paragraph of its own.
     assert held["acknowledgment scope"] == ["ACK-C1.scope", "ACK-F1.scope"]
-    assert held["acknowledgment ACK-F1.leak"] == ["ACK-F1.leak"]
-    assert [s.name for s in out.slots] == [
-        "answer",
-        "reason open",
-        "acknowledgment scope",
-        "acknowledgment ACK-F1.leak",
-    ]
+    # One objection to a claim the answer argues is raised and answered there: apart it is a
+    # paragraph of an objection and its answer that develops no point of its own.
+    assert held["answer"] == ["C1", "F1", "ACK-F1.leak"]
+    assert [s.name for s in out.slots] == ["answer", "reason open", "acknowledgment scope"]
 
 
 def test_a_conclusion_of_its_own_is_argued_from_the_finding_it_is_drawn_from():
     from types import SimpleNamespace as NS
 
     frame = NS(
+        limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
@@ -611,6 +610,7 @@ def test_a_doubt_about_an_unsettled_result_is_answered_where_the_result_is_read(
     from logos_writing.blueprint import answer_problems
 
     frame = NS(
+        limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
@@ -641,13 +641,15 @@ def test_a_doubt_about_an_unsettled_result_is_answered_where_the_result_is_read(
     )
     gather_discussion(out, frame, "C1")
     held = {s.name: (s.statements, s.moves) for s in out.slots}
-    # The doubt about the open result joins the paragraph that reads it; another keeps its own.
+    # The doubt about the open result joins the paragraph that reads it; the one objection to
+    # the claim the answer argues is raised and answered in the answer's paragraph.
     assert held["reason H2"] == (
         ["F2", "ACK-F2.framing"],
         ["answer", "strengths", "open_questions"],
     )
     assert "acknowledgment ACK-F2.framing" not in held
-    assert "acknowledgment ACK-F1.split" in held
+    assert "acknowledgment ACK-F1.split" not in held
+    assert held["answer"][0] == ["C1", "F1", "ACK-F1.split"]
     # Joined, the objection still needs the paper's answer beside it.
     told = answer_problems([("discussion-2", [["F2"], ["ACK-F2.framing"]])], out)
     assert told and "ACK-F2.framing" in told[0]
@@ -663,6 +665,7 @@ def test_results_the_study_could_not_settle_are_read_with_the_conclusion_drawn_f
     # One conclusion drawn from two open results: the outline left both findings in Results,
     # and each is read in the conclusion's paragraph, not added to the answer.
     frame = NS(
+        limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
@@ -1228,8 +1231,9 @@ def test_what_a_comparison_grants_is_said_in_the_comparison_not_a_paragraph_apar
     slots = {s.name: s.statements for s in sk.slots}
     assert slots["prior studies"][-2:] == ["ACK-CMP1.same_population", "ACK-CMP1.same_setting"]
     assert not [n for n, st in slots.items() if n.startswith("acknowledgment CMP")]
-    # An objection to this study's own claim stays a paragraph of its own.
-    assert any(st == ["ACK-C1.subgroups"] for st in slots.values())
+    # One objection to this study's own claim is raised and answered where the claim is argued.
+    assert slots["answer"][-1] == "ACK-C1.subgroups"
+    assert not [n for n in slots if n.startswith("acknowledgment ")]
     prior = next(s for s in sk.slots if s.name == "prior studies")
     assert prior.as_json()["answer_each"] == ["ACK-CMP1.same_population", "ACK-CMP1.same_setting"]
 
@@ -1321,3 +1325,131 @@ def test_the_answer_to_an_unsettled_result_s_framing_is_code_s_sentence_after_th
         )
     ]
     assert discussion_problems(planned, sk) == []
+
+
+def test_limits_of_one_kind_the_record_gives_share_a_paragraph():
+    """v138: each failed run, each missing item and each withheld claim was a threat of its own,
+    joined two by two in the order they came, so a failed run sat with a missing date and the
+    claim of H1 away from the claim of H2. Limits of one kind are one threat."""
+    from logos_writing.blueprint import limitation_slots
+
+    evidence = build_evidence(ExperimentResultPackage.model_validate_json(erp_bytes()))
+    kinds = {
+        "failure-F1": "failure",
+        "failure-F2": "failure",
+        "missing-1": "missing_item",
+        "missing-2": "missing_item",
+        "claim-H1": "withheld_claim",
+        "claim-H2": "withheld_claim",
+    }
+    lims = [
+        Statement(statement_id=f"LIM-{o}", type="limitation", status="bounded", obligations=[o])
+        for o in kinds
+    ] + [Statement(statement_id="LIM-threat-fishing", type="limitation", status="bounded")]
+    frame = Frame(evidence, GENERIC, [], set(), set(), {s.statement_id: s for s in lims})
+    made = type(frame.evidence.obligations[0])
+    frame.evidence.obligations.extend(
+        made(o, kind, "x", "limitations") for o, kind in kinds.items()
+    )
+    slots = [s.statements for s in limitation_slots(lims, frame, ["data", "conditions"])]
+    assert slots == [
+        ["LIM-failure-F1", "LIM-failure-F2"],
+        ["LIM-missing-1", "LIM-missing-2"],
+        ["LIM-claim-H1", "LIM-claim-H2"],
+        ["LIM-threat-fishing"],  # a threat the record gives no kind keeps a paragraph of its own
+    ]
+
+
+def _again_frame(extra: list[tuple[str, str]], notes: list[str]) -> Frame:
+    """The record with exploratory analyses added, each given the comparison of the named
+    analysis, and an exploratory note for each of ``notes``."""
+    import json
+
+    record = json.loads(erp_bytes())
+    planned = {a["analysis_id"]: a for a in record["protocol"]["specification"]["analyses"]}
+    record["results"]["added_analyses"] = [
+        {
+            **planned[like],
+            "analysis_id": aid,
+            "analysis_class": "exploratory",
+            "hypothesis_ids": [],
+            "decision": None,
+            "added_at": "2026-10-28T10:00:00Z",
+            "reason": "asked at review",
+        }
+        for aid, like in extra
+    ]
+    frame = _frame()
+    frame.evidence = build_evidence(ExperimentResultPackage.model_validate(record))
+    for aid in notes:
+        frame.statements[f"N-{aid}"] = _st(
+            f"N-{aid}", "note", analysis_ids=[aid], status="exploratory"
+        )
+    return frame
+
+
+def test_exploratory_analyses_that_estimate_a_planned_comparison_again_have_their_paragraph():
+    """v139: nine exploratory analyses of two kinds filled one paragraph of six sentences that
+    made no point. Those the record gives a planned comparison (another run, another interval)
+    are one paragraph, in the order of the planned analyses; those on a question of their own
+    follow in another."""
+    plan = _results().model_copy(
+        update={
+            "statements": [
+                "N-models", "F1", "F2", "N-A3-split", "N-A4", "N-A1-first", "N-A5", "N-A1-split"
+            ]
+        }
+    )  # fmt: skip
+    extra = [("A1-first", "A1"), ("A1-split", "A1"), ("A3-split", "A3")]
+    frame = _again_frame(extra, ["A1-first", "A1-split", "A3-split", "A4"])
+    sk = skeleton(plan, frame)
+    assert [(s.name, s.statements) for s in sk.slots[-2:]] == [
+        ("exploratory planned comparisons", ["N-A1-first", "N-A1-split", "N-A3-split"]),
+        ("exploratory", ["N-A4", "N-A5"]),
+    ]
+    assert sk.slots[-2].together and sk.slots[-2].moves == ["exploratory"]
+    # One analysis of a kind develops no paragraph of its own: the slot stays whole.
+    alone = _again_frame(extra[:1], ["A1-first", "A4"])
+    whole = skeleton(
+        plan.model_copy(update={"statements": ["N-models", "F1", "N-A1-first", "N-A4", "N-A5"]}),
+        alone,
+    )
+    assert [s.name for s in whole.slots][-1] == "exploratory"
+    assert "exploratory planned comparisons" not in [s.name for s in whole.slots]
+
+
+def test_limits_the_weighing_read_as_threats_to_one_kind_of_validity_share_a_paragraph():
+    """v140: the limits of one institution stood in two paragraphs (a condition of the record,
+    and the threat read from it), and eight conditions of every kind in one. Limits weighed as
+    cases of threats the bank types alike are one threat to the reader; a limit weighed as a
+    case of none keeps the place the record gives it."""
+    from logos_writing.blueprint import limitation_slots
+
+    evidence = build_evidence(ExperimentResultPackage.model_validate_json(erp_bytes()))
+    ids = [
+        "LIM-condition-1",
+        "LIM-threat-unrepresentative-sample",
+        "LIM-threat-multiple-comparisons",
+        "LIM-threat-fishing",
+        "LIM-threat-of-its-own",
+    ]
+    lims = [Statement(statement_id=x, type="limitation", status="bounded") for x in ids]
+    frame = Frame(evidence, GENERIC, [], set(), set(), {s.statement_id: s for s in lims})
+    frame.validity = {
+        "LIM-condition-1": "external",
+        "LIM-threat-unrepresentative-sample": "external",
+        "LIM-threat-multiple-comparisons": "statistical_conclusion",
+        "LIM-threat-fishing": "statistical_conclusion",
+    }
+    slots = {s.name: s.statements for s in limitation_slots(lims, frame, ["scope", "conditions"])}
+    assert slots == {
+        "limit validity external": ["LIM-condition-1", "LIM-threat-unrepresentative-sample"],
+        "limit validity statistical_conclusion": [
+            "LIM-threat-multiple-comparisons",
+            "LIM-threat-fishing",
+        ],
+        "limit threat-of-its-own": ["LIM-threat-of-its-own"],
+    }
+    # With no weighing the skeleton is the one the record's kinds give.
+    frame.validity = {}
+    assert len(limitation_slots(lims, frame, ["scope", "conditions"])) == len(ids)

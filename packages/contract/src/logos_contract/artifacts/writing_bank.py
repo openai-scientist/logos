@@ -17,6 +17,7 @@ PLATFORM_WRITING_BANK_FRAME = "platform.writing_bank_frame/v1"
 
 __all__ = [
     "FRAME_COLLECTIONS",
+    "FRAME_OPTIONAL",
     "PLATFORM_WRITING_BANK_FRAME",
     "BankParity",
     "BankRelease",
@@ -85,14 +86,31 @@ class BankParity(ContractModel):
 #: The bank releases, each with the bank commit that served it, whose parity cases logos's
 #: writing stage passes 100% (``stages/writing/tests/test_bank_parity.py``, which checks this list
 #: against its fixture). A snapshot is taken only from one of them (WB-106, WB-205): 7920 strength
-#: cases, 469 steps, 6 contexts and 190 check cases for release 2026.11.11.
+#: cases, 469 steps, 6 contexts and 190 check cases for each release.
 PARITY_PASSED: tuple[BankParity, ...] = (
     BankParity(
         release="2026.11.11",
         bankCommit="8805c0e1ef76f6aa1081f956d1007a164d1ccb5d",
         cases=8585,
     ),
+    BankParity(
+        release="2026.11.12",
+        bankCommit="f5bc0366178daca024d535f5dfc7e5035853f5c0",
+        cases=8585,
+    ),
+    BankParity(
+        release="2026.11.13",
+        bankCommit="8efbf101749e9ef9f903add16035a8558da376f3",
+        cases=8585,
+    ),
 )
+
+
+#: The bank collections a snapshot takes when the bank serves them, and a snapshot made before
+#: they were taken may lack: the stage reads each one where it is there and works without it.
+#: ``metrics``: the bank's metric entries, which tell whether a prior study's result is on this
+#: study's measure.
+FRAME_OPTIONAL: tuple[str, ...] = ("metrics",)
 
 
 def parity_for(release: str, bank_commit: str) -> BankParity | None:

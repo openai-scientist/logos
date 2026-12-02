@@ -11,6 +11,14 @@ LOCK_ASK = (
     "these claims is caught by the read-back and sent back."
 )
 LOCK_REFUSE = "To send it back, write a comment: the stage returns to the axis step with it."
+#: What the lock gate says in place of ``LOCK_REFUSE`` once the claims have no send-back left.
+LOCK_NO_SEND_BACK = (
+    "No send-back to the claims is left. A comment now does not change the claims: it is kept as "
+    "an open finding of yours, listed here and at the sign-off. Approve to lock the claims as they "
+    "stand."
+)
+#: The heading of the findings a researcher gave at the lock when no send-back was left.
+OPEN_AT_LOCK = "Your findings at the claims lock that no send-back was left for:"
 CEILING = "The claim ceiling allows at most “{strength}”."
 CLAIMS_HEAD = "Claims to lock:"
 CLAIM_LINE = "- {sid} ({type}, {label}): at most “{strength}”"
@@ -45,6 +53,98 @@ KEEP_FAILING = (
     "scorecard and in the ledger; the draft is then written from it. Building it again, or a "
     "note, approves nothing."
 )
+
+
+#: The gaps a source the paper read already answers, which the lock sends back to be worded again.
+ANSWERED_HEAD = (
+    "Gaps a source you reviewed already answers (a citation must say what its source says), sent "
+    "back to be worded again:"
+)
+ANSWERED_LINE = "- {sid}: {source} reports “{sentence}”"
+INCONSISTENT_HEAD = "Where the claims to lock disagree with the record:"
+#: The threats to validity of the design as two readers read them, shown at the lock so the
+#: researcher sees what the paper states, sets aside or leaves to check, and may change a reading.
+THREATS_HEAD = (
+    "Threats to validity of the study's design, as two readers read them against the record (to "
+    "change a reading, write a comment with your reason):"
+)
+THREAT_LINE = "- {name}: {reading} ({ground}); {checked}; {place}"
+#: Beside a threat the bank approved whose source no one checked.
+SOURCE_UNCHECKED = " (approved in the bank; its source is not checked)"
+
+
+def _unchecked(t: dict[str, Any]) -> bool:
+    return t.get("status") == "approved" and t.get("verification") in (None, "unverified")
+
+
+#: The hard rules of the argument plan that fail: approving does not lock a plan that breaks
+#: one; with a send-back left, the plan goes back to the statements with them.
+PLAN_FAILS_HEAD = (
+    "Hard rules of the argument plan that fail (approving does not lock the plan while one fails; "
+    "it goes back to the statements with them):"
+)
+#: The scientific decisions taken so far, which the researcher may take another way.
+REOPEN_HEAD = (
+    "Scientific decisions taken so far (to take one another way, answer with reopen: the "
+    "decision, the way and why; the paper is written again from the step that takes it):"
+)
+REOPEN_LINE = "- {stop}: {question} Taken by {who}: {label}. Ways: {ways}"
+
+
+def reopen_lines(taken: list[dict]) -> str:
+    """The decisions taken so far, each with its ways, for a gate's prompt."""
+    if not taken:
+        return ""
+    lines = [
+        REOPEN_LINE.format(
+            stop=d["stop"],
+            question=d["question"],
+            who="you" if d.get("by") == "researcher" else "the assistant",
+            label=next((o["label"] for o in d["options"] if o["id"] == d["answer"]), d["answer"]),
+            ways=", ".join(o["id"] for o in d["options"]),
+        )
+        for d in taken
+    ]
+    return f"\n{REOPEN_HEAD}\n" + "\n".join(lines)
+
+
+#: The limits weighed as changing no claim, which the supplementary table lists.
+ASIDE_HEAD = (
+    "Limitations weighed as changing no claim, listed with why in the supplementary table "
+    "rather than discussed (to keep one in the Limitations, write a comment):"
+)
+ASIDE_LINE = "- {sid}: {why}"
+READING_WORDS = {
+    "yes": "applies",
+    "no": "does not apply",
+    "unclear": "the record does not say whether it applies",
+}
+CHECKED_FULL = "a check of the record tests it"
+CHECKED_PART = "checks of the record test it in part"
+CHECKED_NONE = "no check of the record tests it"
+PLACE_LIMIT = "the paper states it as a limitation"
+PLACE_ASIDE = "set aside"
+PLACE_LIST = "listed among the open issues for you to check"
+
+
+def threat_line(t: dict[str, Any]) -> str:
+    """One threat of the table as the lock shows it."""
+    checks = f" ({', '.join(t['checks'])})" if t.get("checks") else ""
+    checked = {
+        "full": CHECKED_FULL + checks,
+        "partial": CHECKED_PART + checks,
+    }.get(t.get("coverage"), CHECKED_NONE)
+    if t["applies"] == "yes":
+        place = PLACE_ASIDE if t.get("coverage") == "full" else PLACE_LIMIT
+    else:
+        place = PLACE_ASIDE if t["applies"] == "no" else PLACE_LIST
+    return THREAT_LINE.format(
+        name=t["name"] + (SOURCE_UNCHECKED if _unchecked(t) else ""),
+        reading=READING_WORDS.get(t["applies"], t["applies"]),
+        ground=t.get("ground") or t.get("why") or "no ground in the record",
+        checked=checked,
+        place=place,
+    )
 
 
 READINESS_HEAD = "What the package still lacks for a paper:"
@@ -84,4 +184,27 @@ def lock_prompt(labels: dict[str, Any], lacks: list[tuple[str, str]] | None = No
         ]
     if len(dropped) > SHOWN:
         lines.append(MORE.format(n=len(dropped) - SHOWN))
+    answered = labels.get("answered_gaps", [])
+    if answered:
+        lines.append(ANSWERED_HEAD)
+        lines += [
+            ANSWERED_LINE.format(sid=a["statement_id"], source=a["source"], sentence=a["sentence"])
+            for a in answered
+        ]
+    inconsistent = labels.get("inconsistent", [])
+    if inconsistent:
+        lines.append(INCONSISTENT_HEAD)
+        lines += [f"- {x}" for x in inconsistent]
+    fails = labels.get("plan_fails", [])
+    if fails:
+        lines.append(PLAN_FAILS_HEAD)
+        lines += [f"- {x}" for x in fails]
+    aside = labels.get("aside_limits", [])
+    if aside:
+        lines.append(ASIDE_HEAD)
+        lines += [ASIDE_LINE.format(sid=a["statement_id"], why=a["why"]) for a in aside]
+    threats = labels.get("threats", [])
+    if threats:
+        lines.append(THREATS_HEAD)
+        lines += [threat_line(t) for t in threats]
     return "\n".join(lines)

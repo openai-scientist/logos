@@ -237,6 +237,8 @@ def test_a_verdict_mark_needs_a_verb_before_it():
     assert bare_verdict("{{H4.verdict}} for this comparison.")
     assert not bare_verdict("The gain was {{A3}}; H4 was {{H4.verdict}}.")
     assert not bare_verdict("H3, H5 and H6 were {{H3.verdict}}.")
+    assert not bare_verdict("H2 and H4 were both {{H2.verdict}}.")
+    assert bare_verdict("The gain met the minimum, with H1 {{H1.verdict}}.")
     assert not bare_verdict("The gain was {{A3}} over the splits.")
 
 
@@ -829,3 +831,21 @@ def test_the_last_check_finds_what_the_paper_still_breaks_by_its_paragraph():
     assert any("discussion-1.s2: the verifier finds" in p for p in found["discussion-1"])
     assert found[""] == ["abstract: obligation report-H1 is not met"]
     assert FAILING == "hard rule still failing"
+
+
+def test_a_sentence_refused_at_one_look_and_passed_at_the_next_is_not_refused():
+    # Measured on sentences whose answer is known: one look refuses about a fifth of the true
+    # ones, a second look lets most through, and planted false ones are refused at both.
+    looks: dict[str, int] = {}
+
+    def passes(sid):
+        looks[sid] = looks.get(sid, 0) + 1
+        return sid == "results-1.s2" and looks[sid] > 1  # refused first, passed when asked again
+
+    paper = _paper(TOPIC, SUMMARY, Sentence(text="A third one.", role="evidence"))
+    kept, report = _verify(paper, keep_topics=False, passes=passes)
+    assert report.checks["results-1.s2"]["check"] in ("entailed", "speculative")
+    # Refused both times: still refused, with why.
+    assert report.checks["results-1.s3"]["check"] == "dropped"
+    assert report.checks["results-1.s3"]["why"]
+    assert SUMMARY.text in [s.text for s in kept.sections[0].paragraphs[0].sentences]

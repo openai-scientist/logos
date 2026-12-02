@@ -37,6 +37,19 @@ LEVEL_ORDER = ("sentence", "word", "paragraph", "section", "paper")
 OWN_SECTION = ("introduction", "related_work", "results", "discussion", "conclusion")
 
 
+#: What a writer is told of a bank entry approved while its source was not checked: it is used,
+#: and argued on the paper's own reasoning, never cited as an authority.
+UNCHECKED_SOURCE = (
+    "approved, but its source is not checked: follow it on the paper's own reasoning, and never "
+    "cite the bank or this entry's source as the authority for it"
+)
+
+
+def unchecked_source(entry: dict[str, Any]) -> bool:
+    """An entry the bank approved whose source no one checked."""
+    return entry.get("status") == "approved" and entry.get("verification") in (None, "unverified")
+
+
 def use_of(rule: dict[str, Any]) -> Use | None:
     """How a rule is used, by its status (WB-613)."""
     if not meets_status(rule.get("status", "draft")):
@@ -77,6 +90,8 @@ def _entry(bank: Bank, rule: dict[str, Any]) -> dict[str, Any]:
         "use": use_of({**full, **rule}),
         "level": full.get("level"),
     }
+    if out["use"] == "rule" and unchecked_source({**full, **rule}):
+        out["source"] = UNCHECKED_SOURCE
     checks = enforced_by().get(rule["id"])
     if checks:
         # Logos's own check decides, in its own words and at its own level (WB-617).
@@ -145,6 +160,33 @@ def step_cap(bank: Bank, step_rules: list[dict[str, Any]], claims: list[BankClai
     return min(levels, key=("none", "suggest", "indicate", "show").index)
 
 
+#: The techniques a step's writer is given, at most: the most specific first.
+STEP_TECHNIQUES = 4
+
+
+def step_techniques(bank: Bank, step_id: str) -> list[dict[str, Any]]:
+    """The bank's techniques for one step: what each is, how to apply it, and whether it is a rule
+    (approved) or a suggestion (any other status). A technique tied to fewer steps is more
+    specific to this one and comes first."""
+    found = [
+        t
+        for t in bank.entries("techniques")
+        if step_id in (t.get("steps") or []) and t.get("status") != "deprecated"
+    ]
+    found.sort(key=lambda t: (len(t.get("steps") or []), t.get("id", "")))
+    return [
+        {
+            "id": t["id"],
+            "use": "rule" if t.get("status") == "approved" else "suggestion",
+            "name": t.get("name"),
+            "principle": t.get("principle"),
+            "how": t.get("howToApply"),
+            **({"source": UNCHECKED_SOURCE} if unchecked_source(t) else {}),
+        }
+        for t in found[:STEP_TECHNIQUES]
+    ]
+
+
 def section_guidance(
     bank: Bank,
     journal_id: str,
@@ -206,6 +248,9 @@ def section_guidance(
                     "frames": framed(wording),
                     **({"paragraphs": capped} if capped else {}),
                     "rules": ordered(bank, here),
+                    # How a writer at this step does it well, as the bank's techniques say: each
+                    # read as a suggestion while it is a draft.
+                    "techniques": step_techniques(bank, step_id),
                     "overclaims": [
                         {
                             "id": o["id"],

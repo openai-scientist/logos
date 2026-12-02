@@ -41,7 +41,7 @@ add_sentences(
 )
 
 #: The Quoted fields of a card, in the order the problems are listed.
-_QUOTED_FIELDS = ("population", "setting", "design", "sample_size")
+_QUOTED_FIELDS = ("population", "setting", "design", "sample_size", "theory")
 _SHOWN_PROBLEMS = 6
 _TOLERANCE = 1e-9
 
@@ -57,6 +57,9 @@ the methods and results of the paper; a quote may come from the abstract or from
 Rules, all checked by code:
 - population, setting, design and sample_size each have a value and a quote. Give both, or leave
   both empty (null) when the abstract does not report it.
+- theory is the theory, model or mechanism the study says its question or its result rests on (a
+  named theory, or the process it names as the reason for the result), with its quote. Leave both
+  empty when the abstract names none; a result is never a theory.
 - Each number in such a value is in its quote, written as the quote writes it: "Sixty nurses"
   stays in words, and two numbers of the quote are not added up into one.
 - A quote is copied from the abstract word for word. Do not paraphrase, join two passages or
@@ -108,6 +111,7 @@ class CardDraft(BaseModel):
     setting: Quoted = Field(default_factory=Quoted)
     design: Quoted = Field(default_factory=Quoted)
     sample_size: Quoted = Field(default_factory=Quoted)
+    theory: Quoted = Field(default_factory=Quoted)
     effects: list[Effect] = Field(default_factory=list)
 
 

@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
+from logos_contract.artifacts import PartitionPart
 from logos_contract.artifacts.experiment_result import (
     AnalysisPlan,
     Comparison,
@@ -23,6 +24,9 @@ from logos_contract.artifacts.experiment_result import (
     ExperimentResultPackage,
 )
 from logos_contract.artifacts.hypothesis import HypothesesArtifact
+
+from logos_writing.threat_reading import evalue_id, evalue_keys
+from logos_writing.threat_signals import RECORD_KEY, study_facts
 
 Verdict = Literal[
     "supported", "not_shown", "contradicted", "equivalent", "trivial", "deferred", "untested"
@@ -37,6 +41,11 @@ TESTED = ("supported", "not_shown", "contradicted", "equivalent", "trivial")
 #: count the rest together ("two of the five planned hypotheses were not shown").
 MAX_NAMED_VERDICTS = 3
 
+#: The claim assessments of a producer that withhold the claim of a verdict its rule reached.
+WITHHELD_CLAIMS = ("inconclusive", "invalid")
+#: The obligation kinds whose words are the record's own: a limitation worded from one keeps
+#: the record's numbers and cites only the keys the record names.
+RECORD_WORDED = ("condition", "violated_assumption", "withheld_claim", "question_scope")
 VERDICT_WORDS: dict[str, str] = {
     "supported": "supported",
     "not_shown": "not shown",
@@ -81,6 +90,12 @@ class Entry:
         return out
 
 
+def level_words(level: float) -> str:
+    """An interval's level as a reader meets it: "95%", and "98.3%" for a level between two whole
+    percentages (an interval widened for several comparisons), never rounded to another level."""
+    return f"{level * 100:.3g}%"
+
+
 def noun_of_unit(unit: str, label: str) -> str:
     """What the n of a descriptive counts: the splits a mean is taken over, else the thing its
     unit is a share of ("share of dropouts" -> "dropouts")."""
@@ -115,7 +130,7 @@ def noun_of_name(name: str) -> str:
 
 
 #: The parts a split of research rows can name in its facts.
-PARTS = ("exploration", "confirmation", "reserve")
+PARTS = get_args(PartitionPart)
 
 
 def part_words(split) -> tuple[str, str]:
@@ -135,9 +150,18 @@ class Judgement:
     analysis_ids: list[str]
     comparison_ids: list[str]
     reason: str  # one sentence written by code, with the numbers it used
+    #: The producer's assessment of how far the claim stands beside the verdict ("inconclusive"
+    #: when one computation alone stands behind the estimate), with its reason; "" when none.
+    claim: str = ""
+    claim_reason: str = ""
+
+    @property
+    def withheld(self) -> bool:
+        """The decision rule reached a verdict, but the producer withholds the claim."""
+        return self.claim in WITHHELD_CLAIMS and self.verdict in TESTED
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        found = {
             "hypothesis_id": self.hypothesis_id,
             "statement": self.statement,
             "priority": self.priority,
@@ -146,6 +170,10 @@ class Judgement:
             "comparison_ids": self.comparison_ids,
             "reason": self.reason,
         }
+        if self.claim:
+            found["claim"] = self.claim
+            found["claim_reason"] = self.claim_reason
+        return found
 
 
 @dataclass(frozen=True)
@@ -222,6 +250,9 @@ class Evidence:
     #: Why each chosen number of a hypothesis is what it is, in the hypothesis stage's words;
     #: empty when that stage's artifact did not reach the run.
     rationales: dict[str, str] = field(default_factory=dict)
+    #: The reading of the question against the bank's claim types and metric entries, once the
+    #: run has read it (``question_reading``); empty before.
+    question: dict[str, Any] = field(default_factory=dict)
 
     def keys_of(self, record_id: str) -> list[str]:
         return [k for k, e in self.ledger.items() if e.source == record_id]
@@ -244,7 +275,7 @@ def _estimate_entries(
     _add(ledger, Entry(prefix, estimate, "estimate", label, source))
     if lo is None or hi is None:
         return
-    width = f"{level:.0%}" if level else "the"
+    width = level_words(level) if level else "the"
     _add(ledger, Entry(f"{prefix}.lo", lo, "bound", f"{label}, low end", source))
     _add(ledger, Entry(f"{prefix}.hi", hi, "bound", f"{label}, high end", source))
     _add(
@@ -382,6 +413,26 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
                     noun=f"rows with {g.label}",
                 ),
             )
+        me = c.marginal_effect
+        if me is not None:
+            # The effect on the scale a reader uses: the change in the probability of the event,
+            # in percentage points, per unit of the exposure (or between its two values).
+            per = (
+                "per one unit of the exposure"
+                if me.kind == "derivative"
+                else ("between the exposure's two values")
+            )
+            _estimate_entries(
+                ledger,
+                f"{c.comparison_id}.me",
+                f"{c.label}: the average change in the probability of the event {per}, in "
+                "percentage points",
+                c.comparison_id,
+                me.value * 100,
+                me.ci_low * 100,
+                me.ci_high * 100,
+                me.ci_level,
+            )
     for r in res.row_counts:
         _add(
             ledger,
@@ -394,8 +445,51 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
                 noun=f"{r.population} rows",
             ),
         )
+    # How strong an unmeasured confounder would have to be to explain a comparison away: the
+    # E-value the package computed, for the estimate and for the interval's limit nearest the
+    # null, on the risk-ratio scale. A comparison with no valid conversion has none.
+    for s in res.confounding_sensitivity:
+        if s.status != "computed" or s.evalue_point is None:
+            continue
+        point, limit = evalue_keys(s.comparison_id)
+        of = f"{s.comparison_id} ({s.contrast})" if s.contrast else s.comparison_id
+        _add(
+            ledger,
+            Entry(
+                point,
+                s.evalue_point,
+                "number",
+                f"the E-value of {of}: the risk ratio an unmeasured confounder would need with "
+                "both the exposure and the outcome to explain the estimate away",
+                evalue_id(s.comparison_id),
+            ),
+        )
+        if s.evalue_limit is not None:
+            _add(
+                ledger,
+                Entry(
+                    limit,
+                    s.evalue_limit,
+                    "number",
+                    f"the E-value of {of} for the interval's limit nearest the null: the risk "
+                    "ratio an unmeasured confounder would need to move that limit to the null",
+                    evalue_id(s.comparison_id),
+                ),
+            )
     # A ceiling a run contradicts is never stated: the experiment must say which is right.
     contradicted = {"ceiling"} if source_conflicts(pkg) else set()
+    for check in res.checks:
+        if check.value is not None:
+            _add(
+                ledger,
+                Entry(
+                    f"{check.check_id}.value",
+                    check.value,
+                    "number",
+                    f"{check.assumption}: the value the check measured for {check.analysis_id}",
+                    check.check_id,
+                ),
+            )
     for d in res.descriptives:
         if d.descriptive_id in contradicted:
             continue
@@ -524,6 +618,13 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
     }
     for key, (value, label, noun) in counts.items():
         _add(ledger, Entry(key, value, "count", label, pkg.design.matrix_id, noun=noun))
+    # The facts of the study code computes for the bank's threat signals (how many analyses
+    # were added after the lock, how many tests confirm): a threat that applies rests on them,
+    # and its limitation prints them by their marks, as every count is printed. The bank names
+    # each fact by what it counts, which is the noun the count prints with.
+    for name, value in study_facts(pkg).items():
+        said = name.replace("_", " ")
+        _add(ledger, Entry(f"{RECORD_KEY}.{name}", value, "count", said, pkg.erp_id, noun=said))
     # the search tree of the execution stage, when the package carries one: how many directions
     # were tried and how many tests the multiplicity adjustment covers
     tree = (pkg.model_extra or {}).get("research_tree") or {}
@@ -616,6 +717,7 @@ def judge_hypotheses(
             continue
         if (row := declared.get(h.hypothesis_id)) is not None:
             # The producer decided this verdict under the rule it locked; it is not decided again.
+            assessment = row.assessment
             judgements.append(
                 Judgement(
                     h.hypothesis_id,
@@ -625,6 +727,8 @@ def judge_hypotheses(
                     row.analysis_ids,
                     row.comparison_ids,
                     row.reason,
+                    claim=assessment.value if assessment is not None else "",
+                    claim_reason=assessment.reason if assessment is not None else "",
                 )
             )
             continue
@@ -692,8 +796,139 @@ def required_verdicts(judgements: list[Judgement]) -> list[str]:
     return [j.hypothesis_id for j in tested]
 
 
+#: Where a condition of the record names one column, by the words the stages word it with.
+CONDITION_COLUMN = (
+    re.compile(r"each level of (?P<col>.+?)\s*$"),
+    re.compile(r"reports a problem with (?P<col>.+?)\s*$"),
+    re.compile(r"events per parameter of (?P<col>.+?) and its covariates"),
+    re.compile(r"^(?P<col>.+?) holds whole numbers"),
+)
+
+
+def analysed_columns(pkg: ExperimentResultPackage) -> set[str]:
+    """The columns the confirmatory analyses read: the inputs of the treatments their comparisons
+    set side by side, and the outcome's source columns."""
+    spec = pkg.protocol.specification
+    confirmatory = {a.analysis_id for a in spec.analyses if a.analysis_class == "confirmatory"}
+    treatments = {t.treatment_id: t for t in spec.treatments}
+    groups = {g.group_id: g for g in spec.inputs}
+    used = {
+        tid
+        for c in pkg.results.comparisons
+        if c.analysis_id in confirmatory
+        for tid in (c.target_treatment_id, c.control_treatment_id)
+    }
+    columns: set[str] = set()
+    for tid in used:
+        for gid in getattr(treatments.get(tid), "inputs", []) or []:
+            columns |= set(getattr(groups.get(gid), "column_names", None) or [])
+    outcome = getattr(spec, "outcome", None)
+    if isinstance(outcome, dict):
+        columns |= set(outcome.get("source_columns") or [])
+    return columns
+
+
+def _column_of(condition: str) -> tuple[str, str] | None:
+    """The column one condition names and the condition with it taken out, or None for a
+    condition on no single column (the sample, the design, the power)."""
+    for pattern in CONDITION_COLUMN:
+        m = pattern.search(condition)
+        if m:
+            col = m["col"].strip().rstrip(".;,")
+            return col, condition[: m.start("col")] + "{column}" + condition[m.end("col") :]
+    return None
+
+
+def _joined(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def grouped_conditions(
+    conditions: list[tuple[int, str]], analysed: set[str]
+) -> list[tuple[str, str]]:
+    """The conditions a paper's Limitations weighs, as (obligation id, text): a condition on a
+    column no confirmatory analysis reads bounds nothing this paper claims and is left to the
+    research package, which lists every condition; conditions worded alike on several analysed
+    columns are said once, naming them all. A condition on no single column stays as it is.
+    Without the analysed columns known, every condition stays."""
+    out: list[tuple[str, str]] = []
+    alike: dict[str, list[tuple[int, str]]] = {}
+    order: list[str] = []
+    for i, condition in conditions:
+        found = _column_of(condition)
+        if found is None or not analysed:
+            out.append((f"condition-{i}", condition))
+            continue
+        col, template = found
+        if col not in analysed:
+            continue
+        if template not in alike:
+            alike[template] = []
+            order.append(template)
+        alike[template].append((i, col))
+    for template in order:
+        members = alike[template]
+        oid = "condition-" + "-".join(str(i) for i, _ in members)
+        out.append((oid, template.replace("{column}", _joined([c for _, c in members]))))
+    return out
+
+
+def _lower_first(text: str) -> str:
+    """A sentence carried on after "because": its first word in lower case, unless it is a name
+    or an id ("H1", "UCI")."""
+    if len(text) > 1 and text[0].isupper() and text[1].islower():
+        return text[0].lower() + text[1:]
+    return text
+
+
+def question_scope(
+    pkg: ExperimentResultPackage, reading: dict[str, Any] | None = None
+) -> Obligation | None:
+    """What the paper owes when the question asks a kind of claim no confirmatory analysis
+    answers: the study answers another question, and says so. ``reading``: the reading of the
+    question against the bank's claim types and metric entries (``question_reading``), which
+    says the kinds asked and the analyses answering each. The analyses added after the lock that
+    answer such a kind are cited as exploratory; without them the paper says that part of the
+    question is not answered. None without a reading, or when every kind asked has a
+    confirmatory analysis answering it."""
+    from logos_writing.question_reading import answering, unanswered
+
+    missing = unanswered(reading)
+    if not missing:
+        return None
+    analyses = pkg.analyses()
+    added = {a for k in missing for a in answering(reading, k["claim_type"], False)}
+    keys = [
+        c.comparison_id
+        for c in pkg.results.comparisons
+        if c.analysis_id in added and c.role == "primary"
+    ]
+    asked = "; ".join(f"“{k['words']}”" for k in missing)
+    what = (
+        f"The question asks {asked}, but no confirmatory analysis answers that part of it: the "
+        "locked analyses estimate "
+        + ", ".join(
+            dict.fromkeys(a.estimand for a in analyses if a.analysis_class == "confirmatory")
+        )
+    )
+    if keys:
+        what += (
+            "; analyses added after the lock, and so exploratory, address it ("
+            + ", ".join(f"{{{{{k}}}}}" for k in keys)
+            + ")."
+        )
+    else:
+        what += "; the study does not answer that part of the question."
+    return Obligation(
+        "question-scope", "question_scope", what, "limitations", [keys] if keys else []
+    )
+
+
 def build_obligations(
-    pkg: ExperimentResultPackage, ledger: dict[str, Entry], judgements: list[Judgement]
+    pkg: ExperimentResultPackage,
+    ledger: dict[str, Entry],
+    judgements: list[Judgement],
+    question: dict[str, Any] | None = None,
 ) -> list[Obligation]:
     res = pkg.results
     out: list[Obligation] = []
@@ -711,21 +946,48 @@ def build_obligations(
             )
             continue
         groups = [[key]]
+        on_probability = False
         for cid in j.comparison_ids:
             groups.append([cid])
             interval = [k for k in (f"{cid}.ci", f"{cid}.lo") if k in ledger]
             if interval:
                 groups.append(interval)
+            if f"{cid}.me" in ledger:
+                # the effect on the scale a reader uses, beside the model's own coefficient
+                groups.append([f"{cid}.me"])
+                on_probability = True
+        claim = f"{j.hypothesis_id}.claim"
+        if j.withheld:
+            # the verdict of the rule never travels alone when the claim is withheld
+            groups.append([claim])
         out.append(
             Obligation(
                 f"report-{j.hypothesis_id}",
                 "hypothesis",
                 f"{j.hypothesis_id} ({j.priority}): report its estimate, interval and verdict "
-                f"({VERDICT_WORDS[j.verdict]}), whatever the verdict",
+                f"({VERDICT_WORDS[j.verdict]}), whatever the verdict"
+                + (
+                    ", and its effect on the probability of the event in percentage points"
+                    if on_probability
+                    else ""
+                )
+                + (f", and that its claim stays {j.claim}" if j.withheld else ""),
                 "results",
                 groups,
             )
         )
+        if j.withheld:
+            out.append(
+                Obligation(
+                    f"claim-{j.hypothesis_id}",
+                    "withheld_claim",
+                    f"By its decision rule, {j.hypothesis_id} was {{{{{key}}}}}, but its claim "
+                    f"stays {{{{{claim}}}}}, for the reason the record gives: "
+                    f"{_lower_first(j.claim_reason.rstrip('.'))}.",
+                    "limitations",
+                    [[claim]],
+                )
+            )
     required = required_verdicts(judgements)
     if required:
         tested = sum(j.verdict in TESTED for j in judgements)
@@ -786,19 +1048,25 @@ def build_obligations(
     for check in res.checks:
         if check.status != "violated":
             continue
+        # The robustness comparisons of the analysis: what the result reads where the assumption
+        # fails. The number the check measured is its own group, so a sentence never cites a
+        # comparison's estimate as that number.
         keys = [
             c.comparison_id
             for c in res.comparisons
             if c.analysis_id == check.analysis_id and c.role == "robustness"
         ]
+        measured = f"{check.check_id}.value"
+        groups = ([[measured]] if measured in ledger else []) + ([keys] if keys else [])
         out.append(
             Obligation(
                 f"check-{check.check_id}",
                 "violated_assumption",
                 f"The assumption “{check.assumption}” does not hold for "
-                f"{check.analysis_id}: {check.evidence}",
+                f"{check.analysis_id}: {check.evidence}"
+                + (f"; its measured value is {{{{{measured}}}}}" if measured in ledger else ""),
                 "results",
-                [keys] if keys else [],
+                groups,
             )
         )
     readings = flag_readings(pkg)
@@ -830,10 +1098,17 @@ def build_obligations(
             )
         )
     deviations = [d.deviation_id for d in pkg.protocol.deviations]
-    for i, condition in enumerate(pkg.quality.assurance.conditions, start=1):
-        if any(re.search(rf"\b{re.escape(d)}\b", condition) for d in deviations):
-            continue  # a condition about a deviation is reported with the deviation itself
-        out.append(Obligation(f"condition-{i}", "condition", condition, "limitations"))
+    kept = [
+        (i, condition)
+        for i, condition in enumerate(pkg.quality.assurance.conditions, start=1)
+        # a condition about a deviation is reported with the deviation itself
+        if not any(re.search(rf"\b{re.escape(d)}\b", condition) for d in deviations)
+    ]
+    for oid, condition in grouped_conditions(kept, analysed_columns(pkg)):
+        out.append(Obligation(oid, "condition", condition, "limitations"))
+    scope = question_scope(pkg, question)
+    if scope is not None:
+        out.append(scope)
     # what the dataset and design stages recorded of the data, with its state: a fact the
     # researcher confirmed is stated as fact, one only proposed or never said is a limit
     stated = pkg.provenance.data_status
@@ -1143,7 +1418,9 @@ def derived_entries(
     return out
 
 
-def build_evidence(pkg: ExperimentResultPackage) -> Evidence:
+def build_evidence(
+    pkg: ExperimentResultPackage, question: dict[str, Any] | None = None
+) -> Evidence:
     ledger = build_ledger(pkg)
     judgements, assumed = judge_hypotheses(pkg)
     derived_entries(ledger, pkg, judgements)
@@ -1155,4 +1432,13 @@ def build_evidence(pkg: ExperimentResultPackage) -> Evidence:
             f"verdict of {j.hypothesis_id}",
             j.hypothesis_id,
         )
-    return Evidence(pkg, ledger, judgements, build_obligations(pkg, ledger, judgements), assumed)
+        if j.claim:
+            ledger[f"{j.hypothesis_id}.claim"] = Entry(
+                f"{j.hypothesis_id}.claim",
+                j.claim,
+                "word",
+                f"assessment of the claim of {j.hypothesis_id}, beside its verdict",
+                j.hypothesis_id,
+            )
+    obligations = build_obligations(pkg, ledger, judgements, question)
+    return Evidence(pkg, ledger, judgements, obligations, assumed, question=dict(question or {}))

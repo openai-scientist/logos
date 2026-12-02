@@ -67,6 +67,9 @@ they are spent, a test on them confirms nothing and the Platform refuses to lock
 puts the researcher's choices (a plan on every row, exploratory, or a new version of the file), so
 ask it first and do not spend their answers on a plan that cannot confirm. The reserve rows are
 not a confirmation part: the execution stage may test one changed design on them as a candidate.
+When bank_design is given, choose the study's design among its designs with choose_design, and
+read each threat to validity of that design with read_threat, planning a fork for each that
+applies with set_fork, as its mitigation says: a check is worth only what the locked plan holds.
 A researcher who does not know gives a fair answer: you explain what each listed size would mean
 for a reader and offer the grounded options, and the plan keeps every size with its power so the
 result is read at each one; the label stays exploratory until one is chosen. A rival explanation of

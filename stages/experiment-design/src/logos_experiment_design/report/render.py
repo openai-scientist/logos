@@ -352,6 +352,41 @@ def _gap_lines(plan: AnalysisPlan) -> list[str]:
     return lines
 
 
+#: How the plan's reading of a threat to validity is said.
+_APPLIES_WORDS = {"yes": "applies", "no": "does not apply", "unclear": "may apply"}
+
+
+def _design_lines(plan: AnalysisPlan) -> list[str]:
+    """The study's design among the Writing Bank's, why, and each of its threats to validity as
+    the plan read it: whether it applies, on what ground, and the fork of the plan that checks
+    it. What the researcher and the reviewer weigh at the lock, before any result is seen."""
+    if not (design := (plan.design or {}).get("design")):
+        return []
+    lines = [
+        "## Design and its threats to validity",
+        "",
+        f"- Design: {design} (Writing Bank {fmt(plan.design.get('release'))}). "
+        f"{fmt(plan.design.get('reason'))}",
+        "",
+    ]
+    readings = plan.threat_readings or {}
+    if not readings:
+        return [*lines, "No threat of the design is read against the plan.", ""]
+    lines += _table(
+        ["Threat", "Reading", "Ground", "Checked by"],
+        [
+            [
+                tid,
+                _APPLIES_WORDS.get(r.get("applies"), r.get("applies")),
+                r.get("ground"),
+                r.get("fork") or "no fork",
+            ]
+            for tid, r in sorted(readings.items())
+        ],
+    )
+    return [*lines, ""]
+
+
 def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
     entry = plan.robustness.get(hid) or {}
     if not entry:
@@ -841,6 +876,7 @@ def _render_sap(plan: AnalysisPlan) -> str:
     out += [t("h_family"), "", *_family_lines(plan), "", t("h_robustness"), ""]
     for item in _hypotheses(plan):
         out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
+    out += _design_lines(plan)
     if decided := _code_decided_lines(plan):
         out += [t("h_decided"), "", *decided, ""]
     out += [t("h_diagnosis"), ""]

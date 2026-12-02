@@ -34,7 +34,8 @@ from pydantic import BaseModel, ValidationError
 from logos_writing import craft
 from logos_writing.argument import Statement, ToulminCard
 from logos_writing.bank.profile import profile_from_frame
-from logos_writing.cards import card_atoms
+from logos_writing.cards import card_atoms, compared_sources, comparison_rows, summary_rows
+from logos_writing.clock import minutes_worked, out_of_time  # noqa: F401 - as above
 from logos_writing.conventions import Choices, apply, resolved
 from logos_writing.desk import preprocessing_of, tuning_of
 from logos_writing.evidence import Evidence, build_evidence, rationales_of
@@ -47,8 +48,11 @@ from logos_writing.paper import (
     Paper,
     ResearchGap,
     StoryNeeds,
+    WrittenSection,
     typed_numbers,
 )
+from logos_writing.parallel import side_by_side  # noqa: F401 - the steps take it from here
+from logos_writing.record_prose import as_paragraph
 from logos_writing.sources import Source, data_sources, short_authors, verified
 from logos_writing.story import (
     ACK,
@@ -61,7 +65,7 @@ from logos_writing.story import (
 from logos_writing.style import MINOR, running
 from logos_writing.synthesis import SYNTHESIS_PLAN, SynthesisPlan
 from logos_writing.tokens import render_value
-from logos_writing.verbalize import ABBREVIATION, code_sections, method_references
+from logos_writing.verbalize import ABBREVIATION, code_sections, method_references, works_of
 
 # ---------- artifacts the researcher reads, by stage ----------
 INTAKE_CHECKS = "IntakeChecks.json"  # S00
@@ -125,6 +129,8 @@ EVIDENCE = "evidence.json"
 DECISIONS = "decisions.json"
 PAPER_JSON = "paper.json"
 WORDING = "wording.json"
+#: Data and Methods in prose, each paragraph with the fixed sentences it was written from.
+RECORD_PROSE = "record_prose.json"
 
 #: The stage each step is, as the researcher knows it.
 STAGE_OF = {
@@ -190,6 +196,82 @@ def zip_files(files: dict[str, bytes]) -> bytes:
                 zipfile.ZIP_DEFLATED,
             )
     return bundle.getvalue()
+
+
+def research_decision(
+    ctx: RunContext,
+    stage: str,
+    question: str,
+    options: list[Any],
+    recommended: str,
+    why: str,
+    *,
+    researchers_own: bool = False,
+) -> dict[str, Any]:
+    """A scientific decision of a stage of the paper, as the researcher would make it: asked in
+    a guided run (``stage_reviews``); in a light or an auto run the recommended way is taken by
+    the assistant with its reason, and both are recorded. ``researchers_own``: a decision only
+    the researcher may take (sending the study back), asked in a light run too. Each way offered
+    says what it rests on (bank entries, record ids: ``source_refs``) and what follows from it
+    (``description``). The record names the stage, the question, every way offered with what it
+    rests on and what follows, the way taken, by whom, and why."""
+    from logos_contract import InteractionMode
+
+    from logos_writing import reopen
+
+    asked = ctx.mode != InteractionMode.auto and (ctx.settings.stage_reviews or researchers_own)
+    chosen, by, note = recommended, "agent", ""
+    again = reopen.chosen(ctx, stage)
+    if again is not None and again["answer"] in {o.id for o in options}:
+        # The researcher opened the decision again at a later gate and chose this way.
+        chosen, by, note = again["answer"], "researcher", again["why"]
+    elif asked:
+        answer = ctx.ask(question, options, recommended, why, counted=False)
+        chosen, by, note = answer.option_id, answer.by, answer.text or ""
+    return {
+        "stop": stage,
+        "question": question,
+        "options": [
+            {
+                "id": o.id,
+                "label": o.label,
+                **({"consequence": o.description} if getattr(o, "description", "") else {}),
+                **({"rests_on": list(o.source_refs)} if getattr(o, "source_refs", None) else {}),
+                **(
+                    {"facts": [f.model_dump(mode="json") for f in o.facts]}
+                    if getattr(o, "facts", None)
+                    else {}
+                ),
+            }
+            for o in options
+        ],
+        "recommended": recommended,
+        "answer": chosen,
+        "by": by,
+        "why": note or why,
+        "research": True,
+        **({"reopened": True} if again is not None and chosen == again["answer"] else {}),
+    }
+
+
+def design_standards(bank: Any, pkg: Any) -> list[str]:
+    """The reporting standards the Writing Bank ties to the study's design (the one chosen at the
+    frame, else the one the plan chose), by the name a checklist goes by."""
+    if bank is None:
+        return []
+    from logos_writing.bank.threats import record_design
+
+    designs = {d["id"]: d for d in bank.collections.get("designs") or [] if d.get("id")}
+    names = {s["id"]: s.get("name") or s["id"] for s in bank.collections.get("standards") or []}
+    chosen = [c.design for c in (bank.designs or {}).values()] or [record_design(pkg)]
+    return list(
+        dict.fromkeys(
+            names.get(sid, sid)
+            for d in chosen
+            if d in designs
+            for sid in designs[d].get("standards") or []
+        )
+    )
 
 
 def stage_event(ctx: RunContext, name: str, payload: dict[str, Any], summary: str) -> None:
@@ -322,7 +404,14 @@ def all_sources(ctx: RunContext) -> list[Source]:
 
 def evidence_of(ctx: RunContext) -> Evidence:
     """The evidence, less the analyses the researcher chose to leave out of the paper."""
-    evidence = build_evidence(package_of(ctx))
+    from logos_writing.question_reading import QUESTION_TABLE
+
+    question = (
+        ctx.read_json("data_report", QUESTION_TABLE)
+        if ctx.exists("data_report", QUESTION_TABLE)
+        else None
+    )
+    evidence = build_evidence(package_of(ctx), question)
     evidence.rationales = rationales_of(hypotheses) if (hypotheses := hypotheses_of(ctx)) else {}
     if ctx.exists("data_report", DECISIONS):
         dropped = set(ctx.read_json("data_report", DECISIONS).get("left_out_analyses", []))
@@ -427,6 +516,37 @@ def cards_of(ctx: RunContext) -> list[EvidenceCard]:
     return evidence.cards if evidence else []
 
 
+def prior_rows(ctx: RunContext, frame: Any) -> list[list[str]]:
+    """The prior studies set beside this one in the supplementary material: the studies whose
+    reported results the literature review recorded (every card's, when it recorded none), each
+    in its source's own words."""
+    evidence = _evidence(ctx)
+    return comparison_rows(
+        frame.atoms,
+        frame.sources,
+        frame.evidence.pkg,
+        evidence.cards if evidence else [],
+        {f.card_id for f in evidence.findings} if evidence else None,
+    )
+
+
+def prior_summary(ctx: RunContext, frame: Any) -> list[list[str]]:
+    """The prior studies at a glance (``cards.summary_rows``): each result the literature review
+    recorded, in its words. Empty when the run has no literature."""
+    evidence = _evidence(ctx)
+    if evidence is None or not evidence.findings:
+        return []
+    return summary_rows(evidence.findings, frame.sources, frame.evidence.pkg)
+
+
+def prior_keys(ctx: RunContext, frame: Any) -> list[str]:
+    """The sources the supplementary comparison names (``prior_rows``): a study named there is
+    listed in the references whether or not the text cites it."""
+    evidence = _evidence(ctx)
+    reported = {f.card_id for f in evidence.findings} if evidence else None
+    return [s.key for s, _ in compared_sources(frame.atoms, frame.sources, reported)]
+
+
 def research_gaps_of(ctx: RunContext) -> list[EvidenceGap]:
     """The research gaps the hypothesis stage found before the study, each with the cards that
     show it: the paper's gap is worded from these when the run has them."""
@@ -438,10 +558,54 @@ def ceiling_of(ctx: RunContext) -> Ceiling:
     return Ceiling.model_validate(ctx.read_json("data_report", CLAIM_CEILING)["ceiling"])
 
 
-def core_texts(evidence: Evidence, sources: list[Source], profile: JournalProfile) -> set[str]:
+def record_sections(
+    ctx: RunContext, evidence: Evidence, sources: list[Source], profile: JournalProfile
+) -> dict[str, WrittenSection]:
+    """Data and Methods as the paper prints them: code's sentences, with each paragraph in the
+    prose the outline kept for it. A prose paragraph stands only while code still writes the
+    sentences it was written from: when the record or its sources change, code's sentences
+    stand again until the outline writes the prose anew."""
+    written = code_sections(evidence, sources, headings(profile))
+    if not ctx.exists("outline", RECORD_PROSE):
+        return written
+    kept = ctx.read_json("outline", RECORD_PROSE)["paragraphs"]
+    return {
+        sid: section.model_copy(
+            update={
+                "paragraphs": [
+                    as_paragraph(p, mine["sentences"])
+                    if (mine := kept.get(p.paragraph_id))
+                    and mine.get("sentences")
+                    and mine["facts"] == [s.text for s in p.sentences]
+                    else p
+                    for p in section.paragraphs
+                ]
+            }
+        )
+        for sid, section in written.items()
+    }
+
+
+def record_facts(
+    ctx: RunContext, evidence: Evidence, sources: list[Source], profile: JournalProfile
+) -> dict[str, str]:
+    """The sentences code writes, by paragraph, for each paragraph the paper prints in prose."""
+    fixed = code_sections(evidence, sources, headings(profile))
+    printed = record_sections(ctx, evidence, sources, profile)
+    return {
+        p.paragraph_id: p.text
+        for sid, section in fixed.items()
+        for p, shown in zip(section.paragraphs, printed[sid].paragraphs, strict=True)
+        if p.text != shown.text
+    }
+
+
+def core_texts(
+    ctx: RunContext, evidence: Evidence, sources: list[Source], profile: JournalProfile
+) -> set[str]:
     return {
         s.text
-        for section in code_sections(evidence, sources, headings(profile)).values()
+        for section in record_sections(ctx, evidence, sources, profile).values()
         for p in section.paragraphs
         for s in p.sentences
     }
@@ -449,6 +613,25 @@ def core_texts(evidence: Evidence, sources: list[Source], profile: JournalProfil
 
 def headings(profile: JournalProfile) -> dict[str, str]:
     return {s.section_id: s.heading for s in profile.sections}
+
+
+#: How each limitation of the locked claims was weighed, the threat it is a case of, and where
+#: the paper states it.
+LIMIT_PLAN = "LimitPlan.json"
+
+
+def limit_validity(ctx: RunContext, bank: WritingBankFrame | None) -> dict[str, str]:
+    """The kind of validity each weighed limitation bears on: the type the bank gives the threat
+    the weighing read the limit as a case of. Empty for a run with no bank or no weighing."""
+    if bank is None or not ctx.exists("evaluate", LIMIT_PLAN):
+        return {}
+    kinds = {t["id"]: t["type"] for t in (bank.collections.get("threats") or []) if t.get("type")}
+    weights = ctx.read_json("evaluate", LIMIT_PLAN).get("weights") or []
+    return {
+        w["statement"]: kinds[w["threat"]]
+        for w in weights
+        if w.get("statement") and w.get("threat") in kinds
+    }
 
 
 def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
@@ -460,7 +643,15 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
     # and the papers of the literature cards whose atoms the source's own words bear out; every
     # other verified source is a candidate for the authors, never cited.
     cited = data_sources(
-        [*(d.citation for d in evidence.pkg.provenance.data), *method_references(evidence.pkg)],
+        [
+            work
+            for named in (
+                *(d.citation for d in evidence.pkg.provenance.data),
+                *method_references(evidence.pkg),
+            )
+            if named
+            for work in works_of(named)
+        ],
         found,
     )
     atoms = card_atoms(cards_of(ctx), found)
@@ -482,7 +673,8 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
         allowed=typed_numbers(evidence),
         abbreviations=glossary(evidence.pkg)["abbreviations"],
         shown=shown(evidence),
-        core=core_texts(evidence, cited, profile_of(ctx)),
+        core=core_texts(ctx, evidence, cited, profile_of(ctx)),
+        record_facts=record_facts(ctx, evidence, cited, profile_of(ctx)),
         spelling=ctx.settings.spelling,
         language="en",
         limits=craft.Limits.of(ctx.settings),
@@ -514,14 +706,26 @@ def frame_of(ctx: RunContext, *, frozen: bool = True) -> Frame:
         ceiling = ceiling_of(ctx)
         frame.causes = ceiling.causes == "allowed"
         frame.significant = ceiling.significant != "never"
+    bank = bank_frame_of(ctx)
+    frame.bank_metrics = list((bank.collections.get("metrics") if bank else None) or [])
+    frame.design_standards = design_standards(bank, frame.evidence.pkg)
     if ctx.exists("contracts", SYNTHESIS_PLAN):
         frame.synthesis = SynthesisPlan.model_validate(ctx.read_json("contracts", SYNTHESIS_PLAN))
+        from logos_writing.revision import PLAN_REVISIONS, apply_revisions
+
+        if ctx.exists("draft", PLAN_REVISIONS):
+            # Every later reader reads the plan as the reading of the whole paper revised it.
+            kept = ctx.read_json("draft", PLAN_REVISIONS).get("revisions") or []
+            frame.synthesis = apply_revisions(frame.synthesis, kept)
+            frame.plan_revisions = list(kept)
     if frozen and ctx.exists("evaluate", FROZEN):
         data = ctx.read_json("evaluate", FROZEN)
         frame.statements = {
             s["statement_id"]: Statement.model_validate(s) for s in data["statements"]
         }
         frame.strength = dict(data["strength"])
+        frame.aside = list(data.get("aside") or [])
+        frame.validity = limit_validity(ctx, bank)
         frame.bounds = {c["claim_id"]: ToulminCard.model_validate(c) for c in data.get("cards", [])}
         if ctx.exists("draft", WORDING):
             frame.strength.update(ctx.read_json("draft", WORDING)["strength"])
@@ -620,6 +824,35 @@ def decisions_of(ctx: RunContext, step: str) -> list[dict]:
     return ctx.read_json(step, DECISIONS)["decisions"] if ctx.exists(step, DECISIONS) else []
 
 
+def researcher_decided(ctx: RunContext, section_id: str) -> list[str]:
+    """What the researcher decided in their own words at a scientific decision before writing
+    (the data report's scope of the question), for every section a model writes and the
+    abstract: v143's researcher answered "how well" with the planned estimates, and no section
+    was told. ``section_id`` names the section asked for, kept for a later decision that holds
+    for some sections only."""
+    del section_id
+    return [
+        f"The researcher decided, on “{d['question']}”: {d['why']}"
+        for d in decisions_of(ctx, "data_report")
+        if d.get("by") == "researcher"
+        and d.get("research")
+        and d.get("answer") not in {o.get("id") for o in d.get("options", [])}
+        and (d.get("why") or "").strip()
+    ]
+
+
+# ---------- the time the stage may take ----------
+def time_gap(ctx: RunContext) -> list[str]:
+    """What a step says of the limit once it is passed, for the run's list of what is open."""
+    if not out_of_time(ctx):
+        return []
+    limit = ctx.settings.writing_budget_minutes
+    return [
+        f"time: the stage worked past its {limit} minutes; from then on what a check found "
+        "was recorded and not repaired"
+    ]
+
+
 # ---------- model calls ----------
 #: Calls of one structured answer: a call that ends with no answer is asked once more.
 ATTEMPTS = 2
@@ -638,18 +871,43 @@ class Best:
 
 
 def _judge[M: BaseModel](
-    check: Callable[[M, bool], list[str]], left: list[str], best: Best | None = None
+    check: Callable[[M, bool], list[str]],
+    left: list[str],
+    best: Best | None = None,
+    last: Callable[[], bool] = lambda: False,
 ):
+    """The check of one answer. ``last``: true once no answer is to go back to the model (the
+    stage is past its time): the answer is then checked as a last try is, and kept with what it
+    still breaks."""
+
     def judge(output: M, trace: Trace) -> list[str]:
-        problems = check(output, trace.final)
+        final = trace.final or last()
+        problems = check(output, final)
         if best is not None:
             best.offer(output, problems)
-        if trace.final:
+        if final:
             left[:] = problems
             return []
         return problems
 
     return judge
+
+
+def _no_more(ctx: RunContext, once_more: bool = True) -> Callable[[], bool]:
+    """Whether an answer is the last that goes to the model. Past the stage's time an answer
+    still goes back with what it breaks, once and never again: the steps that end a run (the
+    abstract, the edits, the revisions a reviewer or the researcher asked for) always fall past
+    the time, and with no repair at all each kept the one rule its first wording broke.
+    ``once_more``: False for a call whose first answer is kept as it is past the time."""
+    judged = [0]
+
+    def last() -> bool:
+        if not out_of_time(ctx):
+            return False
+        judged[0] += 1
+        return not once_more or judged[0] > 1
+
+    return last
 
 
 #: How a model step reads the researcher's notes from the reviews of a guided run.
@@ -679,13 +937,16 @@ def ask[M: BaseModel](
     task: dict[str, Any],
     schema: type[M],
     check: Callable[[M, bool], list[str]],
+    once_more: bool = True,
 ) -> tuple[M, list[str]]:
     """One structured answer. A rejected answer goes back to the model with its problems; on the
     last try the answer is kept with what it still breaks, which the caller records. A call that
     ends with no answer at all is asked once more, afresh; when that one ends with none either,
-    the best answer the model gave is kept with what it still breaks, like a last try."""
+    the best answer the model gave is kept with what it still breaks, like a last try.
+    Past the stage's time an answer goes back once and no more (``_no_more``)."""
     system, task = with_notes(ctx, system, task)
     best = Best()
+    last = _no_more(ctx, once_more)
     progress(ctx, name, "started", system)
     for attempt in range(ATTEMPTS):
         left: list[str] = []
@@ -695,10 +956,15 @@ def ask[M: BaseModel](
             role=role,
             system=system,
             task=task,
-            finish=Finish(schema, _judge(check, left, best)),
+            # Past the stage's time an answer goes back once (``_no_more``). The tries stay, so
+            # a reply that submits no answer (the answer typed as text, a call the schema
+            # refuses) can still be followed by one.
+            finish=Finish(schema, _judge(check, left, best, last)),
             repairs=ctx.settings.repairs,
             max_tokens=ctx.settings.call_max_tokens,
         )
+        for output, problems in result.rejected:  # a replay: what the check rejected live
+            best.offer(output, problems)
         if result.error is not None or result.output is not None:
             break
     answer = _settle(name, result, left, best)
@@ -719,6 +985,7 @@ async def ask_async[M: BaseModel](
     """``ask`` for async steps, so independent writers run side by side."""
     system, task = with_notes(ctx, system, task)
     best = Best()
+    last = _no_more(ctx)
     progress(ctx, name, "started", system)
     for attempt in range(ATTEMPTS):
         left: list[str] = []
@@ -728,10 +995,12 @@ async def ask_async[M: BaseModel](
             role=role,
             system=system,
             task=task,
-            finish=Finish(schema, _judge(check, left, best)),
+            finish=Finish(schema, _judge(check, left, best, last)),
             repairs=ctx.settings.repairs,
             max_tokens=ctx.settings.call_max_tokens,
         )
+        for output, problems in result.rejected:  # a replay: what the check rejected live
+            best.offer(output, problems)
         if result.error is not None or result.output is not None:
             break
     answer = _settle(name, result, left, best)
@@ -912,18 +1181,43 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
-def ledger_lines(evidence: Evidence) -> list[str]:
+def ledger_lines(evidence: Evidence, printable: set[str] | None = None) -> list[str]:
     """The ledger as a model reads it: key, printed value, what it is, and whether it comes from
-    an exploratory analysis, which the paper marks as such."""
+    an exploratory analysis, which the paper marks as such.
+
+    ``printable``: the results a section that discusses the results may print (``printable`` of
+    the paper). Its writer reads only those values, beside every entry that is not a value (a
+    verdict, a claim, a label): a value another section reports is one its rules refuse here."""
     from logos_writing.paper import exploratory_keys
+    from logos_writing.tokens import VALUE_KINDS
 
     marked = exploratory_keys(evidence)
     shown = table_one_shown(evidence)
+
+    def readable(k: str, e) -> bool:
+        if printable is None:
+            return True
+        # An entry of another (the count a share or a mean is taken over) goes with it.
+        base = k.rsplit(".", 1)[0]
+        of = evidence.ledger.get(base) if base != k else None
+        if e.kind not in VALUE_KINDS and (of is None or of.kind not in VALUE_KINDS):
+            return True
+        own = re.sub(r"\.(ci|lo|hi)$", "", k)
+        return own in printable or (of is not None and base in printable)
+
     return [
         f"{k} = {render_value(e, None)} ({e.label}{'; exploratory' if k in marked else ''})"
         for k, e in evidence.ledger.items()
-        if shown(k)
+        if shown(k) and readable(k, e) and not _restates_group_count(k, e, evidence.ledger)
     ]
+
+
+def reading_lines(evidence: Evidence) -> list[str]:
+    """The ledger as a reader that prints no number reads it: every line of ``ledger_lines`` but
+    the cells of Table 1, of which it keeps the count of each group. How far a claim, a threat or
+    a technique reaches rests on the plan, the checks and the size of each group, not on the
+    statistics that describe the rows of each group."""
+    return [x for x in ledger_lines(evidence) if beside_table_one(x.split(" = ", 1)[0])]
 
 
 #: A statistic of Table 1 a sentence never quotes: a count of one bin of a histogram, which only
@@ -932,6 +1226,27 @@ _TABLE_ONE = "-table-one-"
 _BIN = re.compile(r"-bin-\d+(?:\.n)?$")
 #: The count of rows of one group of Table 1 ("{entry}-table-one-{group}-n").
 _COUNT = re.compile(r"-table-one-[^-]+-n(?:\.n)?$")
+#: The group a cell of Table 1 describes: "{entry}-table-one-{group}".
+_GROUP = re.compile(r"^(.*-table-one-[^-]+)-")
+
+
+def _restates_group_count(key: str, entry, ledger) -> bool:
+    """Whether a ledger line is the count of records a cell of Table 1 is taken over and that
+    count is its group's: the group's own count says it once. The ledger keeps the line, so a
+    mark of it still prints."""
+    if _TABLE_ONE not in key or not key.endswith(".n") or _COUNT.search(key):
+        return False
+    group = _GROUP.match(key)
+    count = ledger.get(f"{group.group(1)}-n") if group else None
+    return count is not None and count.value == entry.value
+
+
+def beside_table_one(key: str) -> bool:
+    """Whether a key is no cell of Table 1, or is one of its group counts: what a reader of the
+    evidence of the claims reads of it. The cells describe the rows of each group for the table the
+    paper prints; how far a claim's evidence goes rests on the plan, the checks, the deviations and
+    the size of each group, and a wide file's table is thousands of cells."""
+    return _TABLE_ONE not in key or bool(_COUNT.search(key))
 
 
 def table_one_shown(evidence: Evidence) -> Callable[[str], bool]:
@@ -995,3 +1310,40 @@ def statements_brief(statements: dict[str, Statement]) -> list[dict[str, Any]]:
         s.model_dump(mode="json", exclude={"origin", "negation", "approved_by"})
         for s in statements.values()
     ]
+
+
+def threat_checklist(ctx: RunContext) -> list[str]:
+    """The checklist items of the bank's entries the run read: the threats to validity the record
+    cannot say apply, those the reader found that the bank lacks, and the techniques the plan and
+    the record cannot settle."""
+    from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.technique_reading import TECHNIQUE_TABLE
+    from logos_writing.technique_reading import checklist_items as technique_items
+
+    out: list[str] = []
+    if ctx.exists("axis", THREAT_TABLE):
+        out += list(ctx.read_json("axis", THREAT_TABLE).get("checklist") or [])
+    if ctx.exists("contracts", TECHNIQUE_TABLE):
+        out += technique_items(ctx.read_json("contracts", TECHNIQUE_TABLE).get("techniques") or [])
+    return out
+
+
+def bank_feedback_of(ctx: RunContext) -> dict[str, list[dict[str, Any]]]:
+    """What the run tells the bank's admin: the draft entries read as applying on a checked
+    ground, entries whose reasoning did not stand, and threats the bank lacks; the entries to
+    review first."""
+    from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.technique_reading import TECHNIQUE_TABLE
+    from logos_writing.technique_reading import bank_feedback as technique_feedback
+
+    threats = (
+        list(ctx.read_json("axis", THREAT_TABLE).get("bank_feedback") or [])
+        if ctx.exists("axis", THREAT_TABLE)
+        else []
+    )
+    techniques = (
+        technique_feedback(ctx.read_json("contracts", TECHNIQUE_TABLE).get("techniques") or [])
+        if ctx.exists("contracts", TECHNIQUE_TABLE)
+        else []
+    )
+    return {"threats": threats, "techniques": techniques}

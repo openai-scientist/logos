@@ -7,6 +7,7 @@ members from the run's accepted artifacts and reads their bytes and the research
 import json
 from typing import Any
 
+from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN
 from logos_contract.artifacts import StatedLimit
 from logos_contract.handoff_decisions import ANSWER_SELECTED
 from sqlalchemy import select
@@ -32,6 +33,9 @@ EXECUTION_STAGE = "execution"
 #: one of them, whatever a stage stored under the run.
 MEMBER_SUFFIXES = (".json", ".md")
 REPORT_SCHEMAS = (RECORDS, STORY)
+#: The documents an earlier accepted stage wrote that the package carries as they are: the design
+#: stage's plan as written and the dataset stage's data card. Each is the newest accepted one.
+DOCUMENT_SCHEMAS = (EXPERIMENT_DESIGN_EXP_PLAN, "dataset.data_card_markdown/v1")
 
 
 def member_path(artifact: RunArtifact) -> str:
@@ -130,8 +134,9 @@ async def build_package(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, bytes]]:
     """The objects, the file rows and the bytes of every member of the run's package.
 
-    The members are the newest accepted object of each schema and the report files of the
-    accepted Execution stage; nothing else of the run, and never a dataset. With `release` the
+    The members are the newest accepted object of each schema, the documents of
+    ``DOCUMENT_SCHEMAS`` and the report files of the accepted Execution stage; nothing else of
+    the run, and never a dataset. With `release` the
     transaction ends before the files are read; without it the caller's locks stay held."""
     found = await newest_accepted(db, run)
     execution = [s for _, s in found if s.stage_key == EXECUTION_STAGE]
@@ -142,7 +147,7 @@ async def build_package(
     last_execution = execution[-1].id
     chosen: dict[str, RunArtifact] = {}
     for artifact, stage in found:
-        if artifact.schema_id in OBJECT_ROLES:
+        if artifact.schema_id in OBJECT_ROLES or artifact.schema_id in DOCUMENT_SCHEMAS:
             chosen[artifact.schema_id] = artifact
         elif stage.id == last_execution and (
             artifact.schema_id in REPORT_SCHEMAS or artifact.filename.endswith(".md")

@@ -648,6 +648,16 @@ class AnalysisPlan(HandoffObject):
     open_gaps: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The study's design among the Writing Bank's designs, ``{design, reason, release}``, chosen
+    #: before the lock when the run's frame reached the stage. Left out when unset, so a plan
+    #: without it keeps its hash.
+    design: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Each threat to validity of that design read against the plan, by threat id:
+    #: ``{applies, ground, fork}``, ``fork`` the plan's fork that checks it or None. Left out when
+    #: empty.
+    threat_readings: dict[str, dict[str, Any]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     #: Every decision so far: those of the hypothesis set with their present status, then the
     #: design's own (the adjustment set, the exposure form, the rows kept, the family, the margin,
     #: each premise about column order). Left out when empty, so a plan without it keeps its hash.

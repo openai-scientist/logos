@@ -139,8 +139,18 @@ def http_fetch(client: httpx.Client, sleep: Callable[[float], None] = time.sleep
 BUSY_FAILURE = re.compile(
     r"HTTP (?:429|503)\b|did not answer the lookup in time|could not be reached", re.I
 )
-#: The pause, in seconds, before a busy lookup is asked once more.
-BUSY_PAUSE = 30.0
+#: The pauses, in seconds, before each round in which the busy lookups are asked again: a service
+#: that is down for a few minutes is waited out, longer each round.
+BUSY_PAUSES = (30.0, 60.0, 120.0)
+
+
+def busy_lookups(found: list[Source]) -> list[int]:
+    """The sources a busy or unreachable service left unresolved, by position."""
+    return [
+        i
+        for i, s in enumerate(found)
+        if s.status == "unresolved" and BUSY_FAILURE.search(s.reason or "")
+    ]
 
 
 def looked_up_again(
@@ -148,22 +158,21 @@ def looked_up_again(
     refs: list[Reference],
     look: Callable[[Reference], Source],
     sleep: Callable[[float], None] = time.sleep,
+    pauses: tuple[float, ...] = BUSY_PAUSES,
 ) -> list[Source]:
-    """The sources with each lookup a busy service failed asked once more, after
-    ``BUSY_PAUSE``: a reference left unresolved by a rate limit was printed as a placeholder,
-    though the service knows it. What fails again stays unresolved, never invented.
-    ``refs``: the reference each source was looked up from, in order."""
-    busy = [
-        i
-        for i, s in enumerate(found)
-        if s.status == "unresolved" and BUSY_FAILURE.search(s.reason or "")
-    ]
-    if not busy:
-        return found
-    sleep(BUSY_PAUSE)
+    """The sources with each lookup a busy service failed asked again, one round after each of
+    ``pauses`` while any is still left: a reference left unresolved by a rate limit or an outage
+    was dropped from the paper, though the service knows it. What fails every round stays
+    unresolved, never invented. ``refs``: the reference each source was looked up from, in
+    order."""
     out = list(found)
-    for i in busy:
-        out[i] = look(refs[i]).model_copy(update={"card_id": found[i].card_id})
+    for pause in pauses:
+        busy = busy_lookups(out)
+        if not busy:
+            break
+        sleep(pause)
+        for i in busy:
+            out[i] = look(refs[i]).model_copy(update={"card_id": out[i].card_id})
     return out
 
 

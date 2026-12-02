@@ -75,3 +75,13 @@ def test_a_value_missing_from_its_quote_names_the_number():
     assert card_problems(card, ABSTRACT, EXPOSURES, OUTCOMES) == [
         "effect 1: value 0.42 is not in its quote"
     ]
+
+
+def test_a_theory_the_study_states_is_kept_only_in_the_abstracts_own_words():
+    stated = _card(
+        theory=Quoted(value="remote work and satisfaction", quote="Remote work was associated")
+    )
+    assert card_problems(stated, ABSTRACT, EXPOSURES, OUTCOMES) == []
+    made_up = _card(theory=Quoted(value="self-determination", quote="by self-determination theory"))
+    [problem] = card_problems(made_up, ABSTRACT, EXPOSURES, OUTCOMES)
+    assert problem.startswith("theory quote") and "not in the abstract" in problem

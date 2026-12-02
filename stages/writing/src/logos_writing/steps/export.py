@@ -12,13 +12,13 @@ import json
 from logos_engine import RunContext, StepResult
 
 from logos_writing import lay
-from logos_writing.cards import comparison_rows
 from logos_writing.checkpoints import STATE
 from logos_writing.compile import compile_pdf
 from logos_writing.decisions import entries as decision_entries
 from logos_writing.desk import LETTER_JSON, LETTER_MD, LETTER_SCHEMA, letter_markdown
 from logos_writing.desk import STATE as DESK
 from logos_writing.desk import open_items as desk_open_items
+from logos_writing.document import document_problems
 from logos_writing.exhibits import tables
 from logos_writing.feedback import Feedback
 from logos_writing.gates import Signature
@@ -28,8 +28,10 @@ from logos_writing.prompts import LAY
 from logos_writing.readiness import open_issues
 from logos_writing.render import AUTHOR_BLOCK, blind_version, cited_keys, markdown, review_version
 from logos_writing.rubrics import _metadata_missing as metadata_missing
+from logos_writing.steps.bank_writing import declarations_asked
 from logos_writing.steps.common import (
     APPROVALS,
+    DECISIONS,
     DISCLOSURE,
     FROZEN,
     OPEN_ISSUES,
@@ -41,24 +43,32 @@ from logos_writing.steps.common import (
     VERIFICATION,
     VERIFIER,
     ask,
+    bank_feedback_of,
     conflicts_of,
     decisions_of,
     frame_of,
     package_of,
+    prior_keys,
+    prior_rows,
+    prior_summary,
     stage_event,
     statements_brief,
+    threat_checklist,
     tree_of,
     zip_files,
 )
-from logos_writing.steps.draft import figure_titles
+from logos_writing.steps.draft import SECTION_ORDER, figure_titles, step_of
 from logos_writing.steps.revision import RESPONSE_LETTER, response_letter
 from logos_writing.steps.signoff import (
+    BYLINE,
     ai_statement,
     back_matter,
     body_placeholders,
     check,
+    declared_of,
     disclosure_of,
     last_answer,
+    printed_texts,
     render_files,
 )
 from logos_writing.style import words
@@ -135,6 +145,7 @@ def package_files(
             tables(frame.evidence),
             figure_titles(frame),
             polish=frame.polish,
+            listed=prior_keys(ctx, frame),
         ).encode()
         built = compile_pdf(
             {**pdf_files, "paper.tex": blind_version(files["paper.tex"].decode()).encode()},
@@ -146,7 +157,7 @@ def package_files(
             gaps.append("the anonymized version was not built: " + "; ".join(built.errors))
         files["title_page.md"] = (
             f"# {paper.title}\n\n"
-            + AUTHOR_BLOCK.removeprefix("\\author{").removesuffix("}")
+            + (paper.byline or AUTHOR_BLOCK.removeprefix("\\author{").removesuffix("}"))
             + "\n\n"
             + "\n".join(
                 p.text
@@ -228,6 +239,89 @@ def lay_summary(ctx: RunContext, frame, paper: Paper) -> tuple[str | None, list[
     return lay.markdown(kept, paper.title), []
 
 
+def research_decisions(ctx: RunContext) -> list[dict]:
+    """Every scientific decision of the paper, as each stage recorded it, in the order taken: the
+    question, the ways offered with what each rests on and what follows from it, the way taken,
+    by whom and why. Shown with the package, so a reader sees what the researcher weighed."""
+    from logos_writing.steps.evaluate import LIMIT_PLAN
+
+    found: list[dict] = []
+
+    def take(step: str, name: str = DECISIONS) -> None:
+        if ctx.exists(step, name):
+            data = ctx.read_json(step, name)
+            rows = data.get("decisions") or ([data["decision"]] if data.get("decision") else [])
+            found.extend(d for d in rows if isinstance(d, dict) and d.get("research"))
+
+    take("data_report")
+    take("axis")
+    take("evaluate", LIMIT_PLAN)
+    take("contracts")
+    for section in SECTION_ORDER:
+        take(step_of(section))
+    return found
+
+
+def upstream_issues(ctx: RunContext) -> dict[str, list[dict]]:
+    """The issues of the record the paper could not resolve, by the stage that must resolve them,
+    as the intake found them."""
+    from logos_writing.steps.common import INTAKE_ISSUES
+
+    found = (
+        ctx.read_json("intake", INTAKE_ISSUES)["issues"]
+        if ctx.exists("intake", INTAKE_ISSUES)
+        else []
+    )
+    out: dict[str, list[dict]] = {}
+    for i in found:
+        if i.get("stage"):
+            out.setdefault(i["stage"], []).append({k: v for k, v in i.items() if k != "stage"})
+    return out
+
+
+def research_decisions_markdown(taken: list[dict]) -> str:
+    """The decisions as a reader of the package reads them."""
+    lines = ["# Scientific decisions of the paper", ""]
+    if not taken:
+        return "\n".join(
+            [*lines, "None was asked: no stage had a scientific decision to take.", ""]
+        )
+    lines += [
+        "Each decision a stage of the paper took, the ways offered, and who chose and why. In a "
+        "light run the assistant takes the recommended way and says why; the researcher may "
+        "reopen it.",
+        "",
+    ]
+    for d in taken:
+        chosen = next((o for o in d["options"] if o["id"] == d["answer"]), {"label": d["answer"]})
+        who = "the researcher" if d.get("by") == "researcher" else "the assistant"
+        lines += [f"## {d['question']}", "", f"Decided by {who}: {chosen['label']}.", ""]
+        if d.get("why"):
+            lines += [f"Why: {d['why']}", ""]
+        facts = {
+            (f["name"], str(f.get("value")), f.get("ref") or ""): f
+            for o in d["options"]
+            for f in o.get("facts") or []
+        }
+        if facts:
+            lines.append("The figures behind the ways offered, as code computed them:")
+            lines += [
+                f"- {f['name']}: {f.get('value')}" + (f" ({f['ref']})" if f.get("ref") else "")
+                for f in facts.values()
+            ]
+            lines.append("")
+        for o in d["options"]:
+            mark = " (taken)" if o["id"] == d["answer"] else ""
+            line = f"- {o['label']}{mark}"
+            if o.get("consequence"):
+                line += f". What follows: {o['consequence']}"
+            if o.get("rests_on"):
+                line += f". Rests on: {', '.join(o['rests_on'])}"
+            lines.append(line)
+        lines.append("")
+    return "\n".join(lines)
+
+
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx)
     pkg = package_of(ctx)
@@ -239,11 +333,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         else Signature(sign["action"], sign.get("actor", ""), sign.get("at", ""))
     )
     ai = ai_statement(ctx, gates_answered)
-    matter, placeholders = back_matter(pkg, ai)
+    matter, placeholders = back_matter(pkg, ai, declarations_asked(ctx), declared_of(ctx))
     paper = Paper.model_validate(ctx.read_json("signoff", PAPER_JSON))
-    paper = paper.model_copy(update={"back_matter": matter})
+    paper = paper.model_copy(
+        update={"back_matter": matter, "byline": declared_of(ctx).get(BYLINE, "")}
+    )
     placeholders = body_placeholders(paper) + placeholders
     verifier = ctx.read_json("signoff", VERIFIER)
+    # The printed document read whole once more, as sign-off read it.
+    md, supplied, tex, _ = printed_texts(ctx, frame, pkg, paper, None)
+    document = document_problems(frame, md, supplied, tex)
     readiness, rows, verification = check(
         ctx,
         frame,
@@ -266,6 +365,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             ),
             ctx.settings.required_approvers,
         ),
+        document=document,
     )
     md, files, compiled = render_files(ctx, frame, pkg, paper, readiness.banner)
     format_gaps = package_files(ctx, frame, paper, md, files, feedback)
@@ -281,6 +381,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         "gates": gates_answered,
         "decisions": [
             {"step": step, **d} for step in DECIDING_STEPS for d in decisions_of(ctx, step)
+        ]
+        + [
+            {"step": "evaluate", **d}
+            for d in research_decisions(ctx)
+            if d.get("stop") == "D-limits-place"
         ],
         "drafts": feedback.load(ctx, "changelog") or [],
         "final": hashlib.sha256(
@@ -295,7 +400,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     }
     disclosure = disclosure_of(ai, matter)
     desk_state = feedback.load(ctx, DESK)
-    cited = [x for x in frame.sources if x.key in set(cited_keys(paper))]
+    # The references hold the studies the supplementary comparison names beside the cited ones:
+    # what is missing of either is the authors' to complete.
+    listed = {*cited_keys(paper), *prior_keys(ctx, frame)}
+    cited = [x for x in frame.sources if x.key in listed]
     issues = open_issues(
         readiness,
         frame.candidates,
@@ -303,12 +411,31 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         **desk_open_items(desk_state),
         sources=[f"{x.key}: {flag}" for x in cited for flag in x.flags]
         + [f"[[To be completed by the authors: {m}]]" for m in metadata_missing(cited)],
+        threats=threat_checklist(ctx),
     )
     files["DisclosureDraft.md"] = disclosure.encode()
     files["ApprovalLedger.json"] = json.dumps(approvals, indent=2).encode()
+    taken = research_decisions(ctx)
+    files["ResearchDecisions.json"] = json.dumps({"decisions": taken}, indent=2).encode()
+    files["ResearchDecisions.md"] = research_decisions_markdown(taken).encode()
     files["verification.json"] = json.dumps(verification, indent=2).encode()
     files["VerificationSheet.json"] = json.dumps({"rows": rows}, indent=2).encode()
     files["OpenIssues.md"] = issues.encode()
+    # The bank's draft entries this run bore out, for its admin to review first.
+    files["BankFeedback.json"] = json.dumps(bank_feedback_of(ctx), indent=2).encode()
+    # What the record gets wrong, for the stage that made it: writing never fixes the record.
+    files["UpstreamIssues.json"] = json.dumps(upstream_issues(ctx), indent=2).encode()
+    # The checks the researcher asked the experiment design for, after seeing the results.
+    from logos_writing.steps.axis import THREAT_TABLE, check_amendments
+
+    table = (
+        ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+        if ctx.exists("axis", THREAT_TABLE)
+        else []
+    )
+    files["AmendmentRequests.json"] = json.dumps(
+        {"requests": check_amendments(taken, table)}, indent=2
+    ).encode()
     tree = tree_of(ctx)
     if tree is not None:
         manifest = skeleton_manifest(
@@ -320,7 +447,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         files["ManuscriptSkeleton.json"] = json.dumps(manifest, indent=2).encode()
     files["VerifierReport.json"] = json.dumps(verifier, indent=2).encode()
     files["Supplementary.md"] = supplement.supplementary(
-        frame.evidence, comparison_rows(frame.atoms, frame.sources, frame.evidence.pkg)
+        frame.evidence,
+        prior_rows(ctx, frame),
+        frame.aside,
+        prior_summary(ctx, frame),
     ).encode()
     files["ModelCard.md"] = supplement.model_card(
         frame.evidence,

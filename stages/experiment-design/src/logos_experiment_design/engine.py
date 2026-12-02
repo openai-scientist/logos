@@ -110,6 +110,9 @@ def harness_spec() -> HarnessSpec:
             names.HYPOTHESES,
             PLATFORM_DATASET,
             names.RESEARCH_TREE,
+            # the Writing Bank's frame of the run, when the venue is chosen before the design:
+            # its designs and their threats to validity, which the plan checks before the lock
+            names.BANK_FRAME,
         ],
         required_input_schemas=[names.SNAPSHOT, names.HYPOTHESIS_SET],
         settings_model=ExperimentDesignSettings,

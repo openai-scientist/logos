@@ -31,8 +31,17 @@ class WritingSettings(BaseModel):
     review_rounds: int = Field(default=3, ge=1, le=3)
     #: Times a model answer that breaks a rule goes back to the model with its problems.
     repairs: int = Field(default=3, ge=0, le=5)
+    #: Minutes the stage may work on one run, its waits at the researcher's gates left out;
+    #: 0 sets no limit. Past it every check still runs, and what a check finds is recorded, but
+    #: no answer goes back to a model to be repaired and no round is done again: the run ends
+    #: on the best it has, saying what is left.
+    writing_budget_minutes: int = Field(default=90, ge=0)
     #: Tokens one structured call may use, its repairs included.
     call_max_tokens: int = Field(default=200_000, gt=0)
+    #: How many independent model calls of one step run at once (the plans of the sections, the
+    #: ways of writing one, the critics, the verifier's passes). The engine caps the calls of the
+    #: whole process (``max_concurrent_model_calls``); 1 runs them one after another.
+    parallel_calls: int = Field(default=4, ge=1, le=8)
     #: Sent to Crossref and OpenAlex so they can reach the operator (their polite pool).
     contact_email: str = ""
     #: Seconds one reference lookup may take.
@@ -48,6 +57,10 @@ class WritingSettings(BaseModel):
     verify_attempts: int = Field(default=2, ge=0, le=3)
     #: False sentences planted to test the verifier on every run; it must reject them all.
     verify_canaries: int = Field(default=12, ge=12, le=40)
+    #: A sentence the verifier refuses is looked at once more before it counts as refused (one
+    #: look refuses about a fifth of true sentences; false ones are refused at both). False: the
+    #: first look decides, as before.
+    verify_second_look: bool = True
     #: How much the researcher reviews: "full" stops at every checkpoint, each
     #: section included; "light" stops at the argument, the story and the plan, and takes the
     #: recommended writing of each section without asking (it is still scored and kept).
@@ -87,6 +100,37 @@ class WritingSettings(BaseModel):
     lay_summary: bool = True
     #: Whether an editor screens the finished draft before any reviewer reads it.
     desk_screen: bool = True
+    # Each change whose gain is a hypothesis has a switch, so its effect can be measured by
+    # turning it off alone on the same record (an ablation); on is the stage as built.
+    #: The Discussion weighs the threats that apply and no check tests as other explanations.
+    discussion_alternatives: bool = True
+    #: The Discussion is given the theories the sources state, each said to be drawn on before
+    #: or after the results.
+    discussion_theories: bool = True
+    #: Each section's paragraphs are planned from the bank's moves and steps of the venue.
+    plan_by_moves: bool = True
+    #: Data and Methods said as prose from the sentences code writes, each paragraph kept only
+    #: when it carries every name and value of them; off, the paper prints code's sentences.
+    record_prose: bool = True
+    #: Each paragraph a section writer wrote is edited once for its reader, by the bank's rules
+    #: of the sentence, the word and the paragraph, and the edit kept only when the paragraph
+    #: carries what it carried and breaks no rule it did not break; off, the paper keeps the
+    #: paragraphs as their writers wrote them.
+    reader_edit: bool = True
+    #: The paragraphs of a section are planned by code from its skeleton where that plan breaks
+    #: no rule of the plan, and the model says only what each paragraph is for; a section code
+    #: has no plan for is planned by the model as before.
+    plan_from_record: bool = False
+    #: How a section the model writes is written. "planned": one sentence a planned slot, with
+    #: two other ways of writing it beside. "free": the writer divides the section into its own
+    #: paragraphs and words from the statements its plan gives it, held to the paper's checks
+    #: while it writes and judged at two looks (``free``); the planned writing is still written
+    #: and scored beside it, and the way that scores lower is not taken.
+    section_writing: Literal["planned", "free"] = "planned"
+    #: Draft rules of the Writing Bank, each checked against its source there, given as rules
+    #: in a trial (rule id -> the sections the trial gives it to beside the bank's own): one that
+    #: helps on the measures is approved in the bank, one at a time.
+    bank_trial_rules: dict[str, list[str]] = Field(default_factory=dict)
     # The numbers below hold the prose where the books give none: the stage's own defaults, each
     # a soft rule, kept for the revision and never failing a checkpoint.
     #: The fewest and most sentences of a body paragraph: fewer leaves its idea undeveloped,

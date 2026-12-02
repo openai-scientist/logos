@@ -49,6 +49,8 @@ jobs:
         run: python scripts/lanes.py doctor
       - name: Code text cites nothing outside the repository
         run: python scripts/check_text.py
+      - name: The writing code holds no new list of words
+        run: python scripts/check_writing_words.py
       - name: No commit changes both the table encoding and the independent recompute
         run: python scripts/check_encoding_commits.py
       - name: Every wheel carries the data files of its package

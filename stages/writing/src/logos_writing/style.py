@@ -45,7 +45,13 @@ _NEGATED_CLAIM = re.compile(
     r"(?:\b(?:not|never|cannot)|n't)\s+(?:be\s+|been\s+|yet\s+)?"
     r"(?:(?:by\s+(?:themselves|itself)|on\s+(?:their|its)\s+own|alone|necessarily|directly|"
     r"clearly|fully)\s+)?" + _CLAIM_VERB + r"|\bneither\b[^.;]*?\bnor\b[^.;]*?"
-    r"\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:yet\s+)?" + _CLAIM_VERB,
+    r"\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:yet\s+)?"
+    + _CLAIM_VERB
+    # A claim verb whose objects are denied: "it establishes neither equivalence nor …"
+    # (v142pf3 discussion-104); "shows no difference" stays a claim, of absence.
+    + r"|"
+    + _CLAIM_VERB
+    + r"\s+neither\b",
     re.I,
 )
 _SUGGEST = re.compile(
@@ -296,6 +302,50 @@ def unwordy(sentence: str) -> tuple[str, list[str]]:
         out = out[0].upper() + out[1:]
     return out, changed
 
+
+#: Nouns for where, or over whom, a result could hold: a claim that carries it to other ones
+#: carries it past the sample. Settings of many fields alike (education, health, business,
+#: public life, the field itself), so no one field's places are favoured.
+PLACES = (
+    r"institutions?|organi[sz]ations?|sites?|settings?|cent(?:re|er)s?|countries|regions?|"
+    r"populations?|contexts?|places?|cohorts?|universit(?:y|ies)|schools?|colleges?|"
+    r"hospitals?|clinics?|wards?|firms?|compan(?:y|ies)|stores?|shops?|markets?|banks?|"
+    r"cit(?:y|ies)|districts?|provinces?|plants?|factories|farms?"
+)
+#: Where a record states the setting of its rows: "at one Portuguese polytechnic", "from a
+#: regional hospital", "in the city". The setting's head noun is the phrase's last word.
+_SETTING = re.compile(r"\b(?:at|in|from)\s+(?:a|an|the|one|a single|each)\s+([^,.;:()\d]+)", re.I)
+_SETTING_STOP = re.compile(
+    r"\s+(?:in|of|at|from|with|who|which|that|and|or|between|during|for|by|over|since)\b", re.I
+)
+
+
+def setting_nouns(*texts: str | None) -> list[str]:
+    """The head nouns of the settings a record states, as patterns that take their plural:
+    the places the record's rows come from, which a claim carries past when it speaks of other
+    ones. Read from the record, so the nouns of any field count, not only those of ``PLACES``."""
+    out: list[str] = []
+    for text in texts:
+        for m in _SETTING.finditer(text or ""):
+            phrase = _SETTING_STOP.split(m[1], maxsplit=1)[0].split()
+            head = phrase[-1] if phrase else ""
+            if not re.fullmatch(r"[a-z][a-z-]{2,}", head):
+                continue
+            stem = head[:-1] + "(?:y|ies)" if head.endswith("y") else re.escape(head) + "(?:e?s)?"
+            out.append(stem)
+    return list(dict.fromkeys(out))
+
+
+def places(extra: list[str] | tuple[str, ...] = ()) -> str:
+    """``PLACES`` with the setting nouns a record states."""
+    return "|".join([*extra, PLACES]) if extra else PLACES
+
+
+#: Nouns for people in general, across fields: a deficit adjective before one labels them.
+PEOPLE = (
+    r"people|persons|individuals|participants|subjects|respondents|patients|clients|customers|"
+    r"users|employees|workers|students|learners|pupils|residents|members|applicants"
+)
 
 # ---------- readability ----------
 IT_THERE = re.compile(r"^(It is|It was|There (is|are|was|were))\b")

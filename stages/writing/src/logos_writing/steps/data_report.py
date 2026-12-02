@@ -5,10 +5,12 @@ the ceiling, so nobody types a status or a ceiling by hand."""
 
 from __future__ import annotations
 
-from logos_engine import AskOption, RunContext, StepResult
+from logos_engine import AskOption, RunContext, StepError, StepResult
+from logos_engine.context import OptionFact
 from pydantic import BaseModel, Field
 
 from logos_writing.desk import essentials
+from logos_writing.evidence import question_scope
 from logos_writing.frame import (
     FIELD,
     FIELDS,
@@ -20,6 +22,7 @@ from logos_writing.frame import (
 )
 from logos_writing.paper import typed_verdict_problems
 from logos_writing.prompts import DATA_REPORT
+from logos_writing.question_reading import QUESTION_TABLE, read_question
 from logos_writing.sources import verified
 from logos_writing.steps.common import (
     CLAIM_CEILING,
@@ -27,10 +30,12 @@ from logos_writing.steps.common import (
     LINK_CHAIN,
     all_sources,
     ask,
+    bank_frame_of,
     brief,
     case_of,
     frame_of,
     ledger_lines,
+    research_decision,
     sources_brief,
     stage_event,
 )
@@ -116,13 +121,83 @@ def link_chain(pkg, evidence) -> list[dict]:
     return chain
 
 
+def scope_decision(ctx: RunContext, pkg, reading: dict | None) -> dict | None:
+    """The part of the question the study answers: a question that asks a kind of claim no
+    confirmatory analysis answers (``reading``: the question read against the bank's claim types
+    and metric entries) is sent back to the design or written with what it answers said plainly.
+    Sending back is the researcher's to choose, and is recommended when no analysis at all
+    answers that part. None when nothing is to decide."""
+    from logos_writing.question_reading import unanswered
+
+    scope = question_scope(pkg, reading)
+    if scope is None:
+        return None
+    asked = "; ".join(f"“{k['words']}”" for k in unanswered(reading))
+    measured = bool(scope.requires)
+    locked = [a.analysis_id for a in pkg.analyses() if a.analysis_class == "confirmatory"]
+    explored = [k for group in scope.requires for k in group]
+    rests = [*locked, *explored]
+    facts = [
+        OptionFact(
+            name="parts of the question no confirmatory analysis answers",
+            value=len(unanswered(reading)),
+            ref="data_report/QuestionTable.json",
+        ),
+        OptionFact(
+            name="analyses added after the lock that address them",
+            value=len(explored),
+            ref=", ".join(explored),
+        ),
+        OptionFact(name="confirmatory analyses locked", value=len(locked), ref=", ".join(locked)),
+    ]
+    options = [
+        AskOption(
+            id="write",
+            label="Write the paper, saying which part of the question it answers"
+            + (
+                f": {asked} only by analyses added after the lock, as exploratory"
+                if measured
+                else f": {asked} is not answered"
+            ),
+            description="The Introduction and the Limitations say what the locked analyses "
+            "answer; "
+            + (
+                "the results of those analyses are reported as exploratory and raise no claim"
+                if measured
+                else f"the paper makes no claim on {asked}"
+            ),
+            source_refs=rests,
+            facts=facts,
+        ),
+        AskOption(
+            id="send_back",
+            label="Send the study back to the experiment design to plan an analysis that "
+            f"answers {asked}, before the paper is written",
+            description="Writing stops here; the design plans and locks an analysis that "
+            "answers it, and the study runs again before a paper is written",
+            source_refs=locked,
+            facts=facts,
+        ),
+    ]
+    return research_decision(
+        ctx,
+        "D-scope",
+        f"The question asks {asked}, but no confirmatory analysis answers that part of it. How "
+        "should the paper go on?",
+        options,
+        "write" if measured else "send_back",
+        scope.what,
+        researchers_own=not measured,
+    )
+
+
 def run(ctx: RunContext) -> StepResult:
     frame = frame_of(ctx, frozen=False)
     pkg = frame.evidence.pkg
     case = case_of(ctx)
     sources = all_sources(ctx)
     cite_only = sum(1 for s in verified(sources) if not s.abstract)
-    derived = derive_profile(pkg, cite_only)
+    derived = derive_profile(pkg, cite_only, frame.bank_metrics)
     ids = [f.id for f in FIELDS]
     # The fields whose fact code reads from the record: the report never calls it unstated.
     facts = {e.item: e.value for e in essentials(pkg)}
@@ -241,6 +316,22 @@ def run(ctx: RunContext) -> StepResult:
         )
         if answer.option_id == "leave":
             left_out = added
+    # What the question asks, read against the bank's claim types, and which analyses answer
+    # each kind, read against the bank's metric entries: a kind no confirmatory analysis
+    # answers is the part of the question the locked plan leaves unanswered.
+    bank = bank_frame_of(ctx)
+    claim_types = list((bank.collections.get("claim-types") if bank else None) or [])
+    reading = read_question(ask, ctx, pkg, claim_types, frame.bank_metrics)
+    decided = scope_decision(ctx, pkg, reading)
+    if decided is not None:
+        decisions.append(decided)
+        if decided["answer"] == "send_back":
+            raise StepError(
+                "SEND_BACK_TO_DESIGN",
+                "The researcher sent the study back: the question asks what no confirmatory "
+                "analysis answers. Send the run back to the experiment design to plan one, then "
+                "write the paper.",
+            )
 
     gaps = [f"data report: {p}" for p in left]
     if result.blocked:
@@ -296,6 +387,7 @@ def run(ctx: RunContext) -> StepResult:
             },
             LINK_CHAIN: {"chain": link_chain(pkg, frame.evidence)},
             DECISIONS: {"decisions": decisions, "left_out_analyses": left_out},
+            QUESTION_TABLE: reading,
         },
         gaps=gaps,
     )

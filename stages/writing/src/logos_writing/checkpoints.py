@@ -620,6 +620,10 @@ def run_checkpoint(
     stop_on_hard: bool = True,
     edit: Callable[[dict[str, Any], dict[str, Any]], tuple[Option, Any, dict[str, tuple[str, Any]]]]
     | None = None,
+    mend: Callable[
+        [list[dict[str, Any]]], tuple[list[tuple[Option, Any]], dict[str, tuple[str, Any]]] | None
+    ]
+    | None = None,
 ) -> tuple[Any, Decision]:
     """Build a checkpoint, show it and return what was taken. ``build(note)`` gives the options,
     each with what it holds, and the artifacts to read; ``note`` is None the first time, then
@@ -630,8 +634,13 @@ def run_checkpoint(
     answer) to what the options hold (``held``, by option id), and gives the edited version as
     an option of its own, scored by the same rules, with its artifacts. It is shown again, first,
     for the researcher to approve, at most ``EDIT_ROUNDS`` times; with ``params["approve"]`` it
-    is approved at once when no hard rule of it fails."""
+    is approved at once when no hard rule of it fails.
+
+    ``mend(failing)``: what is built again when the answer is to build it again and the way
+    built breaks hard rules (``failing``, the scorecard's rows of them): only what they name is
+    built again, told what fails; None when it cannot place them, and ``build`` runs instead."""
     note: str | None = None
+    notes: list[str] = []
     options, artifacts = build(note)
     n = edits = 0
     while True:
@@ -672,8 +681,36 @@ def run_checkpoint(
         if n == rounds:
             return options[0][1], decision
         n += 1
-        note = decision.note
+        # Every note the researcher gave at this checkpoint is handed on: a rebuild that read
+        # only the last one undid what the one before it had asked for.
+        if decision.note:
+            notes.append(decision.note)
+        note = notes_together(notes)
+        failing = [
+            r
+            for r in decision.scorecard.get("rows", [])
+            if r.get("kind") == "H" and not r.get("passed")
+        ]
+        if decision.option_id == "again" and mend is not None and failing:
+            # Built again because a hard rule fails: the rebuild is given what fails and where,
+            # and mends that, rather than drawing the same inputs again blind.
+            mended = mend(failing)
+            if mended is not None:
+                options, artifacts = mended
+                continue
         options, artifacts = build(note)
+
+
+def notes_together(notes: list[str]) -> str:
+    """The notes a researcher gave at one checkpoint as one note: a single note as it is; more,
+    in the order given, each standing unless a later one says otherwise. "" with none (build it
+    again unchanged)."""
+    if len(notes) < 2:
+        return notes[0] if notes else ""
+    return (
+        "The researcher gave these notes in turn. Each still stands; where two disagree, follow "
+        "the later one. " + " ".join(f"({i}) {n}" for i, n in enumerate(notes, start=1))
+    )
 
 
 #: Every checkpoint whose scorecard and options a step returns, by file-safe key.
