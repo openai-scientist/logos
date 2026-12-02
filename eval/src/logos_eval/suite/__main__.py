@@ -243,6 +243,11 @@ def parser() -> argparse.ArgumentParser:
         help="run the literature review with the product's own settings instead of the cheap "
         "one round on one source: a run that judges the depth of the stages needs them",
     )
+    run.add_argument(
+        "--with-writing",
+        action="store_true",
+        help="drive each trial on through the writing stage, after execution",
+    )
     from logos_eval import e2e  # noqa: PLC0415
 
     e2e.add_platform_flags(run)
