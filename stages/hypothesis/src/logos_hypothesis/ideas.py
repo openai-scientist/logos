@@ -152,8 +152,9 @@ def _record(ctx: RunContext, args: RecordIdeasArgs) -> dict[str, Any]:
 
 def open_sources(ws: Workspace) -> list[str]:
     """What the run left open and no idea names: a count of gaps and of rivals the table cannot
-    tell apart, as one line each; empty when there is nothing or an idea was written."""
-    if ws.get(OBJECT):
+    tell apart, as one line each; empty when there is nothing or the ideas were written, even when
+    the agent wrote none because nothing is worth doing."""
+    if ws.get(OBJECT) is not None:
         return []
     chosen = set((ws.get(gaps.SELECTED) or {}).get("ids") or [])
     left = len(_gap_ids(ws) - chosen)

@@ -241,6 +241,7 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
         [("check_prior_art", {"hypothesis_id": "H1"})],
         [("write_rivals", {})],
         [("confirm_covariate_roles", {})],
+        [("record_research_ideas", {"ideas": []})],  # nothing worth doing next: said, not skipped
     ],
     "selected_set": [
         [("write_rivals", {})],
