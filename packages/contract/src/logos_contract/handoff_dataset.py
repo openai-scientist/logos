@@ -306,6 +306,22 @@ class Lead(_Fact):
     n: int = Field(ge=0)  # exploration rows that hold both columns
     candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
     call: dict[str, Any] = Field(default_factory=dict)
+    #: The other end of the question's pair (the exposure when ``target`` is the outcome, the
+    #: outcome otherwise) and the column's relation with it, read the same way: a column that
+    #: relates to both ends can confound the comparison. Left out when it could not be read.
+    other_end: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    other_p_value: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    other_noise_bar: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    other_n: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    #: The largest standardised mean difference of the column between the arms of the exposure,
+    #: on the exploration rows: how unevenly this candidate confounder is spread across them.
+    exposure_smd: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     #: Why the agent holds it bears on the researcher's question (a possible selection or effect
     #: modifier), and how far it stands; the numbers above are the computation's, never these words.
     why: str | None = Field(default=None, exclude_if=lambda value: value is None)

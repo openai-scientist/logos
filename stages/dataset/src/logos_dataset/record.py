@@ -117,6 +117,48 @@ def pair_table(pairs: Sequence[PairFitness]) -> list[str]:
     return [*lines, "", *notes] if notes else lines
 
 
+def computed_lines(snapshot: DatasetSnapshot) -> list[str]:
+    """What the stage computed that the stages after it and the report read: the smallest effect
+    the confirmation rows detect for each pair, whether the leakage check found a column that
+    gives the outcome away, and how unevenly each candidate confounder is spread across the
+    exposure and how it relates to both ends. Each line states what the snapshot holds."""
+    lines = [
+        f"- Smallest effect the confirmation rows detect, {p.exposure} → {p.outcome}: "
+        f"{p.mde:.3g} ({plain(p.mde_unit or 'unit not stated')})"
+        for p in snapshot.pair_fitness
+        if p.mde is not None
+    ]
+    leakage = next(
+        (
+            c
+            for c in (snapshot.ida_summary or {}).get("checks", [])
+            if c.get("check_id") == "leakage"
+        ),
+        None,
+    )
+    if leakage is not None:
+        found = leakage.get("n_findings")
+        lines.append(
+            "- Leakage check: "
+            + (
+                f"{found} columns flagged as giving the outcome away"
+                if leakage["result"] == "found"
+                else "no column found that gives the outcome away"
+                if leakage["result"] == "none_found"
+                else f"not applicable ({plain(str(leakage.get('reason', '')))})"
+            )
+        )
+    for lead in snapshot.leads:
+        both = []
+        if lead.exposure_smd is not None:
+            both.append(f"standardised difference across the exposure {lead.exposure_smd:.2g}")
+        both.append(f"p={lead.p_value:.2g} with {lead.target}")
+        if lead.other_end and lead.other_p_value is not None:
+            both.append(f"p={lead.other_p_value:.2g} with {lead.other_end}")
+        lines.append(f"- Candidate confounder {lead.column}: " + "; ".join(both))
+    return lines
+
+
 def row_flow(card: DataCard, snapshot: DatasetSnapshot) -> list[FlowStep]:
     """The rows from the file to the parts the analysis uses. The counts are those the snapshot
     publishes: a count between 1 and ``min_cell - 1`` is withheld."""

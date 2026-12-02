@@ -31,6 +31,10 @@ def test_a_recorded_lead_reaches_the_snapshot_with_its_computed_numbers(tmp_path
         assert lead["candidates"] == len(columns)
         assert 0 <= lead["p_value"] <= 1 and 0 <= lead["noise_bar"] <= 1 and lead["n"] > 0
         assert lead["why"] == NOTE["why"] and "finding_id" not in lead
+        # a confounder relates to both ends: the lead carries its relation with the exposure too
+        assert lead["other_end"] == "RemoteWork" and lead["other_n"] > 0
+        assert 0 <= lead["other_p_value"] <= 1 and 0 <= lead["other_noise_bar"] <= 1
+        assert lead["exposure_smd"] >= 0
 
 
 #: Per read of ``scan_relations``: the arguments that make its call, the answer key and the number

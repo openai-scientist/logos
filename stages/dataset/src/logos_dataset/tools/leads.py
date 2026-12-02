@@ -37,6 +37,7 @@ from logos_dataset.workspace import (
     limits_of,
     put,
     question_columns,
+    question_rows,
 )
 
 RECORD_LEADS = ActionType(name="dataset.record_leads", group=ActionGroup.read_compute)
@@ -50,7 +51,10 @@ _SUMMARY = (
     "effect). Name the target column and, for each lead, the column, why it matters for the "
     "question and what is uncertain. Code computes the relation and the noise bar of chance for "
     "all the columns of the call together; you write only the reasons. A lead changes nothing in "
-    "the question. Call it once with every lead you hold; none is a valid answer."
+    "the question. Code reads each lead against the other end of the question's pair too (the "
+    "exposure when the target is the outcome, the outcome otherwise): a column that relates to "
+    "both ends is the one that can confound the comparison. Call it once with every lead you "
+    "hold; none is a valid answer."
 )
 _EXAMPLE = (
     'record_leads(target="<a column of the question>", leads=[{"column": "<another column>", '
@@ -69,7 +73,9 @@ _SCAN_SUMMARY = (
     "the columns of given (a column that carries the effect of another, or is part of the "
     "outcome's definition, loses its association once that other is given). treat_as_missing "
     "reads a value as an empty cell in this scan only, to test whether a 0 or a code is a "
-    "missing value: nothing is changed or recorded. Code computes every number and the firewall "
+    "missing value: nothing is changed or recorded. A column that may confound the question "
+    "relates to both the exposure and the outcome, so scan the same columns once with the "
+    "exposure as target and once with the outcome. Code computes every number and the firewall "
     "that guards each answer holds aggregates only, never a row; no confirmation row is read."
 )
 _SCAN_EXAMPLE = (
@@ -185,14 +191,14 @@ def _tidied(args: ScanRelationsArgs) -> tuple[ScanRelationsArgs, list[str]]:
     return args.model_copy(update=update), notes
 
 
-def _what_if(ws: Workspace, args: ScanRelationsArgs) -> TableRecipe:
+def what_if(ws: Workspace, treat_as_missing: dict[str, list[str]]) -> TableRecipe:
     """The recipe of the run with the values the agent wants read as empty cells added at its end:
     the scan sees the table as it would be if those values were missing, and the run's recipe
     stays as it is."""
     recipe = derived.recipe_of(ws)
     steps = [
         {"kind": "set_missing_codes", "column": column, "cites": _WHAT_IF, "codes": codes}
-        for column, codes in args.treat_as_missing.items()
+        for column, codes in treat_as_missing.items()
     ]
     return recipe.model_copy(update={"steps": [*recipe.steps, *steps]})
 
@@ -271,7 +277,7 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if why_not := _scan_refusal(ws, args, kinds):
         return refuse(why_not)
     calls = _scan_calls(ws, args, kinds)
-    answers = tables.ask(ctx, ws, PRIMARY, calls, _what_if(ws, args))
+    answers = tables.ask(ctx, ws, PRIMARY, calls, what_if(ws, args.treat_as_missing))
     return accepted(
         rows="exploration",
         **({"read_as": notes} if notes else {}),
@@ -280,6 +286,81 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
             for c, a in zip(calls, answers, strict=True)
         },
     )
+
+
+def _other_end(ws: Workspace, target: str, kinds: dict[str, str]) -> str | None:
+    """The other column of the question's pair: a column that bears on a comparison relates to
+    both its exposure and its outcome, so a lead on one end is read against the other too."""
+    pair = {
+        k: next(
+            (r["column"] for r in question_rows(ws) if r["kind"] == k and r.get("column")), None
+        )
+        for k in ("exposure", "outcome")
+    }
+    other = pair["outcome"] if target == pair["exposure"] else pair["exposure"]
+    return other if other in kinds and other != target else None
+
+
+def _scan_other_end(
+    ctx: RunContext,
+    ws: Workspace,
+    other: str,
+    columns: list[str],
+    kinds: dict[str, str],
+    limits: Any,
+) -> tuple[dict[str, Any], float | None]:
+    """The relation of each lead column with the other end of the pair, by the same lead scan on
+    the same exploration rows; nothing when it cannot run (the lead then states one end only)."""
+    names = [c for c in columns if c != other]
+    if not names:
+        return {}, None
+    codes = derived.declared_codes(ws, {other, *names})
+
+    def column(name: str) -> dict[str, Any]:
+        return {"name": name, "kind": kinds[name], "missing": codes.get(name, [])}
+
+    call = tables.call(
+        "lead_scan",
+        target=column(other),
+        candidates=[column(c) for c in names],
+        rows=screen.exploration_rows(ws),
+        min_cell=limits.min_cell,
+        max_levels=limits.max_levels,
+        seed=_seed(other, names),
+    )
+    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+    scan = answer.get("lead_scan")
+    if scan is None:
+        return {}, None
+    return {t["column"]: t for t in scan["tests"]}, scan["noise_bar"]["p_value"]
+
+
+def _exposure_smd(
+    ctx: RunContext, ws: Workspace, columns: list[str], kinds: dict[str, str]
+) -> dict[str, float]:
+    """For each lead column, the largest standardised difference of it between the arms of the
+    question's exposure: the balance of a candidate confounder across the exposure. Empty when the
+    question has no exposure column or the balance cannot be read (the lead states no balance)."""
+    exposure = next(
+        (r["column"] for r in question_rows(ws) if r["kind"] == "exposure" and r.get("column")),
+        None,
+    )
+    outcomes = declared_outcomes(ws)
+    names = [c for c in columns if c != exposure and c not in outcomes]
+    if exposure not in kinds or not names:
+        return {}
+    call = tables.call(
+        "balance",
+        outcomes=outcomes,
+        exposure=exposure,
+        covariates=names,
+        min_cell=limits_of(ws).min_cell,
+        max_levels=limits_of(ws).max_levels,
+        rows=screen.exploration_rows(ws),
+    )
+    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+    held = ((answer.get("balance") or {}).get("covariates")) or {}
+    return {n: e["smd"] for n, e in held.items() if e.get("smd") is not None}
 
 
 def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
@@ -322,11 +403,17 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     tested = {t["column"]: t for t in scan["tests"]}
     skipped = {s["column"]: s["reason"] for s in scan["skipped"]}
     bar = scan["noise_bar"]["p_value"]
+    other = _other_end(ws, args.target, kinds)
+    other_tested, other_bar = (
+        _scan_other_end(ctx, ws, other, columns, kinds, limits) if other else ({}, None)
+    )
+    smd = _exposure_smd(ctx, ws, columns, kinds)
     stored: list[dict[str, Any]] = []
     for note in args.leads:
         test = tested.get(note.column)
         if test is None or test["p_value"] is None or bar is None:
             continue
+        far = other_tested.get(note.column)
         stored.append(
             {
                 "id": f"lead:{args.target}:{note.column}",
@@ -339,6 +426,17 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 "call": call.model_dump(mode="json"),
                 "why": note.why,
                 "uncertainty": note.uncertainty,
+                **(
+                    {
+                        "other_end": other,
+                        "other_p_value": far["p_value"],
+                        "other_noise_bar": other_bar,
+                        "other_n": far["n"],
+                    }
+                    if other and far and far["p_value"] is not None and other_bar is not None
+                    else {}
+                ),
+                **({"exposure_smd": smd[note.column]} if note.column in smd else {}),
             }
         )
     put(ws, LEADS, stored)
@@ -365,6 +463,17 @@ def review_lines(ws: Workspace) -> list[str]:
     return [
         f"- {lead['column']} ~ {lead['target']} | {lead['why']} | {lead['uncertainty']} | "
         f"p={lead['p_value']:.3g} noise_bar={lead['noise_bar']:.3g} n={lead['n']}"
+        + (
+            f" | and ~ {lead['other_end']}: p={lead['other_p_value']:.3g} "
+            f"noise_bar={lead['other_noise_bar']:.3g} n={lead['other_n']}"
+            if lead.get("other_end")
+            else ""
+        )
+        + (
+            f" | smd across the exposure={lead['exposure_smd']:.3g}"
+            if "exposure_smd" in lead
+            else ""
+        )
         for lead in found[:_SHOWN_LEADS]
     ]
 

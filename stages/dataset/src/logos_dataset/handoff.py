@@ -644,6 +644,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             *(computed[1] if computed else []),
             *card_lines.limits(ws.get(card_lines.LINES)),
             *stated_limits(ws),
+            *ledger.review_limits(ws),
         ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)

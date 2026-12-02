@@ -420,6 +420,8 @@ def _first_page(
         lines += [f"- Counts below {card.min_cell} are never shown"]
     if pairs:
         lines += ["", "## What the data can carry, pair by pair", "", *record.pair_table(pairs)]
+    if snapshot is not None and (computed := record.computed_lines(snapshot)):
+        lines += ["", "## What was computed for the next stages", "", *computed]
     if snapshot is not None:
         steps = record.row_flow(card, snapshot)
         lines += ["", "## Rows from the file to the analysis", "", *record.flow_lines(steps)]

@@ -883,7 +883,30 @@ def _ask_codes(
         ctx.assume(question, [o.label for o in _codes_options()], "keep the values", why)
 
 
-def ask_codes(ctx: Any, ws: Workspace, said: str = "", recommend: str = "") -> None:
+def named_code_items(ws: Workspace, counted: dict[tuple[str, str], int]) -> list[dict[str, Any]]:
+    """The values the agent named that no screening flagged, as items of the same card: each
+    ``(column, value)`` with the rows that hold it (``counted``), not asked or answered before."""
+    asked = set(recorded(ws)["asked"])
+    said = {
+        (a["column"], str(v))
+        for a in snapshot(ws)
+        if a.kind == CODE_KIND
+        for v in a.answer.get("values", {})
+    }
+    return [
+        {"anomaly_id": f"named:{column}:{value}", "column": column, "value": value, "n_rows": n}
+        for (column, value), n in counted.items()
+        if n and (column, value) not in said and f"{CODE_KIND}:{column}:{value}" not in asked
+    ]
+
+
+def ask_codes(
+    ctx: Any,
+    ws: Workspace,
+    said: str = "",
+    recommend: str = "",
+    named: list[dict[str, Any]] | None = None,
+) -> None:
     """Ask once, for the suspect codes of the question, whether they stand for a missing answer:
     reuse what an earlier run said on the same file about the same value, else put one card for all
     of them, or one card each when the researcher asks for it. A researcher who is away, an answer
@@ -891,6 +914,11 @@ def ask_codes(ctx: Any, ws: Workspace, said: str = "", recommend: str = "") -> N
     stay with their limit and a later stage analyses the column both ways. The values never change
     here: the answer is the researcher's reading, kept with the file."""
     items = codes_open(ws)
+    items += [
+        n
+        for n in named or []
+        if (n["column"], n["value"]) not in {(i["column"], i["value"]) for i in items}
+    ]
     if not items:
         return
     earlier: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1162,14 +1190,16 @@ def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
     return [{"kind": TIME_KIND, "column": c, "answer": {"tier": w}} for c, w in given.items()]
 
 
-def ask_timing(ctx: Any, ws: Workspace, said: str = "") -> None:
+def ask_timing(ctx: Any, ws: Workspace, said: str = "", chosen: tuple[str, ...] = ()) -> None:
     """Settle when each column was recorded, after the stage dated the columns: reuse the times
     the researcher gave on this same file in an earlier run, then put the grouped card once for
     the columns left, and write the answer as the researcher's records, kept with the file's
     sha256 (``_record``), so a later run on the same file asks nothing and a run on another file
     asks again. A researcher who is away is asked nothing; leaving the proposals, an agent's
     answer and typed exceptions code cannot read confirm nothing, and the tiers stay proposals
-    the design stage may ask."""
+    the design stage may ask. A run that asks only what it owes still puts the columns the agent
+    ``chosen`` on the card: whether a column's time is worth the researcher's answer is the
+    agent's judgement from what it read."""
     asked = set(recorded(ws)["asked"])
     items = [i for i in time_items(ws) if f"{TIME_KIND}:{i['column']}" not in asked]
     if not items:
@@ -1190,8 +1220,11 @@ def ask_timing(ctx: Any, ws: Workspace, said: str = "") -> None:
     decided: list[dict[str, Any]] = []
     if left and owed(ctx):
         decided, left = _decide_times(ws, left)
+        picked = [i for i in decided if i["column"] in chosen]
+        decided = [i for i in decided if i not in picked]
+        left = [*left, *picked]
     if left and policy_for(ctx.request).presence is not Presence.away:
-        _ask_times(ctx, ws, left, now, items, said)
+        _ask_times(ctx, ws, left, now, items, said, bool(chosen))
     else:
         left = []
     # written after the answer: a run that stops before puts the same card again and gets the
@@ -1265,6 +1298,7 @@ def _ask_times(
     now: str,
     known: list[dict[str, Any]],
     said: str = "",
+    force: bool = False,
 ) -> None:
     """Ask the outcome's order against the exposure first and alone (three answers, the most
     ``ctx.ask`` takes), then put the grouped card for the other columns when one holds a proposal
@@ -1285,7 +1319,7 @@ def _ask_times(
         )
         # "unknown" comes first: the default answer places nothing
         cards.append((question, options, options[0], [owed_item], _OWED_WHY))
-    if rest and _proposed_any(rest):
+    if rest and (force or _proposed_any(rest)):
         options = _time_options()
         asked = agent_question(said, "\n\n".join(_time_groups(rest))) if said else None
         cards.append(

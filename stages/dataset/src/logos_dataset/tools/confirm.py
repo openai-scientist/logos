@@ -19,11 +19,18 @@ from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_dataset import confirmations, dating, time_reading
+from logos_dataset import confirmations, dating, screen, tables, time_reading
 from logos_dataset.tools import provenance_words
 from logos_dataset.tools.common import refuse
+from logos_dataset.tools.leads import what_if
 from logos_dataset.tools.provenance import PROVENANCE_ASKED, ask_provenance
-from logos_dataset.workspace import short_list
+from logos_dataset.workspace import (
+    PRIMARY,
+    declared_outcomes,
+    limits_of,
+    question_columns,
+    short_list,
+)
 
 CONFIRM_TIMING = ActionType(name="dataset.confirm_timing", group=ActionGroup.read_compute)
 CONFIRM_FLOOR = ActionType(name="dataset.confirm_floor", group=ActionGroup.read_compute)
@@ -125,7 +132,31 @@ class AskArgs(BaseModel):
     )
 
 
+class TimingArgs(AskArgs):
+    columns: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Columns whose time you judge the researcher should answer, even when this "
+        "run asks only what it owes: a column that relates strongly to both the exposure and "
+        "the outcome and whose time is only a proposal with no passage behind it can change "
+        "what the comparison means. Leave it empty to ask what the run owes.",
+    )
+
+
+class CodeValue(BaseModel):
+    column: str
+    value: str = Field(min_length=1, max_length=40, description="The value as it is written.")
+
+
 class CodesArgs(AskArgs):
+    values: list[CodeValue] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Values of a column of the question that screening did not flag but that "
+        "you found, by scan_relations with treat_as_missing, to change the sample or the "
+        "association (a 0 of a measure that may never have been taken). Code counts the rows "
+        "that hold each one and puts both readings to the researcher with the counts.",
+    )
     recommend: Literal["missing", "keep"] | None = Field(
         default=None,
         description="The reading you recommend to the researcher from what you found: 'missing' "
@@ -147,7 +178,7 @@ def _words(ctx: RunContext, ws: Workspace, args: AskArgs) -> str | dict[str, Any
     return refuse("; ".join(found)) if found else args.question.strip()
 
 
-def _timing(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
+def _timing(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     ws = current_workspace()
     if found := violations(TIMING_RULES[:1], ws):
         return observation(found)
@@ -159,7 +190,11 @@ def _timing(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     if isinstance(said, dict):
         return said
     asked = confirmations.timing_open(ws)
-    confirmations.ask_timing(ctx, ws, said)
+    if unknown := [c for c in args.columns if c not in asked]:
+        return refuse(
+            f"not columns whose time is open: {', '.join(unknown)}; open now: {short_list(asked)}"
+        )
+    confirmations.ask_timing(ctx, ws, said, tuple(args.columns))
     left = confirmations.timing_open(ws)
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
@@ -177,15 +212,55 @@ def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
+def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> int:
+    """The exploration rows that hold ``value`` in ``column``: the empty cells a scan finds when
+    that value is read as missing, less those it finds without. Code counts; the firewall guards
+    the answer like any scan."""
+
+    def empty(read: dict[str, list[str]]) -> int:
+        call = tables.call(
+            "marginals",
+            columns=[column],
+            outcomes=declared_outcomes(ws),
+            min_cell=limits_of(ws).min_cell,
+            rows=screen.exploration_rows(ws),
+        )
+        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], what_if(ws, read))
+        return int(((answer.get("marginals") or {}).get(column) or {}).get("missing") or 0)
+
+    return empty({column: [value]}) - empty({})
+
+
+def _named_codes(ctx: RunContext, ws: Workspace, args: CodesArgs) -> list[dict[str, Any]] | str:
+    """The values the agent named as items of the card, with the rows that hold each, or why one
+    cannot be asked."""
+    allowed = set(question_columns(ws))
+    if screen.exploration_rows(ws) is None:
+        return "the rows are not split yet, so no value can be counted; ask again after the split"
+    if bad := [v.column for v in args.values if v.column not in allowed]:
+        return f"not columns of the question: {', '.join(dict.fromkeys(bad))}"
+    counted = {(v.column, v.value): _rows_holding(ctx, ws, v.column, v.value) for v in args.values}
+    if none := [f"{c} = {v}" for (c, v), n in counted.items() if not n]:
+        return f"no exploration row holds {', '.join(none)}"
+    return confirmations.named_code_items(ws, counted)
+
+
 def _codes(ctx: RunContext, args: CodesArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if found := violations(CODES_RULES, ws):
+    named: list[dict[str, Any]] = []
+    if args.values:
+        found = _named_codes(ctx, ws, args)
+        if isinstance(found, str):
+            return refuse(found)
+        named = found
+    elif found := violations(CODES_RULES, ws):
         return observation(found)
     said = _words(ctx, ws, args)
     if isinstance(said, dict):
         return said
-    asked = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
-    confirmations.ask_codes(ctx, ws, said, args.recommend or "")
+    before = [*confirmations.codes_open(ws), *named]
+    asked = [f"{i['column']} = {i['value']}" for i in before]
+    confirmations.ask_codes(ctx, ws, said, args.recommend or "", named)
     left = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
@@ -242,7 +317,29 @@ def check_confirmations(ws: Workspace) -> CheckResult:
             "where the data came from is not asked yet: call confirm_provenance, or "
             "set_provenance with what you know"
         )
-    return CheckResult(False, "; ".join(problems)) if problems else CheckResult(True)
+    if problems:
+        return CheckResult(False, "; ".join(problems))
+    return CheckResult(True, empty="; ".join(_unasked(ws)))
+
+
+def _unasked(ws: Workspace) -> list[str]:
+    """What stands met but was never put to the researcher: the facts a green item must not hide.
+    A time the model proposed with no passage behind it and no answer of theirs, and an origin
+    nobody asked."""
+    found = []
+    guessed = [
+        i["column"]
+        for i in confirmations.time_items(ws)
+        if i["tier"] != "unknown" and not i["quote"]
+    ]
+    if guessed:
+        found.append(
+            f"timing of {len(guessed)} columns ({short_list(guessed)}) proposed by the model with "
+            "no evidence; not put to the researcher"
+        )
+    if ws.get("provenance") is None and not (ws.get(PROVENANCE_ASKED) or {}).get("asked"):
+        found.append("provenance not put to the researcher: the origin is not stated")
+    return found
 
 
 def confirm_tools() -> list[HarnessTool]:
@@ -255,7 +352,7 @@ def confirm_tools() -> list[HarnessTool]:
                     TIMING_RULES,
                     ['confirm_timing(question="<your question, in the run\'s language>")'],
                 ),
-                AskArgs,
+                TimingArgs,
                 _timing,
                 mutates=True,
             ),

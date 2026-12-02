@@ -25,7 +25,14 @@ DUTY = (
     "split.inputs.columns lists the columns whose completeness decides which rows count in the "
     "split, so the outcome named there is not a model input and is not leakage. Read the "
     "findings that code made (a code many rows share, columns that move almost together, a "
-    "column in another unit in some rows) and check that each is answered or stated."
+    "column in another unit in some rows) and check that each is answered or stated. Read the "
+    "numbers the stage computed: pair_fitness.mde (the smallest effect the confirmation rows "
+    "detect), the leakage row of ida_summary.checks and the leads. A lead that relates to both "
+    "ends of the question (p value and other_p_value beyond their noise bars) or is unevenly "
+    "spread across the exposure (exposure_smd) can confound the comparison: check that the "
+    "snapshot states it, and that each number that would surprise a later stage (a large "
+    "standardised difference, a detectable effect larger than a plausible one, a flagged "
+    "leakage column) is explained or stated as a limit."
 )
 # the parts the reviewer judges come first, so a cut at MAX_CHARS drops the profile, not them;
 # the short parts come before the dictionary, which grows with the width of the table; the
@@ -34,6 +41,8 @@ DUTY = (
 _ORDER = (
     "split",
     "pair_fitness",
+    "leads",
+    "ida_summary",
     "source_roles",
     "sources",
     "dictionary",

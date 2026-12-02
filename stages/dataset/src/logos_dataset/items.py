@@ -47,6 +47,7 @@ from logos_dataset.workspace import (
     TIME_AXES,
     anomalies_of,
     dictionary_of,
+    findings_of,
     is_exploring,
     limits_of,
     outcome_column,
@@ -332,7 +333,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         )
         or ""
     )
-    return _red([p for p in problems if p])
+    red = _red([p for p in problems if p])
+    found = len(findings_of(ws))
+    if red.ok and not steps and found:
+        return CheckResult(True, empty=f"0 recipe steps written; {found} findings were recorded")
+    return red
 
 
 def recipe_gap(ws: Workspace) -> str:

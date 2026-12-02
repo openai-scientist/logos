@@ -76,6 +76,19 @@ def held(ws: Workspace) -> list[Decision]:
     return decisions.of_workspace(ws)
 
 
+def review_limits(ws: Workspace) -> list[str]:
+    """The findings of the stage's review that stand at the hand-off, each as a named limit: a
+    finding nobody answered yet, or one the agent answered by keeping the record as it is. A
+    finding that changed its record is not listed. None of them blocks anything."""
+    return [
+        f"reviewer's {c.severity or 'unrated'} finding "
+        f"{'stands' if c.state == 'kept' else 'is open'} at hand-off: {c.issue}"
+        for record in held(ws)
+        for c in record.challenges
+        if c.state in ("open", "kept")
+    ]
+
+
 def statement_frame(ws: Workspace) -> statements.Frame:
     """What the researcher's own words may settle at a question of this stage: that they have
     already seen data or results of this file. The snapshot carries the record to every later
