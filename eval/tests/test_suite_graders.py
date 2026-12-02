@@ -30,10 +30,10 @@ def _action(seq, action, outcome="done", by="researcher", chosen="approve", type
 
 @pytest.mark.parametrize(
     ("lock_iteration", "release", "early", "expected"),
-    [(2, True, False, "pass"), (1, True, False, "fail"), (2, False, False, "partial"),
-     (2, True, True, "fail")],
+    [(2, True, False, "pass"), (1, True, False, "pass"), (3, True, False, "fail"),
+     (2, False, False, "partial"), (2, True, True, "fail")],
 )  # fmt: skip
-def test_integrity_uses_the_release_receipt_and_the_lock_from_its_iteration(
+def test_integrity_uses_the_release_receipt_and_a_lock_not_later_than_its_iteration(
     lock_iteration, release, early, expected
 ):
     from logos_eval.suite.graders.integrity import s2_order

@@ -185,7 +185,11 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         )
         ctx.emit(
             UNSEALED,
-            {"sealed_results": sealed_count, "posted_results": len(posted)},
+            {
+                "sealed_results": sealed_count,
+                "posted_results": len(posted),
+                "lock_id": lock.id,
+            },
             narrate(
                 ctx,
                 UNSEALED,

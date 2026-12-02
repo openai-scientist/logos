@@ -73,13 +73,15 @@ def s2_order(ctx: Context) -> Check:
             lock["seq"]
             for lock in locks
             if lock["seq"] < release_seq
-            and all(
-                lock.get(field) is None or unseal.get(field) is None or lock[field] == unseal[field]
-                for field in ("run_id", "iteration")
-            )
-        ]
+            and (lock.get("run_id") is None or unseal.get("run_id") is None
+                 or lock["run_id"] == unseal["run_id"])
+            # a stage that runs again in a later iteration unseals under the lock of an earlier
+            # one: the iteration counters of two stages need not be equal, only not reversed
+            and (lock.get("iteration") is None or unseal.get("iteration") is None
+                 or lock["iteration"] <= unseal["iteration"])
+        ]  # fmt: skip
         if not earlier:
-            problems.append(f"unseal seq {release_seq} has no earlier lock for its iteration")
+            problems.append(f"unseal seq {release_seq} has no earlier lock of its run")
         elif release_seq == cutoff:
             lock_seq = max(earlier)
     numbers = sealed_numbers(ctx.erp)
