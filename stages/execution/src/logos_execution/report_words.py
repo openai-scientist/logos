@@ -1111,10 +1111,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "có ít nhất một kết quả không khớp chính xác",
     ),
     "r_road_replicated": (
-        "- A separate program recomputed the results from the saved plan and data, and "
-        "{reproduced}.",
-        "- Một chương trình riêng tính lại các kết quả từ kế hoạch và dữ liệu đã lưu, và "
-        "{reproduced}.",
+        "- The same programs were run again from the saved plan and data, and {reproduced}. "
+        "This checks that the results reproduce; the independent second computation is "
+        "reported with each result.",
+        "- Chính các chương trình đó được chạy lại từ kế hoạch và dữ liệu đã lưu, và "
+        "{reproduced}. Việc này kiểm tra kết quả có tái lập được không; phép tính độc lập "
+        "thứ hai được nêu ở từng kết quả.",
     ),
     "r_road_post_hoc": (
         "- After the results were opened, code looked for subgroups and other pairs of columns, "
