@@ -930,7 +930,7 @@ def test_the_scripted_researcher_does_not_take_an_escalated_advice(
 
 
 def test_the_simulated_researcher_gives_no_answer_without_a_usable_default() -> None:
-    from logos_eval.suite.researcher import Knowledge, Researcher
+    from logos_eval.suite.researcher import I_DO_NOT_KNOW, Knowledge, Researcher
 
     researcher = Researcher(
         question={}, columns=[], knowledge=Knowledge(), origin="", outcome_sd=1.0, exposure_sd=1.0
@@ -947,8 +947,15 @@ def test_the_simulated_researcher_gives_no_answer_without_a_usable_default() -> 
         "action": "answer",
         "option_id": "skip",
     }
-    assert researcher.answer({**typed, "options": [{"option_id": "other"}],
-                              "default_option_id": "other"}, "dataset") is None
+    # with nothing else to take, it says in words that it does not know: a trial is not ended
+    # by a question a researcher can answer with "I do not know"
+    assert researcher.answer(
+        {**typed, "options": [{"option_id": "other"}], "default_option_id": "other"}, "dataset"
+    ) == {
+        "action": "answer",
+        "option_id": "other",
+        "text": I_DO_NOT_KNOW,
+    }
 
 
 def test_e2e_a_gate_the_simulated_researcher_cannot_answer_ends_the_trial_once_with_the_reason(

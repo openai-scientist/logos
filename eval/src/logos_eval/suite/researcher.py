@@ -303,7 +303,8 @@ class Researcher:
                 {
                     "text": words,
                     "subject": r.get("subject") if r.get("kind") == "column_time" else None,
-                    "word": "after" if self.knowledge.orders.get(r.get("subject")) == "changed"
+                    "word": "after"
+                    if self.knowledge.orders.get(r.get("subject")) == "changed"
                     else "before",
                 }
                 for r, words in wrong
@@ -463,9 +464,12 @@ class Researcher:
         stays open and the log says so) when it declares none that it offers. The first option is
         never a stand-in: at the lock it is the objection. A default that asks for typed words
         (``other``) is not an answer without them: the researcher says it does not know, or
-        skips, when the question offers that, else leaves the question open."""
+        skips, when the question offers that, else types that it does not know, as a researcher
+        who cannot answer would."""
         options = [o.get("option_id") for o in gate.get("options") or []]
         choice = gate.get("default_option_id")
         if choice == OTHER:
             choice = next((o for o in (NOT_KNOWN, SKIP) if o in options), None)
+            if choice is None:
+                return {"action": "answer", "option_id": OTHER, "text": I_DO_NOT_KNOW}
         return {"action": "answer", "option_id": choice} if choice in options else None
