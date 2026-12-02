@@ -449,6 +449,68 @@ def _study_text(card: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
+#: The parts of a program that make it another analysis, other than its covariates.
+_PROGRAM_PARTS = (
+    "family",
+    "outcome",
+    "exposure",
+    "rows",
+    "population",
+    "drop_rows",
+    "transforms",
+    "reference_level",
+    "event_level",
+    "missing_codes",
+    "alpha",
+)
+
+
+def difference_from(main: dict[str, Any] | None, program: dict[str, Any] | None) -> str:
+    """What ``program`` changes against the main program, read from the two programs: the
+    covariates it keeps, drops and adds, and each other part that differs. A covariate left out is
+    one the main program adjusts for, so a result without it says nothing about the covariates it
+    keeps."""
+    if not main or not program:
+        return ""
+    base, own = list(main.get("covariates") or []), list(program.get("covariates") or [])
+    parts = []
+    if set(base) != set(own):
+        dropped, added = [c for c in base if c not in own], [c for c in own if c not in base]
+        kept = [c for c in own if c in base]
+        parts.append(
+            f"covariates kept from the main program: {', '.join(kept) or 'none'}; "
+            f"dropped: {', '.join(dropped) or 'none'}; added: {', '.join(added) or 'none'}"
+        )
+    for key in _PROGRAM_PARTS:
+        if main.get(key) != program.get(key):
+            parts.append(f"{key} is {json.dumps(program.get(key))} where the main has "
+                         f"{json.dumps(main.get(key))}")
+    return "; ".join(parts) or "the same covariates and parts as the main program"
+
+
+def _leave_one_out(hid: str, result: dict[str, Any], main_id: str) -> str | None:
+    """The main program refit without each covariate in turn, the others kept, with the facts
+    that carry the numbers; None when the result holds no such fit."""
+    fits = ((result.get("unmeasured_confounding") or {}).get("without") or {}).get("fits") or []
+    lines = []
+    for i, fit in enumerate(fits):
+        if not isinstance(fit, dict):
+            continue
+        left = fit.get("left_out") or fit.get("covariate")
+        kept = ", ".join(fit.get("kept") or []) or "none"
+        if "gap" in fit:
+            lines.append(f"without {left} (kept: {kept}): not computed, {fit['gap']}")
+            continue
+        key = f"v.{hid}.r.{main_id}.without.w{i}"
+        lines.append(
+            f"without {left} (kept: {kept}): facts {key}.value, {key}.ci_low, {key}.ci_high"
+        )
+    if not lines:
+        return None
+    head = "the main program refit with one covariate left out, the others kept: "
+    return head + "; ".join(lines)
+
+
 def records_of(
     ws: Workspace, studies: dict[str, list[dict[str, Any]]] | None = None
 ) -> dict[str, dict[str, dict[str, str]]]:
@@ -498,8 +560,12 @@ def records_of(
                 kind = FORK if slot.kind == programs.FORK else RESULT
                 covariates = ", ".join((slot.program or {}).get("covariates") or []) or "none"
                 text = f"the {slot.kind} program; adjusted for: {covariates}"
+                if kind == FORK and (
+                    diff := difference_from(hypothesis.get("program"), slot.program)
+                ):
+                    text += f"; against the main program: {diff}"
                 if change := changes.get(slot.entry_id):
-                    text += f"; it changes the main program: {change}"
+                    text += f"; the plan's words for the change: {change}"
                 if purpose := purposes.get(slot.entry_id):
                     text += f"; sealed purpose: {purpose[0]} (stated by {purpose[1] or 'the plan'})"
                 if reason := reasons.get(slot.entry_id):
@@ -507,7 +573,10 @@ def records_of(
                 if said := verdicts.get(slot.entry_id):
                     text += f"; code's verdict: {said}"
                 own[slot.entry_id] = {"kind": kind, "text": text}
-        main_result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        main_id = hypothesis["program"]["experiment_id"]
+        main_result = results.get(main_id) or {}
+        if loo := _leave_one_out(hid, main_result, main_id):
+            own[f"{hid}.leave_one_out"] = {"kind": RESULT, "text": loo}
         if second := (main_result.get("second_path") or {}).get("status"):
             own[f"{hid}.second_path"] = {
                 "kind": RESULT,
@@ -974,21 +1043,23 @@ def _quoted(texts: Iterator[str], facts: dict[str, dict[str, Any]]) -> list[dict
 
 def _made_by(a: _Assumption, records: dict[str, dict[str, str]]) -> MadeBy:
     """Who made an assumption, from the actor of the records it cites, not from the model's word:
-    the researcher only when a cited record is theirs, else the agent when a cited record is
-    not code's, else code. A record with no actor (a result, a study) says nothing. When no cited
-    record names an actor the model's word cannot be checked: ``agent`` and ``no_one`` stand, and
-    ``researcher`` or ``code`` becomes ``no_one``. The model's own ``no_one`` always stands, since
-    it says nobody stated the assumption."""
+    the assumption's own refs only, not those of its alternatives. The researcher only when every
+    cited record that names an actor is theirs; a mix of actors is the agent's composite reading;
+    only code's records make it code's. A record with no actor (a result, a study) says nothing.
+    When no cited record names an actor the model's word cannot be checked: ``agent`` and
+    ``no_one`` stand, and ``researcher`` or ``code`` becomes ``no_one``. The model's own
+    ``no_one`` always stands, since it says nobody stated the assumption."""
     if a.made_by == "no_one":
         return "no_one"
-    cited = {*a.refs, *(ref for alt in a.alternatives for ref in alt.refs)}
     actors = {
-        str(by) for ref in cited if (by := (records.get(ref) or {}).get("by")) is not None
+        str(by) for ref in set(a.refs) if (by := (records.get(ref) or {}).get("by")) is not None
     }
-    if "researcher" in actors:
+    if actors == {"researcher"}:
         return "researcher"
+    if actors == {"code"}:
+        return "code"
     if actors:
-        return "agent" if actors - {"code"} else "code"
+        return "agent"
     return "agent" if a.made_by == "agent" else "no_one"
 
 

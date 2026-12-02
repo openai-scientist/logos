@@ -708,7 +708,7 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
         if e.get("analysis") == "rival":
             lines.append(
-                f"- Post hoc (not part of the plan): {e['hypothesis_id']}, rival "
+                f"- Rival test named in the locked plan: {e['hypothesis_id']}, rival "
                 f"{name_of(e['rival'])}: {finding(e)}"
             )
             continue

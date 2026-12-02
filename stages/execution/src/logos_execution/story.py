@@ -127,6 +127,14 @@ def _specifications(b: StoryBuilder, ws: Workspace, main_ids: set[str]) -> None:
             elif head == "marginal_effect" and isinstance(entry.get("marginal_effect"), dict):
                 unit = _marginal_unit(entry["marginal_effect"], field)
             b.fact(f"v.{hid}.r.{rid}.{path}", number, f"result:{rid}", unit=unit)
+        # the refit without each covariate is a list, which ``_numbers`` leaves out
+        without = (entry.get("unmeasured_confounding") or {}).get("without") or {}
+        for i, fit in enumerate(without.get("fits") or []):
+            for field in ("value", "ci_low", "ci_high"):
+                if isinstance(fit, dict) and isinstance(fit.get(field), int | float):
+                    unit = _unit(entry.get("estimate") or {}, field)
+                    key = f"v.{hid}.r.{rid}.without.w{i}.{field}"
+                    b.fact(key, fit[field], f"result:{rid}", unit=unit)
     for hid, found in mapping(ws, "evalues").items():
         if isinstance(found, dict):
             for path, number in _numbers(found):

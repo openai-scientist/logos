@@ -141,7 +141,7 @@ def test_who_made_an_assumption_comes_from_the_records_it_cites_not_the_model(do
     result_ref = next(r for r, v in sorted(own.items()) if not v.get("by"))
     own[f"{hid}.said"] = {"kind": DECISION, "text": "the researcher set it", "by": "researcher"}
 
-    def maker(cited: str) -> str:
+    def maker(*cited: str) -> str:
         raw = good_answer(ws)
         raw["readings"][0]["rests_on"] = [
             {
@@ -152,7 +152,7 @@ def test_who_made_an_assumption_comes_from_the_records_it_cites_not_the_model(do
                     {"case": "It does not.", "reading": "It moves.", "refs": [result_ref]},
                 ],
                 "settles": "The researcher's answer on the order.",
-                "refs": [cited],
+                "refs": list(cited),
             }
         ]
         del raw["readings"][0]["left_out"]["rests_on"]
@@ -162,6 +162,7 @@ def test_who_made_an_assumption_comes_from_the_records_it_cites_not_the_model(do
     assert maker(code_ref) == "code"  # no cited record is the researcher's
     assert maker(result_ref) == "no_one"  # no cited record names an actor: the word is unchecked
     assert maker(f"{hid}.said") == "researcher"  # control: a cited researcher record is
+    assert maker(f"{hid}.said", code_ref) == "agent"  # a mix of actors is a composite reading
 
 
 def test_a_reason_that_is_published_holds_no_mark(done):
