@@ -142,6 +142,8 @@ class Workspace:
             value = _as_reloaded(value)
             versions.append(value)
             version = len(versions)
+            if self._journal is not None:
+                self._journal.record_version(name, value)
             self._put_log.append(name)
             if actor is Actor.user and name not in self._user_puts:
                 self._user_puts.append(name)
