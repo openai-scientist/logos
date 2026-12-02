@@ -802,13 +802,24 @@ def _detect_words(ws: Workspace, hid: str) -> str:
     return say("margin_set", lang, value=value, unit=unit, detects=detects)
 
 
-def confirm_words(ws: Workspace, explanation: str = "") -> str:
-    """The lock of the second round, a short card: what is compared, adjusted for what, what
-    effect it can detect, each chosen finding as its own analysis with its method, and what the
-    researcher decides. Gaps, decided lines and review points are in the stage report."""
+def confirm_words(ws: Workspace, explanation: str = "", again: str = "") -> str:
+    """The lock of the second round, a short card. The lines the researcher decides on come
+    first, because a gate shows only the start of a long question: the state of the confirmation
+    rows, the rows, and what they decide. Then what is compared, adjusted for what, what effect it
+    can detect, each chosen finding as its own analysis with its method. Gaps, decided lines and
+    review points are in the stage report. ``again`` (what changed since the last ask) follows the
+    decision lines."""
     risks.record_missing(ws)
     lang = ws.ctx.language
-    lines = [_prior_look_words(ws)]
+    lines = [
+        *partition_lines(ws),
+        say("rows_line", lang, rows=_split_words(ws)),
+        # a spent partition already says what the researcher chooses, and no lock is offered
+        *([] if _spent_for_lock(ws) else [say("you_decide", lang)]),
+    ]
+    if again:
+        lines.append(again)
+    lines.append(_prior_look_words(ws))
     for h in hypotheses_of(ws)[:_GATE_HYPOTHESES]:
         hid = h["id"]
         program = plan_module.main_program(ws, hid)
@@ -828,16 +839,12 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
             ),
             *chosen_lock_lines(ws, hid, program.model_dump(mode="json") if program else {}),
         ]
-    lines.append(say("rows_line", lang, rows=_split_words(ws)))
-    lines.extend(partition_lines(ws))
     if gaps := bank_design.question_gaps(ws) + bank_design.threat_gaps(ws):
         lines.extend([say("main_limits", lang), *(f"- {g}" for g in gaps[:_GATE_LIMITS])])
         if len(gaps) > _GATE_LIMITS:
             lines.append(say("more_in_report", lang, n=len(gaps) - _GATE_LIMITS))
     if reading := explanation.strip():
         lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
-    if not _spent_for_lock(ws):
-        lines.append(say("you_decide", lang))
     lines.append(say("lock_note", lang))
     return "\n".join(lines)
 
@@ -845,10 +852,13 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
 def lock_question_words(ws: Workspace, explanation: str = "") -> str:
     """The short question of the round: the direction in the first, the lock of the test in the
     second (``workbench_question_words`` is the full text). Asked again after the researcher did
-    not lock, it opens with that and with what changed in the records of the plan since the last
-    ask, so no ask shows the screen of the one before."""
-    body = (direction_words if exploring(ws) else confirm_words)(ws, explanation)
-    return f"{again}\n\n{body}" if (again := _asked_again(ws)) else body
+    not lock, it says so and what changed in the records of the plan since the last ask, so no
+    ask shows the screen of the one before."""
+    again = _asked_again(ws)
+    if exploring(ws):
+        body = direction_words(ws, explanation)
+        return f"{again}\n\n{body}" if again else body
+    return confirm_words(ws, explanation, again)
 
 
 def _asked_again(ws: Workspace) -> str:
