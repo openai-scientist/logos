@@ -331,7 +331,15 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
         "",
     ]
     if found.get("largest"):
-        lines.append(f"  The measured covariate that moves it most is {found['largest']}.")
+        # the bound is ranked only among the covariates it could be computed for: one without a
+        # bound may move the estimate more, so the sentence never ranks over it
+        missing = [b["covariate"] for b in bounds if "gap" in b]
+        lines.append(
+            f"  Of the covariates with a computed bound, the one that moves it most is "
+            f"{found['largest']}; {', '.join(missing)} has no bound, so this does not rank it."
+            if missing
+            else f"  The measured covariate that moves it most is {found['largest']}."
+        )
     return lines
 
 
@@ -1382,6 +1390,11 @@ def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
     return _MARK.sub(value, show_marks(text))
 
 
+def _case(text: str) -> str:
+    """A case the agent wrote, without its own leading "If", which the line already says."""
+    return re.sub(r"^\s*if\s+", "", text, flags=re.IGNORECASE)
+
+
 def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> list[str]:
     """The model's reading of one main result, apart from the computed numbers above it."""
     reading = next(
@@ -1405,7 +1418,8 @@ def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> li
             made_by = str(a["made_by"]).replace("_", " ")
             out.append(f"- {say(a['assumption'])} (assumed by: {made_by}){refs(a)}")
             out += [
-                f"  - If {say(x['case'])}: {say(x['reading'])}{refs(x)}" for x in a["alternatives"]
+                f"  - If {_case(say(x['case']))}: {say(x['reading'])}{refs(x)}"
+                for x in a["alternatives"]
             ]
             out.append(f"  - What would settle it: {say(a['settles'])}")
         out.append("")
