@@ -365,7 +365,7 @@ def _confounding_sensitivity_lines(
     ]
     found = verdict.get("identification")
     if found:
-        lines.append(f"- Identification: {found['reason']}.")
+        lines.append(f"- Identification: {str(found['reason']).rstrip().rstrip('.')}.")
     if block["status"] != "computed":
         reasons = {fmt(block[k].get("reason")) for k in ("robustness", "benchmark_evalue")}
         return lines + [f"- Not computed: {'; '.join(sorted(reasons))}."]
