@@ -19,6 +19,7 @@ from logos_engine.harness import (
     current_workspace,
     frame,
 )
+from logos_engine.harness.questions import OPTIONS_MAX
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
@@ -147,6 +148,32 @@ def choices(
     if LITERATURE in found and CONVENTION in found and found[LITERATURE][0] == found[CONVENTION][0]:
         del found[CONVENTION]
     return found
+
+
+def pick_options(offered: dict[str, tuple[float, str]]) -> dict[str, tuple[float, str]]:
+    """The sizes of ``offered`` that stand as options of the question: the question holds the
+    options of ``OPTIONS_MAX`` less the two that say the researcher does not know or that only the
+    direction matters. A size a source states (the cited cards, then the field's convention) goes
+    first; with none, the share of the spread nearest the middle of the range. The rest stay in
+    the question text, in the plan's range and in its power curve."""
+    room = OPTIONS_MAX - 2
+    rest = sorted(
+        (i for i in offered if i not in (LITERATURE, CONVENTION)), key=lambda i: offered[i][0]
+    )
+    middle = rest[len(rest) // 2 :] + rest[: len(rest) // 2][::-1]
+    order = [i for i in (LITERATURE, CONVENTION) if i in offered] + middle
+    kept = set(order[:room])
+    return {i: v for i, v in offered.items() if i in kept}
+
+
+def _range_line(offered: dict[str, tuple[float, str]], powers: dict[str, str], unit: str) -> str:
+    """Every size code computed, with its source and power, for the text of the question."""
+    if len(offered) < 2:
+        return ""
+    parts = [
+        f"{value:g}{unit} ({words}{powers.get(i, '')})" for i, (value, words) in offered.items()
+    ]
+    return "Sizes code computed, for you to read against: " + "; ".join(parts) + "."
 
 
 def _points_lines(ws: Any, hid: str, event: str, share: float) -> list[str]:
@@ -288,12 +315,14 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     offered = choices(ctx, ws, hid, event)
     powers = _powers(ws, hid, offered, event)
     reference = _reference_line(ws, hid, event)
+    in_text = _range_line(offered, powers, f" {POINTS}" if event is not None else "")
+    standing = pick_options(offered)
     ask = Ask(
         header="Margin",
         action=ASK_MARGIN.name,
         text=frame(
             decision,
-            " ".join([*data, args.explanation.strip(), reference]).strip(),
+            " ".join([*data, args.explanation.strip(), in_text, reference]).strip(),
             SUGGESTED,
             OTHERWISE,
             MARGIN_MATTERS,
@@ -306,7 +335,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
                     description=f"{words}, computed by code{powers.get(option_id, '')}; you decide "
                     "whether it matters.",
                 )
-                for option_id, (value, words) in offered.items()
+                for option_id, (value, words) in standing.items()
             ),
             AskOption(
                 id=NOT_KNOWN,
@@ -329,7 +358,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         answer = ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("decision_rules",))
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
-    picked = offered.get(answer.option_id) if answer.by == "researcher" else None
+    picked = standing.get(answer.option_id) if answer.by == "researcher" else None
     typed = picked[0] if picked else _typed_margin(ctx, ws, hid, answer)
     applied = typed is not None and as_test_reads(ws, hid, typed, event) is not None
     if applied:

@@ -351,6 +351,48 @@ def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbi
         assert described.differences(ws, "H1") == ([], [])
 
 
+def _partition_views(sha, state):
+    from logos_contract.artifacts import PROJECT_VIEWS
+
+    part = {
+        "snapshot_sha256": sha,
+        "rows": "e" * 64,
+        "part": "confirmation",
+        "state": state,
+        "run_ids": ["run-earlier-0001"],
+        "count": 1,
+    }
+    return {
+        "schema": PROJECT_VIEWS,
+        "run_id": "run-now",
+        "snapshot_sha256": sha,
+        "partitions": [part],
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "confirmatory_offered"),
+    [
+        # the rows an earlier run opened cannot carry a confirmatory lock: the Platform refuses it
+        ("unsealed", False),
+        # control: rows only fixed by a lock, nothing opened, are still offered
+        ("sealed", True),
+    ],
+)
+def test_a_confirmatory_lock_is_not_offered_on_confirmation_rows_an_earlier_run_opened(
+    tmp_path, state, confirmatory_offered
+):
+    from logos_experiment_design.tools.lock import EXPLORE_ALL, OBJECT, lock_options
+
+    views = _partition_views(world.FILE_SHA, state)
+    _ctx, ws = world.world(tmp_path, chosen=("H1", "H2"), views=views)
+    with bound_workspace(ws):
+        ids = {o.id for o in lock_options(None)}
+    assert ("approve" in ids) is confirmatory_offered
+    assert (EXPLORE_ALL in ids) is (not confirmatory_offered)
+    assert OBJECT in ids
+
+
 def test_the_lock_question_counts_the_rows_the_split_drew_not_the_planned_share(tmp_path):
     from logos_experiment_design.tools.lock import _split_words
     from logos_experiment_design.workspace import part_rows

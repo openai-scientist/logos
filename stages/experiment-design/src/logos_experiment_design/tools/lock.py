@@ -732,6 +732,13 @@ def confirmation_spent(ws: Workspace) -> bool:
     return found is not None and found.state == "unsealed"
 
 
+def _spent_for_lock(ws: Workspace) -> bool:
+    """Whether a confirmatory lock is out of reach: the confirmation rows are spent and the
+    researcher has not chosen every row. The Platform refuses such a lock at the stage, so the
+    question offers the choices that remain."""
+    return confirmation_spent(ws) and split_kind(ws) != ALL_ROWS
+
+
 def partition_lines(ws: Workspace) -> list[str]:
     """The state of the confirmation rows and the reserve, from the partition ledger of the
     project views, so the researcher meets it before they lock. It states facts only: whether to
@@ -829,7 +836,8 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
             lines.append(say("more_in_report", lang, n=len(gaps) - _GATE_LIMITS))
     if reading := explanation.strip():
         lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
-    lines.append(say("you_decide", lang))
+    if not _spent_for_lock(ws):
+        lines.append(say("you_decide", lang))
     lines.append(say("lock_note", lang))
     return "\n".join(lines)
 
@@ -1032,14 +1040,18 @@ def lock_options(args: Any) -> list[AskOption]:
             label=say("option_object", lang),
             description=say("option_object_does", lang),
         ),
-        AskOption(
-            id=APPROVE,
-            label=say("option_lock", lang),
-            description=say("option_lock_does", lang),
-        ),
     ]
-    if confirmation_spent(current_workspace()) and split_kind(current_workspace()) != ALL_ROWS:
-        # the confirmation rows are spent: the researcher may lock the plan as exploratory
+    if not _spent_for_lock(current_workspace()):
+        options.append(
+            AskOption(
+                id=APPROVE,
+                label=say("option_lock", lang),
+                description=say("option_lock_does", lang),
+            )
+        )
+    else:
+        # the confirmation rows are spent: no confirmatory lock is offered, the researcher may
+        # lock the plan as exploratory
         options.append(
             AskOption(
                 id=EXPLORE_ALL,
