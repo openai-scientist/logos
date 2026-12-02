@@ -122,12 +122,18 @@ class HarnessState(BaseModel):
     decided: list[str] = Field(default_factory=list)
 
 
+def _put_name(seq: int) -> str:
+    """The name of the file of the ``seq``-th put. Not ``<name>.v<n>``: that is the name of a
+    workspace object's own version file, which readers of a step's objects scan."""
+    return f"{STATE}-put{seq}"
+
+
 def _read_versions(ctx: HarnessHost, state: HarnessState) -> bool:
     """Fill ``state.versions`` from the first ``state.put_seq`` version files; False when one is
     missing or unreadable (the state then cannot be trusted, as with an unreadable state file)."""
     versions: dict[str, list[Any]] = {}
     for seq in range(1, state.put_seq + 1):
-        row = ctx.load_step_state(f"{STATE}.v{seq}")
+        row = ctx.load_step_state(_put_name(seq))
         if row is None or "name" not in row:
             return False
         versions.setdefault(row["name"], []).append(row.get("value"))
@@ -189,7 +195,7 @@ class Journal:
         for name, versions in self.state.versions.items():
             for value in versions:
                 seq += 1
-                self._ctx.save_agent_state(f"{STATE}.v{seq}", {"name": name, "value": value})
+                self._ctx.save_agent_state(_put_name(seq), {"name": name, "value": value})
         self.state.put_seq = seq
 
     def record_version(self, name: str, value: Any) -> None:
@@ -199,7 +205,7 @@ class Journal:
         self.state.put_seq += 1
         if self._persist:
             self._ctx.save_agent_state(
-                f"{STATE}.v{self.state.put_seq}", {"name": name, "value": value}
+                _put_name(self.state.put_seq), {"name": name, "value": value}
             )
 
     def save(self) -> None:
