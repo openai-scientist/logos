@@ -160,7 +160,13 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
             build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
             rule = mapping(ws, "decision_rules")["H1"]
             states.append(rule["sesoi_state"])
-            assert assemble(ws).hypotheses[0]["decision_rule"]["sesoi_source"]
+            shown = assemble(ws).hypotheses[0]["decision_rule"]
+            assert shown["sesoi_source"]
+            # whether or not they gave a margin, the plan keeps every size and the power at each
+            assert shown["sesoi_range"]
+            assert [p["id"] for p in shown["power_curve"]["points"]] == [
+                p["id"] for p in shown["sesoi_range"]
+            ]
     assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
     assert states == ["not_asked", "asked_none", "stated"]
 

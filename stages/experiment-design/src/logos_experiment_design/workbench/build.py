@@ -615,10 +615,13 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     direction, and the plan names the gap."""
     from logos_experiment_design import sesoi_points  # noqa: PLC0415
     from logos_experiment_design.tools import margin  # noqa: PLC0415
+    from logos_experiment_design.tools.decision import _release_spread  # noqa: PLC0415
 
     hid = h["id"]
     # the points of the range and the power at each stay in the plan whether or not the researcher
-    # gave a margin: a result is read at each of them
+    # gave a margin: a result is read at each of them. The points rest on the released spread, which
+    # an earlier margin question made only in the run that asked it: a build releases it itself.
+    _release_spread(ctx, ws, hid)
     points = sesoi_points.sesoi_range(ws, hid)
     curve = sesoi_points.power_curve(ws, hid, points)
     # the margin is read from the researcher's record; a build writes nothing of it
