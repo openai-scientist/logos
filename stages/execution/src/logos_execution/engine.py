@@ -112,9 +112,18 @@ What you can do:
   project_brief, project_records and project_request reach the project's earlier work. note keeps
   what you must not lose in a long session.
 
-In an explore round work from the plan, snapshot and tree. Lock checks and confirmation receipts
-belong to the confirm round. Use analyze with the fork name to run a planned comparison when it
-can distinguish explanations. Read the tree between calls and end with choose_findings, once,
+In an explore round the job is to help the researcher understand why the estimate changes across
+analyses, not to run the planned forks and report them. Work from the plan, snapshot and tree; the
+planned forks are a starting point. The tree's "contrasts" give the range of each hypothesis's
+estimates, the nodes whose sign is not the planned one, and the covariates each node keeps, drops
+or adds. When the sign or the size moves between nodes, ask which covariate does it and why, and
+test that reading: analyze with your own code stratifies by a categorical column or refits with
+one covariate at a time, and describe shows the estimate per level of a column or the shape of a
+distribution on the exploration rows. An estimate that moves with one covariate is a finding for
+the researcher in its own right; say what moves it and how sure that reading is. Lock checks and
+confirmation receipts belong to the confirm round. Use analyze with the fork name to run a
+planned comparison when it can distinguish explanations. Read the tree between calls and end with
+choose_findings, once,
 with your proposal of 0 to 2 findings and your reasons. Their reply is the choice, never your
 proposal. Before you choose, look at what the choice rests on. When it rests on a fact only the
 researcher knows (the plan's decisions show which records come from a source or the researcher and
@@ -194,7 +203,9 @@ def _task(ctx: RunContext, ws: Workspace) -> str:
     language = NAMES.get(ctx.language, ctx.language)
     instructions = (
         'This is an explore round. Read "plan" with key "hypotheses" and with key "robustness" '
-        "for the planned comparisons, then investigate on the exploration rows."
+        "for the planned comparisons, then investigate on the exploration rows. The question to "
+        "answer is why the estimate changes across analyses; the planned comparisons are where "
+        "to start, and what you find beyond them is the point."
         if tree.explore_round(ws)
         else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )

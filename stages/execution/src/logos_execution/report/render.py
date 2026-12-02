@@ -89,6 +89,104 @@ def fmt_p(value: Any) -> str:
     return fmt(value)
 
 
+def _margin_lines(bundle: EvidenceBundle, hid: str) -> list[str]:
+    """The locked range of smallest effects of interest against the confirmatory interval: for each
+    point the bound of the interval on the predicted side and whether it clears the point. The
+    verdict is read against the plan's one margin; this table changes none."""
+    found = next(
+        (
+            e
+            for e in bundle.robustness
+            if e.get("kind") == "margin_sensitivity" and e["hypothesis_id"] == hid
+        ),
+        None,
+    )
+    if found is None:
+        return []
+    rows = [
+        [p["id"], p["value"], p["kind"], p["source"], p["bound"], p["clears"]]
+        for p in found["points"]
+    ]
+    return [
+        "",
+        f"Smallest effects of interest locked in the plan, against the {_LEVEL} interval "
+        f"(direction {fmt(found.get('direction'))}):",
+        "",
+        *_table(["Point", "Value", "Kind", "Source", "Interval bound", "Clears"], rows),
+    ]
+
+
+def _computed_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """Facts the run already holds, in one place and with no reading: the balance of each
+    covariate between the exposure groups, the detectable effect and the power at the locked
+    points, the falsification the plan wrote, the independence checks and the contrasts of the
+    exploration tree."""
+    lines = ["## What was computed", ""]
+    start = len(lines)
+    for figure in bundle.tables_and_figures:
+        if figure.get("kind") != "balance":
+            continue
+        rows = sorted(figure.get("rows") or [], key=lambda r: -abs(r["smd"]))
+        limit = figure.get("reference")
+        lines.append(
+            f"- Balance, {figure['figure_id']} (standardised difference, flagged above "
+            f"{fmt(limit)}):"
+        )
+        lines += [
+            f"  - {r['covariate']}: {fmt(r['smd'])}"
+            + (" (above)" if limit is not None and abs(r["smd"]) > limit else "")
+            for r in rows
+        ]
+    for hypothesis in plan.hypotheses:
+        rule = hypothesis.get("decision_rule") or {}
+        hid = hypothesis["id"]
+        if rule.get("mde") is not None:
+            lines.append(
+                f"- {hid}: detectable effect {fmt(rule['mde'])} at power "
+                f"{fmt(rule.get('mde_power'))}"
+            )
+        curve = rule.get("power_curve")
+        if isinstance(curve, dict):
+            curve = [{k: v} for k, v in curve.items()]
+        for point in curve if isinstance(curve, list) else []:
+            lines.append(
+                f"- {hid}: power at the locked points: "
+                + (_pairs(point) if isinstance(point, dict) else fmt(point))
+            )
+        if hypothesis.get("falsification"):
+            lines.append(
+                f"- {hid}: falsification written in the plan: {hypothesis['falsification']}"
+            )
+    for e in bundle.robustness:
+        if e.get("kind") == "negative_control":
+            state = "not computed" if e.get("estimate") is None else f"p value {fmt_p(e['p'])}"
+            lines.append(f"- {e['hypothesis_id']}: negative control, {state}")
+    for result in bundle.confirmatory_results:
+        for d in result.get("diagnostics") or []:
+            if d.get("check") == "few_clusters":
+                lines.append(
+                    f"- {result['experiment_id']}: independence check few_clusters, "
+                    f"value {fmt(d.get('value'))}, bad: {fmt(d.get('bad'))}"
+                )
+    tree = bundle.research_tree
+    for c in (tree.contrasts or []) if tree is not None else []:
+        span = c["range"]
+        lines.append(
+            f"- {c['hypothesis_id']}: estimates across {span['nodes']} exploration nodes range "
+            f"{fmt(span['min'])} to {fmt(span['max'])}; opposite to the planned direction: "
+            f"{fmt(c['opposite_to_planned'])}"
+        )
+        for n in c["nodes"]:
+            change = (
+                f"kept {fmt(n['covariates_kept'])}; dropped {fmt(n['covariates_dropped'])}; "
+                f"added {fmt(n['covariates_added'])}"
+                if "covariates_kept" in n
+                else f"reads beyond the program {fmt(n.get('reads_beyond_program'))}"
+            )
+            lines.append(f"  - {n['node_id']}: {fmt(n['estimate'])}; {change}")
+    return [*lines, ""] if len(lines) > start else []
+
+
 def _cell(value: Any) -> str:
     return fmt(value).replace("|", "\\|").replace("\n", " ")
 
@@ -643,6 +741,8 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
     if attempted := _attempted_sensitivity(bundle, lang):
         lines += ["", attempted]
     lines.append("")
+    for e in (e for e in entries if e.get("kind") == "negative_control_gap" and not e["variable"]):
+        lines.append(f"- Negative control for {e['hypothesis_id']}: none run; {fmt(e['reason'])}.")
     for e in (e for e in entries if e.get("kind") == "negative_control"):
         if e.get("estimate") is None:
             lines.append(
@@ -1438,15 +1538,19 @@ def results_md(
             results.get(verdict["experiment_id"]) or {},
             bundle.grade[verdict["hypothesis_id"]],
             plan_items.get(verdict["hypothesis_id"]) or {},
-            _adjustment_lines(
-                plan_items.get(verdict["hypothesis_id"]) or {},
-                results.get(verdict["experiment_id"]) or {},
-                plan,
-                bundle,
-            ),
+            [
+                *_adjustment_lines(
+                    plan_items.get(verdict["hypothesis_id"]) or {},
+                    results.get(verdict["experiment_id"]) or {},
+                    plan,
+                    bundle,
+                ),
+                *_margin_lines(bundle, verdict["hypothesis_id"]),
+            ],
         )
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
     out += _no_reading_lines(bundle.interpretation)
+    out += _computed_lines(bundle, plan)
     out += _evidence_lines(bundle, plan, language)
     out += _robustness_lines(bundle, language)
     out += _limit_lines(bundle, plan, language)

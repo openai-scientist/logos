@@ -1249,6 +1249,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "To choose, pick an option or type the numbers, for example 1 or 1,2.",
         "Để chọn, bấm một lựa chọn hoặc gõ số, ví dụ 1 hoặc 1,2.",
     ),
+    "choose_risk": (
+        "A reader of the exploration raised this risk ({severity}; a reading, not a computed "
+        "result): {risk}",
+        "Một người đọc phần khám phá nêu rủi ro này ({severity}; là nhận định, không phải kết "
+        "quả đã tính): {risk}",
+    ),
     "choose_retry": (
         "No valid number was typed: type 1 or 2 numbers from the list.",
         "Chưa có số hợp lệ: hãy gõ 1 hoặc 2 số trong danh sách.",

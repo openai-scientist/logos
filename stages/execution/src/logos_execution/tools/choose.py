@@ -12,13 +12,25 @@ touched. The numbers of each finding come from the tree, never from the proposal
 from __future__ import annotations
 
 import ast
+import asyncio
 import re
 from typing import Any
 
+from logos_contract.base import Severity
 from logos_engine import AskOption, Tool, observe
 from logos_engine.answering import OptionSets
+from logos_engine.budget import BudgetExhausted, StageCapReached
 from logos_engine.context import Answer, RunContext
-from logos_engine.harness import Actor, Ask, Workspace
+from logos_engine.harness import (
+    Actor,
+    Ask,
+    HarnessFinding,
+    Verification,
+    Workspace,
+    bound_workspace,
+    object_guard,
+)
+from logos_engine.harness.spec import REVIEW
 from pydantic import BaseModel, Field
 
 from logos_execution import explore, tree
@@ -33,6 +45,84 @@ MAX_CHOSEN, MAX_LISTED = 2, 6
 NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
 _REASONS_MAX = 400
+
+
+#: The object the exploration reviewer reads and the most characters of it.
+OBJECT, REVIEW_CHARS = "exploration", 60_000
+#: The most risks the question names.
+MAX_RISKS = 3
+REVIEW_DUTY = (
+    "Read the exploration round before the researcher chooses findings: the nodes of the tree with "
+    "their estimates, the contrasts (the range of estimates of each hypothesis, the nodes whose "
+    "sign is not the planned one, and the covariates each node keeps, drops or adds), and the "
+    "Engineer's proposal with its reasons. Look for: an estimate that changes sign or size between "
+    "nodes while the reasons treat the direction as settled or call it unstable without saying "
+    "which covariate moves it; a covariate that moves the estimate and was never examined on "
+    "its own; reasons that claim more than the nodes support; a finding offered that rests on "
+    "one node or one adjustment. Say what the researcher should weigh; do not say what to choose."
+)
+_REVIEW_TAXONOMY = {"unexplained_change", "unexamined_covariate", "overclaim", "thin_support"}
+
+
+def _exploration(args: ChooseArgs) -> Any:
+    def render(ws: Workspace) -> dict[str, Any] | None:
+        shown = tree.research_tree(ws)
+        return {
+            "nodes": [
+                {"node_id": n["node_id"], "status": n["status"], "line": n.get("line")}
+                for n in shown["nodes"]
+            ],
+            "contrasts": shown.get("contrasts") or [],
+            "proposal": {
+                "findings": list(args.findings),
+                "reasons": args.reasons,
+                "next_step": args.next_step,
+            },
+        }
+
+    return render
+
+
+async def _review(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> list[dict[str, Any]]:
+    """The findings of an independent reader of the exploration, each confirmed by its quote of the
+    tree, at most ``major``. They are stored in the stage's review object as known risks, named in
+    the question and returned to the agent; they block nothing. A reader that fails leaves a note
+    and no risk."""
+    reviewer = object_guard(
+        "the Exploration Reader",
+        _REVIEW_TAXONOMY,
+        REVIEW_DUTY,
+        _exploration(args),
+        object_name=OBJECT,
+        max_chars=REVIEW_CHARS,
+    )
+    found: list[HarnessFinding] = []
+    failed = ""
+    try:
+        with bound_workspace(ws):
+            for raw in await reviewer.review(ctx, None):
+                if raw.category not in _REVIEW_TAXONOMY or not raw.evidence.strip():
+                    continue
+                severity = Severity.major if raw.severity is Severity.blocking else raw.severity
+                capped = raw.model_copy(update={"severity": severity})
+                verdict = await reviewer.verify(ctx, capped)
+                found.append(capped.model_copy(update={"verification": verdict}))
+    except (BudgetExhausted, StageCapReached):
+        raise
+    except Exception as exc:  # noqa: BLE001 - a reader that fails is a stated gap, never a stop
+        failed = f"{type(exc).__name__}: {str(exc)[:200]}"
+    confirmed = [f for f in found if f.verification is Verification.confirmed]
+    dumped = [f.model_dump(mode="json") for f in confirmed]
+    put(
+        ws,
+        REVIEW,
+        {
+            "findings": [f.model_dump(mode="json") for f in found],
+            "known_risks": dumped,
+            **({"failed": failed} if failed else {}),
+        },
+    )
+    return dumped
 
 
 def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
@@ -109,7 +199,12 @@ def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
 
 
 def _text(
-    ws: Workspace, nodes: list[dict[str, Any]], proposed: list[int], reasons: str, retry: bool
+    ws: Workspace,
+    nodes: list[dict[str, Any]],
+    proposed: list[int],
+    reasons: str,
+    retry: bool,
+    risks: list[dict[str, Any]],
 ) -> str:
     lang = ws.ctx.language
     shown = tree.research_tree(ws)
@@ -138,6 +233,7 @@ def _ask(
     proposed: list[int],
     reasons: str,
     retry: bool = False,
+    risks: list[dict[str, Any]] | None = None,
 ) -> Ask | None:
     if not nodes:
         return None
@@ -169,7 +265,7 @@ def _ask(
     )
     return Ask(
         header="Phát hiện" if lang == "vi" else "Findings",
-        text=_text(ws, nodes, proposed, reasons, retry),
+        text=_text(ws, nodes, proposed, reasons, retry, risks or []),
         options=tuple(options),
         recommended=PROPOSAL if proposed else NONE,
         why=say("choose_why", lang),
@@ -325,7 +421,16 @@ def _precheck(ws: Workspace, args: ChooseArgs) -> str | None:
     return None
 
 
-def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
+def _risks(risks: list[dict[str, Any]]) -> dict[str, Any]:
+    """The reader's confirmed findings as the tool's answer, so the Engineer sees what was named."""
+    return (
+        {"reader_risks": [r["failure_scenario"] or r["evidence"] for r in risks]} if risks else {}
+    )
+
+
+def _choose(
+    ctx: RunContext, ws: Workspace, args: ChooseArgs, risks: list[dict[str, Any]]
+) -> dict[str, Any]:
     if not tree.explore_round(ws):
         return refuse("findings are chosen in an explore round; this round confirms")
     if reason := _precheck(ws, args):
@@ -341,12 +446,12 @@ def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
     }
     if not nodes:
         _put(ws, [], [], "code", "the tree kept no finding to confirm", proposal)
-        return {"ok": True, "chosen": []}
+        return {"ok": True, "chosen": [], **_risks(risks)}
     ids = [n["node_id"] for n in nodes]
     proposed = [ids.index(i) + 1 for i in args.findings]
     answer = None
     for attempt in range(2):
-        ask = _ask(ws, nodes, proposed, args.reasons, bool(attempt))
+        ask = _ask(ws, nodes, proposed, args.reasons, bool(attempt), risks)
         assert ask is not None  # nodes is not empty
         answer = ctx.ask(
             ask.text,
@@ -362,7 +467,7 @@ def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
             break
     if answer is None or answer.by != "researcher":
         _put(ws, nodes, [], "code", "no researcher answered the question", proposal)
-        return {"ok": True, "chosen": []}
+        return {"ok": True, "chosen": [], **_risks(risks)}
     if answer.option_id == NONE:
         _put(
             ws,
@@ -373,7 +478,7 @@ def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
             proposal,
             answer,
         )
-        return {"ok": True, "chosen": []}
+        return {"ok": True, "chosen": [], **_risks(risks)}
     if answer.option_id == PROPOSAL:
         picked = proposed
         why = "the researcher approved the proposed findings"
@@ -390,15 +495,24 @@ def _choose(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> dict[str, Any]:
             proposal,
             answer,
         )
-        return {"ok": True, "chosen": []}
+        return {"ok": True, "chosen": [], **_risks(risks)}
     _put(ws, nodes, picked, "researcher", why, proposal, answer)
     tree.mark_chosen(ws, chosen_ids(ws))
-    return {"ok": True, "chosen": chosen_of(ws), "next": "send_back_to_experiment_design"}
+    return {
+        "ok": True,
+        "chosen": chosen_of(ws),
+        "next": "send_back_to_experiment_design",
+        **_risks(risks),
+    }
 
 
 def choose_findings_tool(ws: Workspace) -> Tool[Any]:
-    def run(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
-        found = _choose(ctx, ws, args)
+    async def run(ctx: RunContext, args: ChooseArgs) -> dict[str, Any]:
+        if not tree.explore_round(ws) or _precheck(ws, args):
+            risks: list[dict[str, Any]] = []  # _choose refuses with its reason
+        else:
+            risks = await _review(ctx, ws, args)
+        found = await asyncio.to_thread(_choose, ctx, ws, args, risks)
         if found.get("ok"):
             observe("decision", [KEY])
         return found

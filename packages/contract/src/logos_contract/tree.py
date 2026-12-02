@@ -56,6 +56,10 @@ class ResearchTree(ContractModel):
     counts: dict[str, int] = Field(default_factory=dict)
     #: ``{method: "BH", tests: int}``: how many tests the p-values of the nodes were adjusted for.
     multiplicity: dict[str, Any] = Field(default_factory=dict)
+    #: Per hypothesis, numbers only, from estimates of the nodes above (exploration rows): the
+    #: range, the nodes whose sign is not the planned one, and the covariates each node keeps,
+    #: drops or adds against the main program. Absent on a tree saved without it.
+    contrasts: list[dict[str, Any]] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ChosenMethod(ContractModel):

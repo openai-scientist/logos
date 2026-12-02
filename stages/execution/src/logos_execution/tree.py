@@ -15,13 +15,21 @@ import json
 import math
 from typing import Any
 
+from logos_analysis.verdict import direction_of, sign_fact
 from logos_engine.harness import Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from logos_tables.fdr import benjamini_hochberg
 
 from logos_execution import names, search
-from logos_execution.workspace import limits_of, mapping, put
+from logos_execution.workspace import (
+    hypothesis_ids,
+    hypothesis_of,
+    limits_of,
+    mapping,
+    plan_of,
+    put,
+)
 
 KEY = "tree"
 INITIAL, TUNE, EXPLORE, ROBUST = "initial", "tune", "explore", "robust"
@@ -594,6 +602,60 @@ def counts_of(nodes: list[dict[str, Any]]) -> dict[str, int]:
     return {"tried": len(nodes) - by[OPEN], **by, "not_computed": unrun}
 
 
+def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per hypothesis, how the estimate moves across its computed nodes, as numbers only: the range,
+    the nodes whose sign is not the planned one, and for each node the covariates it keeps, drops
+    and adds against the main program (a node of code lists the columns it reads beyond the
+    program's). Every figure is an estimate already in the tree, computed on the exploration
+    rows."""
+    out = []
+    stored = state(ws)["nodes"]
+    for hid in hypothesis_ids(plan_of(ws)):
+        hypothesis = hypothesis_of(plan_of(ws), hid) or {}
+        main = hypothesis.get("program") or {}
+        base = list(main.get("covariates") or [])
+        planned = direction_of(hypothesis.get("decision_rule") or {})
+        rows = []
+        for public, node in zip(nodes, stored, strict=True):
+            estimate = public["estimate"]
+            if public["hypothesis_id"] != hid or public["status"] not in (GOOD, CHOSEN):
+                continue
+            if not isinstance(estimate, dict) or not isinstance(estimate.get("value"), int | float):
+                continue
+            value = float(estimate["value"])
+            row: dict[str, Any] = {
+                "node_id": public["node_id"],
+                "fork": node.get("fork"),
+                "estimate": value,
+                "ci_low": estimate.get("ci_low"),
+                "ci_high": estimate.get("ci_high"),
+                "sign": (value > 0) - (value < 0),
+                "differs_in_sign": sign_fact(value, planned) == "opposite",
+            }
+            if node["approach"] == REGISTRY:
+                own = list((node["program"] or main).get("covariates") or [])
+                row["covariates_kept"] = [c for c in own if c in base]
+                row["covariates_dropped"] = [c for c in base if c not in own]
+                row["covariates_added"] = [c for c in own if c not in base]
+            else:
+                row["reads_beyond_program"] = list(node.get("extra_columns") or [])
+            rows.append(row)
+        if not rows:
+            continue
+        values = [r["estimate"] for r in rows]
+        out.append(
+            {
+                "hypothesis_id": hid,
+                "planned_direction": planned or None,
+                "main_covariates": base,
+                "range": {"min": min(values), "max": max(values), "nodes": len(values)},
+                "opposite_to_planned": [r["node_id"] for r in rows if r["differs_in_sign"]],
+                "nodes": rows,
+            }
+        )
+    return out
+
+
 def research_tree(ws: Workspace) -> dict[str, Any]:
     """The whole tree as the contract's ``ResearchTree`` dump (by alias), or the same keys as a
     plain dict when the contract's model refuses it."""
@@ -606,6 +668,7 @@ def research_tree(ws: Workspace) -> dict[str, Any]:
         "nodes": nodes,
         "counts": counts_of(nodes),
         "multiplicity": {"method": "BH", "tests": tests},
+        "contrasts": contrasts_of(ws, nodes),
     }
     try:
         from logos_contract.tree import ResearchTree
