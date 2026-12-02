@@ -488,7 +488,8 @@ def _wrapped(
         hint = ht.hint(args) if ht.hint is not None else None
         text = ht.describe(args) if ht.describe is not None else None
         offered = list(ht.options(args) or []) if ht.options is not None else []
-        data = ht.data(args) if ht.data is not None else None
+        # a worker thread: the data may write a record whose publish waits on this event loop
+        data = await asyncio.to_thread(ht.data, args) if ht.data is not None else None
         present = pipeline.policy.presence is Presence.present
         queue = current_questions() if ht.answer_later and present else None
         # the entries this call makes are its own, whatever other call records beside it; a call
