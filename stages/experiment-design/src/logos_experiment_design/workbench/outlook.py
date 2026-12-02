@@ -35,8 +35,8 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    part_rows,
     population_choice,
-    split_of,
     variables_of,
 )
 
@@ -100,9 +100,8 @@ def projected(ws: Workspace, answer: dict[str, Any]) -> dict[str, Any] | None:
     se = (answer["ci_high"] - answer["ci_low"]) / (2 * _Z95)
     if not se > 0:
         return None
-    sizes = split_of(ws).get("sizes") or {}
-    exploration = answer.get("n_rows") or sizes.get("exploration")
-    confirmation = sizes.get("confirmation")
+    exploration = answer.get("n_rows") or part_rows(ws, "exploration", complete=True)
+    confirmation = part_rows(ws, "confirmation", complete=True)
     if exploration and confirmation:
         # The ratio of usable counts under the same usable fraction is the split size ratio.
         se *= math.sqrt(exploration / confirmation)

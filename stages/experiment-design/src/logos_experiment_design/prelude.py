@@ -293,7 +293,16 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         "split",
         {
             k: split.get(k)
-            for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
+            for k in (
+                "kind",
+                "fractions",
+                "sizes",
+                "parts",
+                "n_rows",
+                "n_complete",
+                "mask_digest",
+                "method",
+            )
         }
         | {
             "required_n": split.get("required_n"),

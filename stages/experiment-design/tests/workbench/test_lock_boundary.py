@@ -349,3 +349,24 @@ def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbi
             answer=world.researcher_answer(ws),
         )
         assert described.differences(ws, "H1") == ([], [])
+
+
+def test_the_lock_question_counts_the_rows_the_split_drew_not_the_planned_share(tmp_path):
+    from logos_experiment_design.tools.lock import _split_words
+    from logos_experiment_design.workspace import part_rows
+
+    _ctx, ws = world.world(tmp_path, chosen=("H1", "H2"))
+    with bound_workspace(ws):
+        put(
+            ws,
+            "split",
+            {
+                **mapping(ws, "split"),
+                "parts": {"confirmation": 2410, "reserve": 590},
+                "n_rows": world.N_ROWS,
+            },
+        )
+        assert part_rows(ws, "confirmation") == 2410  # drawn, not the planned 2400
+        assert part_rows(ws, "reserve") == 590
+        said = _split_words(ws)
+        assert "2410" in said and "2400" not in said

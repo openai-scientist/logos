@@ -23,7 +23,7 @@ from logos_experiment_design.tools.decision import (
     convention_value,
     literature_value,
 )
-from logos_experiment_design.workspace import hypothesis_of, limits_of, mapping, split_of
+from logos_experiment_design.workspace import hypothesis_of, limits_of, mapping, part_rows
 
 #: The shares of the spread of the outcome offered as points: small, conventional small, medium.
 SD_SHARES = (0.1, 0.2, 0.5)
@@ -106,7 +106,7 @@ def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[s
     if not points:
         return None
     program = mapping(ws, "programs").get(hid) or {}
-    rows = (split_of(ws).get("sizes") or {}).get("confirmation")
+    rows = part_rows(ws, "confirmation", complete=True)
     exposure = _numeric_exposure(ws, hid)
     columns = _spread_columns(ws, hid)
     spreads = {

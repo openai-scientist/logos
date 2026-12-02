@@ -50,6 +50,7 @@ from logos_experiment_design.workspace import (
     mapping,
     margin_said,
     no_split,
+    part_rows,
     put,
     round_of,
     split_kind,
@@ -289,7 +290,7 @@ def _covariates(ws: Workspace, hid: str) -> list[str]:
 
 def _split_words(ws: Workspace) -> str:
     split = split_of(ws)
-    fractions, sizes = split.get("fractions") or {}, split.get("sizes") or {}
+    fractions = split.get("fractions") or {}
     lang = ws.ctx.language
     if split_kind(ws) == ALL_ROWS:
         return say("split_all_rows", lang)
@@ -297,10 +298,11 @@ def _split_words(ws: Workspace) -> str:
         return say("split_none", lang)
     parts = [
         f"{name} {round(share * 100)}%"
-        + (say("rows_count", lang, n=sizes[name]) if name in sizes else "")
+        + (say("rows_count", lang, n=n) if (n := part_rows(ws, name)) is not None else "")
         for name, share in fractions.items()
     ]
-    return ", ".join(parts) + (say("split_counted", lang) if sizes else "")
+    incomplete = split.get("n_rows") is not None and split.get("n_rows") != split.get("n_complete")
+    return ", ".join(parts) + (say("split_counted", lang) if incomplete else "")
 
 
 def _unit_lines(ws: Workspace, hid: str) -> list[str]:
@@ -749,7 +751,7 @@ def partition_lines(ws: Workspace) -> list[str]:
         ]
     else:
         lines = [say("partition_sealed", lang)]
-    if reserve := (split_of(ws).get("sizes") or {}).get("reserve"):
+    if reserve := part_rows(ws, "reserve"):
         lines.append(say("partition_reserve", lang, n=reserve))
     return lines
 
@@ -768,7 +770,7 @@ def partition_facts(ws: Workspace) -> dict[str, Any] | None:
         "confirmation": state,
         "earlier_runs": found.count if found else 0,
         "own_runs": len(found.run_ids) if found else 0,
-        "reserve_rows": (split_of(ws).get("sizes") or {}).get("reserve") or 0,
+        "reserve_rows": part_rows(ws, "reserve") or 0,
         "every_row_choice": split_kind(ws) == ALL_ROWS,
         "words": partition_lines(ws),
     }

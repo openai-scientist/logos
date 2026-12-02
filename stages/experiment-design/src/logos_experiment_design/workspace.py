@@ -283,8 +283,7 @@ def exploration_rows(ws: Workspace) -> int | None:
     counts = [int(a["n_rows"]) for a in (ws.get("first_answers") or {}).values() if a.get("n_rows")]
     if counts:
         return max(counts)
-    size = (split_of(ws).get("sizes") or {}).get("exploration")
-    return int(size) if size else None
+    return part_rows(ws, "exploration") or None
 
 
 SPLIT_CHOICE = "split_choice"
@@ -295,6 +294,20 @@ def split_choice_of(ws: Workspace) -> dict[str, Any]:
     """The researcher's answer about the split (``{kind, option, power, reason}``); empty until
     they answered. Only a researcher's recorded reply counts."""
     return dict(ws.get(SPLIT_CHOICE) or {})
+
+
+def part_rows(ws: Workspace, name: str, *, complete: bool = False) -> int | None:
+    """The rows the split drew into ``name``, as the dataset stage counted them, else the planned
+    share. ``complete`` asks for the rows a test can use: when some rows of the file miss a cell
+    of the question, the drawn count would overstate them, so the planned share of the complete
+    rows is the count. None when neither is known."""
+    split = split_of(ws)
+    drawn, planned = (split.get("parts") or {}).get(name), (split.get("sizes") or {}).get(name)
+    incomplete = split.get("n_rows") is not None and split.get("n_rows") != split.get("n_complete")
+    if complete and incomplete and planned:
+        return int(planned)
+    found = drawn if drawn is not None else planned
+    return None if found is None else int(found)
 
 
 def split_kind(ws: Workspace) -> str:

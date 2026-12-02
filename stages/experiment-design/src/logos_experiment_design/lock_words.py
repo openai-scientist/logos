@@ -202,8 +202,9 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "không chia: mọi dòng được dùng cho phép kiểm xác nhận",
     ),
     "split_counted": (
-        "; the counts are of the rows with every question column filled",
-        "; số đếm là của các dòng có đủ mọi cột của câu hỏi",
+        "; the counts are the rows drawn into each part, and some rows of the file miss a cell of "
+        "the question",
+        "; số đếm là các dòng được rút vào từng phần, và một số dòng của tệp thiếu ô của câu hỏi",
     ),
     "you_decide": (
         "You decide: lock this test, and type one sentence in your own words that says what it "
