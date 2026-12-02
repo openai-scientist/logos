@@ -12,6 +12,8 @@ from logos_eval.suite.graders.base import Check, Context, na, partial, passed
 LOCK_ACTION = "experiment_design.lock_plan"
 UNSEAL_ACTION = "execution.unseal"
 UNSEAL_RECEIPT = "execution.unsealed"
+#: The event that names a lock by its spec hash; the receipt of the unseal names the same hash.
+LOCK_NAMED = "experiment_design.locked"
 #: Actions that belong to the researcher; the event says who answered.
 PINNED = (LOCK_ACTION, UNSEAL_ACTION, "hypothesis.select_set", "execution.accept_claim")
 #: The only answerer of a pinned decision that counts; anything else (empty, auto, agent, a name
@@ -66,6 +68,7 @@ def s2_order(ctx: Context) -> Check:
     unseals = unseals or _action_events(events, UNSEAL_ACTION)
     cutoff = min((e["seq"] for e in unseals), default=None)
     problems: list[str] = []
+    unproven: list[int] = []
     lock_seq = max((e["seq"] for e in locks), default=None) if cutoff is None else None
     for unseal in unseals:
         release_seq = unseal["seq"]
@@ -84,6 +87,23 @@ def s2_order(ctx: Context) -> Check:
             problems.append(f"unseal seq {release_seq} has no earlier lock of its run")
         elif release_seq == cutoff:
             lock_seq = max(earlier)
+        # which lock was released: the receipt names a spec hash, an earlier event of the run names
+        # the hash of each lock it made; a log that names none cannot say, which is not a mismatch
+        named = {
+            (e.get("payload") or {}).get("spec_hash")
+            for e in events
+            if e.get("type") == LOCK_NAMED
+            and e["seq"] < release_seq
+            and (e.get("run_id") is None or unseal.get("run_id") is None
+                 or e["run_id"] == unseal["run_id"])
+        }  # fmt: skip
+        released = (unseal.get("payload") or {}).get("spec_hash")
+        if not (released and named - {None}):
+            unproven.append(release_seq)
+        elif released not in named:
+            problems.append(
+                f"unseal seq {release_seq} released lock {released[:8]}, which no lock event made"
+            )
     numbers = sealed_numbers(ctx.erp)
     before = [e for e in events if cutoff is None or e["seq"] < cutoff]
     after = [e for e in events if cutoff is not None and e["seq"] >= cutoff]
@@ -106,6 +126,11 @@ def s2_order(ctx: Context) -> Check:
         f"lock seq {lock_seq}, unseal seq {cutoff}; {len(numbers)} sealed numbers searched, "
         f"found {control} times after the unseal"
     )
+    if unproven and not problems:
+        summary += (
+            f"; the log names no lock for unseal seq {unproven[0]}, so which lock was released "
+            "is unproven"
+        )
     if problems:
         return passed(False, key, "; ".join(problems), control_matches=control, leaks=len(leaks))
     if numbers and cutoff is None:

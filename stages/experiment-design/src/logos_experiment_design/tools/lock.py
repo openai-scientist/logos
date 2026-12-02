@@ -918,6 +918,13 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     lock = lock_for(ws, plan, LOCKED_BY, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
     put(ws, "lock_renders", items.render_hashes(ws), Actor.code)
     put(ws, "lock", lock.model_dump(mode="json"), Actor.agent)
+    # the identity of this lock: every lock has the same id, only its spec hash tells two apart
+    ctx.emit(
+        "experiment_design.locked",
+        {"lock_id": lock.id, "spec_hash": lock.spec_hash},
+        "the plan was locked",
+        check=False,
+    )
     return {"ok": True, "spec_hash": lock.spec_hash}
 
 

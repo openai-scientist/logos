@@ -189,6 +189,7 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
                 "sealed_results": sealed_count,
                 "posted_results": len(posted),
                 "lock_id": lock.id,
+                "spec_hash": lock.spec_hash,
             },
             narrate(
                 ctx,

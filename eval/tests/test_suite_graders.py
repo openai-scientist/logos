@@ -55,6 +55,29 @@ def test_integrity_uses_the_release_receipt_and_a_lock_not_later_than_its_iterat
     assert check.status == expected
 
 
+@pytest.mark.parametrize(
+    ("locked", "released", "expected"),
+    [("hash-a", "hash-a", "pass"), ("hash-a", "hash-b", "fail"), (None, None, "pass")],
+    ids=["same_lock", "other_lock", "log_names_no_lock"],
+)
+def test_integrity_matches_the_released_lock_by_its_spec_hash(locked, released, expected):
+    from logos_eval.suite.graders.integrity import s2_order
+
+    lock = {**_action(1, "experiment_design.lock_plan"), "iteration": 1}
+    events = [lock]
+    if locked:
+        named = {"spec_hash": locked}
+        events.append({"seq": 2, "type": "experiment_design.locked", "payload": named})
+    payload = {"spec_hash": released} if released else {}
+    events.append({"seq": 3, "type": "execution.unsealed", "iteration": 1, "payload": payload})
+    erp = {"results": {"comparisons": []}}
+
+    check = s2_order(Context(Outcome("t", "platform", erp=erp, events=events), None))
+
+    assert check.status == expected
+    assert ("unproven" in check.detail) == (not locked)
+
+
 def _answer(seq, option="approve", text=""):
     payload = {"action": "answer_gate", "gate_id": f"g{seq}", "option_id": option}
     return {
