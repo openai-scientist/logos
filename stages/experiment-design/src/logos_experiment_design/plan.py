@@ -393,7 +393,9 @@ def rivals_of(
             late = [str(c) for c in rival.get("after_exposure") or []]
         statement = str(rival.get("statement") or "")
         extra: dict[str, Any] = {"settled_by": why} if why else {}
-        told = rival_tests.test_of(rival, forks, untested or {})
+        told = rival_tests.test_of(rival, forks, untested or {}, named=by is None)
+        # what the hypothesis stage judged of a rival it named: kept beside the plan's own test
+        said = {k: rival[k] for k in ("distinguishable", "distinguishing_note") if k in rival}
         if confounder and not named and named_causes:
             statement = (
                 "A cause of both that no column of the table measures, such as "
@@ -410,6 +412,7 @@ def rivals_of(
                 # absent unless the records settle a reverse order
                 **extra,
                 **({"test": told} if told else {}),
+                **(said if by is None else {}),
                 # absent for a rival the hypothesis stage named, so such a plan keeps its hash
                 **({"by": by} if by else {}),
             }

@@ -18,7 +18,6 @@ from management.research.models import ProjectRecord, ResearchRun, RunArtifact, 
 from management.research.partitions import partition_views
 from management.research.platform_settings import load_platform_settings
 from management.research.project_record import (
-    PLAN_ENGINE_KEY,
     backfill_project,
     earlier_tries,
     snapshot_of,
@@ -111,7 +110,7 @@ async def build_project_views(
             ]
         ledger = await partition_views(db, run, snapshot_of(run))
         earlier = (
-            earlier_entries(await earlier_tries(db, app_state, run, stage_key), PLAN_ENGINE_KEY)
+            earlier_entries(await earlier_tries(db, app_state, run, stage_key))
             if stage_key is not None
             else []
         )

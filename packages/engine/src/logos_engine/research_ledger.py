@@ -24,6 +24,7 @@ from logos_contract.handoff_decisions import (
     COLUMN_TIME,
     COLUMN_TYPE,
     COLUMN_UNIT,
+    COVARIATE_ROLE,
     EXPLORATION_SEEN,
     FITNESS,
     FORK,
@@ -71,6 +72,10 @@ UNSEAL = "unseal"
 #: The kinds of record whose entry shows the agent's own reason (the contract's ``SEALED_KINDS``
 #: are the kinds that rest on a confirmatory result).
 _REASONED = frozenset({FORK, RIVAL_JUDGEMENT})
+#: The kinds whose entry shows the reason the record holds: the above and a covariate's role, whose
+#: reason is the agent's reading of its parts. Only ``_REASONED`` kinds are judgements a later try
+#: of the same stage answers (``earlier_judgements``).
+_SHOWN_REASON = _REASONED | {COVARIATE_ROLE}
 #: The kinds of record that read the data or the documents; every other kind is a decision.
 _FACT_KINDS = frozenset(
     {
@@ -131,7 +136,7 @@ def _from_decisions(records: Sequence[Decision]) -> list[LedgerEntry]:
             at=r.at,
             supersedes=replaced.get(r.id),
             stage=r.stage,
-            reason=r.reason if r.kind in _REASONED and r.reason else None,
+            reason=r.reason if r.kind in _SHOWN_REASON and r.reason else None,
         )
         for r in records
     ]

@@ -175,6 +175,10 @@ class PlanRival(_Open):
     columns: list[str] = Field(default_factory=list)
     handled: bool | None = None
     settled_by: str | None = None
+    #: What the hypothesis stage judged of a rival it named: whether the table can tell it from the
+    #: hypothesis, and why. Left out for a rival that stage did not name.
+    distinguishable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    distinguishing_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HypothesisPlan(_Open):

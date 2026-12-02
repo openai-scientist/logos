@@ -992,16 +992,25 @@ def _sent_back_words(decision: StageDecision | None) -> str | None:
     return "\n".join([*words, *found]) or None
 
 
+#: The stages whose redo reads its own earlier ledger entries, each with the schema of the object
+#: it publishes that carries the ``ledger``: the design stage's plan, the hypothesis stage's set.
+LEDGER_OBJECTS = {
+    PLAN_ENGINE_KEY: PLAN_SCHEMA,
+    HYPOTHESIS_HYPOTHESES.split(".")[0]: HANDOFF_SCHEMAS[HypothesisSet],
+}
+
+
 async def earlier_tries(db, app_state, run: ResearchRun, stage_key: str) -> list[EarlierTry]:
-    """The earlier tries of ``stage_key`` in this run that published an experiment design plan and
-    were replaced (superseded, failed or stopped): each with the research ledger of its plan, read
-    from the stored artifact, and the send-back that started the next try."""
+    """The earlier tries of ``stage_key`` in this run that published the object of their stage
+    that carries the research ledger (``LEDGER_OBJECTS``) and were replaced (superseded, failed or
+    stopped): each with the ledger of that object, read from the stored artifact, and the
+    send-back that started the next try."""
     rows = (
         await db.scalars(
             select(StageRun).where(
                 StageRun.research_run_id == run.id,
                 StageRun.stage_key == stage_key,
-                StageRun.engine_key == PLAN_ENGINE_KEY,
+                StageRun.engine_key.in_(tuple(LEDGER_OBJECTS)),
                 StageRun.status.in_(("SUPERSEDED", "FAILED", "STOPPED")),
             )
         )
@@ -1009,7 +1018,10 @@ async def earlier_tries(db, app_state, run: ResearchRun, stage_key: str) -> list
     found = []
     for row in rows:
         try:
-            raw = json.loads(await _body(app_state, await _latest(db, row, PLAN_SCHEMA)) or b"{}")
+            raw = json.loads(
+                await _body(app_state, await _latest(db, row, LEDGER_OBJECTS[row.engine_key]))
+                or b"{}"
+            )
         except (OSError, ValueError):
             continue
         ledger = raw.get("ledger") if isinstance(raw, dict) else None
@@ -1019,7 +1031,7 @@ async def earlier_tries(db, app_state, run: ResearchRun, stage_key: str) -> list
             select(StageRun.origin_decision_id).where(StageRun.prior_stage_run_id == row.id)
         )
         sent = await db.get(StageDecision, origin) if origin is not None else None
-        found.append(EarlierTry(row.iteration, ledger, _sent_back_words(sent)))
+        found.append(EarlierTry(row.iteration, ledger, _sent_back_words(sent), row.engine_key))
     return found
 
 

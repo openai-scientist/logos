@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from logos_contract import NOTE_MAX_CHARS
 
 from management.research.project_record import note_refusal
@@ -280,17 +281,27 @@ def an_entry(subject, **more):
     }
 
 
-def test_a_redo_reads_the_agents_earlier_judgements_and_never_a_sealed_entry():
+@pytest.mark.parametrize(
+    ("stage", "kept", "reason"),
+    [
+        ("experiment_design", "fork:H1:drop plant", "plant is a mediator"),
+        ("hypothesis", "covariate_role:H1:age", "age is fixed before the exposure"),
+    ],
+)
+def test_a_redo_reads_the_agents_earlier_judgements_and_never_a_sealed_entry(stage, kept, reason):
+    other = "hypothesis" if stage == "experiment_design" else "experiment_design"
     ledger = [
-        an_entry("fork:H1:drop plant", reason="plant is a mediator"),
-        an_entry("claim:H1"),
-        an_entry("answer_selected:H1"),
-        an_entry("fork:H2:old", iteration=1),  # an entry the earlier try itself took from before
+        an_entry(kept, reason=reason, stage=stage),
+        an_entry("claim:H1", stage=stage),
+        an_entry("answer_selected:H1", stage=stage),
+        # an entry the earlier try itself took from before
+        an_entry("fork:H2:old", iteration=1, stage=stage),
+        an_entry("fork:H3:theirs", stage=other),  # another stage's entry
     ]
 
-    shown = earlier_entries([EarlierTry(2, ledger, "the rival is untested")], "experiment_design")
+    shown = earlier_entries([EarlierTry(2, ledger, "the rival is untested", stage)])
 
     assert [(e.id, e.iteration, e.sent_back) for e in shown] == [
-        ("i2:fork:H1:drop plant", 2, "the rival is untested")
+        (f"i2:{kept}", 2, "the rival is untested")
     ]
-    assert shown[0].reason == "plant is a mediator"
+    assert shown[0].reason == reason

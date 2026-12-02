@@ -496,10 +496,13 @@ class EarlierTry(NamedTuple):
     iteration: int
     ledger: Sequence[Any]
     sent_back: str | None
+    #: The engine of the stage that ran the try (its entries carry this as their ``stage``).
+    engine: str = ""
 
 
-def earlier_entries(tries: Iterable[EarlierTry], stage: str) -> list[LedgerEntry]:
-    """The agent's own entries of ``stage`` in the ledgers of its earlier tries, oldest try first,
+def earlier_entries(tries: Iterable[EarlierTry], stage: str | None = None) -> list[LedgerEntry]:
+    """The agent's own entries of ``stage`` (default: the stage of each try) in the ledgers of its
+    earlier tries, oldest try first,
     each marked with its try's iteration and send-back, and an id that names the try (the ids of
     one try repeat in the next). S2: an entry that rests on a confirmatory result (``SEALED_KINDS``)
     is never here. An entry an earlier try itself took from a still earlier one stays with that
@@ -512,7 +515,7 @@ def earlier_entries(tries: Iterable[EarlierTry], stage: str) -> list[LedgerEntry
                 e = LedgerEntry.model_validate(raw)
             except ValidationError:
                 continue
-            if e.by != "agent" or e.stage != stage or e.iteration is not None:
+            if e.by != "agent" or e.stage != (stage or earlier.engine) or e.iteration is not None:
                 continue
             if e.subject.partition(":")[0] in SEALED_KINDS:
                 continue

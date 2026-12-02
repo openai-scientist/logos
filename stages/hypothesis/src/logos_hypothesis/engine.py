@@ -47,6 +47,7 @@ from logos_engine.harness import (
     Workspace,
     agent_fix,
     earlier_orders,
+    load_views,
     to_engine_spec,
 )
 from pydantic import BaseModel
@@ -234,8 +235,10 @@ What you must keep:
   not choose the covariates. Argue a third variable only from its parts (can the exposure change
   it, can the outcome change it, can it change the exposure, can it change the outcome, and when
   it is fixed relative to the exposure), each from how the column is made or from a card, or say
-  you assume it; cannot_tell is a valid answer. Rivals hold the causes no column measures, and
-  the researcher says what a third column is.
+  you assume it; cannot_tell is a valid answer. When you start this stage again, entries of
+  "research_ledger" that carry an iteration are your own role readings from the earlier try, with
+  your reason: nothing applies them; argue the role again to keep it, change it or drop it.
+  Rivals hold the causes no column measures, and the researcher says what a third column is.
 - The object "exploration_notes" holds what the researcher asked of the exploration rows, and
   "exploration_scans" the pairs that clear the false discovery rate, with their rank and direction
   and never their size. A hypothesis built from either says so and stays exploratory. Propose none
@@ -292,7 +295,8 @@ def _prelude_snapshot(ctx: RunContext, ws: Workspace) -> None:
     except ValueError as exc:  # JSON errors and pydantic's ValidationError
         raise StepError(INVALID_PARAMS, f"the dataset snapshot is not valid: {exc}") from exc
     ws.put("snapshot", snapshot.model_dump(mode="json"), Actor.code)
-    research_ledger.seed(ws, snapshot.ledger)
+    views = load_views(ctx)
+    research_ledger.seed(ws, snapshot.ledger, views.earlier_entries if views is not None else ())
     _seed_earlier_orders(ctx, ws, snapshot)
 
 
