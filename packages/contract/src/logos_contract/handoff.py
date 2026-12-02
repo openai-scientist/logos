@@ -16,7 +16,7 @@ from .handoff_dataset import (
     SensitivityRequest,
     Timeline,
 )
-from .handoff_decisions import Decision, LedgerEntry
+from .handoff_decisions import Decision, EarlierJudgement, LedgerEntry
 from .handoff_finding import ResearchFinding
 from .tree import ResearchTree
 
@@ -650,6 +650,12 @@ class AnalysisPlan(HandoffObject):
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: A redo's account of each judgement an earlier try of this stage made (a fork, a rival
+    #: judgement): kept, revised or not kept. Left out when empty, so a plan without it keeps its
+    #: hash.
+    earlier_judgements: list[EarlierJudgement] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: ``confirm``: the plan is for a confirmatory test on the confirmation rows, and the seal is
     #: written when it is accepted. ``explore``: the plan is for a search on the exploration rows
     #: only; no seal is written. Left out when ``confirm``, so a plan without it keeps its hash.

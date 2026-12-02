@@ -34,6 +34,7 @@ from logos_contract.handoff_decisions import (
     TIME_TIERS,
     UNMEASURED_CAUSE,
     Decision,
+    LedgerEntry,
     RoleParts,
     code_added_subject,
     in_force,
@@ -160,6 +161,13 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
         for r in found
     ]
     return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
+
+
+def earlier_entries(ctx: RunContext) -> list[LedgerEntry]:
+    """The agent's forks and rival judgements of the earlier tries of this stage in the run, as the
+    Platform keeps them; empty without views. Context only: none is applied to the workspace."""
+    views = load_views(ctx)
+    return list(views.earlier_entries) if views is not None else []
 
 
 def objected(ws: Workspace, kind: str, subject: str) -> bool:

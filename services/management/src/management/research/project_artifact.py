@@ -17,8 +17,13 @@ from management.research.case import load
 from management.research.models import ProjectRecord, ResearchRun, RunArtifact, StageRun
 from management.research.partitions import partition_views
 from management.research.platform_settings import load_platform_settings
-from management.research.project_record import backfill_project, snapshot_of
-from management.research.project_views import build_views
+from management.research.project_record import (
+    PLAN_ENGINE_KEY,
+    backfill_project,
+    earlier_tries,
+    snapshot_of,
+)
+from management.research.project_views import build_views, earlier_entries
 
 logger = logging.getLogger(__name__)
 
@@ -105,9 +110,15 @@ async def build_project_views(
                 or (r.kind == "premise" and str(r.stage_run_id) in own)
             ]
         ledger = await partition_views(db, run, snapshot_of(run))
-        if not records and not ledger:
+        earlier = (
+            earlier_entries(await earlier_tries(db, app_state, run, stage_key), PLAN_ENGINE_KEY)
+            if stage_key is not None
+            else []
+        )
+        if not records and not ledger and not earlier:
             return None
-        return await _assemble(db, run, records, own, stage_key, ledger)
+        views = await _assemble(db, run, records, own, stage_key, ledger)
+        return views.model_copy(update={"earlier_entries": earlier})
     except Exception as exc:
         logger.exception("project views of run %s could not be built", run.id)
         return ProjectViews(

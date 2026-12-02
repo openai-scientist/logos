@@ -239,7 +239,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
-    research_ledger.seed(ws, hypothesis_set.ledger)
+    research_ledger.seed(ws, hypothesis_set.ledger, ledger.earlier_entries(ctx))
     if hypothesis_set.evidence_cards:
         put(ws, "evidence_cards", hypothesis_set.evidence_cards, Actor.code)
     put(ws, "hypotheses", hypotheses, Actor.code)

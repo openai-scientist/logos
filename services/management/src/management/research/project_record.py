@@ -64,6 +64,7 @@ from management.research.project_views import (
     EXPOSURE_SCREEN,
     SETTLED_KINDS,
     SUBGROUP_SCAN,
+    EarlierTry,
     is_code_added_set,
     is_standing_covariate,
     settled_premises,
@@ -975,6 +976,51 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                     exposure=exposure,
                     raw=raw,
                 )
+
+
+def _sent_back_words(decision: StageDecision | None) -> str | None:
+    """The note and the findings of a send-back, in the words they were sent with."""
+    if decision is None or decision.action != "send_back":
+        return None
+    payload = decision.payload or {}
+    found = [
+        f"{f.get('severity') or 'finding'}: {f['issue']}"
+        for f in payload.get("findings") or []
+        if isinstance(f, dict) and f.get("issue")
+    ]
+    words = [str(payload["note"]).strip()] if payload.get("note") else []
+    return "\n".join([*words, *found]) or None
+
+
+async def earlier_tries(db, app_state, run: ResearchRun, stage_key: str) -> list[EarlierTry]:
+    """The earlier tries of ``stage_key`` in this run that published an experiment design plan and
+    were replaced (superseded, failed or stopped): each with the research ledger of its plan, read
+    from the stored artifact, and the send-back that started the next try."""
+    rows = (
+        await db.scalars(
+            select(StageRun).where(
+                StageRun.research_run_id == run.id,
+                StageRun.stage_key == stage_key,
+                StageRun.engine_key == PLAN_ENGINE_KEY,
+                StageRun.status.in_(("SUPERSEDED", "FAILED", "STOPPED")),
+            )
+        )
+    ).all()
+    found = []
+    for row in rows:
+        try:
+            raw = json.loads(await _body(app_state, await _latest(db, row, PLAN_SCHEMA)) or b"{}")
+        except (OSError, ValueError):
+            continue
+        ledger = raw.get("ledger") if isinstance(raw, dict) else None
+        if not isinstance(ledger, list) or not ledger:
+            continue
+        origin = await db.scalar(
+            select(StageRun.origin_decision_id).where(StageRun.prior_stage_run_id == row.id)
+        )
+        sent = await db.get(StageDecision, origin) if origin is not None else None
+        found.append(EarlierTry(row.iteration, ledger, _sent_back_words(sent)))
+    return found
 
 
 def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:

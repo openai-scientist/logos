@@ -9,7 +9,7 @@ from typing import Any, Literal
 from logos_analysis import rival_contrast
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AnalysisFamily, RowFilter
-from logos_contract.handoff_decisions import ROWS_KEPT
+from logos_contract.handoff_decisions import FORK, RIVAL_JUDGEMENT, ROWS_KEPT, rival_subject
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
@@ -250,6 +250,26 @@ class ForkArgs(BaseModel):
     )
 
 
+def _judge_rival(ws: Any, hid: str, words: str, value: dict[str, Any], reason: str) -> None:
+    """Record the agent's judgement of how a rival is told from its hypothesis, so a later try of
+    the stage reads it in the research ledger."""
+    ledger.write(
+        ws,
+        kind=RIVAL_JUDGEMENT,
+        subject=rival_subject(hid, words),
+        value=value,
+        by="agent",
+        reason=reason.strip(),
+    )
+
+
+def _record_fork(ws: Any, hid: str, name: str, value: dict[str, Any], reason: str) -> None:
+    """Record the agent's fork (or its removal) in the stage's records, for the same reason."""
+    ledger.write(
+        ws, kind=FORK, subject=f"{hid}:{name}", value=value, by="agent", reason=reason.strip()
+    )
+
+
 def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
     """Record, or take away, the agent's reason that no design tells a rival from its hypothesis."""
     hid = args.hypothesis_id
@@ -258,7 +278,8 @@ def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
         return refuse(_unknown_rival(ws, hid))
     held = rival_tests.untested(ws, hid)
     if args.remove:
-        held.pop(rival_tests.key_of(words), None)
+        if held.pop(rival_tests.key_of(words), None) is not None:
+            _judge_rival(ws, hid, words, {"removed": True}, args.no_test_reason)
     else:
         if len(args.no_test_reason.strip()) < 20:
             return refuse("give the reason in a plain sentence")
@@ -266,6 +287,13 @@ def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
             "statement": words,
             "reason": args.no_test_reason.strip(),
         }
+        _judge_rival(
+            ws,
+            hid,
+            words,
+            {"statement": words, "test": {"none": args.no_test_reason.strip()}},
+            args.no_test_reason,
+        )
     _put(ws, rival_tests.UNTESTED, hid, held or None)
     return accepted(
         hypothesis_id=hid,
@@ -313,7 +341,10 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         return refuse("name the design")
     held = choices.fork_choices(ws, hid)
     if args.remove:
-        held.pop(args.name, None)
+        if (gone := held.pop(args.name, None)) is not None:
+            _record_fork(ws, hid, args.name, {"removed": True}, args.reason)
+            if said := (gone.get("rival") or {}).get("statement"):
+                _judge_rival(ws, hid, said, {"removed": True}, args.reason)
     else:
         overrides: dict[str, Any] = {}
         if args.family is not None:
@@ -353,7 +384,26 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
             **({"rival": tells} if tells else {}),
             **({"purpose": purpose} if purpose else {}),
         }
+        _record_fork(
+            ws,
+            hid,
+            args.name,
+            {
+                "name": args.name,
+                "change": args.change.strip(),
+                "overrides": overrides,
+                **({"rival": tells["statement"]} if tells else {}),
+            },
+            args.reason,
+        )
         if tells:
+            _judge_rival(
+                ws,
+                hid,
+                tells["statement"],
+                {"statement": tells["statement"], "test": {"fork": args.name}},
+                args.reason,
+            )
             untested = rival_tests.untested(ws, hid)
             if untested.pop(rival_tests.key_of(tells["statement"]), None) is not None:
                 _put(ws, rival_tests.UNTESTED, hid, untested or None)

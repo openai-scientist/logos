@@ -125,6 +125,9 @@ and the objects, what the design must separate: a column the exposure changes (a
 adjusting hides) from one that causes both ends (which leaving out biases); a column both ends
 cause (a collider, which adjusting opens); a column whose definition overlaps the outcome's.
 Say which of these you could tell, how, and what the data cannot settle.
+When you start this stage again, entries of "research_ledger" that carry an iteration are your own
+forks and rival judgements from the earlier try, with your reason and what sent it back. Nothing
+applies them: make one again to keep it, change it, or leave it out; the plan lists which.
 Tell the researcher what the design can show and what it cannot: who it speaks for, what it
 adjusts for and what stays unadjusted, what the first answer suggests and why it is only a hint.
 When the researcher is ready, call lock_plan with two or three plain sentences that read the

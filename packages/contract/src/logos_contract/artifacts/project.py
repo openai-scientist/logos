@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from logos_contract.base import PROJECT_VIEWS, ContractModel
-from logos_contract.handoff_decisions import Decision
+from logos_contract.handoff_decisions import Decision, LedgerEntry
 
 __all__ = [
     "ANSWER_KEPT",
@@ -308,6 +308,13 @@ class ProjectViews(ContractModel):
     #: The premises the same researcher settled on this run's dataset file in other runs of the
     #: project, the newest per kind and subject; empty while the run has no file.
     premises: list[SettledPremise] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The ledger entries the agent of the viewing stage wrote in earlier tries of the same stage
+    #: in this run (its forks and rival judgements), each with its ``iteration`` and the
+    #: ``sent_back`` finding that ended that try. Never an entry that rests on a confirmatory
+    #: result. A stage reads them as context: it keeps, revises or drops each.
+    earlier_entries: list[LedgerEntry] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: The open requests addressed to the viewing scope (or to every scope that reads them).
     requests: list[ProjectRecordView] = Field(
         default_factory=list, exclude_if=lambda value: not value

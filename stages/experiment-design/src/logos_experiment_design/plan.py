@@ -802,6 +802,7 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         # the set's records with their present status, then the design's own
         decisions=ledger.records(ws),
         ledger=research_ledger.carry(ws),
+        earlier_judgements=research_ledger.earlier_judgements(ws),
     )
 
 

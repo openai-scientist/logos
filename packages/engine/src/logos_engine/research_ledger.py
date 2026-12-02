@@ -19,8 +19,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from logos_contract.handoff_decisions import (
-    ANSWER_SELECTED,
-    CLAIM,
     COLUMN_MEANING,
     COLUMN_MEASURE,
     COLUMN_TIME,
@@ -28,13 +26,17 @@ from logos_contract.handoff_decisions import (
     COLUMN_UNIT,
     EXPLORATION_SEEN,
     FITNESS,
-    NEXT_STEP,
+    FORK,
     ORIGIN_PART,
     QUESTION_COLUMN,
+    RIVAL_JUDGEMENT,
+    SEALED_KINDS,
     SENSITIVE,
     UNMEASURED_CAUSE,
     Decision,
+    EarlierJudgement,
     LedgerEntry,
+    in_force,
 )
 
 from logos_engine import decisions
@@ -52,6 +54,7 @@ __all__ = [
     "UNSEAL",
     "Entry",
     "carry",
+    "earlier_judgements",
     "entries",
     "finding_entries",
     "hypothesis_entries",
@@ -65,8 +68,9 @@ Entry = LedgerEntry
 OBJECT = "research_ledger"
 #: The Execution stage's object that exists only after a valid Unseal.
 UNSEAL = "unseal"
-#: The kinds of record that rest on a confirmatory result.
-SEALED_KINDS = frozenset({CLAIM, NEXT_STEP, ANSWER_SELECTED, "finding"})
+#: The kinds of record whose entry shows the agent's own reason (the contract's ``SEALED_KINDS``
+#: are the kinds that rest on a confirmatory result).
+_REASONED = frozenset({FORK, RIVAL_JUDGEMENT})
 #: The kinds of record that read the data or the documents; every other kind is a decision.
 _FACT_KINDS = frozenset(
     {
@@ -89,10 +93,14 @@ def _digest(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).casefold().encode()).hexdigest()[:10]
 
 
-def seed(ws: Workspace, upstream: Iterable[Any]) -> None:
-    """Keep the entries the upstream hand-off carried (``LedgerEntry`` or their dumps), once: a
-    stage that already holds its object (a resumed run) is not seeded again."""
-    held = [LedgerEntry.model_validate(e).model_dump(mode="json") for e in upstream]
+def seed(ws: Workspace, upstream: Iterable[Any], earlier: Iterable[Any] = ()) -> None:
+    """Keep the entries the upstream hand-off carried (``LedgerEntry`` or their dumps), then the
+    entries of earlier tries of this stage (``earlier``), once: a stage that already holds its
+    object (a resumed run) is not seeded again. They are context for the agent: nothing here
+    applies them. S2: an earlier entry that rests on a confirmatory result (``_sealed``) is not
+    kept, as the agent reads this object as it is stored."""
+    kept = [e for e in map(LedgerEntry.model_validate, earlier) if not _sealed(ws, e)]
+    held = [LedgerEntry.model_validate(e).model_dump(mode="json") for e in [*upstream, *kept]]
     if held and ws.get(OBJECT) is None:
         ws.put(OBJECT, held, Actor.code)
 
@@ -123,6 +131,7 @@ def _from_decisions(records: Sequence[Decision]) -> list[LedgerEntry]:
             at=r.at,
             supersedes=replaced.get(r.id),
             stage=r.stage,
+            reason=r.reason if r.kind in _REASONED and r.reason else None,
         )
         for r in records
     ]
@@ -399,3 +408,33 @@ def carry(
 ) -> list[dict[str, Any]]:
     """The entries the stage's hand-off publishes (``ledger``), as dumps."""
     return [e.model_dump(mode="json") for e in entries(ws, limits, case)]
+
+
+def earlier_judgements(ws: Workspace) -> list[EarlierJudgement]:
+    """What this try did with each judgement an earlier try of the stage made (a seeded entry of a
+    reasoned kind that still stood, with its ``iteration``), read from the records this try wrote:
+    the same value again is ``kept``, another value ``revised``, and none, or a record that
+    withdraws it, ``not_kept``, with the reason the agent gave. Prose is never read."""
+    now = decisions.of_workspace(ws)
+    found = []
+    for e in (LedgerEntry.model_validate(x) for x in ws.get(OBJECT) or []):
+        kind, _, subject = e.subject.partition(":")
+        if e.iteration is None or kind not in _REASONED or e.state == "none":
+            continue
+        if isinstance(e.value, Mapping) and e.value.get("removed"):
+            continue
+        current = in_force(now, kind, subject)
+        if current is None or (isinstance(current.value, Mapping) and current.value.get("removed")):
+            status = "not_kept"
+        else:
+            status = "kept" if current.value == e.value else "revised"
+        found.append(
+            EarlierJudgement(
+                entry_id=e.id,
+                subject=e.subject,
+                iteration=e.iteration,
+                status=status,
+                reason=(current.reason if current is not None else "") or None,
+            )
+        )
+    return found

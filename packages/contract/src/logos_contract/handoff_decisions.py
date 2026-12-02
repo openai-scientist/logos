@@ -89,6 +89,10 @@ __all__ = [
     "QUESTION_KIND",
     "QUESTION_KINDS",
     "RIVAL",
+    "FORK",
+    "RIVAL_JUDGEMENT",
+    "SEALED_KINDS",
+    "EarlierJudgement",
     "SENSITIVE",
     "STATUS_RANK",
     "STUDENT_FORECAST",
@@ -170,6 +174,15 @@ UNMEASURED_CAUSE = "unmeasured_cause"
 #: subject ``rival_subject(hypothesis id, statement)``. The plan merges each record in force into
 #: the rivals of its hypothesis, with who wrote it.
 RIVAL = "rival"
+#: A comparison design the agent made for a hypothesis (a fork): the value is ``{"name",
+#: "change", "overrides", "rival"?}``, the subject ``<hypothesis id>:<name>``. A removed fork is
+#: the same subject with ``{"removed": true}``.
+FORK = "fork"
+#: What the agent judged of how a rival of a hypothesis is told from it: the value is
+#: ``{"statement", "test"}`` where ``test`` is ``{"fork": name}`` for a design that tells it, or
+#: ``{"none": reason}`` when the table cannot; the subject is ``rival_subject(hypothesis id,
+#: statement)``. A withdrawn judgement is the same subject with ``{"removed": true}``.
+RIVAL_JUDGEMENT = "rival_judgement"
 #: The gaps of the evidence map the review works on; the subject is ``gaps``.
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
@@ -214,6 +227,9 @@ EXPLORATION_SEEN = "exploration_seen"
 #: A confirmed finding of a stage's review that names no record, written by code with what was
 #: done about it: ``{"severity", "issue", "target", "outcome"}``; the subject is its challenge id.
 REVIEW_FINDING = "review_finding"
+#: The subject kinds of a ledger entry that rest on a confirmatory result: a claim, a next step, a
+#: selected answer and a finding. No reader sees one before a valid Unseal.
+SEALED_KINDS = frozenset({CLAIM, NEXT_STEP, ANSWER_SELECTED, "finding"})
 
 #: The decisions the researcher may own, by kind, each with why it is theirs. A record
 #: ``by="researcher"`` of any other kind is not written as theirs: the agent or code records it and
@@ -695,6 +711,24 @@ class LedgerEntry(ContractModel):
     request_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
     request_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     request_entry: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For a ``fork`` or a ``rival_judgement``: why the agent made it, in its words.
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For an entry of an earlier try of the same stage in this run: which iteration made it, and
+    #: the send-back note or finding that ended that try, when there was one.
+    iteration: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    sent_back: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class EarlierJudgement(ContractModel):
+    """What a redo did with one judgement of an earlier try of its stage (a ``LedgerEntry`` of the
+    redo's own ledger by ``entry_id``): ``kept`` as it was, ``revised`` to another value, or
+    ``not_kept``, with the agent's reason when it gave one. Read from the records the redo wrote."""
+
+    entry_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    iteration: int
+    status: Literal["kept", "revised", "not_kept"]
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: How strong a status is, for the record in force.

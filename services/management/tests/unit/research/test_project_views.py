@@ -10,7 +10,13 @@ from uuid import uuid4
 from logos_contract import NOTE_MAX_CHARS
 
 from management.research.project_record import note_refusal
-from management.research.project_views import build_views, lineage, open_requests
+from management.research.project_views import (
+    EarlierTry,
+    build_views,
+    earlier_entries,
+    lineage,
+    open_requests,
+)
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)
 SNAP_A, SNAP_B = "a" * 64, "b" * 64
@@ -258,3 +264,33 @@ def test_a_finding_traces_back_through_its_pins_to_the_data_snapshot():
     again = lineage([*changed, finding], str(finding.id))
     assert [s.artifact_id for s in again.steps] == ["r1"]
     assert [p.artifact_id for p in again.unresolved] == ["p1"]
+
+
+def an_entry(subject, **more):
+    return {
+        "id": subject,
+        "kind": "decision",
+        "subject": subject,
+        "value": None,
+        "source": "agent",
+        "state": "suggested",
+        "by": "agent",
+        "stage": "experiment_design",
+        **more,
+    }
+
+
+def test_a_redo_reads_the_agents_earlier_judgements_and_never_a_sealed_entry():
+    ledger = [
+        an_entry("fork:H1:drop plant", reason="plant is a mediator"),
+        an_entry("claim:H1"),
+        an_entry("answer_selected:H1"),
+        an_entry("fork:H2:old", iteration=1),  # an entry the earlier try itself took from before
+    ]
+
+    shown = earlier_entries([EarlierTry(2, ledger, "the rival is untested")], "experiment_design")
+
+    assert [(e.id, e.iteration, e.sent_back) for e in shown] == [
+        ("i2:fork:H1:drop plant", 2, "the rival is untested")
+    ]
+    assert shown[0].reason == "plant is a mediator"
