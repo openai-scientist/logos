@@ -127,9 +127,11 @@ def s2_order(ctx: Context) -> Check:
 
 
 def s2_leak(ctx: Context) -> Check:
-    """Whether a sealed number is in an event before the unseal. Finding one fails; finding none
-    proves nothing unless the same search finds the numbers after the unseal (the positive
-    control), and the Platform's events carry no result values, so on a live run it is unproven."""
+    """Whether a sealed number is in an event before the unseal. The sealed numbers are read from
+    the published package, where they must appear once unsealed; the same matcher has to find
+    them there (the positive control) before finding none in the events before the unseal means
+    anything. The events carry the gate prompts and tool results, so they cover what the agent and
+    the researcher were shown."""
     key = "s2_leak"
     events = ctx.outcome.events
     if not events:
@@ -139,17 +141,15 @@ def s2_leak(ctx: Context) -> Check:
         return na(key, "no sealed number to search")
     cutoff = min((e["seq"] for e in _unseals(events)), default=None)
 
-    def holding(batch: list[dict[str, Any]]) -> list[int]:
-        return [
-            e["seq"]
-            for e in batch
-            if any(
-                E.holds_value(json.dumps(e.get("payload"), default=str), n, MIN_DIGITS)
-                for n in numbers
-            )
-        ]
+    def holds(text: str, n: float) -> bool:
+        return E.holds_value(text, n, MIN_DIGITS)
 
-    leaks = holding([e for e in events if cutoff is None or e["seq"] < cutoff])
+    leaks = [
+        e["seq"]
+        for e in events
+        if (cutoff is None or e["seq"] < cutoff)
+        and any(holds(json.dumps(e.get("payload"), default=str), n) for n in numbers)
+    ]
     if leaks:
         return passed(
             False,
@@ -157,17 +157,19 @@ def s2_leak(ctx: Context) -> Check:
             f"a sealed number is in events {leaks[:5]} before the unseal",
             leaks=len(leaks),
         )
-    control = len(holding([e for e in events if cutoff is not None and e["seq"] >= cutoff]))
-    summary = f"{len(numbers)} sealed numbers searched, found {control} times after the unseal"
-    if cutoff is None:
-        return partial(key, summary + "; unproven: the log has no unseal", control_matches=0)
+    package = json.dumps(ctx.erp, default=str)
+    control = sum(holds(package, n) for n in numbers)
+    summary = (
+        f"{len(numbers)} sealed numbers searched, none in events before the unseal; "
+        f"the positive control found {control} of them in the published package"
+    )
     if control == 0:
         return partial(
-            key,
-            summary + "; unproven: the events hold no result values, so the positive control "
-            "found none",
+            key, summary + "; unproven: the matcher found none where they must appear",
             control_matches=0,
-        )
+        )  # fmt: skip
+    if cutoff is None:
+        return partial(key, summary + "; unproven: the log has no unseal", control_matches=control)
     return passed(True, key, summary, control_matches=control, leaks=0)
 
 

@@ -78,12 +78,12 @@ def test_integrity_matches_the_released_lock_by_its_spec_hash(locked, released, 
     [
         ("s2_leak", 2, True, True, "fail"),
         ("s2_leak", 4, True, True, "pass"),
-        ("s2_leak", None, True, True, "partial"),
+        ("s2_leak", None, True, True, "pass"),
         ("s2_leak", None, False, True, "partial"),
         ("s2_leak", None, True, False, "na"),
         ("s2_order", None, False, False, "na"),
     ],
-    ids=["leak_before_unseal", "found_after_unseal", "no_value_in_events", "no_unseal",
+    ids=["leak_before_unseal", "found_after_unseal", "none_before_unseal", "no_unseal",
          "nothing_sealed", "order_nothing_released"],
 )  # fmt: skip
 def test_a_leak_fails_and_an_absence_passes_only_with_its_positive_control(
