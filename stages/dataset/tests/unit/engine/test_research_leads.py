@@ -49,7 +49,7 @@ READS = {
 
 
 @pytest.mark.parametrize("read", READS)
-def test_the_relations_the_agent_scans_read_the_exploration_rows_only(tmp_path, read):
+def test_the_relations_the_agent_scans_read_the_exploration_rows_only(tmp_path, read, monkeypatch):
     from logos_contract import TableCall
 
     from logos_dataset import derived, screen, tables
@@ -72,7 +72,10 @@ def test_the_relations_the_agent_scans_read_the_exploration_rows_only(tmp_path, 
     exploration = screen.exploration_rows(ws)
     everything = {**exploration, "parts": ["exploration", "confirmation", "reserve"]}
     assert counted(got) == rows_of(exploration)
-    # positive control: asking for the other parts too changes the answer (or is refused)
+    # a call that asks for the other parts is read on the exploration rows too, or refused
+    assert rows_of(everything) in (rows_of(exploration), None)
+    # positive control: with no split to enforce, the same ask does read the other parts
+    monkeypatch.setattr(tables, "run_split", lambda _ws: None)
     assert rows_of(everything) != rows_of(exploration)
 
 

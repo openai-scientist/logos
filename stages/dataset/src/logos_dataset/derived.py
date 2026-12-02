@@ -408,9 +408,10 @@ def _rule_id(rule: dict[str, Any]) -> str:
 
 def refresh_cross_rules(ctx: RunContext, ws: Workspace) -> None:
     """Find the rules between columns that the table suggests for the columns of the question, and
-    run them as data checks. The outcome is read only through its empty cells. Nothing changes when
-    the question, the columns and their kinds are as the last search left them. A column that only
-    says who the question is about is a filter and anchors no rule, so the answer to who the
+    run them as data checks. The outcome is read only through its empty cells, and once the table
+    has a split every value is read on its exploration rows (``tables.answered``). Nothing changes
+    when the question, the columns and their kinds are as the last search left them. A column that
+    only says who the question is about is a filter and anchors no rule, so the answer to who the
     question is about searches nothing again."""
     anchors = complete_columns(ws)
     if not anchors:
@@ -454,7 +455,11 @@ def refresh_cross_rules(ctx: RunContext, ws: Workspace) -> None:
         "ordinal_max_levels": limits.ordinal_max_levels,
     }
     steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
-    inputs = digest([args, [s for s in steps if s["kind"] == KEEP_WORD]])
+    # once the table has a split the rules are read on its exploration rows, so a new split reads
+    # them again
+    split = tables.run_split(ws)
+    kept = [s for s in steps if s["kind"] == KEEP_WORD]
+    inputs = digest([args, kept, *([split] if split else [])])
     stored = ws.get("cross_rules") or {}
     if stored.get("inputs") == inputs:
         return

@@ -18,6 +18,7 @@ from logos_contract import TableCall, TableRecipe
 from logos_contract.handoff_dataset import MIXED_UNIT, NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, Finding
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
+from logos_tables.screening.registry import MASK_ONLY_CHECKS
 from logos_tables.split import EXPLORATION, PART_NAMES
 
 from logos_dataset import gaps, tables
@@ -34,7 +35,6 @@ from logos_dataset.workspace import (
     put_anomalies,
     put_findings,
     question_rows,
-    sources_of,
     survey_design,
 )
 
@@ -206,19 +206,8 @@ def exploration_rows(ws: Workspace) -> dict[str, Any] | None:
     relate a column to an outcome see the exploration rows only; None while no split is stored.
     The outcomes are the ones the split was drawn with: the draw tells the copies by them, so any
     other list gives other rows."""
-    split = ws.get("split")
-    if not split or not split.get("fractions"):
-        return None
-    sha = next((s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY), None)
-    if sha is None:
-        return None
-    return {
-        "seed_sha256": sha,
-        "fractions": split["fractions"],
-        "unit_column": split.get("unit_column"),
-        "outcomes": list(split.get("outcomes") or []),
-        "parts": [PART_NAMES[EXPLORATION]],
-    }
+    split = tables.run_split(ws)
+    return None if split is None else {**split, "parts": [PART_NAMES[EXPLORATION]]}
 
 
 def no_value_names(variables: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -240,11 +229,20 @@ def finding_id(check_id: str, columns: list[str], statistic: str | None = None) 
 
 
 def _finding(
-    entry: dict[str, Any], outcomes: Sequence[str] = (), floor_ceiling_share: float | None = None
+    entry: dict[str, Any],
+    outcomes: Sequence[str] = (),
+    floor_ceiling_share: float | None = None,
+    value_rows: Sequence[str] = (),
 ) -> Finding:
+    """The finding of ``entry``. With ``value_rows`` (the parts of the split the screening read
+    values on) the text says which rows a check that reads values was computed on; a check that
+    reads only empty cells counts them on every row."""
     statistic = (entry.get("statistic") or {}).get("name")
     named = finding_id(entry["check_id"], entry["columns"], statistic)
-    return Finding(id=named, text=sentence(entry, outcomes, floor_ceiling_share), **entry)
+    text = sentence(entry, outcomes, floor_ceiling_share)
+    if value_rows and entry["check_id"] not in MASK_ONLY_CHECKS:
+        text += f" Computed on the {' and '.join(value_rows)} rows of the split only."
+    return Finding(id=named, text=text, **entry)
 
 
 def _missing_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
@@ -295,9 +293,10 @@ def record(ws: Workspace, answer: dict[str, Any]) -> None:
     found = screened.get("findings", [])
     outcomes = declared_outcomes(ws)
     share = ws.ctx.settings.floor_ceiling_share
+    value_rows = screened.get("value_rows") or []
     put_findings(
         ws,
-        [gaps.with_reading(ws, _finding(e, outcomes, share)) for e in found],
+        [gaps.with_reading(ws, _finding(e, outcomes, share, value_rows)) for e in found],
         drop_prefix=PREFIX,
     )
     put_anomalies(

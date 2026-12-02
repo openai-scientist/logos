@@ -409,7 +409,7 @@ class Flow:
     def url(self, run_id, tail=""):
         return f"{PROJECTS}/{self.projects[run_id]}/runs/{run_id}{tail}"
 
-    async def start(self, pipeline):
+    async def start(self, pipeline, mode=None):
         """A run of `pipeline` in a project of its own, so no other run shapes its inputs."""
         project = await create_project(self.client, self.session)
         version = (await upload_dataset(self.client, self.session, project["id"])).json()["data"][
@@ -424,6 +424,7 @@ class Flow:
                 "dataset_version_id": version["id"],
                 "problem": "Does study time affect exam performance?",
                 "intent": {"kind": "test", "text": "Check whether study time explains scores"},
+                **({"interaction_mode": mode} if mode else {}),
             },
             headers=self.headers,
         )
@@ -618,6 +619,45 @@ async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can
     (stop,) = await handoff_stops(flow, explored)
     assert stop["target_stage_key"] == "experiment_design"
     assert stop["repair"] is None
+
+
+async def test_an_auto_run_that_explored_stops_at_the_design_stage_for_the_researcher(flow):
+    chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
+    execution = flow.fakes["execution"]
+    execution.extra_artifacts = []
+    execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    run = await flow.start("research", mode="auto")
+    for key in RESEARCH:
+        row = await flow.newest(run, key)
+        await flow.fakes[key].open_review_gate(row.engine_run_id)  # auto: publishes at once
+        if key != "execution":
+            body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
+            accepted = await flow.client.post(
+                flow.url(run, f"/stages/{row.id}/accept"), json=body, headers=flow.headers
+            )
+            assert accepted.status_code == 200, accepted.text
+
+    events = (await flow.client.get(flow.url(run, "/events"))).json()["data"]
+    (stop,) = await handoff_stops(flow, run)
+    assert stop["target_stage_key"] == "experiment_design"
+    assert await flow.run_status(run) != "completed"
+    ended = [
+        e
+        for e in events
+        if e["type"] == "decision.recorded" and e["payload"].get("action") == "end"
+    ]
+    assert ended == []
+
+    sender = await flow.newest(run, "execution")
+    sent = await flow.client.post(
+        flow.url(run, f"/stages/{sender.id}/send-back"),
+        json={"target_stage_key": "experiment_design", "note": "lock it", "artifact_ids": []},
+        headers=flow.headers,
+    )
+    assert sent.status_code == 200, sent.text
+    design = await flow.newest(run, "experiment_design")
+    assert design.config_snapshot["inputs"]["chosen_findings"] == [chosen]
+    assert await flow.run_status(run) not in {"completed", "failed"}
 
 
 @pytest.mark.parametrize("broken", ["dataset", "hypothesis", "experiment_design", "execution"])

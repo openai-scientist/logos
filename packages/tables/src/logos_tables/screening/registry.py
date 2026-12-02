@@ -4,7 +4,11 @@ A check is given the values of an outcome only when it declares so. ``own_column
 that reads each column alone, so an outcome's values relate to nothing but themselves;
 ``reads_outcome`` is for the check that relates a column to an outcome on purpose. Every other check
 is given a table in which each filled cell of an outcome is one constant: it can see that an outcome
-is missing on a row, and it cannot see what the outcome is."""
+is missing on a row, and it cannot see what the outcome is.
+
+With ``rows`` (the exploration part of the split) every check that reads values reads those rows
+alone, since any column may be an outcome; a check that reads only which cells are empty
+(``mask_only``) counts them on every row."""
 
 from __future__ import annotations
 
@@ -141,12 +145,19 @@ def _outcome_zero_missing(table: Table) -> list[Found]:
 
 
 CHECKS: tuple[Check, ...] = (
-    Check("value_completeness", COMPLETENESS, MINOR, _value_completeness, own_column=True),
+    Check(
+        "value_completeness",
+        COMPLETENESS,
+        MINOR,
+        _value_completeness,
+        own_column=True,
+        mask_only=True,
+    ),
     Check("leakage", PLAUSIBILITY, MAJOR, _leakage, reads_outcome=True),
     Check("outcome_zero_missing", PLAUSIBILITY, MAJOR, _outcome_zero_missing, reads_outcome=True),
     Check("order_unconfirmed", PLAUSIBILITY, MINOR, _order_unconfirmed, reads_outcome=True),
-    Check("missing_pattern", COMPLETENESS, MINOR, completeness.missing_patterns),
-    Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing),
+    Check("missing_pattern", COMPLETENESS, MINOR, completeness.missing_patterns, mask_only=True),
+    Check("co_missing", COMPLETENESS, MINOR, completeness.co_missing, mask_only=True),
     Check("little_mcar", COMPLETENESS, MAJOR, completeness.little_mcar),
     Check("missing_model", COMPLETENESS, MAJOR, completeness.missing_model),
     Check(GATED_MISSING, COMPLETENESS, MINOR, completeness.gated_missing),
@@ -173,6 +184,8 @@ CHECKS: tuple[Check, ...] = (
     Check("linear_combination", PLAUSIBILITY, MAJOR, structure.linear_combination),
     Check("positivity", PLAUSIBILITY, MAJOR, structure.positivity),
 )
+#: The checks that read only which cells are empty: they count them on every row of the table.
+MASK_ONLY_CHECKS = frozenset(c.id for c in CHECKS if c.mask_only)
 
 
 def _typed(
@@ -271,7 +284,7 @@ def _entry(check: Check, hit: Hit | Clear, min_cell: int) -> Answer:
 
 
 def _readable_rows(typed: pd.DataFrame, raw: pd.DataFrame, a: ScreeningArgs) -> pd.DataFrame:
-    """The rows a check that reads an outcome may see: those of the parts ``a.rows`` names, or every
+    """The rows a check that reads values may see: those of the parts ``a.rows`` names, or every
     row when none are named. The parts are drawn from the cells as the file gave them, as every
     other operation draws them, so the parts are the same parts."""
     return typed if a.rows is None else typed.loc[_part_rows(raw, a.rows).index]
@@ -289,27 +302,33 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     if a.rows is not None and a.rows.unit_column not in (None, *map(str, frame.columns)):
         return {"error": UNKNOWN_COLUMN}
     typed = _typed(frame, a.numeric, a.missing_codes)
-    table, gate_skips = _gated(_prepared(typed, a))
-    single, skipped = _shapes_of(_single_columns(typed, frame, table))
+    # every value is read on the rows ``a.rows`` names; a check that reads only which cells are
+    # empty counts them on every row
+    readable = _readable_rows(typed, frame, a)
+    raw = frame if a.rows is None else frame.loc[readable.index]
+    table, gate_skips = _gated(_prepared(readable, a))
+    single, skipped = _shapes_of(_single_columns(readable, raw, table))
+    whole = table if a.rows is None else _prepared(typed, a)
+    whole_single = single if a.rows is None else _single_columns(typed, frame, whole)
     skipped += gate_skips
     shapes_failed = bool(skipped)
     findings: list[Answer] = []
     read_clear: list[Answer] = []  # what a check read and found nothing in: no finding, no gap
     running = [c for c in CHECKS if not (shapes_failed and c.needs_shapes)]
 
-    readable = _readable_rows(typed, frame, a)
-
     def views(check: Check) -> Table:
+        if check.mask_only:
+            return whole_single if check.own_column else whole
         view = single if check.own_column else table
         return replace(view, frame=readable) if check.reads_outcome else view
 
     unreadable = a.rows is not None and readable.empty
 
     def run(check: Check) -> list[Found]:
-        if unreadable and check.reads_outcome:
-            # a check that reads an outcome has no row to read: it did not judge, which is not the
+        if unreadable and not check.mask_only:
+            # a check that reads values has no row to read: it did not judge, which is not the
             # same as finding nothing
-            return [Skip([], NO_EXPLORATION_ROWS)] if a.outcomes else []
+            return [Skip([], NO_EXPLORATION_ROWS)] if a.outcomes or not check.reads_outcome else []
         return _results(check, views(check))
 
     # the checks only read their table: with threads they run side by side, and their results are
@@ -336,9 +355,12 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
             else:
                 findings.append(_entry(check, item, a.min_cell))
     shapes = [{"column": c, "kind": kind} for c, kind in single.shapes.items()]
+    # the parts every check but those of ``MASK_ONLY_CHECKS`` read values on
+    parts = {} if a.rows is None else {"value_rows": list(a.rows.parts)}
     return {
         "screening": {
             "rows": len(typed),
+            **parts,
             "shapes": shapes,
             "findings": findings,
             "read_clear": read_clear,

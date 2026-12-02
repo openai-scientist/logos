@@ -34,7 +34,13 @@ from logos_tables.tiers import (
 )
 
 from logos_dataset import local, progress
-from logos_dataset.workspace import columns_of, declared_outcomes, question_rows, sources_of
+from logos_dataset.workspace import (
+    PRIMARY,
+    columns_of,
+    declared_outcomes,
+    question_rows,
+    sources_of,
+)
 
 _KEPT = 4  # frames held in memory at once
 _lock = threading.Lock()
@@ -146,6 +152,9 @@ def answered(
             calls=asked,
             outcome=outcomes[0] if outcomes else None,
             exposure=exposure,
+            # once the primary table has a split, the values of every column are read on its
+            # exploration rows: until the question names an outcome any column may be one
+            split=run_split(ws) if source_id == PRIMARY else None,
         )
         with progress.reporting(ctx, asked[0].op):
             if source["location"] == "local":
@@ -157,6 +166,24 @@ def answered(
                 answers = answer_screened(read_table(ctx, source_id, kept), request)
     found = iter(answers)
     return [{"error": REFUSED_BEFORE_UNSEAL} if no else next(found) for no in refused]
+
+
+def run_split(ws: Workspace) -> dict[str, Any] | None:
+    """The stored split of the primary table as ``TableAsk.split`` states it, seeded by the digest
+    of its file; None while no split is stored. The outcomes are the ones the split was drawn with:
+    the draw tells the copies by them, so any other list gives other rows."""
+    split = ws.get("split")
+    if not split or not split.get("fractions"):
+        return None
+    sha = next((s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY), None)
+    if sha is None:
+        return None
+    return {
+        "seed_sha256": sha,
+        "fractions": split["fractions"],
+        "unit_column": split.get("unit_column"),
+        "outcomes": list(split.get("outcomes") or []),
+    }
 
 
 def roles_of_question(ws: Workspace) -> tuple[list[str], str | None]:

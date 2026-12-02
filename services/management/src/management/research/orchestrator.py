@@ -1883,6 +1883,9 @@ class MissingInput:
     #: The stage a send-back goes to when another stage makes what is missing (an explore round
     #: whose chosen findings the design stage locks before a confirm round), else None.
     target: str | None = None
+    #: An explore round whose researcher chose findings: the researcher locks and confirms them
+    #: next, so even an automatic run stops here and asks.
+    explore_round: bool = False
 
     def error(self) -> APIError:
         return APIError(
@@ -2160,6 +2163,7 @@ async def _unhanded_result(
             "next round tests them on the sealed rows.",
             None,
             design,
+            explore_round=True,
         )
     cause = _handoff_cause(artifact)
     repair, _ = _repair_offer(caps.revises, await revise_already_failed(db, stage_run))
@@ -2176,7 +2180,8 @@ async def _unhanded_result(
 async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:
     """A completed stage the next one cannot start from: nobody can accept it, so the PI is not
     asked. The primary artifact carries a stage_gap signal. A researcher is told what is missing;
-    an automatic run ends here as completed with the gap recorded."""
+    an automatic run ends here as completed with the gap recorded, except after an explore round
+    with chosen findings: locking and confirming them is the researcher's, so it asks too."""
     artifact = await db.get(RunArtifact, UUID(stage_run.config_snapshot["published_artifact_id"]))
     signal = Signal(
         kind=SignalKind.stage_gap,
@@ -2200,7 +2205,7 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
     if missing.target:
         words["target_stage_key"] = missing.target
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
-    if run.interaction_mode != "auto":
+    if run.interaction_mode != "auto" or missing.explore_round:
         await emit_attention(db, run, stage_run, reason | words)
         return
     append_run_event(

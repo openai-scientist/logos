@@ -23,8 +23,11 @@ from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
 from logos_engine.testing.gate import answered
 from logos_tables import ops
+from logos_tables.firewall import anchored, answer_gated
+from logos_tables.masks import as_missing
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
+from logos_tables.recipe import kept_words
 from logos_tables.split import make_split
 
 from logos_dataset import derived, screen, tables
@@ -51,17 +54,20 @@ RUNNER = "0-test"
 
 def runner_jobs(path: Path) -> Callable[[JobRequest], JobResult]:
     """A runner on the researcher's machine that holds the file at ``path``: it answers ``profile``
-    and ``table`` jobs with the code the real runner runs, minus its firewall and disclosure."""
+    and ``table`` jobs with the code the real runner runs, its gate included, minus its firewall and
+    disclosure."""
 
     def answer(request: JobRequest) -> JobResult:
         if request.snapshot_sha256 != hashlib.sha256(path.read_bytes()).hexdigest():
             return JobResult(status="snapshot_changed", runner_version=RUNNER)
         if request.kind == "table":
-            assert request.table is not None
-            loaded = read_dataset(path, request.table.filename, request.table.max_unpacked_bytes)
-            return JobResult(
-                status="done", table=ops.answer(loaded.frame, request.table), runner_version=RUNNER
-            )
+            ask = request.table
+            assert ask is not None
+            loaded = read_dataset(path, ask.filename, ask.max_unpacked_bytes)
+            kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
+            frame = as_missing(ops.stored(loaded.frame), kept)
+            answers = answer_gated(frame, anchored(ask, request.snapshot_sha256))
+            return JobResult(status="done", table=answers, runner_version=RUNNER)
         assert request.kind == "profile" and request.profile is not None
         options = request.profile.options
         loaded = read_dataset(path, request.profile.filename, options.max_unpacked_bytes)

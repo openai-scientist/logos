@@ -216,6 +216,11 @@ class TableAsk(ContractModel):
     # labels the rows otherwise is not computed, so no call reads confirmation rows by naming
     # its own fractions.
     split_mask_sha256: str | None = None
+    # The run's split as the stage states it (``seed_sha256``, ``fractions``, ``unit_column``,
+    # ``outcomes``), so that before the Lock a call that reads the values of a column reads the
+    # exploration rows and no others: every column may be an outcome. The runner seeds it with the
+    # digest of the file. None: the run has no split yet, and every row is read.
+    split: dict[str, Any] | None = None
 
 
 class BundleSplit(ContractModel):

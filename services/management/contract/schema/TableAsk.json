@@ -163,6 +163,19 @@
       "title": "Scramble Within",
       "type": "array"
     },
+    "split": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split"
+    },
     "split_mask_sha256": {
       "anyOf": [
         {
