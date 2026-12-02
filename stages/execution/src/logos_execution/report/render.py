@@ -1092,7 +1092,9 @@ def _road_lines(
     absence changes how the result reads."""
     lines = [say("r_road_head", lang), ""]
     if "analysis-lock" in bundle.pinned:
-        lines.append(say("r_road_locked", lang))
+        # a lock pin says when this run's plan was fixed, not that no earlier run saw the rows
+        seen = any(v.get("not_fresh") for v in bundle.verdicts)
+        lines.append(say("r_road_locked_seen" if seen else "r_road_locked", lang))
     lines.append(_prior_knowledge_step(plan, bundle.decisions, lang))
     if bundle.ended_blind:
         # nothing was computed, so no line may say a result was computed or a hypothesis tested

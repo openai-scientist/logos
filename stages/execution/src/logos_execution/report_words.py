@@ -1027,6 +1027,15 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Kế hoạch phân tích được khóa trước khi mở bất kỳ kết quả nào, cùng các giả thuyết, "
         "chương trình và quy tắc quyết định.",
     ),
+    "r_road_locked_seen": (
+        "- The analysis plan was locked before this run opened its results, with its hypotheses, "
+        "programs and decision rules. Earlier run(s) on this dataset file had already seen these "
+        "rows, so this run is a second look; the result notes say which claims.",
+        "- Kế hoạch phân tích được khóa trước khi lần chạy này mở kết quả của nó, cùng các giả "
+        "thuyết, chương trình và quy tắc quyết định. Các lần chạy trước trên tệp dữ liệu này đã "
+        "thấy những dòng này, nên lần chạy này là lần xem lại; ghi chú của từng kết quả nói rõ "
+        "claim nào.",
+    ),
     "r_road_blind_end": (
         "- No planned result was computed: a check before the unseal stopped the run, and the "
         "stage's gaps say which.",
