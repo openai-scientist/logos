@@ -221,6 +221,12 @@ class ForkArgs(BaseModel):
         "them, when this design is the test that tells it from the hypothesis. Then say what each "
         "explanation predicts the design will show.",
     )
+    predicts: str = Field(
+        "",
+        description="What this design is expected to show if the main answer is sound, and what "
+        "a different answer would mean for the question, in one or two plain sentences. Not "
+        "required, but a design with no stated expectation reads as a fishing comparison.",
+    )
     predicts_hypothesis: str = Field(
         "", description="With rival: what the hypothesis predicts this design will show."
     )
@@ -381,6 +387,7 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
             "change": args.change.strip(),
             "reason": args.reason.strip(),
             "overrides": overrides,
+            **({"predicts": args.predicts.strip()} if args.predicts.strip() else {}),
             **({"rival": tells} if tells else {}),
             **({"purpose": purpose} if purpose else {}),
         }
@@ -392,6 +399,7 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
                 "name": args.name,
                 "change": args.change.strip(),
                 "overrides": overrides,
+                **({"predicts": args.predicts.strip()} if args.predicts.strip() else {}),
                 **({"rival": tells["statement"]} if tells else {}),
             },
             args.reason,

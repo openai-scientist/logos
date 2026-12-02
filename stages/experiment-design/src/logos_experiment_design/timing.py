@@ -293,13 +293,16 @@ def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
     column to both ends, or the role is contested or cannot tell) or by the ground the exploration
     rows give it (``premises``), each with the p value of its relation with the exposure, which
     ranks the question and is shown as evidence (1.0 when no screen tested it). A p value picks no
-    column."""
+    column. A column the main program adjusts for on an order only an agent proposed, with no
+    ground a reader can see, is open too: the adjustment rests on that order, so the answer
+    under each order is locked beside it, whatever role the agent gave the column."""
     seen = p_values(ws, hid)
     entered = premises.entering(ws, hid)
+    proposed = _agent_ordered(ws, hid)
     return {
         n: seen.get(n, 1.0)
         for n in candidates_of(ws, hid)
-        if n in entered or ledger.bears_on_both(ws, hid, n)
+        if n in entered or n in proposed or ledger.bears_on_both(ws, hid, n)
     }
 
 
@@ -424,7 +427,7 @@ def unsettled(ws: Workspace, hid: str) -> list[str]:
         return []
     impact, done = impact_of(ws, hid), settled(ws, hid)
     if ws.get(KEY) is None:
-        entered = premises.entering(ws, hid)
+        entered = {*premises.entering(ws, hid), *_agent_ordered(ws, hid)}
         impact = {n: p for n, p in impact.items() if n in entered}
     return sorted((n for n in impact if n not in done), key=lambda n: (impact[n], n))
 

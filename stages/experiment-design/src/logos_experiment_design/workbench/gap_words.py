@@ -240,6 +240,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: chưa viết quy trình, nên kế hoạch không nêu thời điểm gốc hay tiêu chí đủ điều "
         "kiện cho kết luận",
     ),
+    "negative_control_none": (
+        "{hid}: 0 negative controls: {reason}, so nothing in the result checks the design "
+        "against a column the exposure should not change",
+        "{hid}: 0 đối chứng âm: {reason}, nên kết quả không có gì kiểm tra thiết kế bằng một "
+        "cột mà yếu tố nghiên cứu không nên làm đổi",
+    ),
+    "external_validation_none": (
+        "0 validation sources were supplied, so no second source checks the result on the same "
+        "columns",
+        "0 nguồn kiểm chứng được cung cấp, nên không có nguồn thứ hai kiểm tra kết quả trên "
+        "cùng các cột",
+    ),
     "student_forecast_missing": (
         "{hid}: no forecast from the student before the lock",
         "{hid}: học sinh chưa dự đoán trước khi khóa",
@@ -329,6 +341,8 @@ KIND_LABELS = {
     "population_after_exposure": "chọn dòng theo cột sau yếu tố nghiên cứu",
     "few_rows_per_parameter": "ít dòng cho mỗi tham số",
     "protocol_missing": "thiếu quy trình",
+    "negative_control_none": "không có đối chứng âm",
+    "external_validation_none": "không có nguồn kiểm chứng",
     "student_forecast_missing": "thiếu dự đoán của học sinh",
     "question_not_asked": "câu hỏi chưa được hỏi",
     "robustness_not_done": "chưa làm độ vững",

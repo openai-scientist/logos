@@ -20,9 +20,9 @@ from logos_engine.harness import (
     frame,
 )
 from logos_engine.harness.tool_rules import accepted, describe, observation, violations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from logos_experiment_design import ledger, releases
+from logos_experiment_design import ledger, releases, sesoi_points
 from logos_experiment_design.earlier import where_of
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.decision import (
@@ -34,8 +34,6 @@ from logos_experiment_design.tools.decision import (
     _sealed_margin_lines,
     _spread_columns,
     _typed_margin,
-    convention_value,
-    literature_value,
 )
 from logos_experiment_design.tools.workbench_rules import MARGIN_RULES, call_of
 from logos_experiment_design.workbench import build, outlook, state
@@ -53,8 +51,9 @@ SUGGESTED = (
     "pick a number to get a result."
 )
 OTHERWISE = (
-    "With no value the result says only the direction of the difference, never whether it is "
-    "large enough to matter, and the plan says so. A larger value makes it easier to conclude "
+    "With no value the result is still read at each size listed: the plan keeps them with the "
+    "power at each, the label stays exploratory, and the result says only the direction, never "
+    "that one size matters. A larger value makes it easier to conclude "
     "that no effect matters and harder to conclude that one does; a smaller value does the "
     "reverse."
 )
@@ -128,25 +127,24 @@ def _points_of_log_odds(share: float, log_odds: float) -> float | None:
 def choices(
     ctx: RunContext | None, ws: Any, hid: str, event: tuple[str, float] | None = None
 ) -> dict[str, tuple[float, str]]:
-    """The values code can compute for the margin of ``hid``, as an option id and the value in
-    the units of the margin question with the words that say where it comes from: the smallest
-    effect the cited cards report and the conventional small effect. A value that cannot be
-    computed, or that the test could not read, is not offered. Only the researcher picks one."""
+    """The values code can compute for the margin of ``hid`` (``sesoi_points.sesoi_range``), as an
+    option id and the value in the units of the margin question with the words that say where it
+    comes from: shares of the spread of the outcome, the smallest effect the cited cards report
+    and the conventional small effect. A value that cannot be computed, or that the test could not
+    read, is not offered. Only the researcher picks one."""
     found: dict[str, tuple[float, str]] = {}
-    pairs = (
-        (LITERATURE, literature_value(ws, hid)[0], "the smallest effect the cited cards report"),
-        (CONVENTION, convention_value(ws, hid)[0], "the conventional small effect"),
-    )
-    for option_id, value, words in pairs:
-        if value is None or value <= 0:
-            continue
+    for point in sesoi_points.sesoi_range(ws, hid):
+        value: float | None = point["value"]
         if event is not None:
-            value = _points_of_log_odds(event[1], value) if _metric(ws, hid) == LOG_ODDS else None
+            # a share of the spread of the outcome has no meaning for the share of an event
+            if point["kind"] == sesoi_points.SD_SHARE_KIND or _metric(ws, hid) != LOG_ODDS:
+                continue
+            value = _points_of_log_odds(event[1], point["value"])
             if value is None:
                 continue
-        if as_test_reads(ws, hid, float(value), event) is not None:
-            found[option_id] = (float(value), words)
-    if len(found) == 2 and found[LITERATURE][0] == found[CONVENTION][0]:
+        if value is not None and as_test_reads(ws, hid, float(value), event) is not None:
+            found[point["id"]] = (float(value), point["source"])
+    if LITERATURE in found and CONVENTION in found and found[LITERATURE][0] == found[CONVENTION][0]:
         del found[CONVENTION]
     return found
 
@@ -170,6 +168,13 @@ def _points_lines(ws: Any, hid: str, event: str, share: float) -> list[str]:
 
 class MarginArgs(BaseModel):
     hypothesis_id: str
+    explanation: str = Field(
+        "",
+        description="Two or three plain sentences for the researcher, written before the sizes "
+        "are shown: what the smallest effect that matters is, why only they can say, and how to "
+        "pick among the sizes (what a reader could do with a difference of that size). Type no "
+        "number; code lists the sizes with their sources and their power.",
+    )
 
 
 def _question_lines(
@@ -254,8 +259,11 @@ def sync(ctx: RunContext, ws: Any, hid: str) -> None:
     """Build the decision rule of ``hid`` again when it does not hold the margin the researcher's
     record gives: a margin typed anywhere is the one margin of the plan."""
     found = (read(ws, hid) or {}).get("sesoi")
-    held = (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi")
-    if found != held and hypothesis_of(ws, hid) is not None:
+    rule = mapping(ws, "decision_rules").get(hid) or {}
+    # an answer of "unknown" changes no number but does change what the plan says was asked
+    if (found != rule.get("sesoi") or ledger.margin_state(ws, hid) != rule.get("sesoi_state")) and (
+        hypothesis_of(ws, hid) is not None
+    ):
         _rebuild(ctx, ws, hid)
 
 
@@ -278,23 +286,33 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
     event = event_share(ctx, ws, hid)
     decision, *data = _question_lines(ctx, ws, hid, event)
     offered = choices(ctx, ws, hid, event)
+    powers = _powers(ws, hid, offered, event)
+    reference = _reference_line(ws, hid, event)
     ask = Ask(
         header="Margin",
         action=ASK_MARGIN.name,
-        text=frame(decision, " ".join(data), SUGGESTED, OTHERWISE, MARGIN_MATTERS),
+        text=frame(
+            decision,
+            " ".join([*data, args.explanation.strip(), reference]).strip(),
+            SUGGESTED,
+            OTHERWISE,
+            MARGIN_MATTERS,
+        ),
         options=(
             *(
                 AskOption(
                     id=option_id,
                     label=f"{value:g}" + (f" {POINTS}" if event is not None else ""),
-                    description=f"{words}, computed by code; you decide whether it matters.",
+                    description=f"{words}, computed by code{powers.get(option_id, '')}; you decide "
+                    "whether it matters.",
                 )
                 for option_id, (value, words) in offered.items()
             ),
             AskOption(
                 id=NOT_KNOWN,
                 label="I do not know yet",
-                description="The plan says no smallest effect that matters was set.",
+                description="The plan says no smallest effect that matters was set, keeps the "
+                "sizes above with their power, and reads the result at each of them.",
             ),
             AskOption(
                 id=DIRECTION_ONLY,
@@ -344,6 +362,7 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         if answer.by == "researcher":
             with under_answer(answer.ref(f"margin:{hid}")):
                 _write(ws, hid, None, "")
+            sync(ctx, ws, hid)
         return accepted(
             hypothesis_id=hid,
             stated=False,
@@ -355,6 +374,36 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         stated=True,
         decision_rule=mapping(ws, "decision_rules").get(hid),
         gaps=[g["text"] for g in state.gaps_of(ws) if g["field"] == hid],
+    )
+
+
+def _powers(
+    ws: Any, hid: str, offered: dict[str, tuple[float, str]], event: tuple[str, float] | None
+) -> dict[str, str]:
+    """For each offered size, the sentence that gives the power of the plan at it, or nothing when
+    it cannot be computed (a share of an event, or a design that is not a slope)."""
+    if event is not None:
+        return {}
+    points = [p for p in sesoi_points.sesoi_range(ws, hid) if p["id"] in offered]
+    curve = sesoi_points.power_curve(ws, hid, points) or {}
+    return {
+        entry["id"]: f"; power {entry['power']:.2f} at {curve['n']} rows"
+        for entry in curve.get("points", [])
+        if "power" in entry
+    }
+
+
+def _reference_line(ws: Any, hid: str, event: tuple[str, float] | None) -> str:
+    """A line that names the smallest slope the design detects: a reference, never an option."""
+    if event is not None:
+        return ""
+    points = sesoi_points.sesoi_range(ws, hid)
+    mde = (sesoi_points.power_curve(ws, hid, points) or {}).get("mde_reference")
+    if not mde:
+        return ""
+    return (
+        f"For reference only, not a choice: the design detects a size of {mde['value']:g} with "
+        f"power {mde['power']:g}."
     )
 
 

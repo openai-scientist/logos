@@ -46,7 +46,9 @@ def still_open(ws: Workspace) -> dict[str, str]:
     gave no first answer is named."""
     found = _open(ws)
     if exploring(ws):
-        return {k: v for k, v in found.items() if k.startswith("first answer")}
+        return {
+            k: v for k, v in found.items() if k.startswith(("first answer", "margin", "timing"))
+        }
     return found
 
 
@@ -113,15 +115,15 @@ def open_lines(ws: Workspace) -> list[str]:
 EXPLORE_TASK = """\
 This is the first experiment brief: the researcher approves a direction, and nothing is confirmed. \
 Code built a complete first design for every hypothesis; the programs read the exploration rows \
-only. Judge the design as a methodologist would and improve it where it helps this question, with \
-your tools. Timing, the smallest effect, the comparison, forecasts and the prior look can wait: \
-they stay gaps the plan states, and the next round asks them before a test is locked, so a \
-question put now costs the researcher a second answer. Ask one now only when its answer changes \
-what this round computes or what its results would mean: when a program or a comparison design \
-adjusts for a column, or leaves it out, only because nobody established when it was recorded, the \
-answer decides whether the round's findings are worth confirming, so ask it now with \
-confirm_timing; the answer is the researcher's record and later rounds reuse it. Then call \
-lock_plan: it asks one short question, the direction to try. \
+only. Start from the research question and what a design must separate to answer it, and improve \
+the design where it helps, with your tools. The comparison, forecasts and the prior look can \
+wait: they stay gaps the plan states and the next round asks them. Two questions are asked now, \
+because the researcher would answer them differently after seeing a number: the smallest effect \
+that matters (ask_margin, the primary hypothesis first, before you tell the researcher any \
+estimate of a first answer or a try) and, when a program or a comparison design adjusts for a \
+column, or leaves it out, only because nobody established when it was recorded, its order \
+(confirm_timing, which shows no estimate). The answers are the researcher's records and later \
+rounds reuse them. Then call lock_plan: it asks one short question, the direction to try. \
 If your tools cannot finish, call cannot_repair with the reason, then finish."""
 
 

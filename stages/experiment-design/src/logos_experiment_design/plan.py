@@ -159,6 +159,10 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         "direction": rule["direction"],
         "metric": (diagnosis or {}).get("metric", ""),
     }
+    if rule.get("sesoi_range"):
+        shown["sesoi_range"] = rule["sesoi_range"]
+    if rule.get("power_curve"):
+        shown["power_curve"] = rule["power_curve"]
     if unit := margin_unit(ws, hid):
         shown["sesoi_unit"] = unit
     if rule.get("sesoi_carried"):
@@ -403,7 +407,11 @@ def rivals_of(
         extra: dict[str, Any] = {"settled_by": why} if why else {}
         told = rival_tests.test_of(rival, forks, untested or {}, named=by is None)
         # what the hypothesis stage judged of a rival it named: kept beside the plan's own test
-        said = {k: rival[k] for k in ("distinguishable", "distinguishing_note") if k in rival}
+        said = {
+            k: rival[k]
+            for k in ("distinguishable", "distinguishing_note", "prediction")
+            if k in rival
+        }
         if confounder and not named and named_causes:
             statement = (
                 "A cause of both that no column of the table measures, such as "

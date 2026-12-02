@@ -613,9 +613,14 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     when the researcher stated one, at the question or as a record of their own words. The design
     does not invent a margin: without one the rule still lets the result be judged on its
     direction, and the plan names the gap."""
+    from logos_experiment_design import sesoi_points  # noqa: PLC0415
     from logos_experiment_design.tools import margin  # noqa: PLC0415
 
     hid = h["id"]
+    # the points of the range and the power at each stay in the plan whether or not the researcher
+    # gave a margin: a result is read at each of them
+    points = sesoi_points.sesoi_range(ws, hid)
+    curve = sesoi_points.power_curve(ws, hid, points)
     # the margin is read from the researcher's record; a build writes nothing of it
     statement = margin.read(ws, hid, ctx) or {}
     stated = statement.get("sesoi")
@@ -640,6 +645,8 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
         "sesoi_state": margin_state,
         "sesoi_source": source,
+        **({"sesoi_range": points} if points else {}),
+        **({"power_curve": curve} if curve else {}),
         # where the researcher gave the margin when it is an earlier answer used again
         **(
             {"sesoi_carried": statement["carried"]}

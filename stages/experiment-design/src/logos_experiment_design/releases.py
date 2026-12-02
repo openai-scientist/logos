@@ -297,6 +297,20 @@ def released_tail_ratio(ws: Workspace, name: str) -> float | None:
     return tail_ratio(column or {})
 
 
+def released_iqr(ws: Workspace, name: str) -> float | None:
+    """The interquartile range of ``name`` that the marginal release of its spread holds; None
+    when that release was not made or holds no quantiles to tell."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    quantiles = (column or {}).get("quantiles") or {}
+    if (column or {}).get("kind") != "numeric" or not quantiles.get("levels"):
+        return None
+    q1, q3 = np.interp([0.25, 0.75], quantiles["levels"], quantiles["values"])
+    return float(q3 - q1) if q3 > q1 else None
+
+
 def released_quantile(ws: Workspace, name: str, level: int) -> float | None:
     """The value at percent ``level`` (1 to 99) of ``name`` that the marginal release of its spread
     holds; None when that release was not made or shows no quantiles."""

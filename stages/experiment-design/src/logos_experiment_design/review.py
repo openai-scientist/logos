@@ -55,7 +55,12 @@ DUTY = (
     "condition, not a result: read the condition of a row before you call its verdict a defect, "
     "and do not ask that a confirmatory rule be fitted to the exploration estimate. A smallest "
     "effect of interest that the plan does not set limits what the plan can say about the size "
-    "of an effect: report it as major, not blocking, unless the plan claims a meaningful size."
+    "of an effect: report it as major, not blocking, unless the plan claims a meaningful size. "
+    "Read earlier_facts: for each estimate that surprises (a sign or a size that changes between "
+    "the designs tried on the exploration rows, or that a lead or a rival's prediction did not "
+    "foresee), ask whether the plan explains it (an adjustment set, a fork, a rival test, a "
+    "limit) and name the one that does not; such a finding stays open for the researcher and "
+    "never blocks the lock."
 )
 _ORDER = (
     "hypotheses",
@@ -75,9 +80,57 @@ def reviewed(ws: Workspace) -> dict[str, Any]:
     return {
         "round": _round(ws),
         "hypotheses": shown.pop("hypotheses"),
+        "earlier_facts": _earlier_facts(ws),
         "time_zero": _time_zero(ws),
         **shown,
     }
+
+
+def _earlier_facts(ws: Workspace) -> dict[str, Any]:
+    """For each hypothesis, what the earlier stages and the exploration rows already showed, as
+    code states it: the dataset stage's leads on either end, the falsification and the rivals'
+    predictions of the hypothesis stage, and the estimate under each design tried on the
+    exploration rows with whether its sign differs from the main one. The reviewer asks whether
+    each number that surprises is explained by the plan. Nothing here is a verdict."""
+    leads = mapping(ws, "snapshot").get("leads") or []
+    answers = mapping(ws, "first_answers")
+    tried = mapping(ws, "tried_designs")
+    found: dict[str, Any] = {}
+    for h in hypotheses_of(ws):
+        ends = {*(h.get("exposure") or []), *(h.get("outcome") or [])}
+        main = answers.get(h["id"]) or {}
+        estimates = [
+            {"covariates": t.get("covariates"), "estimate": t.get("estimate"), "by": t.get("by")}
+            for t in tried.get(h["id"]) or []
+            if t.get("estimate") is not None
+        ]
+        base = main.get("estimate")
+        found[h["id"]] = {
+            "leads": [
+                {
+                    k: lead.get(k)
+                    for k in ("column", "target", "kind", "label", "n", "p_value")
+                    if k in lead
+                }
+                for lead in leads
+                if lead.get("column") in ends or lead.get("target") in ends
+            ],
+            "falsification": h.get("falsification"),
+            "rival_predictions": [
+                {"statement": r.get("statement"), "prediction": r.get("prediction")}
+                for r in (h.get("inquiry") or {}).get("rivals") or []
+                if r.get("prediction")
+            ],
+            "main_estimate": base,
+            "tried_estimates": [
+                {
+                    **e,
+                    "sign_differs_from_main": base is not None and e["estimate"] * base < 0,
+                }
+                for e in estimates
+            ],
+        }
+    return found
 
 
 def _round(ws: Workspace) -> dict[str, Any]:
