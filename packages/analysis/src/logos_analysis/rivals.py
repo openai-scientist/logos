@@ -196,9 +196,14 @@ def kept_rows(records: Sequence[Decision], hid: str) -> Mapping[str, Any] | None
 
 
 def _cut_on(rows_kept: Mapping[str, Any]) -> set[str]:
-    """The columns some row rule of ``rows_kept`` filters on."""
+    """The columns some row rule of ``rows_kept`` filters on, and the columns the program requires
+    a value in (``complete_on``): a row without one is dropped, which selects on it as a filter
+    does."""
     rules = [*(rows_kept.get("filters") or []), *(rows_kept.get("population") or [])]
-    return {str(rule.get("variable")) for rule in rules if isinstance(rule, Mapping)}
+    return {
+        *(str(rule.get("variable")) for rule in rules if isinstance(rule, Mapping)),
+        *(str(c) for c in rows_kept.get("complete_on") or []),
+    }
 
 
 def closed_by(
@@ -220,7 +225,8 @@ def closed_by(
     - reverse_order: closed when the records settle that each exposure of ``pairs`` came before
       its outcome, or when the exposure was assigned at random.
     - selection: closed when it names columns and no row rule of ``rows_kept`` (read from the
-      records when None) filters on one of them. Rows the records do not hold leave it open.
+      records when None) filters on one of them or requires a value in one (``complete_on``).
+      Rows the records do not hold leave it open.
     """
     kind = str(rival.get("kind") or "")
     if kind not in LOWERS_KIND:

@@ -348,7 +348,8 @@ def rivals_of(
     the one rule of ``logos_analysis.rivals.closed_by``: a confounder is handled when every column
     it names is a covariate of the program; a reverse order when the decision records in force
     settle that each exposure came before each outcome; a selection when no row rule of the
-    program filters on a column of it; a confounder or a reverse order also when the records hold
+    program filters or requires a value on a column of it (``complete_on``); a confounder or a
+    reverse order also when the records hold
     the exposure as assigned at random. ``settled_by`` says on what ground. A confounder with no
     column stays open unless the exposure was assigned at random: such a cause is named by the
     causes the records hold (``unmeasured_causes``). A mediator, a direct effect and a measurement
@@ -364,7 +365,14 @@ def rivals_of(
     adjusted = set((program or {}).get("covariates") or [])
     # the rows record is written from this program (its chosen filter is one of the population's),
     # so the program's population is every row rule that record could hold
-    rows_kept = {"population": program.get("population") or []} if program is not None else None
+    rows_kept = (
+        {
+            "population": program.get("population") or [],
+            "complete_on": program.get("complete_on") or [],
+        }
+        if program is not None
+        else None
+    )
     pairs = [(e, o) for e in h.get("exposure") or [] for o in h.get("outcome") or []]
     named_causes = list(
         dict.fromkeys(str(c.value) for pair in pairs for c in unmeasured_causes(records, *pair))
@@ -633,20 +641,28 @@ def _can_share_rows(
     ws: Workspace, hid: str, main: IndexedExperiment, comparison: IndexedExperiment
 ) -> bool:
     """A sensitivity fit on another population or with a barred adjustment has its own rows.
-    Requiring a value in a later measurement in the main fit would itself select on that variable.
-    """
+    So has a fit that adds a column the timeline does not settle as before the exposure: requiring
+    a value in it in the main fit would select the main fit's rows on a variable that the
+    exposure may have changed."""
     if comparison.population != main.population:
         return False
     extra = set(comparison.covariates) - set(main.covariates)
     if not extra:
         return True
+    return not (_not_before_exposure(ws, hid, main, extra) or _barred(ws, hid, extra))
+
+
+def _barred(ws: Workspace, hid: str, columns: set[str]) -> bool:
+    return any(ledger.barred_by_role(ws, hid, column) for column in columns)
+
+
+def _not_before_exposure(
+    ws: Workspace, hid: str, main: IndexedExperiment, columns: set[str]
+) -> list[str]:
+    """The ``columns`` the timeline does not settle as before every exposure of ``hid``."""
     timeline = timeline_of(ws)
     exposures = (hypothesis_of(ws, hid) or {}).get("exposure") or main.exposure
-    return not any(
-        ledger.barred_by_role(ws, hid, column)
-        or any(timeline.precedes(exposure, column) for exposure in exposures)
-        for column in extra
-    )
+    return sorted(c for c in columns if not dated_before(timeline, c, exposures))
 
 
 def _used_columns(ws: Workspace, hid: str, main: IndexedExperiment) -> set[str]:
@@ -672,10 +688,32 @@ def robustness_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     columns = _used_columns(ws, hid, main)
     return [
         f
-        if _is_wide(f) or not _can_share_rows(ws, hid, main, f["program"])
+        if _is_wide(f)
         else {**f, "program": _common_rows(f["program"], columns)}
+        if _can_share_rows(ws, hid, main, f["program"])
+        else _own_rows(ws, hid, main, f)
         for f in forks
     ]
+
+
+def _own_rows(
+    ws: Workspace, hid: str, main: IndexedExperiment, fork: dict[str, Any]
+) -> dict[str, Any]:
+    """``fork`` that says why it reads its own complete cases, when the reason is a column the
+    timeline does not settle as before the exposure: the main program's rows are not selected on
+    it."""
+    program = fork["program"]
+    extra = set(program.covariates) - set(main.covariates)
+    if program.population != main.population or not extra:
+        return fork
+    late = _not_before_exposure(ws, hid, main, extra)
+    if not late:
+        return fork
+    return {
+        **fork,
+        "own_rows": f"{', '.join(late)} not settled as before the exposure: this fit reads the "
+        "rows complete on its own columns, and the main program's rows are not selected on them",
+    }
 
 
 def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:

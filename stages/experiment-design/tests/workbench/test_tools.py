@@ -76,15 +76,15 @@ def test_a_fork_with_a_later_column_does_not_condition_the_main_cohort(tmp_path)
     assert current_diagnosis(ws, "H1") == diagnosis
 
 
-def test_a_fork_that_changes_shared_complete_cases_refreshes_the_lock_evidence(tmp_path):
-    from logos_experiment_design.plan import current_diagnosis, main_program
-    from logos_experiment_design.workspace import mapping
+def test_a_fork_with_a_column_not_settled_before_the_exposure_reads_its_own_rows(tmp_path):
+    """AISelect is an exposure (recorded alongside it): the main program's rows are not selected
+    on it, and the fork says it reads its own."""
+    from logos_experiment_design.plan import current_diagnosis, main_program, robustness_forks
 
     ctx, ws, _ = _open_country(tmp_path, "changed")
     main = main_program(ws, "H1")
     before = current_diagnosis(ws, "H1")
     assert before is not None and before["light"]
-    assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
     result = world.call(
         ctx,
         ws,
@@ -93,16 +93,16 @@ def test_a_fork_that_changes_shared_complete_cases_refreshes_the_lock_evidence(t
         name="different_adjustment",
         covariates=[*main.covariates[:-1], "AISelect"],
         change="Trades an adjustment column for AI selection.",
-        reason="Compares the two adjustment sets on the same complete rows.",
+        reason="Compares the two adjustment sets.",
     )
 
     assert "error" not in result
-    assert "AISelect" in result["main_complete_on"]
-    assert "AISelect" in main_program(ws, "H1").complete_on
-    new = current_diagnosis(ws, "H1")
-    assert new is not None and new["light"]
-    assert new["program_sha256"] != before["program_sha256"]
-    assert ws.get(state.FIRST_ANSWERS)["H1"]["program_sha256"] == new["program_sha256"]
+    assert "AISelect" not in result["main_complete_on"]
+    assert "AISelect" not in main_program(ws, "H1").complete_on
+    fork = next(f for f in robustness_forks(ws, "H1") if f["name"] == "different_adjustment")
+    assert "AISelect" in fork["own_rows"]
+    # the main program is the same, so the lock evidence is too
+    assert current_diagnosis(ws, "H1")["program_sha256"] == before["program_sha256"]
     assert world.lock(ctx, ws)["ok"]
 
 

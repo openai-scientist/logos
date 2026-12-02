@@ -1128,6 +1128,16 @@ def _time_answer(
     return {**tiers, **typed} if typed else None
 
 
+def _said_columns(answer: Any, known: list[dict[str, Any]], given: dict[str, str]) -> set[str]:
+    """The columns the researcher named themselves, by the say option or a typed line: accepting
+    the card names none."""
+    if answer.by != "researcher" or answer.option_id in (TIME_ACCEPT, TIME_LEAVE):
+        return set()
+    if (answer.option_id or "").startswith(TIME_SAY):
+        return set(given)
+    return set(_typed_times(answer.text or "", {i["column"] for i in known})[0])
+
+
 def _apply_times(
     ws: Workspace,
     items: list[dict[str, Any]],
@@ -1135,12 +1145,14 @@ def _apply_times(
     answer: Any | None = None,
 ) -> None:
     """Write the times the researcher gave (``_apply``); a time other than the one proposed
-    replaces it. An ``unknown`` they typed is kept as their "cannot tell": it places nothing, so
-    the order an agent argued stays in force (``in_force``), and the design stage does not ask the
-    column again. An ``unknown`` that only agrees with the proposal writes nothing."""
+    replaces it. An ``unknown`` they said or typed is kept as their "cannot tell", even when the
+    stage proposed ``unknown`` too: it places nothing, so the order an agent argued stays in force
+    (``in_force``), and the design stage does not ask the column again. An ``unknown`` that only
+    comes with accepting the card is not their word and writes nothing."""
     proposed = {i["column"]: i["tier"] for i in items}
     edited = sorted(c for c, w in given.items() if w != proposed.get(c))
-    kept = {c: w for c, w in given.items() if w in TIME_TIERS or c in edited}
+    said = _said_columns(answer, items, given) if answer is not None else set()
+    kept = {c: w for c, w in given.items() if w in TIME_TIERS or c in edited or c in said}
     if kept:
         grouped = {"tiers": kept, "edited": edited}
         _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": grouped}, answer)
