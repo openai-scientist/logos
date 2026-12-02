@@ -125,9 +125,17 @@ def build(
 
 
 def trial_seed(task: Task, offset: int, trial: int) -> int | None:
-    """The rows of one trial. Both branches use it, so they are compared on the same rows."""
+    """The rows of one trial. Both branches use it, so they are compared on the same rows.
+
+    Trials step by ``TRIAL_STRIDE``: the base seeds of the tasks lie close together, so a step
+    of one gave a trial of one task the rows of another task's trial, and the Platform rightly
+    refused to confirm on rows an earlier run had opened."""
     base = task.datasets[0].seed
-    return None if base is None else base + offset + trial
+    return None if base is None else base + offset + trial * TRIAL_STRIDE
+
+
+#: Larger than the spread of the tasks' base seeds, so no two tasks' trials share rows.
+TRIAL_STRIDE = 100
 
 
 def topic_of(task: Task, truth: dict[str, Any] | None) -> str:

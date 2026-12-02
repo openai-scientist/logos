@@ -182,7 +182,11 @@ def run_trial(
     record = e2e.Record()
     started = time.time()
     try:
-        with e2e.platform_session(args, transport=guard, cheap=CHEAP_HYPOTHESIS) as platform:
+        with e2e.platform_session(
+            args,
+            transport=guard,
+            cheap=None if getattr(args, "product_literature", False) else CHEAP_HYPOTHESIS,
+        ) as platform:
             try:
                 e2e.start(platform, record, env, table, config, f"{task.id}-{trial}",
                           documentation=codebook)  # fmt: skip

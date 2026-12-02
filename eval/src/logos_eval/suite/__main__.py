@@ -237,6 +237,12 @@ def parser() -> argparse.ArgumentParser:
         help="draw each trial's rows with the world seed + offset + trial, in both branches; the "
         "confirmation rows of one file can be opened once, so a new trial needs new rows",
     )
+    run.add_argument(
+        "--product-literature",
+        action="store_true",
+        help="run the literature review with the product's own settings instead of the cheap "
+        "one round on one source: a run that judges the depth of the stages needs them",
+    )
     from logos_eval import e2e  # noqa: PLC0415
 
     e2e.add_platform_flags(run)
