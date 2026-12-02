@@ -59,9 +59,11 @@ from logos_hypothesis.evidence.claim_support import (
     support_summary,
     supported_effects,
 )
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import (
     cell_for_columns,
     contribution_type,
+    indirect_card_ids,
     not_read,
     prediction_is_shared,
     prior_effect_range,
@@ -1113,6 +1115,7 @@ def _draft(
         args.outcome,
         supported_effects(support),
         list(args.variables.exposure),
+        indirect_card_ids(ws.get("appraisals"), ws.get(CONCEPT_MATCH)),
     )
     # In a brief, the size the field reports for the pair stands when the cited cards give none:
     # its cards join the evidence trail, so the design reads the cards the margin comes from.

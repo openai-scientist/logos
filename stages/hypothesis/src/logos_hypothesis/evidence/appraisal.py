@@ -168,4 +168,8 @@ def check_appraisal(ws: Workspace) -> CheckResult:
     problems = _id_problems(
         got, ids, "cards without an appraisal", "appraisals for cards that do not exist"
     )
-    return CheckResult(False, "; ".join(problems)) if problems else CheckResult(True)
+    if problems:
+        return CheckResult(False, "; ".join(problems))
+    if not ids:
+        return CheckResult(True, empty="0 cards: no study was appraised")
+    return CheckResult(True)

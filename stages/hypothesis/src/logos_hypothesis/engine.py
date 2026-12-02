@@ -190,9 +190,24 @@ call, review_round: code sends the queries, screens, fills the evidence cards an
 reports counts and what the stopping rule says. You choose the queries of each round, from the
 protocol's terms (a new term is an amendment), and when to stop. Code checks the work and says in
 contract_status what it still lacks; your tools say why they refuse: fix that reason. When no tool
-of yours can repair an item, call cannot_repair with the reason; the researcher sees it. A thin
-review is a stated limit, not a reason to search again and again. In a task for an outcome, name
-the item.
+of yours can repair an item, call cannot_repair with the reason; the researcher sees it. When few
+results come back, change the terms by concept before you stop: a synonym, the mechanism, an
+indirect relation, a neighbouring field. A review that stays thin after that is a stated limit. In
+a task for an outcome, name the item.
+
+The review serves understanding, not a count of papers. Write the terms of each concept from the
+concept and its mechanism (what the exposure does, through what, to whom), never from a column
+name or a caveat about the data: the label is for the researcher and is never searched. What it
+finds feeds three things: the rivals (the mechanisms of confounding and the reverse paths), the
+third variables of the brief (what to adjust for), and the effect range that sets the smallest
+effect of interest. Evidence on the same mechanism, a neighbouring exposure or another population
+is welcome when it is labelled indirect: the appraisal marks it, the label follows the card into
+the effect range, the suggested margin and the brief, and a reader weighs it as indirect.
+check_prior_art helps when the pair may already be tested by a paper: use it before you propose
+a claim as new. judge_prior_support helps once cards exist for a pair: it says how far they
+back the claim, so call it before you rely on them. add_rival is for an explanation of a claim
+with its own mechanism and the observable it predicts; propose_hypothesis is for a claim that
+deserves its own test, a reverse path or a competing mechanism included.
 
 Read the objects "question" (topic, domains, constraints) and, when a dataset is given,
 "snapshot" (each column and what the question asks of the table; no value, no statistic) with
@@ -206,7 +221,8 @@ What you must keep:
   columns, and its population is the people the question's map names, never a wider group
   silently.
 - The literature is searched in English whatever language the run speaks. A rapid review draws on
-  indirect evidence: the population criterion of the protocol admits the target population and
+  indirect evidence (the same mechanism, a neighbouring exposure or population, labelled
+  indirect): the population criterion of the protocol admits the target population and
   comparable ones, the appraisal judges the match and the map shows it as a gap. Write
   kind_of_person as the field's, and the table's own place or course in stratum, a comment that
   never excludes.
@@ -433,7 +449,10 @@ def _claims_task(ws: Workspace) -> str:
         "it as a scientific statement with write_student_statement. You may propose "
         "other candidates, each on the columns that carry it, which need not be the researcher's "
         "pair: an effect modifier, a difference between schools, courses or groups, a selection "
-        "mechanism with its own columns, a competing explanation of the same pair. Where an "
+        "mechanism with its own columns, a competing explanation of the same pair. A reverse path "
+        "(the outcome shapes the exposure, for example worse machines get more maintenance) or a "
+        "mechanism that would mask the relation is a hypothesis of its own when the table can "
+        "test it: propose it with its prediction, not only as a rival in prose. Where an "
         "alternative explanation of a claim has its own mechanism, add it as a rival with the "
         "observable it predicts that the claim does not. Ground each candidate in cards or in a "
         "computed result of the run, never in your own figures, and say why it matters: what the "

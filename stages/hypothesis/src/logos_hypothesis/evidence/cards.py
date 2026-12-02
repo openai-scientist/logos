@@ -586,6 +586,10 @@ def check_cards(ws: Workspace) -> CheckResult:
             for p in card_problems(card, source, exposures, outcomes, columns)
         ]
     if not problems:
+        if not cards:
+            return CheckResult(
+                True, empty=f"{len(included)} included studies: no card was written"
+            )
         return CheckResult(True)
     shown = "; ".join(problems[:_SHOWN_PROBLEMS])
     more = len(problems) - _SHOWN_PROBLEMS

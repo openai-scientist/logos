@@ -48,6 +48,13 @@ class RivalAnswer(BaseModel):
         description="Ids of a finding or a lead of the object snapshot that the explanation "
         "rests on, when one does.",
     )
+    prediction: str = Field(
+        "",
+        description="What the table would show if this explanation were true and the hypothesis "
+        "were not, in one plain sentence, so a test can tell them apart: for example, if machine "
+        "age masks the link, the unadjusted slope is near zero and the slope within age bands is "
+        "positive.",
+    )
 
 
 class EntryAnswer(BaseModel):
@@ -235,6 +242,12 @@ any, and no column is owed a judgment. A column the exposure could set is a medi
 column that decides who is in the table, or that the exposure and the outcome both set, is a
 selection; neither is a cause of both, so never file one as a confounder because it moves with
 both.
+Give every rival a prediction: what the table would show if the rival were true and the
+hypothesis were not (the sign or size of the exposure's slope before and after the rival's column
+is held fixed, or within its bands), so a later test can tell them apart. A mechanism that would
+mask, inflate or reverse the relation is worth naming even when a column measures it only in
+part. A reverse path (the outcome shaping the exposure) names how it would show: what the earlier
+measure of the outcome predicts.
 Answer by calling finish with entries."""
 
 SYSTEM = f"{describe(_PROSE, (*ANSWER_RULES, *ENTRY_RULES))}\n\n{RULE}"

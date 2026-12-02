@@ -28,7 +28,11 @@ DUTY = (
     "verdict is partial or no (its quote may not say what the card says); a confounder or another "
     "explanation that the cards name and the rivals of the hypothesis leave out; a statement that "
     "claims more than an association while every rival but the one the table cannot measure is "
-    "one the table cannot tell apart."
+    "one the table cannot tell apart; a rival with no prediction that would tell it from the "
+    "hypothesis (review_facts lists them); a review that included few or no studies "
+    "(review_facts counts them) and stopped without changing its search terms by concept (a "
+    "protocol version of 1 shows no amendment). The last two are advice to the researcher: report "
+    "them at most as minor."
 )
 
 
@@ -54,6 +58,26 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
     return {
         "candidates": hypotheses_view(ws, candidates),
         "evidence_cards": cards,
+        "review_facts": facts(ws, candidates),
+    }
+
+
+def facts(ws: Workspace, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """What code counted of the review and the rivals, for the reviewer to weigh: how many studies
+    were included, how often the protocol was amended (a new version changes the terms or the
+    criteria) and which rivals state no prediction."""
+    protocol = ws.get("protocol") or {}
+    held = ws.get("rivals") or {}
+    return {
+        "included_studies": len(ws.get("cards") or []),
+        "protocol_version": protocol.get("version", 0),
+        "search_strings": len(protocol.get("search_strings") or []),
+        "rivals_without_prediction": [
+            f"{h['id']} rival {n}: {r.get('statement', '')}"
+            for h in candidates
+            for n, r in enumerate((held.get(h["id"]) or {}).get("rivals") or [], start=1)
+            if not r.get("prediction")
+        ],
     }
 
 

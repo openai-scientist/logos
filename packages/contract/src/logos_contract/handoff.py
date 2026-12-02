@@ -319,6 +319,10 @@ class Rival(ContractModel):
     #: What the rival rests on besides cards: ids of a dataset finding, lead or timeline entry.
     #: Left out when none, so a stored rival keeps its hash.
     grounds: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the table would show if this rival were true and the hypothesis were not, in the
+    #: agent's words (for example "the unadjusted slope is near 0 and the slope within age bands is
+    #: positive"). Left out when none, so a stored rival keeps its hash.
+    prediction: str = Field("", exclude_if=lambda value: not value)
     #: Who put the rival forward when it is not the hypothesis stage's own list: ``agent``,
     #: ``code`` or ``researcher``. Left out when the hypothesis stage named it.
     by: Literal["agent", "code", "researcher"] | None = Field(

@@ -116,9 +116,9 @@ class Concept(_Record):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     label: str
     columns: list[str] = Field(default_factory=list)
-    #: English words the field uses for the concept (at most three). Code composes the search
-    #: strings of the protocol from these terms and from the label when the label is English.
-    terms: list[str] = Field(default_factory=list, max_length=3)
+    #: English words the field uses for the concept (at most five): synonyms, the mechanism, an
+    #: indirect relation. Code composes the search strings of the protocol from these terms alone.
+    terms: list[str] = Field(default_factory=list, max_length=5)
 
 
 class Peco(_Record):

@@ -41,7 +41,11 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis import ledger, snapshot_view
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import placed_effects, prior_effect_range
+from logos_hypothesis.evidence.evidence_map import (
+    indirect_card_ids,
+    placed_effects,
+    prior_effect_range,
+)
 from logos_hypothesis.evidence.models import Card
 from logos_hypothesis.falsification import sesoi_suggestion
 
@@ -163,6 +167,7 @@ def size_range(
         outcome,
         None,
         exposure_columns,
+        indirect_card_ids(ws.get("appraisals"), ws.get(CONCEPT_MATCH)),
     )
     if found is None or sesoi_suggestion(found).get("value") is None:
         return None
@@ -344,7 +349,10 @@ def check_brief(ws: Workspace) -> CheckResult:
         return CheckResult(False, "the evidence map is not built yet, so there is no cell to brief")
     if not ws.get("cards"):
         return CheckResult(
-            True, "no study was included, so no claim can rest on a card", not_applicable=True
+            True,
+            "no study was included, so no claim can rest on a card",
+            not_applicable=True,
+            empty="0 cards: no direction, effect range or third variable was briefed",
         )
     held = {(e["exposure"], e["outcome"]): e for e in ws.get(OBJECT) or []}
     missing = [

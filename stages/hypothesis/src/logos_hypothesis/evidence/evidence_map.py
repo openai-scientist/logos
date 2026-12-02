@@ -550,6 +550,7 @@ def prior_effect_range(
     outcome: str,
     supported: set[tuple[str, int]] | None = None,
     exposure_columns: list[str] | None = None,
+    indirect_ids: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """The published effects of the cell in the cards a hypothesis cites, as one range, or None
     when no cited card reports a number for the pair in a measure that can be compared. Effects
@@ -558,7 +559,9 @@ def prior_effect_range(
     no number. Every number is one a card quotes; none comes from model text. With ``supported``
     (the card id and 1-based number of each effect whose quote supports the claim), only those
     effects count. With ``exposure_columns``, an effect that names another column is left out; one
-    that names no column may be about any of them, so it stays."""
+    that names no column may be about any of them, so it stays. With ``indirect_ids`` (the cards
+    of another population or a narrower construct), the range says which of its cards are indirect
+    and is marked ``indirect`` when every one of them is."""
     values: dict[str, list[tuple[float, str]]] = {}
     for card in sorted(cards, key=lambda c: c["card_id"]):
         if card["card_id"] not in card_ids:
@@ -578,12 +581,32 @@ def prior_effect_range(
         return None
     measure = min(values, key=lambda m: (-len({c for _, c in values[m]}), m))
     found = values[measure]
-    return {
+    used = sorted({c for _, c in found})
+    out: dict[str, Any] = {
         "measure": measure,
         "low": min(v for v, _ in found),
         "high": max(v for v, _ in found),
-        "card_ids": sorted({c for _, c in found}),
+        "card_ids": used,
     }
+    if indirect_ids and (flagged := [c for c in used if c in indirect_ids]):
+        out["indirect_card_ids"] = flagged
+        out["indirect"] = len(flagged) == len(used)
+    return out
+
+
+def indirect_card_ids(
+    appraisals: list[dict[str, Any]] | None, concepts: list[dict[str, Any]] | None
+) -> set[str]:
+    """The cards that bear on the question only indirectly: the appraisal says the study's
+    population is not the review's, or the concept check says an effect measures a narrower
+    construct than the concept. Code reads both from the stored checks; it judges nothing."""
+    ids = {a["card_id"] for a in appraisals or [] if not a.get("population_match", True)}
+    ids.update(
+        s["card_id"]
+        for s in concepts or []
+        if any(e["verdict"] == "narrower" for e in s.get("effects") or [])
+    )
+    return ids
 
 
 _WILSON_Z = 1.959964  # 95%

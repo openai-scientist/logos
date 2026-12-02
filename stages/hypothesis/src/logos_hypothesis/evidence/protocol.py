@@ -1,9 +1,9 @@
 """The review protocol: the question, the criteria and the search strings.
 
 The agent names the concepts (a label and up to three English terms the field uses for it); code
-composes the search strings from them: every exposure term with every outcome term of each cell,
-in a fixed order. The label is searched only when it is English: a label in the researcher's
-language is for the researcher, and the literature is searched in English. The sources are the
+composes the search strings from the terms alone: every exposure term with every outcome term of
+each cell, in a fixed order. The label is for the researcher and is never searched; the terms come
+from the concept and its mechanism, not from a column name. The sources are the
 ones the settings enable, never the agent's pick. A brief adds, for each cell, the shortest term of
 each concept with each of ``AIMS`` (the confounding, the mechanism and the size of the effect), so
 its rounds find what the design needs of the pair.
@@ -69,11 +69,12 @@ def cells_to_search(
 
 
 def _terms(concept: Concept) -> list[str]:
-    """The words the literature is searched with for a concept: its label when the label is
-    English, and its terms, without repeats (case and spacing ignored)."""
+    """The words the literature is searched with for a concept: its English terms, without repeats
+    (case and spacing ignored). The label is for the researcher and never enters a query: it
+    carries caveats and column wording that find nothing."""
     seen: set[str] = set()
     terms: list[str] = []
-    for raw in [concept.label, *concept.terms]:
+    for raw in concept.terms:
         term = " ".join(raw.split())
         if term and term.isascii() and term.lower() not in seen:
             seen.add(term.lower())
@@ -261,8 +262,8 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
     for concept in concepts:
         if not _terms(concept):
             return (
-                f"the concept {concept.key} has no English search term: its label is not English, "
-                "so list one to three English terms the field uses for it in terms"
+                f"the concept {concept.key} has no English search term: the label is never "
+                "searched, so list English terms the field uses for it in terms"
             )
         if foreign := [t for t in concept.terms if not t.isascii()]:
             return (
@@ -394,11 +395,13 @@ def protocol_tools() -> list[HarnessTool]:
     write = Tool(
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
-        "concepts (a label for the researcher, up to three English terms the field uses for "
+        "concepts (a label for the researcher, up to five English terms the field uses for "
         "it, and dataset columns when a dataset is given) and the inclusion and exclusion "
-        "criteria. The literature is searched in English whatever language the run speaks, so "
-        "give the terms a paper would use, with synonyms (tutoring, private lessons, extra "
-        "classes). The PECO names the people twice: kind_of_person is the kind of person the "
+        "criteria. The literature is searched in English whatever language the run speaks, and "
+        "only the terms are searched, never the label. Write the terms from the concept and its "
+        "mechanism, never from a column name: synonyms (tutoring, private lessons, extra "
+        "classes), the mechanism, an indirect relation, a neighbouring field. "
+        "The PECO names the people twice: kind_of_person is the kind of person the "
         "field studies (for example secondary school students), with no country, school or "
         "course, and it is the only part of the population that excludes a paper; stratum "
         "(optional) is where the table at hand sits (for example learning Portuguese in "

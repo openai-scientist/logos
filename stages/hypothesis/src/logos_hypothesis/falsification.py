@@ -24,6 +24,11 @@ def sesoi_suggestion(found: dict[str, Any] | None) -> dict[str, Any]:
             "limitation": "no cited card reports a comparable effect that supports this claim",
         }
     measure, low, high = found["measure"], found["low"], found["high"]
+    label = {k: found[k] for k in ("indirect", "indirect_card_ids") if k in found}
+    return {**_suggest(found, measure, low, high), **label}
+
+
+def _suggest(found: dict[str, Any], measure: str, low: float, high: float) -> dict[str, Any]:
     if (small := _SMALL.get(measure)) is None:
         return {
             "value": None,
