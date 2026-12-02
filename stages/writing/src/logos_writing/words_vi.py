@@ -22,7 +22,45 @@ add_words(
             "Để gửi trả, hãy viết một bình luận: giai đoạn quay lại bước axis cùng bình luận đó."
         ),
         w.READINESS_HEAD: "Gói kết quả còn thiếu những gì để viết bài:",
+        w.LOCK_NO_SEND_BACK: (
+            "Không còn lượt gửi trả nào cho các kết luận. Bình luận lúc này không đổi các kết "
+            "luận: nó được giữ là một phát hiện còn mở của bạn, liệt kê ở đây và khi ký. Duyệt để "
+            "khóa các kết luận như hiện có."
+        ),
+        w.OPEN_AT_LOCK: "Các phát hiện của bạn ở bước khóa kết luận khi không còn lượt gửi trả:",
         w.CLAIMS_HEAD: "Các kết luận sẽ khóa:",
+        w.ANSWERED_HEAD: (
+            "Khoảng trống mà một nguồn bạn đã đọc đã trả lời (trích dẫn phải nói đúng điều nguồn "
+            "nói), được gửi trả để viết lại:"
+        ),
+        w.INCONSISTENT_HEAD: "Chỗ các kết luận sẽ khóa không khớp với bản ghi:",
+        w.THREATS_HEAD: (
+            "Các mối đe dọa tới tính hợp lệ của thiết kế, như hai người đọc xét trên bản ghi (muốn "
+            "đổi một kết luận, hãy viết bình luận kèm lý do):"
+        ),
+        w.REOPEN_HEAD: (
+            "Các quyết định khoa học đã có (muốn chọn cách khác cho một quyết định, hãy trả lời "
+            "kèm reopen: quyết định, cách chọn và lý do; bài được viết lại từ bước ra quyết định "
+            "đó):"
+        ),
+        w.PLAN_FAILS_HEAD: (
+            "Các quy tắc cứng của kế hoạch lập luận đang không đạt (duyệt không khóa được kế hoạch "
+            "khi còn quy tắc không đạt; kế hoạch quay lại bước statement cùng các lỗi này):"
+        ),
+        w.ASIDE_HEAD: (
+            "Các giới hạn được cân là không làm đổi kết luận nào, ghi kèm lý do vào bảng phụ lục "
+            "thay vì bàn trong bài (muốn giữ một giới hạn trong phần Limitations, hãy viết bình "
+            "luận):"
+        ),
+        w.READING_WORDS["yes"]: "áp dụng",
+        w.READING_WORDS["no"]: "không áp dụng",
+        w.READING_WORDS["unclear"]: "bản ghi không cho biết có áp dụng hay không",
+        w.CHECKED_FULL: "một phép kiểm của bản ghi kiểm nó",
+        w.CHECKED_PART: "các phép kiểm của bản ghi chỉ kiểm một phần",
+        w.CHECKED_NONE: "không phép kiểm nào của bản ghi kiểm nó",
+        w.PLACE_LIMIT: "bài nêu nó là một giới hạn",
+        w.PLACE_ASIDE: "để sang một bên",
+        w.PLACE_LIST: "ghi vào danh sách việc còn mở để bạn kiểm",
         w.UNWRITTEN_HEAD: "Không viết trong bài:",
         "dropped by the researcher at the lock": "bị nhà nghiên cứu bỏ ra khi khóa",
         w.SIGN_ASK: (

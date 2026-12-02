@@ -65,6 +65,9 @@ they are spent, a test on them confirms nothing and the Platform refuses to lock
 puts the researcher's choices (a plan on every row, exploratory, or a new version of the file), so
 ask it first and do not spend their answers on a plan that cannot confirm. The reserve rows are
 not a confirmation part: the execution stage may test one changed design on them as a candidate.
+When bank_design is given, choose the study's design among its designs with choose_design, and
+read each threat to validity of that design with read_threat, planning a fork for each that
+applies with set_fork, as its mitigation says: a check is worth only what the locked plan holds.
 A researcher who does not know gives a fair answer, and the plan says so. A rival explanation of
 a hypothesis that the researcher asks for, in their words, goes in with add_rival, naming the
 request it answers. Another decision that is theirs and that

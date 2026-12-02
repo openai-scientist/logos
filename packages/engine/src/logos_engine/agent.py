@@ -322,6 +322,10 @@ class AgentResult[T: BaseModel]:
     error: BaseException | None = field(default=None, repr=False)
     #: The tokens the task charged, those of its compactions included.
     tokens: int = 0
+    #: On the replay of a run that stopped at a limit: each answer its check rejected, with the
+    #: problems it was given then. The check is not run again, so a caller that kept the best of
+    #: the rejected answers live (it saw them in its check) finds the same one from these.
+    rejected: list[tuple[T, list[str]]] = field(default_factory=list)
 
 
 class AgentObserver:
@@ -1093,6 +1097,7 @@ class _Agent[T: BaseModel]:
         self.deferred: RunInterrupted | None = None
         self.output: T | None = None  # the answer accepted live
         self.resumed = self.replayed = False
+        self.rejected: list[tuple[T, list[str]]] = []  # logged rejected answers, on a replay
         self.started = time.monotonic()
         self.stopped: Stopped = "turns"
         self.reason = ""
@@ -1141,6 +1146,7 @@ class _Agent[T: BaseModel]:
         limits = [r["limits"] for r in segment if r["op"] in ("invoke_agent", "resume")]
         if end["op"] == "done" and limits[-1] == asdict(self.limits):
             self.stopped, self.reason = end["stopped"], end.get("reason", "")
+            self.rejected = self._logged_rejections(segment)
             return "stopped"
         return "continue"  # a suspended run, or a stopped one given new limits
 
@@ -1664,6 +1670,30 @@ class _Agent[T: BaseModel]:
             return True
         return False
 
+    def _logged_rejections(self, segment: list[dict[str, Any]]) -> list[tuple[T, list[str]]]:
+        """The answers of ``segment`` its check rejected, each with its logged problems. Only an
+        answer of the schema reached the check, so one that does not parse is left out, as live."""
+        asked = {  # a call id is unique within its turn only
+            (r.get("turn"), c.get("id")): c.get("arguments")
+            for r in segment
+            if r["op"] == "chat"
+            for c in (r.get("reply") or {}).get("tool_calls") or []
+            if c.get("name") == self.finish_name
+        }
+        adapter = TypeAdapter(self.finish.schema)
+        found: list[tuple[T, list[str]]] = []
+        for r in segment:
+            if r["op"] != "tool" or r.get("tool") != self.finish_name or r.get("accepted"):
+                continue
+            try:
+                args = asked.get((r.get("turn"), r.get("call_id")))
+                args = json.loads(args) if isinstance(args, str) else args
+                output = adapter.validate_python(args)
+            except (TypeError, ValueError):
+                continue
+            found.append((output, list(r.get("problems") or [])))
+        return found
+
     def _logged_output(self) -> T:
         """The logged accepted answer. Its check is not run again: a check may keep state or
         write events, and it accepted this answer when the answer was given."""
@@ -1825,6 +1855,7 @@ class _Agent[T: BaseModel]:
             self._metrics(),
             self.error,
             self.state.tokens,
+            list(self.rejected),
         )
 
 

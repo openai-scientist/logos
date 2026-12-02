@@ -32,7 +32,7 @@ from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.lock_words import say
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
 from logos_experiment_design.timing import unadjusted_columns
-from logos_experiment_design.tools import described, folded, mediated, teach_back
+from logos_experiment_design.tools import bank_design, described, folded, mediated, teach_back
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
@@ -577,6 +577,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     risks.record_missing(ws)
     shown_elsewhere = {workbench.REVIEW_FINDING_OPEN}
     gaps = [g["text"] for g in workbench.gaps_of(ws) if g["kind"] not in shown_elsewhere]
+    gaps += bank_design.question_gaps(ws) + bank_design.threat_gaps(ws)
     lang = ws.ctx.language
     gaps += [
         say("no_first_answer", lang, hid=hid, reason=answer.get("reason"))
@@ -680,6 +681,7 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
     # read as a free choice of "nothing"
     held = sorted(workbench.gaps_of(ws), key=lambda g: g["kind"] != "proposed_column_refused")
     gaps = [workbench.gap_text(g) for g in held]
+    gaps += bank_design.question_gaps(ws) + bank_design.threat_gaps(ws)
     if gaps:
         lines.append(say("main_limits", lang))
         lines += [f"- {g}" for g in gaps[:_GATE_LIMITS]]
@@ -819,6 +821,10 @@ def confirm_words(ws: Workspace, explanation: str = "") -> str:
         ]
     lines.append(say("rows_line", lang, rows=_split_words(ws)))
     lines.extend(partition_lines(ws))
+    if gaps := bank_design.question_gaps(ws) + bank_design.threat_gaps(ws):
+        lines.extend([say("main_limits", lang), *(f"- {g}" for g in gaps[:_GATE_LIMITS])])
+        if len(gaps) > _GATE_LIMITS:
+            lines.append(say("more_in_report", lang, n=len(gaps) - _GATE_LIMITS))
     if reading := explanation.strip():
         lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
     lines.append(say("you_decide", lang))

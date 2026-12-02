@@ -1768,7 +1768,10 @@ async def _with_frame(db, app_state, run, stage, inputs: Inputs) -> tuple[Inputs
         return inputs, False
     frame = await run_frame(db, run.id)
     if frame is None:
-        return inputs, frame_required(app_state.settings, getattr(app_state, "writing_bank", None))
+        missing = stage.stage_key == "writing" and frame_required(
+            app_state.settings, getattr(app_state, "writing_bank", None)
+        )
+        return inputs, missing
     ref = artifact_ref(app_state, stage.engine, frame, primary=False)
     return inputs.model_copy(update={"artifacts": [*inputs.artifacts, ref]}), False
 

@@ -74,7 +74,7 @@ from logos_hypothesis.inquiry import inquiry_of
 LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
 RESEARCHER_REASON = "proposed by the researcher"
-_QUOTED = ("population", "setting", "design", "sample_size")
+_QUOTED = ("population", "setting", "design", "sample_size", "theory")
 #: The quoted fields that say what data a study used.
 _DATA_FIELDS = ("population", "setting", "sample_size")
 
@@ -203,6 +203,17 @@ def _gap_of(ws: Workspace, h: dict[str, Any]) -> str | None:
     return next((g["id"] for g in chosen_gaps_of(ws) if on(g)), None)
 
 
+def theory_refs(ws: Workspace, card_ids: list[str]) -> list[str]:
+    """The cards the hypothesis rests on that state a theory or mechanism: the theory it was
+    drawn from before any result, which the paper tells apart from a reading after the results."""
+    stated = {
+        raw["card_id"]
+        for raw in ws.get("cards") or []
+        if ((raw.get("theory") or {}).get("quote") or "").strip()
+    }
+    return [c for c in card_ids if c in stated]
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
     variables = h["variables"]
     by_researcher = h["origin"] == "user"
@@ -220,6 +231,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         ),
         falsify=Falsify(**h["falsify"]),
         evidence_refs=list(h["card_ids"]),
+        theory_refs=theory_refs(ws, h["card_ids"]),
         quantities=_margin(h),
         gap_id=_gap_of(ws, h),
         claim_type=h["claim_type"],
@@ -328,6 +340,7 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 abstract=findings.source_of(card, record, ws.get("fulltext")) if record else None,
                 findings=_sentences(quotes.get("effects", [])),
                 data=_sentences([q for name in _DATA_FIELDS for q in quotes.get(name, [])]),
+                theory=_sentences(quotes.get("theory", [])),
                 quotes=quotes,
                 hypothesis_ids=citing.get(card.card_id, []),
             )

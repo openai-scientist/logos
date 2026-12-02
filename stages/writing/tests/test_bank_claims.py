@@ -47,7 +47,7 @@ def _bank() -> Bank:
 
 
 def _blueprint(context_id: str) -> dict:
-    return _read("blueprints-2026.11.11.json.gz")[context_id]["blueprint"]
+    return _read("blueprints-2026.11.13.json.gz")[context_id]["blueprint"]
 
 
 def _doc() -> dict:
@@ -534,3 +534,37 @@ def test_every_claim_is_read_on_every_context(context):
     out, by = _read_claims(context=context)
     assert set(by) == set(LOGOS) and not out.open
     assert all(c.final_strength in ("none", "suggest", "indicate", "show") for c in by.values())
+
+
+def test_the_reader_of_the_claims_evidence_reads_no_cell_of_table_one_but_its_group_counts():
+    # The dropout package holds 2,612 cells of Table 1 among its 2,616 descriptives: the reader
+    # of how far each claim's evidence goes reads none of them but the count of each group.
+    import json
+
+    from logos_contract.artifacts import ExperimentResultPackage
+
+    from logos_writing.steps.bank_claims import claims_record
+    from logos_writing.steps.common import beside_table_one
+
+    from .support.data import erp_bytes
+
+    base = ExperimentResultPackage.model_validate(json.loads(erp_bytes()))
+    one = base.results.descriptives[0]
+    cells = [
+        one.model_copy(update={"descriptive_id": f"H1-main-table-one-{g}-{c}"})
+        for g in ("low", "high")
+        for c in ("n", "Age at enrollment-median", "Course-p95", "Gender-share-1")
+    ]
+    pkg = base.model_copy(
+        update={
+            "results": base.results.model_copy(
+                update={"descriptives": [*base.results.descriptives, *cells]}
+            )
+        }
+    )
+    kept = [d["descriptive_id"] for d in claims_record(pkg)["results"]["descriptives"]]
+    every = [d.descriptive_id for d in base.results.descriptives]
+    assert kept == [*every, "H1-main-table-one-low-n", "H1-main-table-one-high-n"]
+    assert "observations" not in claims_record(pkg)["results"]
+    assert beside_table_one("H1-main-table-one-low-n") and beside_table_one("H1-main")
+    assert not beside_table_one("H1-main-table-one-low-Age at enrollment-median")

@@ -567,3 +567,17 @@ def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stay
     del plain["hypotheses"][1]["difference"]
     with pytest.raises(ValidationError):
         HypothesisSet.model_validate(plain)
+
+
+def test_a_card_that_states_a_theory_carries_it_and_the_hypotheses_drawn_on_it_name_it():
+    ws = with_hypotheses(workspace())
+    cards = ws.get("cards")
+    cards[0]["theory"] = {"value": "integration", "quote": "were related"}
+    ws.put("cards", cards, Actor.code)
+    first, second = build_evidence(ws).cards
+    assert first.theory == "were related." and second.theory is None
+    assert first.quotes["theory"] == ["were related"]
+    drawn = [h for h in build_hypotheses(ws).hypotheses if first.card_id in h.evidence_refs]
+    assert drawn and all(h.theory_refs == [first.card_id] for h in drawn)
+    others = [h for h in build_hypotheses(ws).hypotheses if first.card_id not in h.evidence_refs]
+    assert all(h.theory_refs == [] for h in others)

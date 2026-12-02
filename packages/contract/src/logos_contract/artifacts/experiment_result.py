@@ -109,6 +109,9 @@ class Classification(_Open):
         ]
     ]
     templates: list[str]  # experiment templates combined, e.g. predictive evaluation + benchmark
+    #: The study's design among the Writing Bank's designs (``rd.*``), as the plan chose it before
+    #: the lock; left out when the plan chose none.
+    design: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ExperimentalUnit(_Open):
@@ -578,6 +581,10 @@ class Comparison(_Open):
     program: ProgramConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     #: How each variable entered the fitted model. Left out for a family that fits no design.
     design: list[VariableEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For an analysis added after the lock and computed outside the locked matrix: the code
+    #: (``provenance.code``) that computed it, which then stands in for its runs. Left out for an
+    #: estimate a run of the matrix computed.
+    computed_by: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Check(_Open):
@@ -586,6 +593,9 @@ class Check(_Open):
     assumption: str
     status: Literal["met", "violated", "not_checked"]
     evidence: str
+    #: The number the check measured (a variance inflation factor, a largest standard error), so
+    #: a reader of the package cites it from the record; None when the check measures none.
+    value: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Flag(_Open):
@@ -658,6 +668,16 @@ class HypothesisEvidenceState(_Open):
     evidence_state: EvidenceState
 
 
+class ClaimAssessment(_Open):
+    """How far the claim of a hypothesis stands, beside the verdict of its decision rule. The rule
+    can read "supported" while the claim stays "inconclusive", for instance when only one
+    computation stands behind the estimate. ``codes`` name why, ``reason`` says it in words."""
+
+    value: str = Field(min_length=1)
+    codes: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 class HypothesisVerdict(_Open):
     """The verdict a producer decided for one hypothesis under the rule it locked before the
     outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
@@ -676,6 +696,8 @@ class HypothesisVerdict(_Open):
     evidence_state: EvidenceState | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: How far the claim stands apart from the verdict; absent when the producer assessed none.
+    assessment: ClaimAssessment | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConfoundingSensitivity(_Open):
@@ -1639,13 +1661,24 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         known(where, "analysis", [d.analysis_id], analyses)
         known(where, "metric", [d.metric_id], metrics)
         known(where, "run", list(d.run_ids), runs)
+    added = {a.analysis_id for a in res.added_analyses}
+    code_ids = {k.code_id for k in pkg.provenance.code}
     for c in res.comparisons:
         where = f"comparison {c.comparison_id}"
         known(where, "analysis", [c.analysis_id], analyses)
         known(where, "metric", [c.metric_id], metrics)
         known(where, "treatment", [c.target_treatment_id, c.control_treatment_id], treatments)
         known(where, "run", [*c.run_ids, *(e.run_id for e in c.excluded)], runs)
-        if not c.run_ids:
+        if c.computed_by is not None:
+            # Only an analysis added after the lock is computed outside the locked matrix, and
+            # the code that computed it is named, so the estimate stays traceable.
+            if c.analysis_id not in added:
+                problems.append(
+                    f"{where} is computed outside the matrix, which only an analysis added "
+                    "after the lock may be"
+                )
+            known(where, "code", [c.computed_by], code_ids)
+        elif not c.run_ids:
             problems.append(f"{where} names no runs")
         both = [e.run_id for e in c.excluded if e.run_id in c.run_ids]
         if both:

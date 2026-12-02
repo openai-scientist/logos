@@ -158,6 +158,7 @@ def open_issues(
     concerns: list[str] = (),
     record: list[str] = (),
     sources: list[str] = (),
+    threats: list[str] = (),
 ) -> str:
     """The list a draft ships with: each open item, where it is, and who has to act.
     ``candidates``: verified sources the run had no card for, which the paper does not cite;
@@ -165,7 +166,9 @@ def open_issues(
     ``concerns``: what the editor raised that no quote or record bore out, for the researcher to
     confirm or dismiss; ``record``: facts the editor found the record lacks, for its owner;
     ``sources``: what the authors should check of the cited sources (a correction, a venue that
-    is a repository, metadata the lookup did not return)."""
+    is a repository, metadata the lookup did not return); ``threats``: the threats to validity
+    the record cannot say apply, and those the reader found that the bank lacks, as suggestions
+    of what to check."""
     settled = (
         [
             "",
@@ -203,6 +206,15 @@ def open_issues(
             f"## Sources to check ({len(sources)})",
             "",
             *[f"- {x}" for x in sources],
+        ]
+    if threats:
+        editor += [
+            "",
+            f"## Threats to validity to check ({len(threats)})",
+            "",
+            "Suggestions: the record does not settle these, so the paper does not state them.",
+            "",
+            *[f"- {t}" for t in threats],
         ]
     settled = editor + settled
     if readiness.status == "ready":

@@ -7,7 +7,7 @@ the order the text first names them, and placed after the paragraph that first d
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 
 from logos_writing.evidence import Entry
@@ -15,7 +15,8 @@ from logos_writing.exhibits import Table
 from logos_writing.journal import JournalProfile
 from logos_writing.paper import Paper
 from logos_writing.sources import Source, short_authors
-from logos_writing.tokens import CITE, MINUS, TOKEN, render, render_value
+from logos_writing.style import FUNCTION_WORDS
+from logos_writing.tokens import CITE, MINUS, TOKEN, ranges_once, render, render_value
 
 #: The paper's typeface: STIX Two Text and STIX Two Math under XeTeX (as Tectonic runs), the
 #: stix2 package under pdfTeX.
@@ -154,9 +155,14 @@ def first_mentions(paper: Paper, labels: dict[str, str]) -> dict[str, list[str]]
     return out
 
 
+def year_of(source: Source) -> str:
+    """The year the paper prints for a source: its year, or "n.d." for one with no date."""
+    return str(source.year or "n.d.")
+
+
 def cited_as(source: Source) -> str:
     """How the paper names a source in its brackets: "Martins et al., 2023"."""
-    return f"{short_authors(source)}, {source.year or 'n.d.'}"
+    return f"{short_authors(source)}, {year_of(source)}"
 
 
 def author_year(sources: dict[str, Source]) -> Callable[[list[str]], str]:
@@ -174,11 +180,115 @@ SPACED_CITE = re.compile(r"\s*" + CITE.pattern)
 
 def _named(source: Source, text: str) -> re.Match[str] | None:
     """Where a sentence names a source as its subject, by author and year ("Kaufman et al.
-    (2012) described …"): a narrative citation."""
-    if not source.authors or not source.year:
+    (2012) described …"): a narrative citation. A source with no date is named with the year
+    the paper prints for it ("McKey (n.d.) reported …")."""
+    if not source.authors:
         return None
     family = re.escape(source.authors[0].split(",")[0].strip())
-    return re.search(rf"\b{family}(?:\s+et\s+al\.|\s+and\s+[^\s(]+)?\s+\({source.year}\)", text)
+    year = re.escape(year_of(source))
+    # A possessive ("Kapoor and Narayanan's (2023) review") keeps its words: \citet would drop
+    # the "'s".
+    return re.search(
+        rf"\b{family}(?:\s+et\s+al\.|\s+and\s+[^\s(]+)?(?<!'s)(?<!’s)\s+\({year}\)", text
+    )
+
+
+def _named_bare(source: Source, text: str) -> re.Match[str] | None:
+    """Where a sentence names a source by its authors with no year ("agrees with Andika Putra
+    et al., who reported …", "Kapoor and Narayanan's review"): group 1 is the name, group 2 a
+    possessive "'s" if any."""
+    if not source.authors:
+        return None
+    family = re.escape(source.authors[0].split(",")[0].strip())
+    # Two authors are named "A and B"; three or more "A et al." or "A and colleagues", a phrase
+    # the year follows whole (v142pf5: "Berens et al. (2019) and colleagues").
+    others = (
+        r"\s+and\s+[A-Z][\w-]*"
+        if len(source.authors) == 2
+        else r"\s+et\s+al\.|\s+and\s+[a-z][\w-]*"
+        if len(source.authors) > 2
+        else r"(?!)"
+    )
+    return re.search(
+        rf"\b((?>{family}(?:{others})?))(['’]s)?(?!\s*\()(?![\w-])",
+        text,
+    )
+
+
+#: Citation marks set side by side ("[@a] [@b]").
+ADJACENT_CITES = re.compile(CITE.pattern + r"(?:\s*" + CITE.pattern + r")+")
+
+
+#: A bracket followed by a bracket that points at a table or figure: "(95% interval [a, b])
+#: ({{tab:main}})" printed two brackets in a row.
+POINTER_AFTER = re.compile(r"\(([^()]*)\)\s+\((\{\{(?:tab|fig):[^}]+\}\})\)")
+
+
+def joined(text: str) -> str:
+    """Citation marks side by side are one bracket, each study once: "[@a] [@b]" printed
+    "(Nadeau and Bengio, 2003) (Dunn, 1961)", two brackets in a row. A pointer to a table or
+    figure right after a bracket joins it: "(95% interval [a, b]; Table 2)"."""
+
+    def one(m: re.Match[str]) -> str:
+        keys = [k.strip().lstrip("@") for part in CITE.findall(m[0]) for k in part.split(";")]
+        return "[" + "; ".join(f"@{k}" for k in dict.fromkeys(keys)) + "]"
+
+    return POINTER_AFTER.sub(r"(\1; \2)", ADJACENT_CITES.sub(one, text))
+
+
+#: A mark of one source where a sentence needs a name: opening the sentence or a clause, or
+#: after a word that names nothing, with the clause's words after it ("Specifically, [@feng2026]
+#: added …", "and [@martins2023] reported …", v141's Related work).
+MARK_AS_SUBJECT = re.compile(
+    r"(^|[.!?]\s+|[,;:(—]\s*|\b(?:"
+    + "|".join(sorted(FUNCTION_WORDS))
+    + r")\s+)\[@([^\];\s]+)\](?=\s+[a-z])"
+)
+#: Marks set after the stop of the sentence they support ("… estimates. [@realinho2022]").
+MARK_AFTER_STOP = re.compile(r"([.!?])\s+(" + CITE.pattern + r")(?=\s+[A-Z]|\s*$)")
+
+
+def placed_marks(text: str, sources: dict[str, Source]) -> str:
+    """Citation marks where the paper's author-year style prints them: a mark set after its
+    sentence's stop goes inside the sentence, before the stop; a mark standing as the subject of
+    a clause is the source named as the subject, by author and year, which the paper prints as a
+    narrative citation (``\\citet``), never a bracket where a name belongs."""
+    text = MARK_AFTER_STOP.sub(lambda m: f" {m[2]}{m[1]}", text)
+
+    def name(m: re.Match[str]) -> str:
+        source = sources.get(m[2])
+        if source is None or not source.authors:
+            return m[0]
+        return f"{m[1]}{short_authors(source)} ({year_of(source)}) [@{m[2]}]"
+
+    return MARK_AS_SUBJECT.sub(name, text)
+
+
+def _years_given(text: str, sources: dict[str, Source]) -> tuple[str, set[tuple[int, str]]]:
+    """A source a sentence names by its authors with no year, and cites in its own brackets as
+    well, named once (v142pf3: "agrees with Andika Putra et al., who reported … (Andika Putra et
+    al., 2025)"; L171: "Kapoor and Narayanan's review (Kapoor and Narayanan, 2023)"): the year
+    follows the name, so the bracket's key goes. Returns the text and, by the start of each
+    sentence, the keys a possessive named, whose bracket key is dropped as well."""
+    dropped: set[tuple[int, str]] = set()
+    out, at = [], 0
+    for end in [e.end() for e in SENTENCE_END.finditer(text)] + [len(text)]:
+        sentence = text[at:end]
+        cited = [k.strip().lstrip("@") for m in CITE.finditer(sentence) for k in m[1].split(";")]
+        for k in dict.fromkeys(cited):
+            source = sources.get(k)
+            first = CITE.search(sentence)
+            bare = _named_bare(source, sentence[: first.start()]) if source and first else None
+            if bare is None:
+                continue
+            year = year_of(source)
+            said = f"{bare[1]}{bare[2]} ({year})" if bare[2] else f"{bare[1]} ({year})"
+            sentence = sentence[: bare.start()] + said + sentence[bare.end() :]
+            if bare[2]:
+                dropped.add((len("".join(out)), k))
+        out.append(sentence)
+        at = end
+    return "".join(out), dropped
 
 
 def narrated(text: str, sources: dict[str, Source]) -> tuple[str, dict[str, str]]:
@@ -187,6 +297,7 @@ def narrated(text: str, sources: dict[str, Source]) -> tuple[str, dict[str, str]
     prints "Kaufman et al. (2012) described … (Kaufman et al., 2012)". Returns the text and, by
     key, the words that name each such source (LaTeX prints them as ``\\citet``)."""
     named: dict[str, str] = {}
+    text, dropped = _years_given(placed_marks(joined(text), sources), sources)
 
     def bracket(m: re.Match[str]) -> str:
         start = max((e.end() for e in SENTENCE_END.finditer(text, 0, m.start())), default=0)
@@ -196,7 +307,7 @@ def narrated(text: str, sources: dict[str, Source]) -> tuple[str, dict[str, str]
             hit = _named(sources[k], text[start : m.start()]) if k in sources else None
             if hit:
                 named[k] = hit[0]
-            else:
+            elif (start, k) not in dropped:
                 left.append(k)
         if len(left) == len(keys):
             return m[0]
@@ -276,8 +387,11 @@ def markdown(
     banner: str | None = None,
     polish: Callable[[str], str] = str,
     appendix: list[tuple[str, str, str]] | None = None,
+    listed: Iterable[str] = (),
 ) -> str:
-    """The reader's Markdown. ``annotate`` follows each value with its ledger key and each
+    """The reader's Markdown. ``listed``: sources the supplementary material names, which the
+    references hold beside the ones the text cites. ``annotate`` follows each value with its
+    ledger key and each
     paragraph with its id (for review); ``ids`` gives the ids alone, the text as a reader sees it
     (for the editor); ``banner`` is the line a draft opens with; ``polish`` makes the printed text
     one spelling; ``appendix`` lists the figures the text does not name, each as (label, caption,
@@ -331,7 +445,7 @@ def markdown(
     if appendix:
         out += ["## Appendix", ""]
         out += [f"![{label}. {caption}]({path})\n" for label, caption, path in appendix]
-    cited = [by_key[k] for k in cited_keys(paper) if k in by_key]
+    cited = [by_key[k] for k in dict.fromkeys([*cited_keys(paper), *listed]) if k in by_key]
     if cited:
         out += ["## References", ""]
         out += [f"- {reference_markdown(s)}" for s in sorted(cited, key=_sort_key)]
@@ -400,6 +514,19 @@ def escape(text: str) -> str:
     return out
 
 
+#: A long name joined of capitalised words, as a library names a class
+#: ("HistGradientBoostingClassifier"): one word to TeX, which cannot break it and lets it run
+#: into the margin (v143, Methods). Only the body's running text breaks it.
+CAMEL_NAME = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+){2,}\b")
+
+
+def _breakable(m: re.Match) -> str:
+    """The name with a break allowed before each of its inner capitals, no hyphen printed."""
+    if len(m[0]) < 20:
+        return m[0]
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", r"\\allowbreak{}", m[0])
+
+
 def _inline(text: str) -> str:
     """Markdown inline (emphasis, code, math) to LaTeX; everything else escaped."""
     parts = re.split(r"(\$[^$]+\$)", text)
@@ -408,11 +535,16 @@ def _inline(text: str) -> str:
         if len(part) > 1 and part.startswith("$") and part.endswith("$"):
             out.append(part)  # math passes as written
             continue
-        piece = escape(part)
-        piece = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", piece)
-        piece = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\\emph{\1}", piece)
-        piece = re.sub(r"`([^`]+)`", r"\\texttt{\1}", piece)
-        out.append(piece)
+        # A code span is found in the text as written: once escaped, a quotation mark is two
+        # backticks, and the words between two quotations would be set as code.
+        for n, piece in enumerate(re.split(r"`([^`]+)`", part)):
+            if n % 2:
+                out.append(f"\\texttt{{{escape(piece)}}}")
+                continue
+            piece = escape(piece)
+            piece = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", piece)
+            piece = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\\emph{\1}", piece)
+            out.append(piece)
     return "".join(out)
 
 
@@ -430,7 +562,7 @@ def paragraph_latex(
         slots.append(tex)
         return f"\x00{len(slots) - 1}\x00"
 
-    text, named = narrated(text, sources or {})
+    text, named = narrated(ranges_once(text, ledger), sources or {})
     for key, words in named.items():
         text = text.replace(words, keep(f"\\citet{{{key}}}"))
 
@@ -460,19 +592,39 @@ def paragraph_latex(
         out.append(("\\item " + _inline(item[1])) if item else _inline(line))
     if in_list:
         out.append("\\end{itemize}")
-    tex = "\n".join(out)
+    # In running text a long class name may break at its inner capitals; a table keeps it whole.
+    tex = CAMEL_NAME.sub(_breakable, "\n".join(out))
     return re.sub("\x00(\\d+)\x00", lambda m: slots[int(m[1])], tex)
+
+
+def set_here(kind: str, lines: list[str]) -> str:
+    """A table or figure set where its paragraph ends, in one block that is not broken: a float
+    LaTeX moves to the top of a page parts a sentence of the text after it from its other half.
+    With the kernel alone (a caption takes its kind from ``\\@captype``): the engine fetches no
+    package for it."""
+    return "\n".join(
+        [
+            r"\par\medskip",
+            r"\noindent\begin{minipage}{\linewidth}",
+            f"\\makeatletter\\def\\@captype{{{kind}}}\\makeatother",
+            *lines,
+            r"\end{minipage}",
+            r"\par\medskip",
+        ]
+    )
 
 
 def table_latex(table: Table) -> str:
     head = " & ".join(f"\\textbf{{{escape(h)}}}" for h in table.header) + r" \\"
     body = [" & ".join(escape(c) for c in row) + r" \\" for row in table.rows]
-    return "\n".join(
+    return set_here(
+        "table",
         [
-            r"\begin{table}[t]",
             r"\centering\small",
             f"\\caption{{{escape(table.caption)}}}",
             f"\\label{{{table.key}}}",
+            # The class sets no space under a caption that stands above its table.
+            r"\vspace{0.4em}",
             r"\resizebox{\textwidth}{!}{%",
             f"\\begin{{tabular}}{{{table.align}}}",
             r"\toprule",
@@ -481,21 +633,163 @@ def table_latex(table: Table) -> str:
             *body,
             r"\bottomrule",
             r"\end{tabular}}",
-            r"\end{table}",
-        ]
+        ],
     )
 
 
+#: The packages the supplementary tables need beside the paper's own.
+SUPPLEMENT_PREAMBLE = r"\usepackage{longtable,array,lscape}"
+#: The most characters a column of a supplementary table asks room for: a line of prose.
+SUPPLEMENT_PROSE = 40
+#: The longest word a column keeps whole; a longer one (a checksum, a path) breaks the margin.
+SUPPLEMENT_WORD = 14
+#: The share of a line one character takes in the small type of the tables, a bold one too,
+#: and the share the gap between two columns takes.
+SUPPLEMENT_CHAR, SUPPLEMENT_SEP = 0.0115, 0.027
+#: How much longer a line is on a page turned sideways (the text block's height over its width).
+SUPPLEMENT_TURNED = 1.5
+
+
+#: A word a column cannot hold on one line (a checksum, a path): where it may break.
+UNBROKEN = re.compile(r"(?<![\w./:+-])[\w./:+-]{40,}(?![\w./:+-])")
+#: The mark of a place a long word may break at, until the text is LaTeX.
+BREAK_HERE = "\u200b"
+#: A heading is not left at the foot of a page with its table on the next: room for this many
+#: lines is asked before it (the kernel's own glue and penalty; no package).
+KEEP_LINES = 9
+
+
+#: The two hyphens that open an option of a command ("--onehot"), at the start of a word: in
+#: running text LaTeX sets them as one dash, and the command no longer runs as copied. Only
+#: there: two hyphens inside a word or a range of pages are a dash, and stay one.
+OPTION = re.compile(r"(?<![\w-])--(?=[A-Za-z])")
+
+
+def _breaking(cell: str) -> str:
+    """A cell whose long unbroken words (a checksum, a path) may break every eight characters:
+    a column is narrower than such a word, which would run past the margin."""
+    return UNBROKEN.sub(
+        lambda m: BREAK_HERE.join(m[0][i : i + 8] for i in range(0, len(m[0]), 8)), cell
+    )
+
+
+def supplement_latex(markdown: str, polish: Callable[[str], str] = str) -> str:
+    """The supplementary material (``package.supplement.supplementary``, Markdown) as LaTeX set
+    after the references: each heading a heading, each table a table that breaks across pages
+    with columns of equal width whose text wraps, every other line a paragraph. ``polish`` puts
+    it in the paper's one spelling, as the text is; a cell in quotation marks is a source's own
+    words and keeps them."""
+
+    def spelled(text: str) -> str:
+        if text.startswith("“") and text.endswith("”"):
+            return text
+        # One spelling, and no more: a word the paper's text writes in lower case inside a
+        # sentence may be a name here (the column "Course"), which keeps its capital.
+        was, now = text.split(" "), polish(text).split(" ")
+        if len(was) != len(now):
+            return " ".join(now)
+        return " ".join(a if a.lower() == b.lower() else b for a, b in zip(was, now, strict=True))
+
+    out = [r"\clearpage", r"\section*{Supplementary material}", r"\footnotesize"]
+    lines = markdown.splitlines()
+    i = 0
+    head_at: int | None = None  # where the open heading stands in ``out``, until a table follows
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line or line.startswith("# "):
+            i += 1
+        elif line.startswith("## "):
+            head_at = len(out)
+            out += [
+                # The page is ended here, now, when less room is left than the heading and the
+                # first lines of its table need. A break left for TeX to take later is taken
+                # inside the table, whose own page routine then sets its head above the heading.
+                f"\\par\\penalty-100\\ifdim\\dimexpr\\pagegoal-\\pagetotal\\relax<{KEEP_LINES}"
+                "\\baselineskip\\newpage\\fi",
+                f"\\subsection*{{{_inline(spelled(line[3:]))}}}",
+                "",
+            ]
+            i += 1
+        elif line.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                if not all(set(c) <= set("-: ") for c in cells):
+                    rows.append(cells)
+                i += 1
+            if not rows:
+                continue
+            n = max(len(r) for r in rows)
+            column = [[r[j] if j < len(r) else "" for r in rows] for j in range(n)]
+            # A column is never narrower than its longest word (a heading in bold, an id), and
+            # the room left goes to the columns that hold prose, by how much each holds.
+            word = [max((len(w) for c in col for w in c.split()), default=1) for col in column]
+            word = [min(w, SUPPLEMENT_WORD) for w in word]
+            prose = [
+                max(0, min(SUPPLEMENT_PROSE, max((len(c) for c in col[1:]), default=0)) - w)
+                for col, w in zip(column, word, strict=True)
+            ]
+            # A table whose columns' words alone overrun the page is set on a page turned
+            # sideways, where a line is longer by the page's proportions.
+            turned = sum(word) * SUPPLEMENT_CHAR > 1 - n * SUPPLEMENT_SEP
+            scale = SUPPLEMENT_TURNED if turned else 1.0
+            least = [w * SUPPLEMENT_CHAR / scale for w in word]
+            left = max(0.0, 1 - n * SUPPLEMENT_SEP / scale - sum(least))
+            share = [left * x / sum(prose) if sum(prose) else left / n for x in prose]
+            cols = "".join(
+                f">{{\\raggedright\\arraybackslash}}p{{{a + b:.4f}\\linewidth}}"
+                for a, b in zip(least, share, strict=True)
+            )
+
+            def row(cells: list[str], bold: bool = False, n: int = n) -> str:
+                cells = [*cells, *[""] * (n - len(cells))]
+                said = [
+                    OPTION.sub(
+                        "-{}-", _inline(_breaking(spelled(c))).replace(BREAK_HERE, r"\allowbreak{}")
+                    )
+                    for c in cells
+                ]
+                shown = [f"\\textbf{{{c}}}" if bold and c else c for c in said]
+                return " & ".join(shown) + r" \\"
+
+            # Rows of prose that wraps are set apart, or one row's last line reads on into the
+            # next row's first.
+            wraps = any(len(c) > SUPPLEMENT_PROSE for r in rows[1:] for c in r)
+            body = [row(r) for r in rows[1:]]
+            table = [
+                f"\\begin{{longtable}}{{@{{}}{cols}@{{}}}}",
+                r"\toprule",
+                row(rows[0], bold=True),
+                r"\midrule",
+                r"\endhead",
+                *([x for r in body for x in (r, r"\addlinespace")][:-1] if wraps else body),
+                r"\bottomrule",
+                r"\end{longtable}",
+            ]
+            if turned and head_at is not None:
+                # A turned table starts a page: its heading and the lines under it go with it.
+                out[head_at:] = [r"\begin{landscape}", *out[head_at + 1 :], *table]
+                out += [r"\end{landscape}", ""]
+            elif turned:
+                out += [r"\begin{landscape}", *table, r"\end{landscape}", ""]
+            else:
+                out += [*table, ""]
+            head_at = None
+        else:
+            out += [OPTION.sub("-{}-", _inline(spelled(line))), ""]
+            i += 1
+    return "\n".join([*out, r"\normalsize"])
+
+
 def figure_latex(key: str, title: str, path: str) -> str:
-    return "\n".join(
+    return set_here(
+        "figure",
         [
-            r"\begin{figure}[t]",
             r"\centering",
             f"\\includegraphics[width=0.92\\linewidth]{{{path}}}",
             f"\\caption{{{escape(title)}}}",
             f"\\label{{{key}}}",
-            r"\end{figure}",
-        ]
+        ],
     )
 
 
@@ -511,11 +805,16 @@ def latex(
     polish: Callable[[str], str] = str,
     sources: list[Source] = (),
     appendix: list[tuple[str, str, str]] | None = None,
+    supplement: str | None = None,
+    listed: Iterable[str] = (),
 ) -> str:
-    """The LaTeX source; ``banner`` is the line a draft opens with, boxed above the title (inside
+    """The LaTeX source; ``listed``: sources the supplementary material names, set in the
+    references though no sentence cites them. ``banner`` is the line a draft opens with, boxed
+    above the title (inside
     the title block: ``\\maketitle`` starts a new page after anything set before it). ``appendix``
     lists the figures the text does not name as (label, caption, image file); LaTeX includes the
-    PDF beside each image."""
+    PDF beside each image. ``supplement``: the supplementary material as Markdown, set after
+    the references so the one file a reader is handed holds the tables the text names."""
     paper = checks_once(defined_once(paper))
     labels = numbering(paper, set(tables) | set(figures))
     tables, figures = spelled(tables, figures, polish)
@@ -564,9 +863,14 @@ def latex(
     options = ",".join(profile.class_options)
     natbib = "round,authoryear" if profile.citation_style == "author_year" else "numbers,square"
     style = "plainnat" if profile.citation_style == "author_year" else "unsrtnat"
+    uncited = [k for k in dict.fromkeys(listed) if k not in set(cited_keys(paper))]
     bibliography = (
-        [f"\\bibliographystyle{{{style}}}", f"\\bibliography{{{bib_name}}}"]
-        if cited_keys(paper)
+        [
+            *([f"\\nocite{{{','.join(uncited)}}}"] if uncited else []),
+            f"\\bibliographystyle{{{style}}}",
+            f"\\bibliography{{{bib_name}}}",
+        ]
+        if cited_keys(paper) or uncited
         else []
     )
     return "\n".join(
@@ -579,11 +883,18 @@ def latex(
             # mathematics alike: the page the researcher reads on screen is set in it too.
             STIX,
             r"\usepackage{booktabs,graphicx}",
+            *([SUPPLEMENT_PREAMBLE] if supplement else []),
             f"\\usepackage[{natbib}]{{natbib}}",
             r"\usepackage[hidelinks]{hyperref}",
+            # A line that cannot be broken well (a long hyphenated word at its end) takes more
+            # space between its words and stays inside the margin.
+            r"\setlength{\emergencystretch}{3em}",
+            # A word in capitals is a name (a journal's, an acronym): it is not broken at a line's
+            # end ("JU-RNAL").
+            r"\uchyph=0",
             f"\\title{{{boxed}{paragraph_latex(polish(paper.title), ledger, labels, by_key)}}}",
             # Who wrote it is the authors' to fill; a blind version drops the line.
-            AUTHOR_BLOCK,
+            author_block(paper.byline),
             r"\date{}",
             r"\begin{document}",
             r"\maketitle",
@@ -594,6 +905,7 @@ def latex(
             "",
             *body,
             *bibliography,
+            *([supplement_latex(supplement, polish)] if supplement else []),
             r"\end{document}",
             "",
         ]
@@ -602,14 +914,15 @@ def latex(
 
 #: The authors, their affiliations, ORCID and the corresponding author: never filled by the
 #: system.
+# The title block sets the author in a box of one line; a paragraph box lets it wrap.
+AUTHOR_OPEN, AUTHOR_CLOSE = r"\author{\parbox{\linewidth}{\centering ", "}}"
 AUTHOR_BLOCK = (
-    # The title block sets the author in a box of one line; a paragraph box lets it wrap.
-    r"\author{\parbox{\linewidth}{\centering "
+    AUTHOR_OPEN
     + escape(
         "[[To be completed by the authors: names, affiliations where the work was done, ORCID, "
         "and the corresponding author with email]]"
     )
-    + "}}"
+    + AUTHOR_CLOSE
 )
 #: What the version for reviewers adds: double spacing, line numbers, exhibits at the end.
 REVIEW_PREAMBLE = (
@@ -626,9 +939,21 @@ def review_version(tex: str) -> str:
     return tex.replace(r"\title{", REVIEW_PREAMBLE + "\n" + r"\title{", 1)
 
 
+def author_block(byline: str = "") -> str:
+    """The author line of the title block: the authors' own byline when they gave one, else the
+    placeholder that asks for it."""
+    if not byline.strip():
+        return AUTHOR_BLOCK
+    return AUTHOR_OPEN + escape(" ".join(byline.split())) + AUTHOR_CLOSE
+
+
 def blind_version(tex: str) -> str:
     """The LaTeX source with no author block, for blind review."""
-    return tex.replace(AUTHOR_BLOCK + "\n", "", 1)
+    lines = tex.split("\n")
+    for n, line in enumerate(lines):
+        if line.startswith(AUTHOR_OPEN) and line.endswith(AUTHOR_CLOSE):
+            return "\n".join(lines[:n] + lines[n + 1 :])
+    return tex
 
 
 def _bib_field(value: str) -> str:
@@ -656,7 +981,9 @@ def bibtex(sources: list[Source], keys: list[str]) -> str:
             "pages": s.pages,
             "publisher": s.publisher if s.kind == "book" else "",
             "doi": s.doi,
-            "url": s.url if not s.doi else "",
+            # The bibliography style prints no doi for a work of the kind "misc" (a record of a
+            # repository): its link is given as the url, which that kind prints.
+            "url": s.url if not s.doi else (f"https://doi.org/{s.doi}" if s.kind == "misc" else ""),
             "eprint": s.arxiv,
             "archiveprefix": "arXiv" if s.arxiv else "",
         }

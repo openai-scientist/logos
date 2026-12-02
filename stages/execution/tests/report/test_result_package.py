@@ -1218,3 +1218,35 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
         "Not in students.",
         [{"target": "sleep", "reason": "no column"}],
     )
+
+
+def test_a_diagnostic_check_carries_the_number_it_measured_as_a_number(done):
+    _ctx, ws = done
+    bundle = parts(ws)[3]
+    measured = {
+        f"{d['experiment_id']}-{d['check']}": d.get("value")
+        for d in bundle.diagnostics
+        if d.get("check")
+    }
+    checks = built(ws).results.checks
+    numbers = [
+        c
+        for c in checks
+        if isinstance(measured.get(c.check_id), int | float)
+        and not isinstance(measured.get(c.check_id), bool)
+    ]
+    assert numbers, "the world holds no diagnostic with a number"
+    assert all(c.value == float(measured[c.check_id]) for c in numbers)
+    assert all(c.value is None for c in checks if c.check_id not in measured)
+
+
+def test_the_design_the_plan_chose_among_the_banks_reaches_the_package(done):
+    _, ws = done
+    plan = plan_of(ws)
+    assert built(ws).protocol.specification.classification.design is None
+    chosen = plan.model_copy(
+        update={"design": {"design": "rd.retrospective-records-study", "reason": "r"}}
+    )
+    package = built(ws, plan=chosen)
+    assert package.protocol.specification.classification.design == "rd.retrospective-records-study"
+    assert check_result_package(package) == []

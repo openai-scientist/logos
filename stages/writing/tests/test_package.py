@@ -111,6 +111,22 @@ def test_the_supplementary_tables_match_the_record():
     assert PKG.provenance.data[0].sha256 in text
 
 
+def test_a_result_by_group_says_what_its_count_is_taken_over():
+    """v141: a course's recall is a share of its dropouts, its n was printed bare under "each
+    group's size", and a reader took it for the course's students."""
+    shares = [
+        d
+        for d in PKG.results.descriptives
+        if d.analysis_id and d.n is not None and d.unit.startswith("share of ")
+    ]
+    lines = supplement.s2(PKG)
+    assert lines[0] == "| Group | Metric | Value | Taken over | Note |"
+    for d in shares:
+        counted = d.unit.removeprefix("share of ")
+        assert any(f"| {d.label} |" in x and f"| {d.n} {counted} |" in x for x in lines)
+    assert "group's size" not in supplement.TABLES["S2"]
+
+
 def test_the_model_card_and_datasheet_hold_the_record_and_leave_the_rest_to_the_authors():
     card = supplement.model_card(EVIDENCE, ["A ranking supports a decision by people."], [])
     for heading in (
@@ -389,3 +405,176 @@ def test_the_protocol_s_own_constants_and_counts_are_never_typed_results():
         ("The gain was 0.071 for 885 students.", ["0.071", "885"]),
     ):
         assert typed_number_problems(result, evidence.ledger, allowed) == typed
+
+
+def test_what_the_authors_declared_is_printed_in_their_words_and_the_rest_stays_asked_for():
+    from types import SimpleNamespace
+
+    from logos_contract.artifacts import ExperimentResultPackage
+
+    from logos_writing.render import AUTHOR_BLOCK, author_block, blind_version
+    from logos_writing.steps.signoff import AUTHORS_DECLARED, back_matter, declared_of
+
+    from .support import data
+
+    pkg = ExperimentResultPackage.model_validate(json.loads(data.erp_bytes()))
+    ctx = SimpleNamespace(
+        params={
+            AUTHORS_DECLARED: {
+                "Funding": "  This work received no external funding. ",
+                "byline": "A. Author (Example University)",
+                "competing interests": "",
+                "something else": 3,
+            }
+        }
+    )
+    declared = declared_of(ctx)
+    assert declared == {
+        "funding": "This work received no external funding.",
+        "byline": "A. Author (Example University)",
+    }
+    sections, left = back_matter(pkg, "AI was used.", None, declared)
+    texts = [p.text for s in sections if s.section_id == "declarations" for p in s.paragraphs]
+    assert texts[0] == "Funding: This work received no external funding."
+    assert "To be completed by the authors: competing interests" in texts[1]
+    assert "funding" not in left and "competing interests" in left
+    # Nothing declared: every placeholder as before.
+    assert declared_of(SimpleNamespace(params={})) == {}
+    asked = back_matter(pkg, "AI was used.")[1][:3]
+    assert asked == ["funding", "competing interests", "author contributions"]
+    # The byline replaces the author placeholder, and a blind version drops either.
+    line = author_block("A. Author (Example University)")
+    assert "A. Author" in line and author_block("") == AUTHOR_BLOCK
+    for block in (line, AUTHOR_BLOCK):
+        tex = "\n".join(["\\title{T}", block, "\\date{}"])
+        assert blind_version(tex) == "\\title{T}\n\\date{}"
+
+
+def test_the_comparison_with_prior_studies_leaves_out_a_column_none_of_them_states():
+    """A reviewer found the comparison table raw: three columns held "n/r" in every row, and
+    quotes stood unmarked beside the paper's own words."""
+    prior = [
+        ["A et al. (2020)", "“Records of one site.”", "n/r", "n/r", "“AUC.”", "n/r", "“AUC 0.8.”"],
+        ["B (2021)", "n/r", "n/r", "n/r", "n/r", "n/r", "“Accuracy 0.9.”"],
+        ["This study", "Data X", "Students", "dropout against graduate", "Recall", "Split", "+0.1"],
+    ]
+    text = supplement.supplementary(EVIDENCE, prior)
+    table = text.split(supplement.PRIOR_TITLE, 1)[1]
+    assert "| Study | Data | Metric | Result |" in table
+    assert (
+        "The population, outcome and split columns are left out: no abstract states them apart "
+        "from its result" in table
+    )
+    assert "Text in quotation marks is from the study's own abstract, word for word" in table
+    assert "| This study | Data X | Recall | +0.1 |" in table
+    # A column one study states stays, for every row.
+    prior[0][2] = "“First-year students.”"
+    kept = supplement.supplementary(EVIDENCE, prior).split(supplement.PRIOR_TITLE, 1)[1]
+    assert "| Study | Data | Population | Metric | Result |" in kept
+    assert "The outcome and split columns are left out" in kept
+
+
+def test_the_prior_studies_are_given_at_a_glance_before_the_table_of_their_own_words():
+    """A reviewer found the comparison with prior studies long and hard to read: quotes over
+    several pages, and no short view of what each study measured and reported. A short table,
+    in the literature review's words, comes first; the quotes follow as their own table."""
+    from logos_contract.artifacts.hypothesis import EvidenceFinding
+
+    from logos_writing.cards import summary_rows
+    from logos_writing.sources import Source
+
+    feng = Source(
+        key="feng2026",
+        citation="c",
+        note="n",
+        status="verified",
+        authors=["Feng, Y."],
+        year=2026,
+        card_id="card-feng",
+    )
+
+    def finding(n: int, claim: str, value: float) -> EvidenceFinding:
+        return EvidenceFinding(
+            finding_id=f"card-feng#{n}",
+            card_id="card-feng",
+            claim=claim,
+            quote="q",
+            measure="ROC-AUC",
+            value=value,
+            direction="positive",
+            design="one 80/20 split",
+            population="3,630 students",
+        )
+
+    rows = summary_rows(
+        [
+            finding(1, "Enrolment variables alone", 0.836),
+            finding(2, "With first-semester records", 0.917),
+        ],
+        [feng],
+        PKG,
+    )
+    assert rows[0] == [
+        "Feng (2026)",
+        "3,630 students",
+        "one 80/20 split",
+        "ROC-AUC",
+        "Enrolment variables alone (0.836); With first-semester records (0.917)",
+        "none reported",
+    ]
+    assert rows[-1][0] == "This study" and rows[-1][-1] != "none reported"
+    prior = [["Feng (2026)", "“q”", "n/r", "n/r", "n/r", "n/r", "“q”"], ["This study", *["x"] * 6]]
+    text = supplement.supplementary(EVIDENCE, prior, summary=rows)
+    glance = text.index(f": {supplement.SUMMARY_TITLE}")
+    words = text.index(f": {supplement.PRIOR_TITLE}")
+    assert glance < words
+    head = text[glance:words]
+    said = "None of the prior studies gives an interval in its abstract for what it reports."
+    assert said in head
+    n = int(text[:glance].rsplit("Supplementary Table S", 1)[1])
+    assert f"Supplementary Table S{n + 1} gives each study in the words of its own abstract" in head
+    assert f"## Supplementary Table S{n + 1}: {supplement.PRIOR_TITLE}" in text
+
+
+def test_a_record_paragraph_said_in_prose_reports_what_its_code_sentences_say():
+    fixed = (
+        "Hyperparameters were selected by grid search with five-fold cross-validation on the "
+        "training part of each split. One-hot encoding of the categorical columns was fitted on "
+        "the training part of each split."
+    )
+    prose = (
+        "We selected hyperparameters by grid search with five-fold cross-validation, and we "
+        "learned the one-hot encoding of the categorical columns from each split's training part."
+    )
+
+    def paper(text: str) -> Paper:
+        methods = WrittenSection(
+            section_id="methods",
+            heading="Methods",
+            paragraphs=[
+                DraftParagraph(
+                    paragraph_id="methods-3", sentences=[Sentence(text=text, role="method")]
+                )
+            ],
+        )
+        return _paper().model_copy(
+            update={
+                "sections": [methods if x.section_id == "methods" else x for x in _paper().sections]
+            }
+        )
+
+    def states(text: str, frame) -> dict:
+        return {
+            (r.item.standard, r.item.item_id): r.state
+            for r in reporting.checklist(paper(text), frame, [])
+        }
+
+    frame = _frame()
+    assert states(fixed, frame)[("REFORMS", "5e")] == "reported"
+    # Read on the printed words alone, the prose loses what it says (v142: five false reasons).
+    assert states(prose, frame)[("REFORMS", "5e")] == "missing"
+    # The stage keeps the prose only because it carries every fact of code's sentences.
+    frame.record_facts = {"methods-3": fixed}
+    kept = states(prose, frame)
+    for key in (("REFORMS", "4c"), ("REFORMS", "5e"), ("TRIPOD+AI", "7"), ("TRIPOD+AI", "12b")):
+        assert kept[key] == "reported", key

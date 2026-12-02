@@ -24,6 +24,7 @@ from logos_writing.steps.common import (
     RULINGS,
     STATEMENTS,
     TOULMIN,
+    decisions_of,
     stage_event,
 )
 
@@ -156,7 +157,17 @@ def recap_statements(ctx: RunContext) -> dict[str, Any]:
             [{"what": f"{status['blocked']} blocked", "artifact": STATEMENTS, "id": ""}]
             if status.get("blocked")
             else []
-        ),
+        )
+        + [
+            {
+                "what": f"{d['statement']} is set beside no prior study: "
+                + (d.get("why") or "no reason given"),
+                "artifact": STATEMENTS,
+                "id": d["statement"],
+            }
+            for d in decisions_of(ctx, "axis")
+            if d.get("stop") == "comparison"
+        ],
         "becomes": [
             {"item": s["statement_id"], "effect": f"written as {s['status'].replace('_', ' ')}"}
             for s in findings

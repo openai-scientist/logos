@@ -495,6 +495,7 @@ READABLE = (
     "workbench_gaps", "derived_choices", "population_choices", "negative_control_choices",
     "fork_choices",
     "rival_untested",
+    "bank_design", "design_choice", "threat_readings", "study_question",
 )  # fmt: skip
 
 

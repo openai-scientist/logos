@@ -388,6 +388,9 @@ class Card(_Record):
     setting: Quoted = Field(default_factory=Quoted)
     design: Quoted = Field(default_factory=Quoted)
     sample_size: Quoted = Field(default_factory=Quoted)
+    #: The theory or mechanism the study says it rests on, in its own words; empty when it names
+    #: none.
+    theory: Quoted = Field(default_factory=Quoted)
     effects: list[Effect] = Field(default_factory=list)
 
 

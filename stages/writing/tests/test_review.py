@@ -59,10 +59,20 @@ def _problems(
 
 # ---------- a reading of one part ----------
 def test_every_criterion_gets_one_level_with_known_refs():
-    problems = _problems(_review(levels=[_level("comparison", 3, ["Z9"])]), asked=("completeness",))
+    out = _review(levels=[_level("comparison", 3, ["Z9", "A1"])])
+    problems = _problems(out, asked=("completeness",))
     assert "give a level to completeness" in problems
     assert "comparison is not a criterion of this part" in problems
-    assert any("unknown refs ['Z9']" in p for p in problems)
+    # A ref that names nothing the reviewer was given is dropped by code, not asked again.
+    assert out.levels[0].evidence_refs == ["A1"]
+    assert not any("unknown refs" in p for p in problems)
+
+
+def test_a_level_whose_only_ref_names_nothing_is_left_without_one_and_is_asked_for_it():
+    out = _review(levels=[_level("completeness", 4, ["Z9"])])
+    problems = _problems(out)
+    assert out.levels[0].evidence_refs == []
+    assert any("a level of 4 needs a ref" in p for p in problems)
 
 
 def test_a_low_level_needs_an_issue_and_a_top_level_a_ref():
@@ -87,9 +97,18 @@ def test_an_issue_quotes_its_place_and_names_a_sentence_there():
     wrong = {**issue, "quote": "chosen on the train folds", "evidence_refs": ["results-1.s1"]}
     problems = _problems(_review(levels=[_level("completeness", 2)], issues=[wrong]))
     assert any("not at results-1 word for word" in p for p in problems)
+    # An issue on a missing thing has no words to quote: code sets its quote, never asks.
     missing = {**issue, "problem_kind": "missing", "evidence_refs": ["results-1.s1"]}
-    problems = _problems(_review(levels=[_level("completeness", 2)], issues=[missing]))
-    assert any('quoted as "absent"' in p for p in problems)
+    out = _review(levels=[_level("completeness", 2)], issues=[missing])
+    assert _problems(out) == [] and out.issues[0].quote == "absent"
+    # A ref of an issue that names nothing is dropped, and the issue is then asked for a
+    # sentence of its place when no ref is left there.
+    unknown = {**issue, "evidence_refs": ["Z9"]}
+    out = _review(levels=[_level("completeness", 2)], issues=[unknown])
+    problems = _problems(out)
+    assert out.issues[0].evidence_refs == []
+    assert any("name a sentence inside results-1" in p for p in problems)
+    assert not any("unknown refs" in p for p in problems)
 
 
 def test_every_listed_item_and_earlier_issue_is_answered():
@@ -107,12 +126,38 @@ def test_an_issue_on_text_that_did_not_change_is_not_resolved_unless_rebutted():
         levels=[_level("completeness", 3)],
         previous=[{"issue_id": "evidence-1-results-1", "status": "resolved"}],
     )
-    problems = _problems(marked, previous=previous, unchanged=lambda loc: True)
-    assert any("did not change" in p for p in problems)
+    # Code knows the text did not change: it marks the issue, and asks nothing.
+    assert _problems(marked, previous=previous, unchanged=lambda loc: True) == []
+    assert marked.previous[0].status == "not_resolved"
     rebutted = {
         "evidence-1-results-1": {"locator": "results-1", "response": {"outcome": "rebutted"}}
     }
-    assert _problems(marked, previous=rebutted, unchanged=lambda loc: True) == []
+    kept = _review(
+        levels=[_level("completeness", 3)],
+        previous=[{"issue_id": "evidence-1-results-1", "status": "resolved"}],
+    )
+    assert _problems(kept, previous=rebutted, unchanged=lambda loc: True) == []
+    assert kept.previous[0].status == "resolved"
+
+
+def test_an_unmarked_issue_is_marked_by_code_only_where_the_text_did_not_change():
+    previous = {"evidence-1-results-1": {"locator": "results-1", "response": {"outcome": "fixed"}}}
+    same = _review(levels=[_level("completeness", 3)])
+    assert _problems(same, previous=previous, unchanged=lambda loc: True) == []
+    assert [(p.issue_id, p.status) for p in same.previous] == [
+        ("evidence-1-results-1", "not_resolved")
+    ]
+    # Where the text changed, whether the change resolves the issue is the reviewer's to say.
+    moved = _review(levels=[_level("completeness", 3)])
+    assert _problems(moved, previous=previous, unchanged=lambda loc: False) == [
+        "mark the previous issue evidence-1-results-1"
+    ]
+    # A mark on what was no issue of this part is dropped, never asked about.
+    stray = _review(
+        levels=[_level("completeness", 3)],
+        previous=[{"issue_id": "method-1-x", "status": "resolved"}],
+    )
+    assert _problems(stray) == [] and stray.previous == []
 
 
 # ---------- routing ----------
@@ -349,7 +394,8 @@ async def test_each_part_is_read_twice_and_code_scored_criteria_are_never_asked(
         files = await _published(h, await _create(h, "auto"))
         rubric = [t for t in script.tasks if t["kind"] == "rubric"]
         results = [t for t in rubric if t["block"] == "results"]
-        assert [t["pass"] for t in results][:2] == ["A", "B"]
+        # The two readings of a part run at once, so they arrive in either order.
+        assert sorted(t["pass"] for t in results[:2]) == ["A", "B"]
         assert all(
             "numeric_fidelity" not in {c["criterion"] for c in t["criteria"]} for t in results
         )
@@ -433,3 +479,31 @@ def test_the_reviewer_of_the_exhibits_reads_each_table_whole_with_its_number():
     part = next(p for p in rubrics.parts_of(paper) if "exhibits" in p.sections)
     text = view.text(part)
     assert "⟨tab:main⟩ **Table 1.**" in text and "| Id |" in text
+
+
+def test_one_comment_set_against_three_of_another_reviewer_is_one_disagreement():
+    from logos_writing.steps.review import Conflict, same_disagreement
+
+    by_id = {
+        "w1": {"reviewer": "writing"},
+        "w2": {"reviewer": "writing"},
+        "m1": {"reviewer": "method"},
+        "m2": {"reviewer": "method"},
+        "m3": {"reviewer": "method"},
+        "e1": {"reviewer": "evidence"},
+    }
+    pairs = [
+        Conflict(a="m1", b="w1", point="the primary metric", stricter="a"),
+        Conflict(a="m2", b="w1", point="the primary metric, again", stricter="a"),
+        Conflict(a="w1", b="m3", point="the primary metric, a third time", stricter="b"),
+        # Another reviewer against the same comment, and another comment of the same pair of
+        # reviewers on another point, are disagreements of their own.
+        Conflict(a="e1", b="w1", point="the sources", stricter="a"),
+        Conflict(a="m1", b="w2", point="the tense", stricter="b"),
+    ]
+    groups = same_disagreement(pairs, by_id)
+    assert [[c.point for c in g] for g in groups] == [
+        ["the primary metric", "the primary metric, again", "the primary metric, a third time"],
+        ["the sources"],
+        ["the tense"],
+    ]

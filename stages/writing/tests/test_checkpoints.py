@@ -168,8 +168,12 @@ def test_notes_rebuild_a_checkpoint_two_rounds_then_the_last_build_stands_unappr
         return [(_option("built"), note or "first")], {}
 
     taken, decision = run_checkpoint(ctx, feedback, "P2", "Take it?", build)
-    assert notes == [None, "First note.", "Second note."]
-    assert taken == "Second note." and not decision.approved
+    # v141: a rebuild that read only the last note undid what the note before it had asked for.
+    # Every note given at the checkpoint is handed on, in order.
+    assert notes[:2] == [None, "First note."]
+    assert "(1) First note. (2) Second note." in notes[2] and len(notes) == 3
+    assert "where two disagree, follow the later one" in notes[2]
+    assert taken == notes[2] and not decision.approved
 
 
 def test_a_draft_is_written_only_from_a_plan_the_researcher_approved(tmp_path):
@@ -245,6 +249,48 @@ def test_when_every_way_breaks_a_hard_rule_code_recommends_building_it_again(tmp
     assert ctx.asked[0][1][-1] == "again" and ctx.asked[0][2] == "again"
     # Built again, the plan holds its hard rules and is the one recommended.
     assert ctx.asked[1][2] == "built" and taken == "built" and decision.approved
+
+
+def test_built_again_for_a_hard_rule_it_is_told_what_fails_and_mends_only_that(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    failing = Row(rule="slot-coverage", kind="H", passed=False, locator="discussion", note="x")
+    broken = Option(
+        option_id="built",
+        label="built",
+        strategy="as planned",
+        scorecard=Scorecard(checkpoint="P4", rows=[failing]),
+    )
+    built, told = [], []
+
+    def build(note):
+        built.append(note)
+        return [(broken, "first")], {}
+
+    def mend(rows):
+        told.append(rows)
+        return [(_option("built", key="P4"), "mended")], {}
+
+    taken, decision = run_checkpoint(ctx, feedback, "P4", "Take it?", build, mend=mend)
+    # Built once; the second build is the mend, given the rows of the rules that fail.
+    assert built == [None]
+    assert [r["rule"] for r in told[0]] == ["slot-coverage"]
+    assert told[0][0]["locator"] == "discussion"
+    assert taken == "mended" and decision.approved
+
+
+def test_a_mend_that_cannot_place_what_fails_builds_it_again_as_before(tmp_path):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    rounds = iter([[_option("built", key="P4", hard=1)], [_option("built", key="P4")]])
+    built = []
+
+    def build(note):
+        built.append(note)
+        return [(o, o.option_id) for o in next(rounds)], {}
+
+    taken, _ = run_checkpoint(ctx, feedback, "P4", "Take it?", build, mend=lambda rows: None)
+    assert built == [None, ""] and taken == "built"
 
 
 def test_the_question_names_only_files_the_checkpoint_has(tmp_path):

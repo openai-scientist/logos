@@ -289,6 +289,29 @@ async def test_a_run_that_stopped_at_a_limit_ends_the_same_way_without_a_call():
     assert len(again.trace.calls) == 2
 
 
+async def test_a_stopped_run_replays_the_answers_its_check_rejected_with_their_problems():
+    checks: list[str] = []
+
+    def check(out: Out, trace) -> list[str]:  # rejects every answer, with its own problems
+        checks.append(out.answer)
+        return [f"{out.answer} is wrong"] * len(checks)
+
+    logs = MemoryLogStore()
+    script = [accept("a"), accept("b")]
+    first = await go(
+        Host(ScriptLLM(script), logs), finish=Finish(Out, check), limits=AgentLimits(max_turns=2)
+    )
+    assert first.output is None and first.rejected == [] and checks == ["a", "b"]
+
+    none = ScriptLLM([])
+    again = await go(Host(none, logs), finish=Finish(Out, check), limits=AgentLimits(max_turns=2))
+    assert again.metrics["replayed"] is True and none.calls == 0 and checks == ["a", "b"]
+    assert again.rejected == [
+        (Out(answer="a"), ["a is wrong"]),
+        (Out(answer="b"), ["b is wrong", "b is wrong"]),
+    ]
+
+
 async def test_a_cancelled_agent_suspends_and_a_rerun_continues_it():
     class Cancelling(ScriptLLM):
         def complete(self, messages, tools, **kwargs):

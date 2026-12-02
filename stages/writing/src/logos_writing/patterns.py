@@ -423,6 +423,7 @@ def restated_problems(
     sentences: list[tuple[str, list[str], list[str], list[str]]],
     types: dict[str, str],
     closes_on: str | None = None,
+    written: set[int] = frozenset(),
 ) -> list[str]:
     """A sentence brings the reader something the paragraph has not given yet: a statement it has
     not stated, a value it has not printed, a source it has not cited. One that carries only what
@@ -432,7 +433,9 @@ def restated_problems(
     citations; ``types``: each statement's type. A sentence that states several together may be
     followed by one sentence for each of them alone: the point, then its parts (12.1.4).
     ``closes_on``: the claim the paragraph's last sentence may say again, as what was learned
-    (the Conclusion ends on its main point said for the question it asked)."""
+    (the Conclusion ends on its main point said for the question it asked). ``written``: the
+    numbers of the sentences whose content code writes from the record, as the sentence that
+    bounds a comparison with the one source it cites again: each says something of its own."""
     out = []
     times: Counter[str] = Counter()
     grouped: set[str] = set()  # said only with others so far
@@ -442,6 +445,7 @@ def restated_problems(
         values = {k for k in own_keys if not k.startswith(("fig:", "tab:"))}
         fresh = (
             (n == len(sentences) and closes_on is not None and closes_on in statements)
+            or n in written
             or any(times[x] < CARRIED.get(types.get(x, ""), 1) for x in statements)
             or (len(statements) == 1 and statements[0] in grouped)
             or values - keys

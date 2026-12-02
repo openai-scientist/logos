@@ -9,6 +9,7 @@ from uuid import UUID
 from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.artifacts import HYPOTHESIS_EVIDENCE
 from logos_contract.artifacts.writing_bank import (
+    FRAME_OPTIONAL,
     PARITY_PASSED,
     PLATFORM_WRITING_BANK_FRAME,
     WritingBankFrame,
@@ -167,6 +168,25 @@ async def test_wb201_confirming_takes_a_snapshot_and_the_waiting_writing_starts_
         assert snapshot.designs["observational_evaluation"].design == "rd.cohort-study"
         # Every collection the stage computes from was read from the bank, once.
         assert bank.asked("/logos/v1/library/rules") == 1
+        # A bank released before the metric entries frames the paper all the same, without them.
+        assert "metrics" not in snapshot.collections
+
+
+async def test_the_snapshot_takes_the_banks_metric_entries_where_the_bank_serves_them(tmp_path):
+    async with _env(tmp_path) as (h, client, session, project, fake, bank):
+        bank.optional = set(FRAME_OPTIONAL)
+        await _enable(h, session)
+        run = await _start(h, client, session, project)
+        response = await _confirm(client, session, project, run)
+        assert response.status_code == 200, response.text
+        async with h.factory() as db:
+            artifact = await db.scalar(
+                select(RunArtifact).where(RunArtifact.schema_id == PLATFORM_WRITING_BANK_FRAME)
+            )
+            stored = h.app.state.file_store
+            body = b"".join([chunk async for chunk in stored.open(artifact.storage_key)])
+        snapshot = WritingBankFrame.model_validate(json.loads(body))
+        assert snapshot.collections["metrics"] == [{"id": "metrics.example", "status": "approved"}]
 
 
 async def test_wb107_a_run_keeps_the_frame_its_writing_started_on(tmp_path):

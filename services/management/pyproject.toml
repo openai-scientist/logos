@@ -17,6 +17,8 @@ dependencies = [
     "logos-contract",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
+    # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
+    "logos-recompute",
     # The client only: the lab-notebook mirror of a run (the server runs in its own image).
     "openpyxl>=3.1,<4",
     "pydantic>=2.6,<3",
@@ -35,6 +37,7 @@ dependencies = [
 logos-contract = { workspace = true }
 logos-connectors = { workspace = true }
 logos-tables = { workspace = true }
+logos-recompute = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]

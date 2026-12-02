@@ -15,7 +15,7 @@ from logos_writing.checkpoints import Option, Scorecard, rows_from, run_checkpoi
 from logos_writing.exhibits import exhibit_of, figure_keys, repeated_figures, tables
 from logos_writing.feedback import Feedback
 from logos_writing.journal import home
-from logos_writing.paper import TABLES, Outline, outline_problems
+from logos_writing.paper import TABLES, Outline, outline_problems, required_sections
 from logos_writing.prompts import OUTLINE, STORY
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
@@ -24,6 +24,7 @@ from logos_writing.steps.common import (
     GRAPH,
     JOURNAL_CONTRACT,
     PLACEMENT_MAP,
+    RECORD_PROSE,
     SECTION_CONTRACTS,
     STORY_PLAN,
     STORY_PLAN_DRAFT,
@@ -36,6 +37,7 @@ from logos_writing.steps.common import (
     statements_brief,
 )
 from logos_writing.steps.debate import exchanges_of
+from logos_writing.steps.record import record_prose
 from logos_writing.steps.toulmin import cards_of
 from logos_writing.story import (
     ACK,
@@ -262,11 +264,7 @@ def outline_card(outline: Outline, frame, left: list[str], misaligned: list[str]
     """P3: every required section is there once, each holds only statements of the locked plan,
     and the storyline lines up the question, the method and the results."""
     ids = [s.section_id for s in outline.sections]
-    missing = [
-        f"{s.section_id}: required section missing"
-        for s in frame.profile.sections
-        if s.required and s.section_id not in ids
-    ]
+    missing = [f"{x}: required section missing" for x in required_sections(frame) if x not in ids]
     twice = [f"{x}: planned twice" for x in dict.fromkeys(x for x in ids if ids.count(x) > 1)]
     loose = [
         f"{s.section_id}: {x} is not a statement of the locked plan"
@@ -300,6 +298,18 @@ STORY_STRATEGIES = (
 )
 
 
+def story_label(head: str, story: StoryPlan, frame) -> str:
+    """An option of the story in the researcher's terms: the claim it argues, in the record's
+    words, and its reasons in the order the paper gives them."""
+    from logos_writing.tokens import render
+
+    st = frame.statements.get(story.message)
+    said = (st.approved_text or st.text) if st is not None else story.message
+    claim = render(said, frame.ledger, {}, lambda keys: "").strip().rstrip(".")
+    reasons = ", then ".join(r.statement_id for r in story.reasons) or "none"
+    return f"{head}: it argues that {claim[:1].lower()}{claim[1:]}; its reasons: {reasons}"
+
+
 def story_options(
     ctx: RunContext, frame, note: str | None
 ) -> tuple[list[tuple[Option, StoryPlan]], dict]:
@@ -319,7 +329,7 @@ def story_options(
         (
             Option(
                 option_id="built",
-                label="The story as planned",
+                label=story_label("The story as planned", story, frame),
                 strategy="as planned" if note is None else "with your note",
                 scorecard=story_card(story, frame, left),
             ),
@@ -351,7 +361,7 @@ def story_options(
             (
                 Option(
                     option_id=chr(ord("A") + len(out) - 1),
-                    label=f"A story with {name}",
+                    label=story_label(f"A story with {name}", alt, frame),
                     strategy=name,
                     scorecard=story_card(alt, frame, alt_left),
                     changed=changed,
@@ -433,7 +443,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         ctx,
         feedback,
         "P2",
-        "Which story should the paper tell?",
+        "Which claim should the paper argue, and in what order should its reasons come?",
         lambda note: story_options(ctx, frame, note),
     )
     story_left = [] if p2.approved else [f"P2 not approved ({p2.option_id} taken by {p2.by})"]
@@ -556,16 +566,21 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         summary=f"Storyline over {len(outline.sections)} sections"
         + ("" if not misaligned else "; " + misaligned[0]),
     )
+    # Data and Methods are said as prose here, once the plan of the paper is kept, so every
+    # later step reads the paper with the sentences it will print.
+    prose, prose_gaps = record_prose(ctx, frame)
     return StepResult(
         outputs={
             BLUEPRINT: outline.model_dump(mode="json"),
             STORY_PLAN: story.model_dump(mode="json"),
             SECTION_CONTRACTS: {"sections": sections},
             DECISIONS: {"decisions": decisions},
+            RECORD_PROSE: prose,
             **checkpoints.outputs(ctx, feedback, [p2, p3]),
         },
         gaps=[f"outline: {p}" for p in left + misaligned]
         + [f"story: {p}" for p in story_left]
+        + prose_gaps
         + [
             f"outline: {k} is left out of the paper: a table shows each of its values, and each "
             "datum is shown once"

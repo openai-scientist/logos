@@ -75,6 +75,19 @@ def test_a_source_the_sentence_names_as_its_subject_is_cited_once():
     assert alone == "Kaufman et al. (2012) described leakage."
 
 
+def test_a_source_with_no_date_named_as_the_subject_is_cited_once_too():
+    from logos_writing.render import cited_as, narrated
+
+    undated = _kaufman().model_copy(update={"key": "mckey", "authors": ["McKey, T."], "year": None})
+    assert cited_as(undated) == "McKey, n.d."
+    out, named = narrated("McKey (n.d.) reported higher persistence [@mckey].", {"mckey": undated})
+    assert out == "McKey (n.d.) reported higher persistence."
+    assert named == {"mckey": "McKey (n.d.)"}
+    # Named with a year the source does not have, it is not the sentence's subject: it stays.
+    other, _ = narrated("McKey (2020) reported higher persistence [@mckey].", {"mckey": undated})
+    assert other.endswith("[@mckey].")
+
+
 def test_latex_prints_a_narrative_citation_as_citet():
     text = "Kaufman et al. (2012) described leakage [@kaufman2012]."
     tex = paragraph_latex(text, LEDGER, {}, {"kaufman2012": _kaufman()})
@@ -216,3 +229,372 @@ def test_a_robustness_check_is_described_once_in_its_paragraph():
     assert texts[1].startswith(check)
     # v114: the second sentence said the same check again, word for word.
     assert texts[2] == "Under the same check, the gain of B over C was {{A3-course}}."
+
+
+def test_the_supplementary_tables_are_set_after_the_paper_with_columns_that_fit():
+    from logos_writing.render import supplement_latex
+
+    md = "\n".join(
+        [
+            "# Supplementary material",
+            "",
+            "## Supplementary Table S1: Every run",
+            "",
+            "Locked by the team.",
+            "",
+            "| Run | Note |",
+            "|---|---|",
+            "| t01 | A long note that takes the room of the table & its 50% share |",
+            "",
+        ]
+    )
+    tex = supplement_latex(md)
+    assert "\\subsection*{Supplementary Table S1: Every run}" in tex
+    assert "Locked by the team." in tex
+    assert "\\begin{longtable}" in tex and "\\end{longtable}" in tex
+    assert "\\textbf{Run} & \\textbf{Note}" in tex
+    # Text is escaped, and the column of prose is wider than the column of ids.
+    assert "\\& its 50\\% share" in tex
+    widths = [float(w) for w in __import__("re").findall(r"p\{([0-9.]+)\\linewidth\}", tex)]
+    assert len(widths) == 2 and widths[1] > widths[0] and sum(widths) < 1
+    # A table of many columns whose words alone overrun the page is set on a page turned.
+    wide = "| " + " | ".join(f"Heading{i}long" for i in range(10)) + " |"
+    turned = supplement_latex("\n".join([wide, "|" + "---|" * 10, wide]))
+    assert "\\begin{landscape}" in turned and "\\begin{landscape}" not in tex
+
+
+def test_citation_marks_side_by_side_print_as_one_bracket():
+    """v141's Methods printed "(Nadeau and Bengio, 2003) (Dunn, 1961)": two marks set side by
+    side are one bracket, each study once, wherever the paper is printed."""
+    from logos_writing.render import joined, narrated
+
+    assert joined("were used as published [@nadeau2003] [@dunn1961].") == (
+        "were used as published [@nadeau2003; @dunn1961]."
+    )
+    assert joined("as reported [@a; @b] [@b][@c], and later [@d].") == (
+        "as reported [@a; @b; @c], and later [@d]."
+    )
+    # Marks apart, each in its own clause, stay where they are.
+    apart = "One study did [@a], and another did not [@b]."
+    assert joined(apart) == apart
+    out, _ = narrated("were used as published [@nadeau2003] [@dunn1961].", {})
+    assert out == "were used as published [@nadeau2003; @dunn1961]."
+
+
+def test_a_study_the_supplementary_table_names_is_in_the_references():
+    """A reviewer found two studies in the supplementary comparison that the references did not
+    hold: the list held only what the text cites. A source named there is listed too."""
+    from logos_writing.journal import PROFILES
+    from logos_writing.render import latex, markdown
+
+    def source(key: str, family: str, year: int) -> Source:
+        return Source(
+            key=key,
+            citation="c",
+            note="n",
+            status="verified",
+            via="crossref",
+            kind="article",
+            title=f"A study by {family}",
+            authors=[f"{family}, A."],
+            year=year,
+            venue="Journal",
+        )
+
+    para = DraftParagraph(
+        paragraph_id="introduction-1",
+        sentences=[Sentence(text="One study reported a gain [@cited2020].")],
+    )
+    paper = Paper(
+        title="T",
+        abstract="A.",
+        keywords=[],
+        sections=[
+            WrittenSection(section_id="introduction", heading="Introduction", paragraphs=[para])
+        ],
+    )
+    sources = [source("cited2020", "Cited", 2020), source("tabled2019", "Tabled", 2019)]
+    alone = markdown(paper, {}, sources, {}, {})
+    assert "A study by Cited" in alone and "A study by Tabled" not in alone
+    both = markdown(paper, {}, sources, {}, {}, listed=["tabled2019", "cited2020"])
+    assert "A study by Cited" in both and "A study by Tabled" in both
+    assert both.count("A study by Cited") == 1
+    tex = latex(paper, {}, {}, {}, {}, PROFILES["generic"], sources=sources, listed=["tabled2019"])
+    assert "\\nocite{tabled2019}" in tex
+    assert "\\nocite" not in latex(paper, {}, {}, {}, {}, PROFILES["generic"], sources=sources)
+
+
+def test_a_table_and_a_figure_are_set_where_their_paragraph_ends_with_the_kernel_alone():
+    """A reviewer found a sentence of the Results parted by a table and a figure LaTeX had moved
+    to the top of the next page. Each is set in place in one unbroken block, and with no package:
+    the engine could not fetch ``float`` and built no PDF."""
+    from logos_writing.exhibits import Table
+    from logos_writing.journal import PROFILES
+    from logos_writing.render import figure_latex, latex, table_latex
+
+    table = table_latex(
+        Table(key="tab:main", caption="Means.", header=["Id"], rows=[["A"]], align="l")
+    )
+    figure = figure_latex("fig:one", "A curve.", "figures/one.pdf")
+    for kind, tex in (("table", table), ("figure", figure)):
+        assert f"\\begin{{{kind}}}" not in tex and "[H]" not in tex
+        assert f"\\def\\@captype{{{kind}}}" in tex
+        assert (
+            tex.index("\\begin{minipage}") < tex.index("\\caption{") < tex.index("\\end{minipage}")
+        )
+    para = DraftParagraph(paragraph_id="results-1", sentences=[Sentence(text="A result.")])
+    paper = Paper(
+        title="T",
+        abstract="A.",
+        keywords=[],
+        sections=[WrittenSection(section_id="results", heading="Results", paragraphs=[para])],
+    )
+    preamble = latex(paper, {}, {}, {}, {}, PROFILES["generic"]).split("\\begin{document}")[0]
+    assert "float" not in preamble and "\\emergencystretch" in preamble
+
+
+def test_the_supplement_keeps_a_checksum_in_its_column_and_a_heading_with_its_table():
+    """In a reviewed paper the checksums of the supplement ran past the page's edge, the option
+    "--onehot" printed as a dash, a heading stood at the foot of a page with its table on the
+    next, and the rows of a table of prose read on into each other."""
+    from logos_writing.render import BREAK_HERE, supplement_latex
+
+    digest = "c1fd1ef3e7b6a97a91b288ff9ea76676551447f91474daa99743aabbccddeeff"
+    wide = " | ".join(f"column{n} with words" for n in range(10))
+    md = "\n".join(
+        [
+            "## Supplementary Table S6: Checksums",
+            "",
+            "| Kind | What | SHA-256 |",
+            "|---|---|---|",
+            f"| Code | python run_all.py data/data.csv --onehot | {digest} |",
+            "",
+            "## Supplementary Table S4: The plan",
+            "",
+            "Locked on 27 October 2026.",
+            "",
+            f"| {wide} |",
+            "|" + "---|" * 10,
+            "| "
+            + " | ".join(["a cell of prose long enough to wrap over several lines"] * 10)
+            + " |",
+            "| " + " | ".join(["second row"] * 10) + " |",
+        ]
+    )
+    tex = supplement_latex(md)
+    # The digest may break every eight characters; the two hyphens stay two.
+    assert "c1fd1ef3\\allowbreak{}e7b6a97a\\allowbreak{}" in tex and BREAK_HERE not in tex
+    assert "-{}-onehot" in tex
+    # Room is asked before a heading, and a turned table takes its heading and the line under
+    # it onto its own page.
+    assert tex.count("\\baselineskip\\newpage\\fi") == 1
+    turned = tex.split("\\begin{landscape}", 1)[1].split("\\end{landscape}")[0]
+    assert "\\subsection*{Supplementary Table S4: The plan}" in turned
+    assert "Locked on 27 October 2026." in turned and "\\begin{longtable}" in turned
+    assert tex.index("\\begin{landscape}") < tex.index("Supplementary Table S4")
+    # Rows of prose are set apart; a table of short cells is not.
+    assert turned.count("\\addlinespace") == 1
+    first = tex.split("\\begin{landscape}", 1)[0]
+    assert "\\addlinespace" not in first
+
+
+def test_a_figure_names_its_interval_as_the_text_does_when_the_record_names_none():
+    from types import SimpleNamespace
+
+    from logos_writing.figures import _interval
+
+    english, vietnamese = {"ci": "CI"}, {"ci": "KTC"}
+    assert _interval(SimpleNamespace(interval=None), english) == "95% interval"
+    assert _interval(SimpleNamespace(interval="90% CI"), english) == "90% interval"
+    assert _interval(SimpleNamespace(interval="1 SD"), english) == "1 SD"
+    assert _interval(SimpleNamespace(interval=None), vietnamese) == "KTC 95%"
+    assert _interval(SimpleNamespace(interval="95% CI"), vietnamese) == "KTC 95%"
+
+
+def test_the_supplement_is_in_the_papers_spelling_and_a_quote_keeps_its_own():
+    """The body read "enrollment" and a supplementary table "enrolment": the supplement was set
+    as the record spells it. A cell in quotation marks is a source's words and is not respelled."""
+    from logos_writing.craft import polish
+    from logos_writing.render import supplement_latex
+
+    md = "\n".join(
+        [
+            "## Supplementary Table S3: Inputs known at enrolment",
+            "",
+            "| Group | Known at |",
+            "|---|---|",
+            "| E | enrolment |",
+            "| Feng | “Model E included all enrolment variables.” |",
+        ]
+    )
+    tex = supplement_latex(md, lambda text: polish(text, "en-US"))
+    assert "Inputs known at enrollment" in tex and "E & enrollment" in tex
+    # A name keeps its capital where the text would write the word in lower case, and a long
+    # name of code is not broken like a checksum.
+    cased = supplement_latex(
+        "| Group | Column names | Model |\n|---|---|---|\n"
+        "| E | Application order, Course, Gender | HistGradientBoostingClassifier |",
+        lambda text: polish(text, "en-US", ["course"]),
+    )
+    assert "Application order, Course, Gender" in cased
+    assert "HistGradientBoostingClassifier" in cased and "allowbreak" not in cased
+    assert "``Model E included all enrolment variables.''" in tex
+
+
+def test_an_option_keeps_its_two_hyphens_only_in_the_supplements_running_text():
+    """The first fix kept the two hyphens of "--onehot" everywhere text is escaped, and the
+    reference list printed "465––473": BibTeX writes a range of pages with two hyphens and makes
+    a dash of each one it finds alone. The rule holds where the fault was, in the supplement."""
+    from logos_writing.render import supplement_latex
+
+    assert escape("pages 465--473") == "pages 465--473"
+    assert escape("2008/09–2018/19") == "2008/09--2018/19"
+    md = "| Code | What |\n|---|---|\n| run | python run_all.py --onehot, years 2008/09–2018/19 |"
+    tex = supplement_latex(md)
+    assert "-{}-onehot" in tex and "2008/09--2018/19" in tex
+    paper = Paper(title="T", abstract="A.", keywords=[], sections=[])
+    assert (
+        "{}"
+        not in bibtex(
+            [
+                Source(
+                    key="a2020",
+                    citation="c",
+                    note="n",
+                    status="verified",
+                    via="crossref",
+                    kind="article",
+                    title="A study",
+                    authors=["Author, A."],
+                    year=2020,
+                    venue="Journal",
+                    pages="465--473",
+                )
+            ],
+            ["a2020"],
+        )
+        .split("pages")[1]
+        .split("\n")[0]
+    )
+    assert paper.title == "T"
+
+
+def test_two_quotations_in_a_cell_are_not_set_as_code_and_a_code_span_still_is():
+    """A table cell that held two quotations printed the words between them in a typewriter
+    face: once escaped, a quotation mark is two backticks, which read as the marks of a code
+    span."""
+    from logos_writing.render import _inline
+
+    said = _inline("“One study” and “another study” used `run_all.py --onehot`.")
+    assert said == "``One study'' and ``another study'' used \\texttt{run\\_all.py --onehot}."
+
+
+def test_a_record_of_a_repository_gives_its_doi_as_a_link_and_capitals_are_not_broken():
+    """A reviewed paper listed a Zenodo record with no link, though its doi was known (the style
+    prints none for that kind), and broke "JURNAL" across two lines as "JU-RNAL"."""
+    from logos_writing.journal import PROFILES
+    from logos_writing.render import latex
+
+    record = Source(
+        key="berens2019",
+        citation="c",
+        note="n",
+        status="verified",
+        via="datacite",
+        kind="misc",
+        title="Early detection",
+        authors=["Berens, J."],
+        year=2019,
+        venue="Zenodo",
+        doi="10.5281/zenodo.3594770",
+    )
+    entry = bibtex([record], ["berens2019"])
+    assert "url = {https://doi.org/10.5281/zenodo.3594770}" in entry
+    article = record.model_copy(update={"key": "a2020", "kind": "article"})
+    assert "url =" not in bibtex([article], ["a2020"])
+    paper = Paper(title="T", abstract="A.", keywords=[], sections=[])
+    assert "\\uchyph=0" in latex(paper, {}, {}, {}, {}, PROFILES["generic"])
+
+
+def test_a_pointer_to_a_table_right_after_a_bracket_joins_it():
+    """Reviewers read "(95% interval [0.133, 0.176]) (Table 2)" and "(+0.115) (Table 2)" as two
+    brackets in a row."""
+    from logos_writing.render import joined
+
+    assert joined("gave +0.157 (95% interval {{A1.ci}}) ({{tab:main}}).") == (
+        "gave +0.157 (95% interval {{A1.ci}}; {{tab:main}})."
+    )
+    assert joined("ranged widely ({{A4-171}} to {{A4-9991}}) ({{fig:fig3}}).") == (
+        "ranged widely ({{A4-171}} to {{A4-9991}}; {{fig:fig3}})."
+    )
+    # A bracket alone, or a pointer alone, stays as written.
+    alone = "The gain was +0.115 ({{tab:main}}), and the interval (95%) held."
+    assert joined(alone) == alone
+
+
+def test_a_source_named_without_its_year_and_cited_too_is_named_once():
+    """v142pf3: “agrees with Andika Putra et al., who reported … (Andika Putra et al., 2025)”;
+    L171: “Kapoor and Narayanan's review (Kapoor and Narayanan, 2023)”."""
+    from logos_writing.render import narrated
+    from logos_writing.sources import Source
+
+    a = Source(
+        citation="x",
+        note="",
+        status="verified",
+        title="T",
+        year=2025,
+        key="andikaputra2025",
+        authors=["Andika Putra, Febri", "Mirajdandi, S", "Nandra, N"],
+    )
+    k = Source(
+        citation="y",
+        note="",
+        status="verified",
+        title="L",
+        year=2023,
+        key="kapoor2023",
+        authors=["Kapoor, Sayash", "Narayanan, Arvind"],
+    )
+    src = {"andikaputra2025": a, "kapoor2023": k}
+    text, named = narrated(
+        "It agrees with Andika Putra et al., who reported recall [@andikaputra2025].", src
+    )
+    assert text == "It agrees with Andika Putra et al. (2025), who reported recall."
+    assert named == {"andikaputra2025": "Andika Putra et al. (2025)"}
+    text, named = narrated(
+        "Kapoor and Narayanan's review found leakage [@kapoor2023; @andikaputra2025].", src
+    )
+    assert (
+        text == "Kapoor and Narayanan's (2023) review found leakage [@andikaputra2025]."
+        and not named
+    )
+    text, _ = narrated("Andika Putra et al. (2025) reported recall [@andikaputra2025].", src)
+    assert text == "Andika Putra et al. (2025) reported recall."
+    text, _ = narrated("Studies report recall [@andikaputra2025; @kapoor2023].", src)
+    assert text == "Studies report recall [@andikaputra2025; @kapoor2023]."
+
+
+def test_a_source_named_with_and_colleagues_takes_its_year_after_the_whole_name():
+    """v142pf5: “Berens and colleagues report …” printed “Berens et al. (2019) and colleagues”."""
+    from logos_writing.render import narrated, paragraph_latex
+    from logos_writing.sources import Source
+
+    b = Source(
+        citation="z",
+        note="",
+        status="verified",
+        title="E",
+        year=2019,
+        key="berens2019",
+        authors=["Berens, J", "Schneider, K", "Gortz, S"],
+    )
+    text, named = narrated(
+        "Berens and colleagues report accuracy [@berens2019].", {"berens2019": b}
+    )
+    assert text == "Berens and colleagues (2019) report accuracy."
+    assert named == {"berens2019": "Berens and colleagues (2019)"}
+    tex = paragraph_latex(
+        "Berens and colleagues report accuracy [@berens2019].", {}, {}, {"berens2019": b}
+    )
+    assert tex == "\\citet{berens2019} report accuracy."
