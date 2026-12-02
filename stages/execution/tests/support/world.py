@@ -7,8 +7,10 @@ Remote work (``group`` b) adds 0.5 to ``y`` and 0.4 to ``z``; in site ``s`` it a
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import inspect
 import itertools
 import json
 from dataclasses import dataclass
@@ -778,7 +780,8 @@ def prepared(
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
     """Run the tool ``name`` of the session on the workspace, as the agent does."""
     held = next(t for t in session_tools(ws) if t.name == name)
-    return held.run(ctx, held.args(**args))  # type: ignore[operator, misc]
+    found = held.run(ctx, held.args(**args))  # type: ignore[operator, misc]
+    return asyncio.run(found) if inspect.iscoroutine(found) else found  # an async tool is awaited
 
 
 def keys(value: Any):
