@@ -129,7 +129,9 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "bins": "(b) Rows of each group in bins of the outcome; bins with too few rows are not "
         "shown, so a small group may show few bars.",
         "data_round": "Confirmation half (round 2, confirmatory).",
-        "proportion": "Bars start at zero and carry their {interval}; n is the rows of each group.",
+        "proportion": "Bars start at zero and carry their {interval}; n is the {counted} of each "
+        "group.",
+        "rows": "rows",
         "tree_head": "Every direction the search tried that produced an estimate, by what became "
         "of it (round 1, exploratory, exploration half).",
         "tree_read": "Points are estimates and bars their {interval}; filled marks are the "
@@ -161,7 +163,8 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "bins": "(b) Số dòng của mỗi nhóm theo khoảng giá trị; khoảng có quá ít dòng không hiển "
         "thị, nên nhóm nhỏ có thể chỉ có vài cột.",
         "data_round": "Nửa xác nhận (vòng 2, xác nhận).",
-        "proportion": "Cột bắt đầu từ 0 và có {interval}; n là số dòng của mỗi nhóm.",
+        "proportion": "Cột bắt đầu từ 0 và có {interval}; n là số {counted} của mỗi nhóm.",
+        "rows": "dòng",
         "tree_head": "Mọi hướng mà cuộc tìm đã thử và cho ra ước lượng, theo số phận của nó "
         "(vòng 1, khám phá, nửa khám phá).",
         "tree_read": "Chấm là ước lượng, thanh là {interval}; dấu đặc là hướng được chọn, dấu "
@@ -734,16 +737,19 @@ class _Bars(_Panel):
         rows = [r for r in self.figure.rows if _num(r, "p") is not None]
         ax = fig.add_axes(self.frame(top + 0.1, 1.85, 0.7, TEXT_W - 1.0, total))
         for i, r in enumerate(rows):
-            col = GROUPS[i % len(GROUPS)]
+            # The bars are levels of one variable (courses, groups): one colour, since a colour
+            # for each would read as a meaning none of them has.
             p = float(r["p"])
-            ax.bar(i, p, width=0.55, color=col, alpha=0.8, lw=0)
+            ax.bar(i, p, width=0.55, color=GROUPS[0], alpha=0.8, lw=0)
             lo, hi = _num(r, "ci_low"), _num(r, "ci_high")
             if lo is not None and hi is not None:
                 ax.vlines(i, lo, hi, color=INK, lw=1.2)
             ax.text(
                 i,
                 (hi if hi is not None else p) + 0.015,
-                f"{p:.1%}",
+                # On the scale of the axis and of the tables: a percentage here beside "0.666"
+                # in the text reads as two quantities.
+                f"{p:.3f}",
                 ha="center",
                 va="bottom",
                 fontsize=7.5,
@@ -757,7 +763,11 @@ class _Bars(_Panel):
             ],
         )
         ax.set_ylim(0, 1)
-        ax.set_ylabel(self.w["proportion"])
+        # The axis names the measure the figure's data names ("Recall at 20% flagged"); the
+        # generic word only when the data names none.
+        ax.set_ylabel(self.figure.y.label or self.w["proportion"])
+        if self.figure.x.label:
+            ax.set_xlabel(self.figure.x.label)
         ax.tick_params(axis="x", length=0)
         ax.grid(axis="y", color=RULE, lw=0.5)
         ax.set_axisbelow(True)
@@ -802,8 +812,15 @@ class _Love(_Panel):
 
 def _interval(figure: FigureData, w: dict[str, str]) -> str:
     """What the bars are, in the reader's words ("95% CI" is "KTC 95%" in Vietnamese)."""
-    text = figure.interval or "95% CI"
-    return f"{w['ci']} {text[:-3]}" if text.endswith(" CI") and w["ci"] != "CI" else text
+    # The interval is named as the text names every interval ("95% interval", which a journal's
+    # convention may turn into "95% CI" for the whole paper), whatever the record calls it: a
+    # caption that says "95% CI" beside a text that says "95% interval" reads as two things.
+    text = figure.interval or "95% interval"
+    for tail in (" CI", " interval"):
+        if text.endswith(tail):
+            level = text[: -len(tail)]
+            return f"{w['ci']} {level}" if w["ci"] != "CI" else f"{level} interval"
+    return text
 
 
 def _result_panel(
@@ -950,6 +967,8 @@ def build(ex: Exhibit, pkg: ExperimentResultPackage, language: str = "en"):
 
 
 # ---------------------------------------------------------------- captions
+#: How the record's unit names what a share is taken over ("share of dropouts").
+SHARE_OF = "share of "
 
 
 def caption(ex: Exhibit, pkg: ExperimentResultPackage, language: str = "en") -> str:
@@ -995,7 +1014,11 @@ def caption(ex: Exhibit, pkg: ExperimentResultPackage, language: str = "en") -> 
             parts.append(c["bins"] if stats else c["bins"].replace("(b) ", ""))
         parts.append(c["data_round"])
     elif ex.layout == "proportion":
-        parts.append(c["proportion"].format(interval=interval))
+        # What each bar's n counts is what its share is taken over, as the figure's unit says
+        # ("share of dropouts"): never the rows of the group when the share is of fewer.
+        unit = ex.lead.y.unit or ""
+        counted = unit.removeprefix(SHARE_OF) if unit.startswith(SHARE_OF) else c["rows"]
+        parts.append(c["proportion"].format(interval=interval, counted=counted))
     elif ex.layout == "tree":
         parts.append(c["tree_head"])
         parts.append(c["tree_read"].format(interval=interval))

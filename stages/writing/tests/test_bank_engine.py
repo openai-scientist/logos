@@ -28,7 +28,7 @@ async def test_an_auto_run_from_a_snapshot_reads_each_locked_claim_against_the_m
     try:
         files = await _published(h, await _create_with_frame(h, "pt.neurips.empirical"))
         read = json.loads(files["BankClaims.json"][1])
-        assert read["release"] == "2026.11.12" and read["discipline"] == "computer-science"
+        assert read["release"] == "2026.11.13" and read["discipline"] == "computer-science"
         assert [d["design"] for d in read["designs"]] == ["rd.benchmark-evaluation"]
         by = {c["statement_id"]: c for c in read["claims"]}
         assert read["open"] == [], read["open"]
@@ -48,7 +48,7 @@ async def test_an_auto_run_from_a_snapshot_reads_each_locked_claim_against_the_m
             assert {m["decided_by"] for m in proposed} <= {"agent"}
         assert "stage:bank_claims" in script.calls
         view = files["ClaimsToLock.md"][1].decode()
-        assert "## Writing Bank: claim strength (release 2026.11.12" in view
+        assert "## Writing Bank: claim strength (release 2026.11.13" in view
         assert "Advice:" in view
         # The plan's convergence checks: nothing blocks this run's plan, and what logos's
         # decisions settle is told with why (Q-B16, Q-B18).
@@ -156,7 +156,7 @@ async def test_each_sentence_the_model_wrote_carries_its_bank_trace(tmp_path):
     try:
         files = await _published(h, await _create_with_frame(h, "pt.nature.empirical"))
         trace = json.loads(files["BankTrace.json"][1])
-        assert trace["release"] == "2026.11.12" and trace["bank_commit"]
+        assert trace["release"] == "2026.11.13" and trace["bank_commit"]
         assert trace["paper_rules"] and trace["section_rules"]
         model = [t for t in trace["sentences"] if t["source"] == "model"]
         assert model and trace["untraced"] == []
@@ -166,7 +166,7 @@ async def test_each_sentence_the_model_wrote_carries_its_bank_trace(tmp_path):
         assert carried and all(c["claim_type"]["value"] for c in carried)
         # Each section's writer was given its bank steps, and the paper's rules once.
         tasks = [t for t in script.tasks if t["kind"] == "section"]
-        assert tasks and all(t["bank"]["release"] == "2026.11.12" for t in tasks)
+        assert tasks and all(t["bank"]["release"] == "2026.11.13" for t in tasks)
         assert all(t["bank_paper"]["rules"] for t in tasks)
         fronts = [t for t in script.tasks if t["kind"] == "front"]
         assert fronts and all(t["bank_front"]["abstract"] for t in fronts)

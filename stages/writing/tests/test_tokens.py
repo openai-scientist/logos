@@ -216,3 +216,146 @@ def test_two_counts_of_one_noun_as_a_range_print_the_noun_once():
     assert out == f"(range {round(lo.value)}–{round(hi.value)} {hi.noun})"
     # Values of other kinds keep their form.
     assert render("{{A1}} to {{A3}}", LEDGER, {}, lambda keys: "") == "+0.111 to +0.004"
+
+
+def test_two_marks_joined_by_and_that_print_the_same_words_are_said_once():
+    from logos_writing.tokens import render_value, twin_word_problems
+
+    # The fixture's H2 and H4 share a verdict; H1 has another.
+    same = render_value(LEDGER["H2.verdict"], None)
+    assert (
+        same == render_value(LEDGER["H4.verdict"], None) != render_value(LEDGER["H1.verdict"], None)
+    )
+    twice = twin_word_problems("H2 and H4 were {{H2.verdict}} and {{H4.verdict}}.", LEDGER)
+    assert len(twice) == 1 and f"“{same} and {same}”" in twice[0]
+    assert twin_word_problems("They were {{H2.verdict}}, and {{H4.verdict}}.", LEDGER)
+    # Different words, or the marks not joined by "and", read as written.
+    assert twin_word_problems("H1 was {{H1.verdict}} and H2 was {{H2.verdict}}.", LEDGER) == []
+    assert twin_word_problems("They were {{H1.verdict}} and {{H2.verdict}}.", LEDGER) == []
+    assert twin_word_problems("{{H2.verdict}} for one, but {{H4.verdict}} here.", LEDGER) == []
+    # Two equal counts are two facts, never one word said twice.
+    counts = "Each split tests {{split-1.n_test}} and {{split-2.n_test}}."
+    assert render_value(LEDGER["split-1.n_test"], None) == render_value(
+        LEDGER["split-2.n_test"], None
+    )
+    assert twin_word_problems(counts, LEDGER) == []
+
+
+def test_a_second_counted_noun_right_after_a_count_is_found():
+    """v140's abstract: "3,630 records students". The mark prints what it counts; another thing
+    the record counts typed right after it reads as two nouns in a row."""
+    from logos_writing.evidence import Entry
+    from logos_writing.tokens import count_problems
+
+    ledger = {
+        "rows": Entry("rows", 3630, "count", "records analysed", "data", noun="records"),
+        "people": Entry("people", 726, "count", "students tested", "data", noun="test students"),
+    }
+    (told,) = count_problems("We analysed {{rows}} students at one site.", ledger)
+    assert "“3,630 records”" in told and "“students”" in told
+    # After a preposition, or with a word the record does not count, the sentence reads right.
+    assert count_problems("We analysed {{rows}} of students at one site.", ledger) == []
+    assert count_problems("We analysed {{rows}} from one site.", ledger) == []
+
+
+def test_a_word_of_a_several_word_noun_typed_again_in_the_clause_is_found():
+    """A free Limitations printed "5 runs per condition were evaluated per condition, and 2
+    inconclusive tests planned comparisons were inconclusive": the mark prints a noun of several
+    words, and one of them typed again later in the same clause says it twice."""
+    from logos_writing.evidence import Entry
+    from logos_writing.tokens import count_problems
+
+    ledger = {
+        "runs": Entry("runs", 5, "count", "runs", "signals", noun="runs per condition"),
+        "open": Entry("open", 2, "count", "tests", "signals", noun="inconclusive tests"),
+        "rows": Entry("rows", 3630, "count", "records analysed", "data", noun="records"),
+    }
+    told = count_problems(
+        "Only {{runs}} were evaluated per condition, and {{open}} planned comparisons were "
+        "inconclusive.",
+        ledger,
+    )
+    assert len(told) == 2
+    assert "“5 runs per condition”" in told[0] and "“condition”" in told[0]
+    assert "“2 inconclusive tests”" in told[1] and "“inconclusive”" in told[1]
+    # Said once, the sentence passes; so does the word in the next clause, and a noun of one
+    # word again later in its clause ("records … among the records kept").
+    assert count_problems("Only {{runs}} were evaluated, and {{open}} remain.", ledger) == []
+    assert count_problems("Only {{runs}} were evaluated, one seed per condition.", ledger) == []
+    once = "We analysed {{rows}} drawn at random from the records kept."
+    assert count_problems(once, ledger) == []
+
+
+def test_an_exhibit_label_typed_outside_a_mark_is_found():
+    """A free Limitations printed "wider than the original (tab:main)": the label was typed as
+    text, where the mark prints "Table 2"."""
+    from logos_writing.tokens import token_problems
+
+    labels = {"tab:main": "Table 2", "fig:curve": "Figure 1"}
+    (told,) = token_problems("The interval was wider than the original (tab:main).", {}, labels, [])
+    assert "“tab:main”" in told and "{{tab:main}}" in told
+    marked = "The interval was wider ({{tab:main}}; {{fig:curve}})."
+    assert token_problems(marked, {}, labels, []) == []
+    # A label of another paper's exhibit is not this paper's to point at.
+    assert token_problems("Their code names it tab:other.", {}, labels, []) == []
+
+
+def test_round_brackets_typed_about_a_citation_mark_are_not_printed_twice():
+    """v141: the writer typed "([@feng2026; @putra2025])" and the paper printed "((Feng, 2026;
+    Putra, 2025))"."""
+    from logos_writing.tokens import render
+
+    said = render(
+        "Prior work added later records ([@feng2026; @putra2025]), "
+        "and one study did not [@behr2020].",
+        {},
+        {},
+        lambda keys: "(" + "; ".join(keys) + ")",
+    )
+    assert said == (
+        "Prior work added later records (feng2026; putra2025), and one study did not (behr2020)."
+    )
+
+
+def test_a_count_followed_by_another_name_of_the_same_things_is_found():
+    """Every free Limitations of v141's record printed "The 3 confirmatory tests planned
+    comparisons used separate decision rules": the mark prints its noun, and the writer named
+    the same three things again with the words the package uses for them."""
+    from logos_writing.evidence import Entry
+    from logos_writing.tokens import recount_problems
+
+    ledger = {
+        "tests": Entry("tests", 3, "count", "tests", "signals", noun="confirmatory tests"),
+        "cmp": Entry("cmp", 17, "count", "comparisons", "results", noun="comparisons"),
+        "rows": Entry("rows", 3630, "count", "records", "data", noun="students"),
+    }
+    lists = {"comparisons": {3, 17}, "planned": {3}, "added": {3}}
+    told = recount_problems(
+        "The {{tests}} planned comparisons used separate decision rules.", ledger, lists
+    )
+    assert told and "“3 confirmatory tests”" in told[0] and "planned comparisons" in told[0]
+    # Said once, or followed by a verb the package also uses near a three, it passes; so does
+    # a noun of the record counted to another size.
+    for fine in (
+        "The {{tests}} used separate decision rules.",
+        "The {{tests}} were added before the lock.",
+        "Of {{rows}} comparisons were drawn.",
+    ):
+        assert recount_problems(fine, ledger, lists) == [], fine
+
+
+def test_a_fraction_of_one_right_before_of_and_a_noun_is_refused():
+    """v142pf9 Limitations: “left only 0.006 of room before reaching the metric's ceiling”."""
+    from logos_writing.tokens import fraction_of_problems
+
+    room = next(k for k in LEDGER if k.endswith(".room"))
+    (found,) = fraction_of_problems(f"left only {{{{{room}}}}} of room before the ceiling.", LEDGER)
+    assert "“of room”" in found
+    for right in (
+        f"fell {{{{{room}}}}} below the ceiling.",
+        "{{A5|pct}} of flagged cases",
+        "{{A5}} of {{A5.n}} had none.",
+        "{{A1.cases}} of the test set",
+        f"within {{{{{room}}}}} of the highest value",
+    ):
+        assert fraction_of_problems(right, LEDGER) == [], right

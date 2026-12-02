@@ -16,7 +16,7 @@ from logos_writing.bank.wording import compute_wording, pick_frames
 
 FIXTURES = Path(__file__).parent / "fixtures" / "writing_bank"
 #: The releases whose parity cases the stage passes, oldest first (``PARITY_PASSED``).
-RELEASES = ("2026.11.12",)
+RELEASES = ("2026.11.12", "2026.11.13")
 
 
 @pytest.fixture(params=RELEASES)
@@ -172,3 +172,31 @@ def test_wb106_the_platform_takes_a_snapshot_only_from_the_release_these_cases_p
     assert found.cases == sum(
         cases["counts"][k] for k in ("strength", "steps", "contexts", "checks")
     )
+
+
+def test_a_declaration_only_the_authors_can_give_says_what_to_give_in_the_guides_words(release):
+    import json
+
+    from logos_contract.artifacts import ExperimentResultPackage
+
+    from logos_writing.bank.wording import declaration_purposes
+    from logos_writing.steps.signoff import AUTHORS_DECLARE, back_matter
+
+    from .support import data
+
+    asked = declaration_purposes(bank(release))
+    assert all(kind in asked for _, _, kind in AUTHORS_DECLARE)
+    pkg = ExperimentResultPackage.model_validate(json.loads(data.erp_bytes()))
+
+    def declared(given):
+        sections, names = back_matter(pkg, "AI was used.", given)
+        texts = next(s for s in sections if s.section_id == "declarations").paragraphs
+        return [p.text for p in texts], names
+
+    guided, names = declared(asked)
+    bare, same = declared(None)
+    # The list of what is left to the authors names each declaration as before.
+    assert names == same and names[:3] == [name for _, name, _ in AUTHORS_DECLARE]
+    assert bare[0] == "Funding: [[To be completed by the authors: funding]]"
+    assert guided[0].startswith("Funding: [[To be completed by the authors: funding (names the ")
+    assert all(a != b for a, b in zip(guided[:3], bare[:3], strict=True))

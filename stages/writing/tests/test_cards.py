@@ -85,6 +85,29 @@ def test_the_prior_studies_are_set_beside_this_one_in_their_own_words_and_n_r_el
     assert study[0] == "Kemper and Vorhoff (2020)" and study[1] == NOT_REPORTED
     assert "first semester alone were less accurate" in study[-1]
     assert this[0] == "This study" and "+0.111" in this[-1]
+    # This study's own outcome is the one its Data section states, never "n/r".
+    assert this[3] == "dropout against graduate"
+    # What a card quotes of the study's people, outcome and split fills its cells, each kept
+    # only when the abstract holds it word for word.
+    part = CARD_ABSTRACTS[KEMPER].split(".")[0][:40]
+    quoting = [
+        c.model_copy(update={"quotes": {**c.quotes, "population": [part], "split": ["not there"]}})
+        if c.card_id == "card-kemper"
+        else c
+        for c in cards
+    ]
+    study, _ = comparison_rows(card_atoms(cards, [kemper]), [kemper], pkg, quoting)
+    # A reviewer read the table as raw extracts: a quote stands in quotation marks, as the
+    # study's own words, and "n/r" stays bare.
+    assert study[2] == f"“{part}”" and study[5] == NOT_REPORTED
+    assert study[-1].startswith("“") and study[-1].endswith("”")
+    # Only the studies whose reported result the literature review recorded are set beside this
+    # one, when it recorded any: a paper read for a method reports nothing to compare.
+    atoms = card_atoms(cards, [kemper])
+    assert [r[0] for r in comparison_rows(atoms, [kemper], pkg, cards, {"card-other"})] == [
+        "This study"
+    ]
+    assert len(comparison_rows(atoms, [kemper], pkg, cards, {"card-kemper"})) == 2
 
 
 def test_a_theory_a_source_states_is_an_atom_and_its_timing_follows_the_hypotheses_drawn_on_it():
@@ -115,3 +138,22 @@ def test_a_theory_a_source_states_is_an_atom_and_its_timing_follows_the_hypothes
             "drawn_on_before": ["H1"],
         }
     ]
+
+
+def test_a_quote_drops_the_label_a_record_puts_before_an_abstract():
+    """A source's record began "Abstract We predict …": the heading of the abstract is the
+    record's label, not the authors' words, and is not quoted with them."""
+    from logos_writing.cards import NOT_REPORTED, as_quoted
+
+    assert as_quoted("Abstract We predict dropout.") == "“We predict dropout.”"
+    assert as_quoted("Abstract: We predict dropout.") == "“We predict dropout.”"
+    # A sentence that opens on the word itself keeps it.
+    assert as_quoted("Abstract reasoning scores predicted dropout.") == (
+        "“Abstract reasoning scores predicted dropout.”"
+    )
+    assert as_quoted(NOT_REPORTED) == NOT_REPORTED
+    # A quotation the source itself holds takes single marks inside the quote.
+    assert (
+        as_quoted("Using the dataset “Predict” (n = 4).")
+        == "“Using the dataset ‘Predict’ (n = 4).”"
+    )

@@ -266,7 +266,21 @@ Hard rules (checked by code):
 - With three or more readable prior studies, one background says how they stand together on the
   paper's question: what they measured or studied, and what none of them reports, citing at least
   two of them, each resting on a sentence of its own (checked by code). The Introduction's
-  sentence on the studies together says it, and nothing it does not say.
+  sentence on the studies together says it, and nothing it does not say. Each of research_gaps
+  with two or more readable studies is a line of prior work the paper reviews: a gap or a
+  background says what its studies studied and found, citing at least two of them (checked by
+  code); a line this study does not answer is a background, never the gap. Every study of a
+  research gap the paper's gap is worded from is cited by a gap or a background (checked by
+  code): a study that already reports part of what the gap calls unknown is said first, with
+  what it reports, and the gap is what stays open after it.
+- A background that reviews prior studies is the authors' own statement of what those studies
+  show together on one thing a reader sets studies side by side by (the data, the people, the
+  outcome, the measure, the design), with what differs among them, and their sources in
+  "sources" (The Craft of Research, 12.2: the writer's own synthesis with the sources in
+  support, not a summary of each in turn; Writing Science, 6.3: the finding is the subject,
+  not the cited author). It is never one clause a study ("X reported …; Y reported …"), and no
+  author is the subject of its sentence unless two studies disagree and the sentence sets one
+  against the other.
 - The study's own setting is the fixed statement BG-case, given in the case's words (its
   context, then its intent): the paper opens on it. Word it in one sentence that says who decides
   what, and when, and the decision the study serves, keeping the case's words; it cites no
@@ -281,11 +295,14 @@ Hard rules (checked by code):
 - comparable_results, when given, are the prior results on a measure code classes as comparable
   with the metric of one of this study's findings, each with the finding, the source, the
   source's own sentence, its comparability ("size": the same measure at the same point;
-  "direction": a related measure, another operating point or another adjustment, so the two are
-  compared in direction only) and the reason. A comparison of comparability "direction" never
-  sets the two values side by side as if they measured one thing. A comparison
-  (CMP<n>) sets one of them beside its finding, in one sentence: what the source reported, in
-  words, and what this study found on that metric, joined by a semicolon ("X et al. reported …;
+  "direction": a related measure, another measure of the same performance, another operating
+  point or another adjustment, so the two are compared in direction only) and the reason. A
+  comparison of comparability "direction" never sets the two values side by side as if they
+  measured one thing. A comparison (CMP<n>) sets one of them beside its finding, in one
+  sentence: what the source reported, with the measure it reported and the figures its own
+  sentence gives, typed exactly as that sentence gives them (never rounded, converted or
+  subtracted; only a comparison may type a source's figures, and only those: checked by code),
+  and what this study found on its own metric, joined by a semicolon ("X et al. reported …;
   this study found …"), with no word on how the two stand ("while", "whereas", "consistent
   with", "unlike": checked by code), since whether they run the same way is read later from both
   results. It cites the one source ("sources"), rests on its sentences ("spans") and links from
@@ -294,7 +311,11 @@ Hard rules (checked by code):
   what that input brought in the source; beside a finding comparing two models, the source's
   comparison of those kinds of model. One model's score, or a ranking of models, is never set
   beside what an input brought. A prior study that shares only the population, the data or the
-  outcome reports no result on this study's measure and is never compared.
+  outcome reports no result on this study's measure and is never compared. Each finding with
+  a source result on its own question among comparable_results gets its comparison: the
+  closest source's, and another source's when it reports that result on another measure. A
+  finding comparable_results give results for and you set beside none is named in "uncompared"
+  with why none of them is on its question (checked by code): never left out in silence.
 - When the task gives source_findings, a reader who did not write them found that a statement
   says what its source sentences do not: word it again from those sentences, rest it on
   sentences that say it, or, for a gap they already answer, narrow it to what they leave open.
@@ -333,6 +354,10 @@ A pair whose span_id is GAP:<id> sets a gap of the paper against a gap the prior
 found to leave open before the study was run: supported when the statement calls unknown no
 more than that gap does, and no more widely; unsupported when it calls unknown what that gap
 does not.
+A pair may give source_context, the source's abstract: read the sentence in it, as a reader of
+the source does, so that what its "respectively", "these models" or "the first" refer to is what
+the abstract says they are. The statement still rests on the sentence: what only another
+sentence of the abstract says does not support it.
 A statement's own facts of the study (its setting, its users) are not said of the source. Give a
 one-sentence reason quoting the words that decide.
 """
@@ -581,6 +606,21 @@ each statement in its home section; moves only from the section's contract; ever
 tab:main in results.
 """
 
+PLAN_WORDS = """\
+You are the Planner. The paragraphs of one section are planned already, from the study's record:
+"paragraphs" gives each one's id, the part of the section it fills ("slot"), its moves and its
+sentences in order, each with its role, the statements it carries (their texts are in
+"statements"), the values it prints ("keys") and the sources it cites. That plan holds every rule
+a plan is held to, so it stands as it is: add no paragraph and no sentence, and leave none out.
+
+For each paragraph, under its id, say:
+- "job": what the paragraph does, in one sentence, in the study's own terms: what it claims,
+  reports, compares or bounds. Never name an id or a sentence role in it.
+- "adds": what the reader knows after the paragraph that the paper has not yet said, in one
+  sentence. No two paragraphs of the section add the same thing: where two carry statements
+  that read alike, say what sets each apart.
+"""
+
 CONTRACTS = """\
 You are the Planner. Write the paragraph contracts of one section: for each paragraph its id
 (<section_id>-<n>), its job in one sentence, what it adds (in "adds": what the reader knows after
@@ -594,6 +634,9 @@ citation) and the sources it cites (its cites, source keys only) with the ids of
 sentences it rests on (its spans, from the source_sentences given), at least one of each source
 it cites unless a statement it carries already rests on them, and none of a source it does not
 cite: a sentence cites every source whose sentences it names in its spans (checked by code). A
+sentence that carries a statement of prior work (a gap, a background, a comparison) cites only
+the sources that statement rests on: a source cited beside them is read as stating it too
+(checked by code). A
 source
 sentence is the evidence of one sentence of a section, counting the sentences the statements it
 carries rest on: a later sentence refers back to it (checked by code). Only evidence sentences
@@ -657,6 +700,14 @@ Every paragraph does something for the
 argument (The Craft of Research, 13.4, item 4): its point sentence carries the statement it argues,
 a value or a source; a paragraph whose sentences carry none of them is cut or given its statement
 (checked by code).
+"shared_sources", when given, lists each source sentence that several statements of the section
+rest on: plan one of those statements as evidence (or in the comparison), and carry each of the
+others in a sentence that refers back to it (role topic or qualification), never as evidence too.
+"shared_values", when given, lists each result that several statements of the section carry:
+plan its value in the paragraph of one of them, and let the others name the result in words.
+"main_point", when given, names the statement that is the paper's main point and how many
+sentences of this section may list it among their statements, by paragraph: list it in no other
+sentence, and where another sentence needs what the study found, carry the finding instead.
 The story ("story") is the plan the paper argues from (The Craft of Research). The Introduction
 moves from context to the problem, the condition (the gap) and, when the story gives one, its
 consequence (a sentence with the role consequence), to the response: its topic sentence asks the
@@ -725,6 +776,12 @@ cases). Its paragraph opens on the finding (role topic), its estimate, interval 
 that sentence or in the evidence sentence after it, then gives each of its values and its check,
 each a sentence of evidence that prints what the sentences before it did not (checked by code:
 every value of "values" is planned in the paragraph).
+A slot "exploratory planned comparisons" holds the exploratory analyses that estimate a planned
+comparison again (in other runs, with another interval, on other units), in the order of the
+planned comparisons: one paragraph that takes the planned comparisons in turn, the analyses that
+estimate one of them again in one sentence or in sentences next to each other, so the reader sees
+whether each planned result holds. The exploratory analyses that ask a question of their own
+follow in the slot "exploratory".
 A slot with "interpret" holds a hypothesis the study could not settle, with its statements: the
 paragraph opens on the conclusion drawn from it, then a sentence (role qualification) carries its
 finding and says what the result means, which way the estimate went and why that does not settle
@@ -961,7 +1018,9 @@ requires. Never write what a contract lists under "needs": it is on the authors'
 complete. With "decision_answer" (the Conclusion), the conclusion gives that answer to the
 decision the study serves, in its own words and within the claims' bounds. With
 "limit_weights" (the Limitations), each limitation says which claim it could change, which way
-and how much, as its weight says ("unknown" said as unknown), and what would resolve it. Use the
+and how much, as its weight says ("unknown" said as unknown), and what would resolve it.
+"defined_before" lists the abbreviations and study ids the reader has met before this section:
+use them as they are, and write any other in full where the section first uses it. Use the
 glossary
 terms. Word claims as the wording table says; a statement's
 "approved_text" is its claim as the researcher approved it, at its strength and with its
@@ -1147,14 +1206,16 @@ other"); one verb never governs comparisons of different kinds ("assessed the gr
 joins a subgroup and a model as if both were compared with C). The main limitation is one of
 "limits", said in a clause of the abstract's own and never left out: an abstract without it is
 stronger than the body (checked by the verifier, which must find a sentence resting on one of them).
-Mostly past tense; nothing that is not in the body; no citations; no figure or table names. State
-the verdict of every planned hypothesis the package tested with its mark ({{H1.verdict}}), whatever
-the verdict: a result that was not shown is left out of an abstract no more than one that was
-supported. Each verdict goes in a sentence of its own hypothesis, with its result and what the
-hypothesis was ("B had a lower error than A, a difference of {{A1}} (…), and the hypothesis that
-… was {{H1.verdict}}."), never "{{H2.verdict}} and {{H4.verdict}}, respectively". What the study
-did not test (the deferred hypotheses) is said once, in one sentence, never a sentence for each
-(checked by code). The abstract
+Mostly past tense; nothing that is not in the body; no citations; no figure or table names. Report
+the result of every planned hypothesis the package tested, whatever it is: a result that was not
+shown is left out of an abstract no more than one that was supported. Say it as what was found,
+with the estimate and the interval of its comparison by their marks ("B had a lower error than A,
+by {{A1}} ({{A1.ci}})"; a difference whose interval includes zero is no clear difference, never
+no difference), or by its verdict's mark ({{H1.verdict}}) in a sentence that says what the
+hypothesis was; never "{{H2.verdict}} and {{H4.verdict}}, respectively". What the study
+did not test (the deferred hypotheses) needs no sentence here: the main limitation says what the
+study leaves open. When it is said, it is said once, in words, in one sentence, never a sentence
+for each (checked by code). The abstract
 stands alone: an abbreviation or a study id (H1, A1, GB-E) appears in it only when it is used three
 times or more there, defined at its first use as "long form (ABBR)"; otherwise write out what it
 is ("the gain from the added inputs was {{H1.verdict}}") (all checked by code).
@@ -1498,6 +1559,10 @@ the sentence, statement or ledger key that shows it (evidence_ref) and its words
 it asks.
 Detail a reviewer asks for comes from the study record given ("study"); never write that the
 record does not state something it states.
+With "revise_only", give back only those paragraphs: the issues name them, and no other
+paragraph of the section changes (code keeps the others as they are). In the abstract, change
+only the sentences an issue names and keep the others word for word; the title stays unless an
+issue names it.
 A patch never breaks what the paper already keeps (checked by code; a patch that does is not
 taken): each paragraph keeps the statements of its contract and its place in the section, so no
 paragraph is dropped, merged with another or moved; Results report and never interpret (a claim

@@ -8,7 +8,9 @@ whether it applies (``yes``, ``no``, ``unclear``), on a ground of the record it 
 ledger key, a check, a field of the study), which way the result would move if the threat holds,
 and which checks of the record test it. For a draft entry it says too whether the entry's own
 reasoning stands for a study of this kind. It may name a threat the list lacks, with the same
-ground; that is a proposal for the bank.
+ground; that is a proposal for the bank. The facts code computed from the record that the bank's
+signals of a threat name (``threat_signals``) are given with the threat: a threat whose signal
+holds is not read "no" on a ground that leaves the fact out.
 
 Code keeps only what the record holds: a ``yes`` or ``no`` that cites nothing the record holds is
 ``unclear``, and a check is kept only when it is one the record holds. A second reader, who did
@@ -39,6 +41,8 @@ import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from logos_writing.threat_signals import RECORD_KEY, holding, study_facts
 
 THREAT_READ = """\
 You read the threats to validity a Writing Bank ties to a study's design and to the steps of its
@@ -76,6 +80,12 @@ of the hypotheses of "study" whose result the threat could change if it holds (a
 one exposure was measured bears on that exposure's hypothesis only); empty when it bears on
 every one.
 
+A threat's "signals", when given, are conditions on facts of the study that code computed from
+the record and that hold for it ("value": the fact's value; "means": what it shows). They show
+the threat may apply, never that it does. "facts" holds every fact code computed; cite one by
+"signals.<fact>". A threat whose signal holds is "no" only on a ground that says why that fact
+does not bring its mechanism about in this study, with the fact in refs.
+
 A threat whose status is "draft" is a suggestion of where to look: read it as any other; it never
 applies because it is listed. For a draft entry, say also in "entry_holds" whether its own
 reasoning stands for a study of this kind (false when its mechanism cannot occur in a study of
@@ -99,7 +109,9 @@ methodologist who did not write it. For each reading (threats of the list by id,
 name):
 - "reading": "agree" when the record its refs cite gives its answer; "disagree" when it does
   not, when a "no" rests on the record saying nothing of the threat's conditions, or when the
-  answer mistakes whether an analysis addressed the threat for whether the threat applies;
+  answer mistakes whether an analysis addressed the threat for whether the threat applies, or
+  when a "no" on a threat whose signal holds does not show why that fact leaves its mechanism
+  out;
 - "checks": for each check the reading names, "tests" when the check's result rules the threat's
   mechanism out for the claims it bears on (or shows it cannot change them); "partly" when the
   check bounds the mechanism without ruling it out, tests only part of it, or covers only some of
@@ -245,10 +257,14 @@ def evalue_keys(comparison_id: str) -> tuple[str, str]:
     return (f"{comparison_id}.evalue", f"{comparison_id}.evalue-limit")
 
 
-def resolves(path: str, record: dict[str, Any]) -> bool:
-    """Whether a dotted path names a field the record holds (a list item by its index)."""
+#: The names the record and its ledger go under in a reader's task.
+STUDY = "study"
+LEDGER = "ledger"
+
+
+def _walks(parts: list[str], record: dict[str, Any]) -> bool:
     node: Any = record
-    for part in path.split("."):
+    for part in parts:
         if isinstance(node, dict) and part in node:
             node = node[part]
         elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
@@ -258,9 +274,40 @@ def resolves(path: str, record: dict[str, Any]) -> bool:
     return node not in (None, "", [], {})
 
 
+def resolves(path: str, record: dict[str, Any]) -> bool:
+    """Whether a dotted path names a field the record holds (a list item by its index). A path
+    names the same field with the task's name for the record before it, or under a parent the
+    field does not have: ``study.case.intent`` is ``case.intent``, and ``protocol.deviations``
+    is the study's ``deviations``."""
+    parts = path.split(".")
+    if parts[0] == STUDY and STUDY not in record:
+        parts = parts[1:]
+    return any(_walks(parts[n:], record) for n in range(len(parts)))
+
+
+def ledger_key(ref: str) -> str:
+    """The ledger key a ref names when it copies the ledger's line (``key = value (label)``) or
+    sets the task's name for the ledger before the key."""
+    key = ref.split(" = ")[0].strip()
+    for lead in (f"{STUDY}.", f"{LEDGER}:", f"{LEDGER}."):
+        if key.startswith(lead):
+            key = key[len(lead) :].strip()
+    return key
+
+
 def held_refs(refs: list[str], record: dict[str, Any], ledger: Any, ids: set[str]) -> list[str]:
-    """The refs of a reading the record holds: ledger keys, check ids and fields of the study."""
-    return [r for r in refs if r in ledger or r in ids or resolves(r, record)]
+    """The refs of a reading the record holds: ledger keys, check ids and fields of the study;
+    the ledger itself, by the name the task gives it, when it holds a value."""
+    whole = (LEDGER, f"{STUDY}.{LEDGER}")
+    return [
+        r
+        for r in refs
+        if r in ledger
+        or r in ids
+        or ledger_key(r) in ledger
+        or (r in whole and bool(ledger))
+        or resolves(r, record)
+    ]
 
 
 def read_problems(
@@ -270,9 +317,14 @@ def read_problems(
     record: dict[str, Any],
     ledger: Any,
     hypotheses: set[str] | None = None,
+    signs: dict[str, list[dict[str, Any]]] | None = None,
+    named: frozenset[str] = frozenset(),
 ) -> list[str]:
     """What code checks of a reading: each threat read once, a ground and refs the record holds
-    for every answer that is not "unclear", and checks that are checks of the record."""
+    for every answer that is not "unclear", a "no" on a threat whose signal holds that cites the
+    fact (``signs``: the holding signals by threat), and checks that are checks of the record.
+    ``named``: the other ids the record gives (its flags, deviations and hypotheses), which a
+    ground may cite as it cites a check."""
     wanted = [t["id"] for t in threats]
     said = [r.threat for r in out.readings]
     hypotheses = hypotheses if hypotheses is not None else set()
@@ -285,16 +337,25 @@ def read_problems(
         if answer != "unclear" and not r.ground.strip():
             problems.append(f"{name}: give the ground in the record for '{answer}'")
         if answer != "unclear":
-            gone = [x for x in r.refs if x not in held_refs([x], record, ledger, ids)]
+            gone = [x for x in r.refs if x not in held_refs([x], record, ledger, ids | named)]
             if not r.refs:
                 problems.append(
                     f"{name}: name in refs what of the record the ground cites, or answer 'unclear'"
                 )
             elif gone:
                 problems.append(
-                    f"{name}: the record holds no {', '.join(gone)}; cite a ledger key, a check "
-                    "id or a field of the study by its dotted path"
+                    f"{name}: the record holds no {', '.join(gone)}; cite a ledger key, the id "
+                    "of a check, flag, deviation or hypothesis, or a field of the study by its "
+                    "dotted path"
                 )
+        held = (signs or {}).get(name) or []
+        if answer == "no" and held and not {x["ref"] for x in held} & set(r.refs):
+            problems.append(
+                f"{name}: the record shows {held[0]['means'].rstrip('.').lower()} "
+                f"({held[0]['ref']} = {held[0]['value']}); say in the ground why that does not "
+                f"bring the threat about here, citing {held[0]['ref']}, or answer 'yes' or "
+                "'unclear'"
+            )
         foreign = [h for h in getattr(r, "bears_on", []) if hypotheses and h not in hypotheses]
         if foreign:
             problems.append(
@@ -337,14 +398,32 @@ def read_threats(
     catalogue = check_catalogue(pkg)
     ids = {c["id"] for c in catalogue}
     hypotheses = {h.hypothesis_id for h in pkg.protocol.specification.hypotheses}
-    record = {**study, "bank_design": list(designs), "researcher": list(comments)}
+    named = frozenset(
+        {f.flag_id for f in pkg.results.flags}
+        | {d.deviation_id for d in pkg.protocol.deviations}
+        | hypotheses
+    )
+    facts = study_facts(pkg)
+    signs = {t["id"]: holding(t, facts) for t in threats}
+    record = {
+        **study,
+        "bank_design": list(designs),
+        "researcher": list(comments),
+        RECORD_KEY: facts,
+    }
+    # The reader is given the signals that hold, with the fact's value, not the bank's conditions.
+    given = [{k: v for k, v in t.items() if k != "signals"} for t in threats]
+    for t in given:
+        if signs[t["id"]]:
+            t["signals"] = signs[t["id"]]
     task = {
         "kind": "threat_read",
-        "threats": threats,
-        "study": study,
+        "threats": given,
+        "facts": facts,
+        STUDY: study,
         "bank_design": list(designs),
         "checks": catalogue,
-        "ledger": list(ledger_lines),
+        LEDGER: list(ledger_lines),
         **({"researcher_comments": list(comments)} if comments else {}),
     }
     first, _ = ask(
@@ -354,7 +433,9 @@ def read_threats(
         system=THREAT_READ,
         task=task,
         schema=ThreatRead,
-        check=lambda o, final: read_problems(o, threats, ids, record, ledger, hypotheses),
+        check=lambda o, final: read_problems(
+            o, threats, ids, record, ledger, hypotheses, signs, named
+        ),
     )
     wanted = {t["id"] for t in threats}
     readings = {r.threat: r for r in first.readings if r.threat in wanted}
@@ -384,6 +465,7 @@ def read_threats(
     verdicts = {v.threat: v for v in second.verdicts}
     table = [
         _row(t, readings.get(t["id"]), verdicts.get(t["id"]), record, ledger, ids, hypotheses)
+        | {"signals": signs[t["id"]]}
         for t in threats
     ]
     for tid, a in added.items():
@@ -522,6 +604,41 @@ def undecided(table: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def statement_id(threat_id: str) -> str:
     """The limitation statement of an unchecked threat: ``LIM-threat-<name of its id>``."""
     return "LIM-threat-" + re.sub(r"[^A-Za-z0-9]+", "-", threat_id.split(".", 1)[-1]).strip("-")
+
+
+#: A field of the study whose limit the record states itself, with the statement that states it.
+FIELD_LIMITS = {"protocol.exclusion_rule": "LIM-exclusion"}
+_CONDITION = re.compile(r"assurance\.conditions\.(\d+)(?:\.|$)")
+
+
+def stating(refs: list[str], limits: set[str]) -> list[str]:
+    """The record's own limitation statements a reading cites (``limits``: the limitation
+    statements the record gives): a condition of the evidence by its place in the assurance, a
+    violated check, a deviation or a flag by its id, the exclusion rule by its field. A threat
+    whose ground is one of them is that limitation read as a threat: the paper states it once."""
+    out: list[str] = []
+    for ref in refs:
+        ref = ref.removeprefix(f"{STUDY}.")
+        found = _CONDITION.match(ref)
+        if found:
+            place = str(int(found.group(1)) + 1)  # the record numbers its conditions from one
+            lead = "LIM-condition-"
+            out += [
+                x
+                for x in sorted(limits)
+                if x.startswith(lead) and place in x.removeprefix(lead).split("-")
+            ]
+        elif FIELD_LIMITS.get(ref) in limits:
+            out.append(FIELD_LIMITS[ref])
+        elif f"LIM-{ref}" in limits:
+            out.append(f"LIM-{ref}")
+    return list(dict.fromkeys(out))
+
+
+def stated_in(t: dict[str, Any]) -> str:
+    """The limitation statement that states an unchecked threat: the record's own limitation
+    its reading cites (``stated_by``), else the threat's own (``statement_id``)."""
+    return (t.get("stated_by") or [statement_id(t["threat"])])[0]
 
 
 def limitation_text(t: dict[str, Any], ledger: Any = ()) -> str:

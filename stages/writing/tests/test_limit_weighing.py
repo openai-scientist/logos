@@ -127,6 +127,41 @@ def test_code_checks_each_limit_is_weighed_once_with_its_claims_and_reason():
     assert any("C9 is no claim" in p for p in found)
 
 
+def test_a_limit_set_aside_says_its_reason_without_a_statements_id():
+    """A reviewer read "F1 compares GB-ES1 with GB-E" in the supplementary table: the reason a
+    limit changes no claim is printed there as written, so it names no statement by its id."""
+    weights = {
+        "weights": [
+            {
+                "statement": "LIM-condition-1",
+                "changes": "no",
+                "why": "F1 compares the proposed model with its baseline, which this leaves alone.",
+            },
+            {
+                "statement": "LIM-condition-2",
+                "changes": "no",
+                "why": "The finding compares the two models on the same splits, which this leaves.",
+                "remedy": "Rerun C1 on a later cohort.",
+            },
+            {
+                "statement": "LIM-q",
+                "changes": "yes",
+                "bears_on": ["C1"],
+                "why": "It could reverse C1.",
+            },
+        ]
+    }
+    out = LimitWeighing.model_validate(weights)
+    found = weigh_problems(
+        out, ["LIM-condition-1", "LIM-condition-2", "LIM-q"], {"C1", "F1", "F12"}
+    )
+    assert any(p.startswith("LIM-condition-1: why names F1 by id") for p in found)
+    assert any(p.startswith("LIM-condition-2: remedy names C1 by id") for p in found)
+    # A limit that stays in the Limitations is not printed in the table, and F1 is not F12.
+    assert not any(p.startswith("LIM-q:") for p in found)
+    assert len(found) == 2
+
+
 def test_the_limitations_name_the_table_when_limits_were_set_aside():
     aside = [{"statement_id": "LIM-condition-1"}]
     assert aside_problems("limitations", ["We note the limits."], aside)

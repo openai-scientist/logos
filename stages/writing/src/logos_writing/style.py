@@ -45,7 +45,13 @@ _NEGATED_CLAIM = re.compile(
     r"(?:\b(?:not|never|cannot)|n't)\s+(?:be\s+|been\s+|yet\s+)?"
     r"(?:(?:by\s+(?:themselves|itself)|on\s+(?:their|its)\s+own|alone|necessarily|directly|"
     r"clearly|fully)\s+)?" + _CLAIM_VERB + r"|\bneither\b[^.;]*?\bnor\b[^.;]*?"
-    r"\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:yet\s+)?" + _CLAIM_VERB,
+    r"\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:yet\s+)?"
+    + _CLAIM_VERB
+    # A claim verb whose objects are denied: "it establishes neither equivalence nor …"
+    # (v142pf3 discussion-104); "shows no difference" stays a claim, of absence.
+    + r"|"
+    + _CLAIM_VERB
+    + r"\s+neither\b",
     re.I,
 )
 _SUGGEST = re.compile(

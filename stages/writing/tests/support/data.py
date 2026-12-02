@@ -429,10 +429,10 @@ def f2_regression_bytes() -> bytes:
 
 
 def bank_metrics() -> list[dict]:
-    """The metric entries of the Writing Bank release the tests hold (2026.11.12)."""
+    """The metric entries of the Writing Bank release the tests hold (2026.11.13)."""
     import gzip
 
     release = json.loads(
-        gzip.decompress((FIXTURES / "writing_bank" / "release-2026.11.12.json.gz").read_bytes())
+        gzip.decompress((FIXTURES / "writing_bank" / "release-2026.11.13.json.gz").read_bytes())
     )
     return list((release.get("collections") or {}).get("metrics") or [])

@@ -40,6 +40,7 @@ from logos_writing.steps.common import (
     statements_brief,
 )
 from logos_writing.steps.debate import exchanges_of, grounds_of
+from logos_writing.verbalize import works_of
 
 
 class CardOut(BaseModel):
@@ -119,7 +120,11 @@ def backing_of(
             out[c.check_id] = "check"
     for a in analyses:
         for s in sources:
-            if a.reference and s.key and names_source(a.reference, s):
+            if (
+                a.reference
+                and s.key
+                and any(names_source(work, s) for work in works_of(a.reference))
+            ):
                 out[s.key] = "method"
     return out
 

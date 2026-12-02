@@ -25,6 +25,7 @@ from logos_contract.artifacts.experiment_result import (
 from logos_contract.artifacts.hypothesis import HypothesesArtifact
 
 from logos_writing.threat_reading import evalue_id, evalue_keys
+from logos_writing.threat_signals import RECORD_KEY, study_facts
 
 Verdict = Literal[
     "supported", "not_shown", "contradicted", "equivalent", "trivial", "deferred", "untested"
@@ -86,6 +87,12 @@ class Entry:
         if self.formula:
             out |= {"formula": self.formula, "inputs": list(self.inputs)}
         return out
+
+
+def level_words(level: float) -> str:
+    """An interval's level as a reader meets it: "95%", and "98.3%" for a level between two whole
+    percentages (an interval widened for several comparisons), never rounded to another level."""
+    return f"{level * 100:.3g}%"
 
 
 def noun_of_unit(unit: str, label: str) -> str:
@@ -255,7 +262,7 @@ def _estimate_entries(
     _add(ledger, Entry(prefix, estimate, "estimate", label, source))
     if lo is None or hi is None:
         return
-    width = f"{level:.0%}" if level else "the"
+    width = level_words(level) if level else "the"
     _add(ledger, Entry(f"{prefix}.lo", lo, "bound", f"{label}, low end", source))
     _add(ledger, Entry(f"{prefix}.hi", hi, "bound", f"{label}, high end", source))
     _add(
@@ -550,6 +557,13 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
     }
     for key, (value, label, noun) in counts.items():
         _add(ledger, Entry(key, value, "count", label, pkg.design.matrix_id, noun=noun))
+    # The facts of the study code computes for the bank's threat signals (how many analyses
+    # were added after the lock, how many tests confirm): a threat that applies rests on them,
+    # and its limitation prints them by their marks, as every count is printed. The bank names
+    # each fact by what it counts, which is the noun the count prints with.
+    for name, value in study_facts(pkg).items():
+        said = name.replace("_", " ")
+        _add(ledger, Entry(f"{RECORD_KEY}.{name}", value, "count", said, pkg.erp_id, noun=said))
     # the search tree of the execution stage, when the package carries one: how many directions
     # were tried and how many tests the multiplicity adjustment covers
     tree = (pkg.model_extra or {}).get("research_tree") or {}

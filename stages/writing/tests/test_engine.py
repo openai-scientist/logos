@@ -215,7 +215,7 @@ async def test_auto_runs_all_seventeen_stages_and_every_value_and_citation_trace
     assert "## Data\n" in paper and "## Conclusion\n" in paper
     assert "## Use of AI" in paper and "[[To be completed by the authors: funding]]" in paper
     assert paper.startswith("> **Draft — not ready for submission: ")
-    assert "The authors have not yet approved the final text." in paper
+    assert "The authors have not yet approved the wording of the text." in paper
     report = json.loads(files["verification.json"][1])
     assert report["passed"], report["problems"]
     assert report["status"] == "draft"
@@ -425,7 +425,8 @@ async def test_light_asks_the_researcher_and_opens_the_lock_and_sign_gates(tmp_p
         files = _artifacts(h)
         paper = files["paper.md"][1].decode()
         assert "The researcher reviewed and locked the claims on " in paper
-        assert "The authors approved the final text on " in paper
+        assert "The authors approved the wording of the text on " in paper
+        assert "final text" not in paper  # the draft has open items: its text is not final
         report = json.loads(files["verification.json"][1])
         signature = next(g for g in report["gates"] if g["gate"] == "signature")
         assert signature["status"] == "passed"
@@ -573,7 +574,7 @@ async def test_decisions_on_the_argument_plan_are_applied_and_shown_before_the_l
         # With no implication left to bound, the model's intended use is said as a limit.
         placement = json.loads(files["PlacementMap.json"][1])["placement"]
         assert placement["LIB-use-1"] == placement["LIB-harm-1"] == "limitations"
-        assert "### Decisions not applied" in lock
+        assert "### Your changes that were not applied" in lock
         # The decisions correctness overrode are listed with the rule that won.
         issues = files["OpenIssues.md"][1].decode()
         assert "## Rule conflicts settled" in issues
@@ -807,15 +808,24 @@ async def test_the_debate_goes_up_as_each_agent_speaks(contracts_run):
     drafts = _drafts(h, "DebateRecordDraft.json")
     assert [m.version for m, _ in drafts] == list(range(1, len(drafts) + 1))
     assert not any(m.primary or d["done"] for m, d in drafts)
-    # What the record settles goes up first; then each call, once it is done, before the
-    # next one starts.
+    # What the record settles goes up first; then each call, once it is done. The critics run
+    # at once, so their drafts go up in the critics' order, each once it and those before it
+    # are done; the replies and the rulings wait for every critic.
     calls = ("critic-", "reply-", "judge-")
     seen = _calls_and_drafts(h, calls, "writing.debate_record_draft/v1")
     done = [x.removeprefix("done ") for x in seen if x.startswith("done ")]
-    assert [d["through"] for _, d in drafts] == ["record", *done]
-    assert seen == ["draft"] + [x for c in done for x in (f"started {c}", f"done {c}", "draft")]
+    through = [d["through"] for _, d in drafts]
+    critics = [t for t in through if t.startswith("critic-")]
+    order = ("critic-method", "critic-statistics", "critic-scope", "critic-sources")
+    assert critics == [c for c in order if c in critics]
+    assert through[0] == "record" and sorted(through[1:]) == sorted(done)
+    ups = [i for i, x in enumerate(seen) if x == "draft"]
+    assert ups[0] == 0 and len(ups) == len(through)
+    assert all(seen.index(f"done {t}") < i for i, t in zip(ups[1:], through[1:], strict=True))
+    last_critic = max(seen.index(f"done {c}") for c in critics)
+    assert all(seen.index(f"started {t}") > last_critic for t in through if t.startswith(calls[1:]))
     assert [d["round"] for _, d in drafts] == [
-        int(t.split("-")[1]) if t.startswith(("reply-", "judge-")) else 0 for t in ["record", *done]
+        int(t.split("-")[1]) if t.startswith(("reply-", "judge-")) else 0 for t in through
     ]
     # The same claims and exchange keys as the record; the last draft holds every exchange.
     last = drafts[-1][1]
@@ -890,7 +900,9 @@ async def test_the_paragraph_plan_goes_up_section_by_section_before_it_is_checke
     assert set(first) == set(mine)
     assert set(first["paragraphs"][0]) == set(mine["paragraphs"][0])
     assert set(first["paragraphs"][0]["sentences"][0]) == set(mine["paragraphs"][0]["sentences"][0])
-    # Each draft goes up once its section's model call is done, before the next one starts.
+    # Each draft goes up once its section's model call is done. The sections are planned at
+    # once, so their drafts go up in the sections' order, each once it and those before it are
+    # done; so do the two other Discussions.
     seen = []
     for e in h.platform.events:
         if e.type == "writing.step_progress" and e.payload["task"].startswith("contracts-"):
@@ -902,7 +914,11 @@ async def test_the_paragraph_plan_goes_up_section_by_section_before_it_is_checke
     calls = [f"contracts-{s}" for s in planned] + [
         f"contracts-discussion-option-{n}" for n in (1, 2)
     ]
-    assert seen == [x for call in calls for x in (f"started {call}", f"done {call}", "draft")]
+    ups = [i for i, x in enumerate(seen) if x == "draft"]
+    assert len(ups) == len(calls) and sorted(x for x in seen if x != "draft") == sorted(
+        x for call in calls for x in (f"started {call}", f"done {call}")
+    )
+    assert all(seen.index(f"done {c}") < i for i, c in zip(ups, calls, strict=True))
 
 
 async def test_the_limitations_take_one_paragraph_per_threat_ordered_by_the_main_point(
@@ -1606,3 +1622,50 @@ async def test_a_writer_that_sends_only_what_it_worded_keeps_every_fixed_stateme
         assert {s["statement_id"] for s in fixed} <= held
     finally:
         await h.stop()
+
+
+def test_calls_run_side_by_side_give_the_paper_calls_run_one_by_one_give(
+    tmp_path_factory, monkeypatch
+):
+    # The independent calls of a step (the plans of the sections, the ways of writing one, the
+    # critics, the verifier's passes and batches) run at once; each is given what it is given
+    # one by one, and their answers are taken in the same order, so the run is the same.
+    from .support import author
+
+    def same(body: bytes) -> str:
+        # The model double numbers its filler sentences and picks its unsettled clauses from
+        # counters of the whole test process, in the order it is called: those words are the
+        # double's, not the run's, and are read as one.
+        text = re.sub(r"Each step \([a-z]+\)", "Each step (n)", body.decode())
+        for clause in UNSETTLED:
+            text = text.replace(clause, "; (unsettled).")
+        return text
+
+    import logos_writing.parallel as parallel
+
+    pools = []
+
+    class Counted(parallel.ThreadPoolExecutor):
+        def __init__(self, max_workers):
+            pools.append(max_workers)
+            super().__init__(max_workers=max_workers)
+
+    monkeypatch.setattr(parallel, "ThreadPoolExecutor", Counted)
+    UNSETTLED = [author._UNSETTLED.__next__() for _ in range(6)]
+    one, _ = _shared_run(tmp_path_factory, "one-by-one", parallel_calls=1)
+    assert pools == []
+    many, _ = _shared_run(tmp_path_factory, "side-by-side", parallel_calls=4)
+    assert len(pools) > 10 and max(pools) == 4
+    for name in (
+        "StatementRegistry.json",
+        "DebateRecord.json",
+        "ManuscriptTree.json",
+        "Draft_1.md",
+        "VerifiedDraft.md",
+        "Draft_2.md",
+        "paper.md",
+        # The reviewers' readings of the parts run at once, each part's two readings too.
+        "ReviewerReports.json",
+        "IssueBacklog.json",
+    ):
+        assert same(one[name][1]) == same(many[name][1]), name

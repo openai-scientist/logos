@@ -5,6 +5,7 @@ named, never filled in."""
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import time
 from collections.abc import Callable
@@ -12,13 +13,15 @@ from typing import Any
 
 import httpx
 from logos_contract import Reference
-from logos_engine import RunContext, StepResult
+from logos_engine import AskOption, RunContext, StepResult
 
 from logos_writing.evidence import VERDICT_WORDS, build_evidence, source_conflicts
 from logos_writing.sources import (
     Fetch,
     Source,
     assign_keys,
+    busy_lookups,
+    doi_of,
     http_fetch,
     looked_up_again,
     resolve,
@@ -31,11 +34,13 @@ from logos_writing.steps.common import (
     bank_frame_of,
     cards_of,
     case_of,
+    minutes_worked,
     package_of,
     stage_event,
 )
 from logos_writing.verbalize import _day as day
 from logos_writing.verbalize import _moment as moment
+from logos_writing.verbalize import method_references, works_of
 
 FetchFactory = Callable[[RunContext], Fetch]
 
@@ -84,6 +89,24 @@ def _check(part: str, check_id: str, text: str, ok: bool | None, evidence: str) 
         "status": status,
         "evidence": evidence,
     }
+
+
+def paper_of(doi: str, found: list[Source]) -> Source | None:
+    """The source already found that is the paper of ``doi``: under that DOI, or under the DOI
+    its lookup replaced (a preprint or an archived copy looked up, its version of record found).
+    A card and a reference of the case that name one paper are one source of the paper."""
+    doi = doi.lower()
+    if not doi:
+        return None
+    return next((s for s in found if doi in (s.doi.lower(), s.replaced_from.lower())), None)
+
+
+def record_works(pkg) -> list[str]:
+    """The works the record names for its data and its methods that carry a DOI, each once: a
+    reference of the record may name two works, and each is looked up on its own."""
+    named = [*(d.citation for d in pkg.provenance.data), *method_references(pkg)]
+    works = [w for r in named if r for w in works_of(r) if doi_of(w)]
+    return list(dict.fromkeys(works))
 
 
 def card_citation(card) -> str:
@@ -343,11 +366,54 @@ def _issues(pkg, sources: list[Source]) -> list[dict[str, Any]]:
     return out
 
 
+#: How many times the researcher is asked whether to look up again the sources a service that
+#: did not answer left unchecked, before the paper goes on without them.
+LOOKUP_ASKS = 3
+
+
+def lookups_settled(
+    ctx: RunContext,
+    found: list[Source],
+    refs: list[Reference],
+    look: Callable[[Reference], Source],
+    pause: Callable[[float], None],
+) -> list[Source]:
+    """The sources once the researcher has settled the lookups a service did not answer: a
+    source not checked is never cited, so an outage would leave the paper without the studies it
+    rests on. The researcher is asked whether to look them up again, up to ``LOOKUP_ASKS``
+    times; the paper goes on without them only when they say so, or when every ask failed."""
+    for _ in range(LOOKUP_ASKS):
+        busy = busy_lookups(found)
+        if not busy:
+            break
+        reasons = "; ".join(dict.fromkeys(found[i].reason for i in busy))
+        n, total = len(busy), len(found)
+        answer = ctx.ask(
+            f"{n} of the {total} sources could not be checked because a lookup service did "
+            f"not answer ({reasons}). A source not checked is never cited, so the paper would "
+            f"go on without {'it' if n == 1 else 'them'}. Look {'it' if n == 1 else 'them'} up "
+            "again?",
+            [
+                AskOption(id="again", label="Look them up again, after a pause"),
+                AskOption(id="without", label="Write the paper without them"),
+            ],
+            "again",
+            "The service did not answer, so the work is not unknown: a lookup later may check it.",
+            counted=False,
+            held=[str(n), str(total), *re.findall(r"\d+", reasons)],
+        )
+        if answer.option_id != "again":
+            break
+        found = looked_up_again(found, refs, look, pause)
+    return found
+
+
 def run(
     ctx: RunContext,
     fetch_factory: FetchFactory = live_fetch,
     pause: Callable[[float], None] = time.sleep,
 ) -> StepResult:
+    minutes_worked(ctx)  # the stage's clock starts with its first step
     case = case_of(ctx)  # a run without a settled case ends here, before any work
     pkg = package_of(ctx)
     evidence = build_evidence(pkg)
@@ -365,26 +431,43 @@ def run(
         ctx.checkpoint()
         found.append(resolve(ref, fetch, ctx.settings.contact_email))
         asked.append(ref)
+    # A work the record itself names for its data or its methods, by a DOI, is looked up like a
+    # reference of the case: the record is where the paper learns of it, and the paper cites it
+    # where it uses the method.
+    for work in record_works(pkg):
+        ctx.checkpoint()
+        if paper_of(doi_of(work) or "", found) is not None:
+            continue
+        ref = Reference(
+            citation=work,
+            note="A work the experiment record names for its data or its methods.",
+        )
+        found.append(resolve(ref, fetch, ctx.settings.contact_email))
+        asked.append(ref)
     # The paper of each literature card is looked up like any reference: the card's summary is
     # not the source, so only what the source itself states can be cited.
     for card in cards_of(ctx):
         ctx.checkpoint()
-        doi = (card.doi or "").lower()
-        same = next((s for s in found if doi and s.doi.lower() == doi), None)
-        if same is not None:
-            found[found.index(same)] = same.model_copy(update={"card_id": card.card_id})
-            continue
-        ref = Reference(
-            citation=card_citation(card),
-            note=f"Literature card {card.card_id} of the hypothesis stage: {card.title}",
-        )
-        source = resolve(ref, fetch, ctx.settings.contact_email)
-        found.append(source.model_copy(update={"card_id": card.card_id}))
-        asked.append(ref)
+        same = paper_of(card.doi or "", found)
+        if same is None:
+            ref = Reference(
+                citation=card_citation(card),
+                note=f"Literature card {card.card_id} of the hypothesis stage: {card.title}",
+            )
+            source = resolve(ref, fetch, ctx.settings.contact_email)
+            same = paper_of(source.doi, found) if source.status == "verified" else None
+            if same is None:
+                found.append(source.model_copy(update={"card_id": card.card_id}))
+                asked.append(ref)
+                continue
+        found[found.index(same)] = same.model_copy(update={"card_id": card.card_id})
     ctx.checkpoint()
-    found = looked_up_again(
-        found, asked, lambda ref: resolve(ref, fetch, ctx.settings.contact_email), pause
-    )
+
+    def look(ref: Reference) -> Source:
+        return resolve(ref, fetch, ctx.settings.contact_email)
+
+    found = looked_up_again(found, asked, look, pause)
+    found = lookups_settled(ctx, found, asked, look, pause)
     found = assign_keys(found)
     checks = package_checks(pkg, evidence, found)
     cannot = issues(pkg, found)

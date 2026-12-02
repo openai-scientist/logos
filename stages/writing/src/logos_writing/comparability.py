@@ -10,8 +10,11 @@ the bank, with the operating point and the scope its words give, and a pair is c
 - ``size``: the same entry, at the same point and scope; for a coefficient of a model, only when
   the two adjust for the same set (odds ratios of models with different covariates do not
   compare in size);
-- ``direction``: the same entry at another point, scope or adjustment, or a related entry;
-- ``none``: unrelated entries;
+- ``direction``: the same entry at another point, scope or adjustment; a related entry; or an
+  entry the bank relates to one this study's entry is related to as well (the area under the
+  ROC curve and recall at k, both related to recall): two readings of one performance that may
+  agree in direction and never in size;
+- ``none``: entries the bank relates neither to each other nor to a common entry;
 - ``unclear``: a side the bank's entries do not name, or a frame without them.
 
 The source's side is read from the source's own sentence (an atom's quote), never from the card's
@@ -122,6 +125,19 @@ def _related(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return b["id"] in (a.get("related") or []) or a["id"] in (b.get("related") or [])
 
 
+def _beside(entry: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> list[str]:
+    """The entries the bank relates ``entry`` to, either way round, in the bank's order."""
+    told = [x for x in entry.get("related") or [] if x in by_id]
+    back = [k for k, m in by_id.items() if entry["id"] in (m.get("related") or [])]
+    return list(dict.fromkeys(told + back))
+
+
+def _common(a: dict[str, Any], b: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str | None:
+    """An entry the bank relates to both, when it relates them to no common measure directly."""
+    theirs = set(_beside(b, by_id))
+    return next((x for x in _beside(a, by_id) if x in theirs), None)
+
+
 def _named(ref: MetricRef, entry: dict[str, Any]) -> str:
     name = entry.get("name") or ref.entry_id or ""
     parts = [name]
@@ -186,6 +202,13 @@ def classify(
             "direction",
             f"the source reports {theirs}, this study {mine}, a related measure"
             + (f"; {b.get('name')} does not support {limit}" if limit else ""),
+        )
+    if (via := _common(a, b, by_id)) is not None:
+        return Classed(
+            "direction",
+            f"the source reports {theirs}, this study {mine}: different measures the bank "
+            f"relates to {by_id[via].get('name') or via}, so the two compare in direction only "
+            "and their values are never set against each other",
         )
     return Classed("none", f"the source reports {theirs}, this study {mine}, an unrelated measure")
 

@@ -168,8 +168,12 @@ def test_notes_rebuild_a_checkpoint_two_rounds_then_the_last_build_stands_unappr
         return [(_option("built"), note or "first")], {}
 
     taken, decision = run_checkpoint(ctx, feedback, "P2", "Take it?", build)
-    assert notes == [None, "First note.", "Second note."]
-    assert taken == "Second note." and not decision.approved
+    # v141: a rebuild that read only the last note undid what the note before it had asked for.
+    # Every note given at the checkpoint is handed on, in order.
+    assert notes[:2] == [None, "First note."]
+    assert "(1) First note. (2) Second note." in notes[2] and len(notes) == 3
+    assert "where two disagree, follow the later one" in notes[2]
+    assert taken == notes[2] and not decision.approved
 
 
 def test_a_draft_is_written_only_from_a_plan_the_researcher_approved(tmp_path):

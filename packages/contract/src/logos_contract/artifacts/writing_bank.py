@@ -93,6 +93,11 @@ PARITY_PASSED: tuple[BankParity, ...] = (
         bankCommit="f5bc0366178daca024d535f5dfc7e5035853f5c0",
         cases=8585,
     ),
+    BankParity(
+        release="2026.11.13",
+        bankCommit="8efbf101749e9ef9f903add16035a8558da376f3",
+        cases=8585,
+    ),
 )
 
 

@@ -24,6 +24,7 @@ from logos_writing.steps.common import (
     GRAPH,
     JOURNAL_CONTRACT,
     PLACEMENT_MAP,
+    RECORD_PROSE,
     SECTION_CONTRACTS,
     STORY_PLAN,
     STORY_PLAN_DRAFT,
@@ -36,6 +37,7 @@ from logos_writing.steps.common import (
     statements_brief,
 )
 from logos_writing.steps.debate import exchanges_of
+from logos_writing.steps.record import record_prose
 from logos_writing.steps.toulmin import cards_of
 from logos_writing.story import (
     ACK,
@@ -564,16 +566,21 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         summary=f"Storyline over {len(outline.sections)} sections"
         + ("" if not misaligned else "; " + misaligned[0]),
     )
+    # Data and Methods are said as prose here, once the plan of the paper is kept, so every
+    # later step reads the paper with the sentences it will print.
+    prose, prose_gaps = record_prose(ctx, frame)
     return StepResult(
         outputs={
             BLUEPRINT: outline.model_dump(mode="json"),
             STORY_PLAN: story.model_dump(mode="json"),
             SECTION_CONTRACTS: {"sections": sections},
             DECISIONS: {"decisions": decisions},
+            RECORD_PROSE: prose,
             **checkpoints.outputs(ctx, feedback, [p2, p3]),
         },
         gaps=[f"outline: {p}" for p in left + misaligned]
         + [f"story: {p}" for p in story_left]
+        + prose_gaps
         + [
             f"outline: {k} is left out of the paper: a table shows each of its values, and each "
             "datum is shown once"

@@ -135,19 +135,119 @@ def card_atoms(cards: list[EvidenceCard], sources: list[Source]) -> list[CardAto
 
 #: A cell the card does not report: never guessed.
 NOT_REPORTED = "n/r"
+#: The row of the comparison tables that is the study itself.
+THIS_STUDY = "This study"
 
 
-def comparison_rows(atoms: list[CardAtom], sources: list[Source], pkg) -> list[list[str]]:
-    """The prior studies set beside this one: for each card's paper its data, metric and
-    findings in the source's own words, ``n/r`` where the card reports none; then this study's
-    row from the record. Population, outcome and split are not on a card: ``n/r`` for each."""
+def stated(card: EvidenceCard | None, field: str, abstract: str) -> str:
+    """What a card quotes for ``field`` of a study's setting (who it studied, what outcome it
+    predicted or explained, how it split or validated: not atoms a sentence rests on, read only
+    for the table that sets the prior studies beside this one), each quote kept only when the
+    source's abstract holds it word for word; ``n/r`` when the card quotes nothing there."""
+    held = " ".join(abstract.split())
+    quotes = [
+        q for q in ((card.quotes.get(field) if card else None) or []) if " ".join(q.split()) in held
+    ]
+    return " ".join(dict.fromkeys(quotes)) or NOT_REPORTED
+
+
+#: The heading of an abstract that a record's text carries in front of its first sentence
+#: ("Abstract We predict …"): the record's label, not the authors' words.
+ABSTRACT_LABEL = re.compile(r"^\s*Abstract[:.]?\s+(?=[A-Z])")
+
+
+def as_quoted(text: str) -> str:
+    """What a card quotes from a source, marked as the source's own words; ``n/r`` stays bare."""
+    if text == NOT_REPORTED:
+        return text
+    # A quotation inside the quotation takes single marks, as a quote within a quote does.
+    inner = ABSTRACT_LABEL.sub("", text).strip().replace("“", "‘").replace("”", "’")
+    return f"“{inner}”"
+
+
+def summary_rows(findings: list, sources: list[Source], pkg) -> list[list[str]]:
+    """The prior studies at a glance: for each result the literature review recorded, the study,
+    who it studied, how it validated, what it measured and what it reported, in the review's
+    words, and whether an interval was given; then this study's row from the record. A study
+    with several results has one row, its results joined."""
+    by_card = {s.card_id: s for s in sources if s.card_id}
+    rows: dict[str, list[list[str]]] = {}
+    for f in findings:
+        s = by_card.get(f.card_id)
+        if s is None:
+            continue
+        value = "" if f.value is None else f" ({f.value:g}{f.unit or ''})"
+        interval = (
+            f"{f.ci_low:g} to {f.ci_high:g}"
+            if f.ci_low is not None and f.ci_high is not None
+            else "none reported"
+        )
+        rows.setdefault(f"{short_authors(s)} ({s.year or 'n.d.'})", []).append(
+            [
+                f.population or NOT_REPORTED,
+                f.design or NOT_REPORTED,
+                f.measure,
+                f.claim + value,
+                interval,
+            ]
+        )
+    out = []
+    for who, found in rows.items():
+        column = [list(dict.fromkeys(x[j] for x in found)) for j in range(5)]
+        out.append([who, *["; ".join(x for x in col if x) for col in column]])
     spec = pkg.protocol.specification
-    rows = []
+    primary = next((m for m in spec.metrics if m.primary), None)
+    main = next((c for c in pkg.results.comparisons if c.role == "primary"), None)
+    if main is not None:
+        split = pkg.design.randomization.method if pkg.design.randomization else NOT_REPORTED
+        out.append(
+            [
+                THIS_STUDY,
+                spec.population or NOT_REPORTED,
+                split or NOT_REPORTED,
+                primary.name if primary else NOT_REPORTED,
+                f"{main.label}: {main.estimate:+.3f}",
+                f"{main.ci_low:.3f} to {main.ci_high:.3f}"
+                if main.ci_low is not None and main.ci_high is not None
+                else "none reported",
+            ]
+        )
+    return out
+
+
+def compared_sources(
+    atoms: list[CardAtom], sources: list[Source], reported: set[str] | None = None
+) -> list[tuple[Source, list[CardAtom]]]:
+    """The studies the comparison with prior studies names, each with what its card quotes: the
+    table's rows, and the works the reference list must hold for a reader to find them."""
+    out = []
     for s in sources:
         mine = [a for a in atoms if a.key == s.key and a.quoted]
-        if not s.card_id or not mine:
+        if not s.card_id or not mine or (reported and s.card_id not in reported):
             continue
+        out.append((s, mine))
+    return out
+
+
+def comparison_rows(
+    atoms: list[CardAtom],
+    sources: list[Source],
+    pkg,
+    cards: list[EvidenceCard] | None = None,
+    reported: set[str] | None = None,
+) -> list[list[str]]:
+    """The prior studies set beside this one: for each card's paper its data, people, outcome,
+    metric, split and findings in the source's own words, ``n/r`` where the card quotes none;
+    then this study's row from the record. ``reported``: the cards whose reported result the
+    literature review recorded; when given, only their studies are set beside this one (a paper
+    read for a method or a caution reports no result to compare). ``cards``: the cards
+    themselves, for what each quotes of the study's setting."""
+    spec = pkg.protocol.specification
+    by_id = {c.card_id: c for c in cards or []}
+    rows = []
+    for s, mine in compared_sources(atoms, sources, reported):
         who = short_authors(s)
+        card = by_id.get(s.card_id)
 
         def said(kind: str, mine=mine) -> str:
             return " ".join(dict.fromkeys(a.quote for a in mine if a.kind == kind)) or NOT_REPORTED
@@ -155,12 +255,17 @@ def comparison_rows(atoms: list[CardAtom], sources: list[Source], pkg) -> list[l
         rows.append(
             [
                 f"{who} ({s.year or 'n.d.'})",
-                said("data"),
-                NOT_REPORTED,
-                NOT_REPORTED,
-                said("metrics"),
-                NOT_REPORTED,
-                said("finding"),
+                *[
+                    as_quoted(x)
+                    for x in (
+                        said("data"),
+                        stated(card, "population", s.abstract),
+                        stated(card, "outcome", s.abstract),
+                        said("metrics"),
+                        stated(card, "split", s.abstract),
+                        said("finding"),
+                    )
+                ],
             ]
         )
     primary = next((m for m in spec.metrics if m.primary), None)
@@ -174,12 +279,16 @@ def comparison_rows(atoms: list[CardAtom], sources: list[Source], pkg) -> list[l
         )
     data = pkg.provenance.data[0].name if pkg.provenance.data else NOT_REPORTED
     split = pkg.design.randomization.method if pkg.design.randomization else NOT_REPORTED
+    # The outcome as the Data section says it, when the data alone fix it.
+    from logos_writing.verbalize import _binary_outcome
+
+    classes = _binary_outcome(pkg.provenance.data[0]) if pkg.provenance.data else None
     rows.append(
         [
-            "This study",
+            THIS_STUDY,
             data,
             spec.population or NOT_REPORTED,
-            NOT_REPORTED,
+            f"{classes[0]} against {classes[1]}" if classes else NOT_REPORTED,
             primary.name if primary else NOT_REPORTED,
             split or NOT_REPORTED,
             result,

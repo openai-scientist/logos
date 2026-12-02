@@ -222,7 +222,11 @@ def _said(task: dict, plan: dict, said: dict[str, set[str]]) -> str:
         for first in split_sentences(words.strip())[-1:]
         if not first.endswith("?")
         and not first.startswith("The study reports")
-        and not any(_alike(first, x) for sid, xs in said.items() if sid != section for x in xs)
+        # Related work positions the study on the gap the Introduction states: it says it again.
+        and (
+            (section == "related_work" and st.get("type") == "gap")
+            or not any(_alike(first, x) for sid, xs in said.items() if sid != section for x in xs)
+        )
         # Within its section a statement is said once: its second sentence words it otherwise.
         and first not in said.get(section, set())
     ]
@@ -637,6 +641,18 @@ class Script:
     #: The statement writer sends only the statements it worded or added, never a fixed one
     #: as it was given.
     only_changed: bool = False
+    #: How the author says Data and Methods as prose. "": each fact as it is given (the prose is
+    #: the fixed sentences). "reworded": each paragraph's facts in other words that carry them.
+    #: "types": a number the facts do not hold, on every try. "drops": without the last fact,
+    #: until told.
+    prose: str = ""
+    #: How the editor of the argued paragraphs answers: "" gives each back as it is.
+    reader_edit: str = ""
+    #: The reader of that prose finds a fault in every paragraph, each time it reads.
+    prose_reader_objects: bool = False
+    #: The planner leaves a paragraph out of what it says each paragraph of a code-built plan is
+    #: for, until told.
+    words_short: bool = False
     calls: list[str] = field(default_factory=list)
     tasks: list[dict] = field(default_factory=list)
     reviews: int = 0
@@ -694,6 +710,64 @@ class Author:
             id=f"c{len(self.script.calls)}", name="finish", arguments=json.dumps(answer)
         )
         return Reply(content="", tool_calls=(call,), usage=Usage(100, 50))
+
+    # -- Data and Methods in prose -----------------------------------------------------------
+    def _record_prose(self, task: dict) -> dict:
+        facts = list(task["facts"])
+        how = self.script.prose
+        if how == "reworded":
+            # The same facts, the first said with a clause before it: every name and value stays.
+            facts[0] = "As the record states, " + facts[0][:1].lower() + facts[0][1:]
+        elif how == "types":
+            facts.append("The analysis was repeated 7 times.")
+        elif how == "drops" and not self.repair and "reader_found" not in task:
+            facts = facts[:-1] or facts
+        return {"sentences": facts}
+
+    def _record_prose_read(self, task: dict) -> dict:
+        if self.script.prose_reader_objects:
+            return {"added": [{"sentence": 1, "what": "a reason the facts do not give"}]}
+        said = " ".join(s["text"] for s in task["sentences"])
+        left = [f for f in task["facts"] if f["text"] not in said and f["text"][1:] not in said]
+        return {"left_out": [{"fact": f["n"], "what": "the whole fact"} for f in left]}
+
+    # -- the paragraphs edited for their reader ----------------------------------------------
+    def _reader_edit(self, task: dict) -> dict:
+        """An editor that gives each paragraph back as it is, or edits as its script says."""
+        given = [{"text": s["text"], "says": [s["n"]]} for s in task["sentences"]]
+        how = self.script.reader_edit
+        free = [i for i, s in enumerate(task["sentences"]) if not s.get("fixed")]
+        if how == "reworded" and free:
+            # The same sentence with a clause before it: every mark, number and name stays.
+            text = given[free[0]]["text"]
+            given[free[0]]["text"] = "As the section shows, " + text[:1].lower() + text[1:]
+        elif how == "types" and free and not self.repair:
+            given[free[0]]["text"] += " This was repeated 7 times."
+        elif how == "leaves_out" and len(given) > 1:
+            given = given[:-1]
+        return {"sentences": given}
+
+    # -- a plan code built: what each paragraph is for -----------------------------------------
+    def _plan_words(self, task: dict) -> dict:
+        steps = [
+            {"step": v["step"], "take": True, "reason": "the record gives it something to carry"}
+            for v in task.get("venue_steps", [])
+            if v["expectation"] != "obligatory"
+        ]
+        planned = task["paragraphs"]
+        if self.script.words_short and not self.repair:
+            planned = planned[:-1]
+        return {
+            "paragraphs": [
+                {
+                    "paragraph_id": p["paragraph_id"],
+                    "job": f"Does what the part {p['slot']} is for.",
+                    "adds": f"What {p['paragraph_id']} says.",
+                }
+                for p in planned
+            ],
+            **({"steps": steps} if steps else {}),
+        }
 
     # -- the whole paper --------------------------------------------------------------------
     def _outline_read(self, task: dict) -> dict:
@@ -1158,14 +1232,25 @@ class Author:
     def _outline(self, task: dict) -> dict:
         sections = []
         exhibits = [e["key"] for e in task["exhibits"]]
+        # Related work that compares positions the study: it says the gap and the objective too.
+        positions = [
+            s["statement_id"]
+            for s in task["statements"]
+            if s["type"] in ("gap", "objective")
+            and s.get("status") != "blocked"
+            and s["statement_id"] in task["placement"]
+        ]
         for spec in task["contract"]["rules"]["sections"]:
             sid = spec["section_id"]
+            carried = [s for s, home in task["placement"].items() if home == sid]
+            if sid == "related_work" and "comparison" in spec["moves"]:
+                carried += [x for x in positions if x not in carried]
             sections.append(
                 {
                     "section_id": sid,
                     "purpose": spec["guidance"].split(".")[0],
                     "moves": spec["moves"],
-                    "statements": [s for s, home in task["placement"].items() if home == sid],
+                    "statements": carried,
                     "exhibits": exhibits if sid == "results" else [],
                 }
             )
@@ -2089,6 +2174,62 @@ class Author:
                 if task.get("abstract_moves")
                 else {}
             ),
+        }
+
+    # -- a section and an abstract written free ------------------------------------------------
+    def _free_section(self, task: dict) -> dict:
+        """A writer that says each statement it is given in its approved words, cites a study
+        each statement rests on, and joins them two and three to a paragraph."""
+        # The supplement's tables are named to it, so a section can point the reader to one.
+        assert all(
+            t["name"].startswith("Supplementary Table S") for t in task["supplementary_tables"]
+        )
+        # A section that carries a locked claim is given its argument: warrant, qualifier and
+        # rebuttals from the frozen graph, never as ids alone.
+        for a in task.get("arguments", []):
+            assert a["claim"] in {s["statement_id"] for s in task["statements"]}
+            assert "qualifier" in a and "backing" not in a
+        if task["section"]["heading"] == "Discussion":
+            assert task.get("arguments"), "the Discussion is given the argument of its claims"
+        said = []
+        for s in task["statements"]:
+            text = (s.get("approved_text") or s.get("text") or "").strip()
+            if not text:
+                continue
+            if s.get("sources") and "[@" not in text:
+                text = text.rstrip(".") + f" [@{s['sources'][0]}]."
+            said.append({"text": text, "statements": [s["statement_id"]]})
+        while len(said) < 2:
+            said.append({"text": _filler(), "statements": []})
+        steps = [x["step"] for m in task.get("moves") or [] for x in m["steps"]][:1] or ["step"]
+        cut = [said[n : n + 2] for n in range(0, len(said), 2)]
+        if len(cut) > 1 and len(cut[-1]) < 2:
+            last = cut.pop()
+            cut[-1] = cut[-1] + last
+        return {"paragraphs": [{"steps": steps, "sentences": p} for p in cut], "left_out": []}
+
+    def _answer(self, task: dict) -> dict:
+        return task["written"]
+
+    def _final(self, task: dict) -> dict:
+        return task["written"]
+
+    def _mend(self, task: dict) -> dict:
+        return task["written"]
+
+    def _stitch(self, task: dict) -> dict:
+        return task["written"]
+
+    def _notes_read(self, task: dict) -> dict:
+        return {"not_followed": []}
+
+    def _free_abstract(self, task: dict) -> dict:
+        from logos_writing.style import split_sentences
+
+        # The abstract is told whom the results are of: the population and whom it left out.
+        assert task["population"] and ";" in task["population"], task.get("population")
+        return {
+            "sentences": split_sentences(self._front({**task, "abstract_moves": None})["abstract"])
         }
 
     def _readback(self, task: dict) -> dict:

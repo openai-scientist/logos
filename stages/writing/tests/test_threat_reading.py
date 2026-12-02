@@ -346,3 +346,65 @@ def test_only_a_guideline_on_a_ground_the_record_holds_and_borne_out_is_kept():
     found: list = []
     read_threats(_ask(first, second), CTX, THREATS, STUDY, EVIDENCE, standards=found)
     assert [s["name"] for s in found] == ["TRIPOD+AI"]
+
+
+def test_a_ref_names_one_field_however_the_reader_writes_its_path():
+    """A reader cites a field of the study by its path. The task gives the study under a name and
+    the ledger as lines: a path with that name before it, a field set under a parent it does not
+    have, and a ledger line copied whole all name what the record holds."""
+    from logos_writing.threat_reading import held_refs, ledger_key, resolves
+
+    study = {
+        "case": {"intent": "decide", "problem": ""},
+        "protocol": {"question": "how well?"},
+        "deviations": [{"deviation_id": "D1"}],
+    }
+    for path in ("case.intent", "study.case.intent", "study.protocol.deviations", "deviations.0"):
+        assert resolves(path, study), path
+    # A field the record leaves empty, or does not have, is still not held.
+    for path in ("case.problem", "study.case.problem", "study.protocol.verdicts", "study", ""):
+        assert not resolves(path, study), path
+    ledger = {"A1": 1, "A1.ci": 2}
+    assert ledger_key("ledger:A1.ci = [0.097, 0.134] (95% interval of the gain)") == "A1.ci"
+    assert ledger_key("study.ledger.A1") == "A1" and ledger_key("A1") == "A1"
+    given = ["A1", "ledger:A1.ci = [0.097, 0.134] (95% interval)", "ledger.A1", "study.ledger"]
+    assert held_refs(given, study, ledger, set()) == given
+    assert held_refs(["ledger:A9 = 3 (none)", "ledger.A9"], study, ledger, set()) == []
+    assert held_refs(["study.ledger"], study, {}, set()) == []
+
+
+def test_a_threat_whose_ground_is_a_limit_the_record_states_is_stated_once_there():
+    """The record states some limits itself: a condition of the evidence, a violated check, the
+    exclusion rule. A threat whose reading cites one of them is that limitation read as a
+    threat, so it gets no second statement; a threat that cites none keeps its own."""
+    from logos_writing.threat_reading import stated_in, stating
+
+    limits = {"LIM-condition-1", "LIM-condition-3-7", "LIM-independence", "LIM-exclusion"}
+    assert stating(["protocol.population", "assurance.conditions.0"], limits) == ["LIM-condition-1"]
+    # Conditions worded alike are one statement that names them all.
+    assert stating(["study.assurance.conditions.6"], limits) == ["LIM-condition-3-7"]
+    assert stating(["assurance.conditions.2.text"], limits) == ["LIM-condition-3-7"]
+    assert stating(["independence", "protocol.exclusion_rule"], limits) == [
+        "LIM-independence",
+        "LIM-exclusion",
+    ]
+    # A condition the paper does not state, a check that held, a field with no limit of its own.
+    assert stating(["assurance.conditions.4", "normality", "protocol.question", "A5"], limits) == []
+    assert stated_in({"threat": "vt.low-power"}) == "LIM-threat-low-power"
+    told = {"threat": "vt.single-dataset-generalisation", "stated_by": ["LIM-condition-1"]}
+    assert stated_in(told) == "LIM-condition-1"
+
+
+def test_a_ground_may_cite_a_flag_a_deviation_or_a_hypothesis_by_its_id():
+    """The record names its flags, deviations and hypotheses by id as it names its checks: a
+    reading that cites one cites the record (a stopped run sent a reading back for the flag
+    F-early)."""
+    from logos_writing.threat_reading import ThreatRead, ThreatReading, read_problems
+
+    read = ThreatRead(
+        readings=[ThreatReading(threat="vt.x", applies="yes", ground="g", refs=["F-early", "H3"])]
+    )
+    threats = [{"id": "vt.x"}]
+    (told,) = read_problems(read, threats, set(), {}, {})
+    assert "the record holds no F-early, H3" in told
+    assert read_problems(read, threats, set(), {}, {}, named=frozenset({"F-early", "H3"})) == []

@@ -10,7 +10,7 @@ from pathlib import Path
 from logos_writing.bank.data import Bank
 from logos_writing.bank.guidance import STEP_TECHNIQUES, step_techniques
 
-RELEASE = Path(__file__).parent / "fixtures" / "writing_bank" / "release-2026.11.12.json.gz"
+RELEASE = Path(__file__).parent / "fixtures" / "writing_bank" / "release-2026.11.13.json.gz"
 
 
 def _bank() -> Bank:

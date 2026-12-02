@@ -8,6 +8,8 @@ struck. What two rounds leave undecided goes to the researcher."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from logos_contract import InteractionMode
 from logos_engine import AskOption, RunContext, StepResult
 from pydantic import BaseModel, Field
@@ -29,6 +31,7 @@ from logos_writing.paper import (
     qualifier_problems,
     source_spans,
 )
+from logos_writing.parallel import in_order
 from logos_writing.prompts import CRITIC, JUDGE, REPLY
 from logos_writing.steps.common import (
     DEBATE,
@@ -606,12 +609,15 @@ def run(ctx: RunContext) -> StepResult:
     # Read against the record at the statements: each with whether it applies, on what ground,
     # and the analysis that checks it.
     from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.threat_signals import study_facts
 
     threats = (
         ctx.read_json("axis", THREAT_TABLE).get("threats")
         if ctx.exists("axis", THREAT_TABLE)
         else None
-    ) or frame_threats(bank_frame_of(ctx), record_design(package_of(ctx)))
+    ) or frame_threats(
+        bank_frame_of(ctx), record_design(package_of(ctx)), study_facts(package_of(ctx))
+    )
     if threats:
         context["threats"] = threats
     compared = [c for c in claims if c.type == "comparison"]
@@ -624,11 +630,14 @@ def run(ctx: RunContext) -> StepResult:
         ]
         context["prior_results"] = [a.as_json() for a in frame.atoms if a.key in keys and a.quoted]
     gaps: list[str] = []
-    for critic in ("method", "statistics", "scope", "sources"):
-        mine = [x for x in open_ if x.critic == critic]
-        if not mine:
-            continue
-        out, left = ask(
+    critics = [
+        (critic, mine)
+        for critic in ("method", "statistics", "scope", "sources")
+        if (mine := [x for x in open_ if x.critic == critic])
+    ]
+
+    def critique(critic: str, mine: list) -> Callable[[], tuple[CriticOut, list[str]]]:
+        return lambda: ask(
             ctx,
             f"critic-{critic}",
             role="review",
@@ -643,8 +652,12 @@ def run(ctx: RunContext) -> StepResult:
                 **context,
             },
             schema=CriticOut,
-            check=lambda o, final, mine=mine: _ids(mine, [c.exchange_id for c in o.challenges]),
+            check=lambda o, final: _ids(mine, [c.exchange_id for c in o.challenges]),
         )
+
+    # Each critic reads its own questions of the same record, never another critic's: at once.
+    heard_out = in_order(ctx, [critique(c, m) for c, m in critics])
+    for (critic, _), (out, left) in zip(critics, heard_out, strict=True):
         gaps += [f"critic {critic}: {p}" for p in left]
         for c in out.challenges:
             if c.exchange_id not in exchanges:

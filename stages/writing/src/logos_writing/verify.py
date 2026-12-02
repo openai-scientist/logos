@@ -33,12 +33,15 @@ from pydantic import BaseModel, Field
 from logos_writing import craft
 from logos_writing.argument import Statement
 from logos_writing.cards import NOT_REPORTED
+from logos_writing.clock import out_of_time
 from logos_writing.edits import Faults, broken_form, with_text
 from logos_writing.evidence import COMPARED, VERDICT_WORDS
 from logos_writing.exhibits import exhibit_of
+from logos_writing.limit_weighing import ASIDE_TABLE
 from logos_writing.paper import (
     NAMED_ONLY,
     POINTER_GROUP,
+    READ_AS_FOUND,
     STORY_ROLES,
     TABLES,
     Frame,
@@ -50,6 +53,7 @@ from logos_writing.paper import (
     abstract_verdict_problems,
     analysis_id_problems,
     analysis_ids,
+    free_paragraph,
     front_problems,
     hypothesis_label_problems,
     introduced_hypotheses,
@@ -60,6 +64,7 @@ from logos_writing.paper import (
     stated_verdicts,
     story_sentence_problems,
 )
+from logos_writing.parallel import side_by_side
 from logos_writing.style import (
     FUNCTION_WORDS,
     SPECULATION,
@@ -71,11 +76,16 @@ from logos_writing.style import (
     words,
 )
 from logos_writing.tokens import VALUE_KINDS, cite_keys, render, render_value, token_keys
+from logos_writing.verbalize import SUPPLEMENTARY, without_ids
 from logos_writing.verbalize import result_sentence as core_result
-from logos_writing.verbalize import without_ids
 
 Check = Literal["code", "entailed", "speculative", "template", "dropped", "failed", "pending"]
 KEPT = ("code", "entailed", "speculative", "template", "dropped")
+#: Why a sentence of a section written free that did not pass stands in the paper.
+FREE_WHY = {
+    "ruled": "refused at two looks; it stands on the researcher's recorded ruling",
+    "refused": "refused at two looks; kept for the researcher to rule on",
+}
 
 
 @functools.cache
@@ -175,6 +185,22 @@ follows when each source's premise states that source's side; the sharing or the
 then the sentence's reading of those premises, not a fact it adds. A sentence that limits a claim
 (where it holds, what it does not show) follows from that claim's bounds (B:id). If it does not
 follow, copy the words that do not follow.
+A sentence given with a "kind" is judged as that kind of sentence:
+- a limitation says what the record does not hold or what a claim does not show: it follows when
+  a premise states that lack or bound (that the data have no such date, that a check was not
+  made); saying that something is not known or not shown adds no fact. A value it prints still
+  follows only as its premise states it, of the same quantity: a share of cases is not a share
+  of students, nor a count of one group a count of another;
+- an interpretation offers a reading of a result: it follows when it is hedged as possible (or
+  said not to be tested) and a premise states that reading; it need not be tested;
+- an implication or a conclusion follows when its premise's hedge and condition are kept (a
+  condition dropped, or a hedge made stronger, does not follow);
+- an objection or qualifier states a reader's doubt or a claim's limit: it follows when its
+  premise states that doubt or limit;
+- a result, a gap or the design follows only from what its premises state, value by value;
+- prior work and a comparison with prior work follow from the sources' premises, as above;
+- future work says what remains to be done or tested, and follows when it claims no result;
+- a transition claims nothing about the study and follows.
 """
 
 PASS_B = """\
@@ -206,6 +232,22 @@ the relation restate, when the objection premise (S:ACK-…) states it, its span
 premise; a doubt that premise does not state is insufficient_evidence. A verdict read from its
 interval ("no clear difference, because the interval includes zero") restates the decision rule
 premise (D:id), with its span from it.
+A sentence given with a "kind" is judged as that kind of sentence:
+- a limitation says what the record does not hold or what a claim does not show: it follows when
+  a premise states that lack or bound (that the data have no such date, that a check was not
+  made); saying that something is not known or not shown adds no fact. A value it prints still
+  follows only as its premise states it, of the same quantity: a share of cases is not a share
+  of students, nor a count of one group a count of another;
+- an interpretation offers a reading of a result: it follows when it is hedged as possible (or
+  said not to be tested) and a premise states that reading; it need not be tested;
+- an implication or a conclusion follows when its premise's hedge and condition are kept (a
+  condition dropped, or a hedge made stronger, does not follow);
+- an objection or qualifier states a reader's doubt or a claim's limit: it follows when its
+  premise states that doubt or limit;
+- a result, a gap or the design follows only from what its premises state, value by value;
+- prior work and a comparison with prior work follow from the sources' premises, as above;
+- future work says what remains to be done or tested, and follows when it claims no result;
+- a transition claims nothing about the study and follows.
 """
 
 FIX = """\
@@ -231,7 +273,8 @@ def record(paper: Paper, frame: Frame, case: dict | None = None) -> dict[str, st
     question, context, constraints, as the writer is given it), the study record as code wrote
     it, and every verdict with its reason."""
     out = {
-        f"R:{p.paragraph_id}": _render(p.text, frame)
+        # A paragraph the paper prints in prose is read as the sentences code wrote for it.
+        f"R:{p.paragraph_id}": _render(frame.record_facts.get(p.paragraph_id, p.text), frame)
         for s in paper.sections
         for p in s.paragraphs
         if all(x.origin == "code" and x.text in frame.core for x in p.sentences)
@@ -249,6 +292,16 @@ def record(paper: Paper, frame: Frame, case: dict | None = None) -> dict[str, st
         ]
         out["R:case"] = "The researchers' account of the study. " + ". ".join(parts)
     out.update(rankings(frame))
+    # What the paper's own supplementary tables give: a sentence that points a reader to one
+    # says a fact of the paper, which code built, and is checked against it like any other.
+    out["R:supplementary"] = "The paper's supplementary material. " + " ".join(
+        f"Supplementary Table {key} gives {what}." for key, what in SUPPLEMENTARY.items()
+    )
+    if frame.aside:
+        out["R:supplementary"] += (
+            f" {ASIDE_TABLE} lists the {len(frame.aside)} limitations weighed as changing no "
+            "claim of the paper, each with why it changes none."
+        )
     # Why each chosen number is what it is, in the hypothesis stage's words.
     out.update({f"R:{k}": v for k, v in frame.evidence.rationales.items()})
     for j in frame.evidence.judgements:
@@ -326,10 +379,17 @@ def premises(text: str, statements: list[str], frame: Frame) -> dict[str, str]:
             # A locked claim is said as the researcher approved it, at its strength: the
             # statement it was approved from may hedge it otherwise.
             said = st.approved_text or st.text
-            out[f"S:{sid}"] = (
-                f"{st.type} {sid}{own if sid in frame.assumed else ''}: {_render(said, frame)}"
-                + readings(said, frame)
-            )
+            if said.strip():
+                body = _render(said, frame) + readings(said, frame)
+            else:
+                # A note code keeps as its values alone (a check of a planned analysis, a spread
+                # over groups): its premise is those values, each with code's reading (v142pf7:
+                # "The course-level interval … lay above 0.05" was refused, its note empty).
+                shown = [k for base in st.keys for k in (base, f"{base}.ci") if k in frame.ledger]
+                body = "; ".join(
+                    _value_premise(k, frame.ledger[k], None) for k in dict.fromkeys(shown)
+                )
+            out[f"S:{sid}"] = f"{st.type} {sid}{own if sid in frame.assumed else ''}: {body}"
             if st.type == "gap" and frame.cards and (studies := reviewed_keys(frame)):
                 # The scope code gives a gap: the prior studies it is open among, counted.
                 out[f"S:{sid}"] += (
@@ -479,6 +539,8 @@ class Item:
     #: next one answers: the two are read together, the doubt as the objection the paper
     #: records, never as a claim of the study.
     answer: str = ""
+    #: What the sentence does in the article (``sentence_kind``): how its claims follow.
+    kind: str = ""
 
 
 # ---------- code rules ----------
@@ -678,7 +740,11 @@ def code_problems(item: Item, shared: dict[str, str], frame: Frame) -> list[str]
     out += rerun_said_of_first_run(item.text, frame)
     out += rerun_said_of_no_rerun(item.text, frame)
     if not item.canary:  # a planted sentence tests the model, not the value rules
-        out += frame.text_problems(item.sid, item.text)
+        own = frame.text_problems(item.sid, item.text, statements=item.statements)
+        if free_paragraph(item.sid.rsplit(".s", 1)[0]):
+            # Whether a free sentence says a flag's reading as found is this reader's to judge.
+            own = [p for p in own if READ_AS_FOUND not in p]
+        out += own
         if item.section not in ("front", "methods", "data"):
             out += analysis_id_problems(item.text, analysis_ids(frame.evidence.pkg))
             out += hypothesis_label_problems(item.text, introduced_hypotheses(frame.evidence.pkg))
@@ -978,6 +1044,44 @@ def answer_of(sentences: list[Sentence], index: int) -> str:
     return sentences[index + 1].text if raised else ""
 
 
+#: What a sentence does, by the statements it carries, first match first: a sentence that bounds
+#: a claim is a limitation whatever else it carries, an implication keeps its condition, and so
+#: on down to the study's own design. Each kind is judged as PASS_A and PASS_B say it follows.
+KIND_OF_STATEMENT = (
+    ("limitation", "limitation"),
+    ("implication", "implication"),
+    ("conclusion", "conclusion"),
+    ("comparison", "comparison with prior work"),
+    ("warrant", "interpretation"),
+    ("acknowledgment", "objection or qualifier"),
+    ("finding", "result"),
+    ("note", "result"),
+    ("gap", "gap"),
+    ("objective", "design"),
+    ("question", "design"),
+    ("hypothesis", "design"),
+    ("assumption", "design"),
+)
+
+
+def sentence_kind(statements: list[str], role: str, text: str, frame: Frame) -> str:
+    """What a sentence does in the article, from the statements it carries and its role: a
+    limitation, an implication, a conclusion, a comparison with prior work, an interpretation,
+    an objection or qualifier, a result, a gap, the design, prior work (background that cites),
+    context or future work; empty when its statements say none of these."""
+    if role == "further_research":
+        return "future work"
+    types = {getattr(frame.statements.get(x), "type", "") for x in statements}
+    for kind_type, kind in KIND_OF_STATEMENT:
+        if kind_type in types:
+            return kind
+    if "background" in types:
+        return "prior work" if cite_keys(text) else "context"
+    # A sentence that carries no statement is judged as any sentence is: whether it claims
+    # nothing (a transition) is the judge's to read, never code's to grant.
+    return ""
+
+
 def _items(paper: Paper, frame: Frame) -> list[Item]:
     # The front sums up the paper: it may say what any locked statement says, as strongly.
     summed = [k for k, s in frame.statements.items() if s.status != "blocked"]
@@ -1010,6 +1114,8 @@ def _items(paper: Paper, frame: Frame) -> list[Item]:
                 )
     for item in out:
         item.own = own_premises(item, frame)
+        if item.section != "front":
+            item.kind = sentence_kind(item.statements, item.role, item.text, frame)
     # A sentence the body already said word for word, in any section, is said once: in the
     # paper's order the first saying stands, whoever wrote it, and a later one is the repeat (a
     # result the Conclusion recalls in code's words leaves the Results sentence its own).
@@ -1174,6 +1280,7 @@ def _ask_batch(
         {
             "sentence_id": i.sid,
             "sentence": i.text,
+            **({"kind": i.kind} if i.kind else {}),
             **({"answered_by": i.answer} if i.answer else {}),
             "premises": i.own,
         }
@@ -1188,38 +1295,47 @@ def _ask_batch(
 
         return check
 
-    a, _ = ask(
-        ctx,
-        f"{name}-a",
-        role=role,
-        system=PASS_A,
-        task={"kind": "verify_follows", "shared_record": shared, "sentences": listing},
-        schema=PassA,
-        check=complete("sentences"),
-    )
+    def pass_a():
+        return ask(
+            ctx,
+            f"{name}-a",
+            role=role,
+            system=PASS_A,
+            task={"kind": "verify_follows", "shared_record": shared, "sentences": listing},
+            schema=PassA,
+            check=complete("sentences"),
+        )
+
     if not b_too:
+        a, _ = pass_a()
         return {x.sentence_id: x for x in a.sentences}, {}
-    b, _ = ask(
-        ctx,
-        f"{name}-b",
-        role=role,
-        system=PASS_B,
-        task={
-            "kind": "verify_claims",
-            "sentences": [
-                {
-                    "sentence_id": i.sid,
-                    "sentence": i.text,
-                    **({"answered_by": i.answer} if i.answer else {}),
-                }
-                for i in items
-            ],
-            "premises": {i.sid: i.own for i in items},
-            "shared_record": shared,
-        },
-        schema=PassB,
-        check=complete("sentences"),
-    )
+
+    def pass_b():
+        return ask(
+            ctx,
+            f"{name}-b",
+            role=role,
+            system=PASS_B,
+            task={
+                "kind": "verify_claims",
+                "sentences": [
+                    {
+                        "sentence_id": i.sid,
+                        "sentence": i.text,
+                        **({"kind": i.kind} if i.kind else {}),
+                        **({"answered_by": i.answer} if i.answer else {}),
+                    }
+                    for i in items
+                ],
+                "premises": {i.sid: i.own for i in items},
+                "shared_record": shared,
+            },
+            schema=PassB,
+            check=complete("sentences"),
+        )
+
+    # The two passes never see each other: they run at once.
+    (a, _), (b, _) = side_by_side(ctx, [pass_a, pass_b])
     return {x.sentence_id: x for x in a.sentences}, {x.sentence_id: x for x in b.sentences}
 
 
@@ -1253,8 +1369,42 @@ def verify_paper(
     settings = ctx.settings
     role = settings.verify_model_role
     shared = record(paper, frame, case)
-    items = _items(paper, frame)
+    # A sentence of a section written free was judged at two looks when it was written, and by
+    # the same two looks each time it changed: it is not judged again, nor rewritten alone
+    # (spec 15, 5.6). Its check stands in the report as it is, so one refused, or standing on
+    # the researcher's ruling, is listed like any sentence that did not pass.
+    settled = {
+        f"{p.paragraph_id}.s{n}": x
+        for sec in paper.sections
+        for p in sec.paragraphs
+        if free_paragraph(p.paragraph_id)
+        for n, x in enumerate(p.sentences, start=1)
+        if x.check != "pending" and not frame.trusted(x)
+    }
+    judged = bool(paper.abstract) and paper.abstract == paper.abstract_judged
+    items = [
+        i
+        for i in _items(paper, frame)
+        if i.sid not in settled and not (judged and i.sid.startswith("abstract."))
+    ]
     report = Report(model_sentences=len(items))
+    if judged:
+        for n, text in enumerate(split_sentences(paper.abstract), start=1):
+            report.checks[f"abstract.s{n}"] = {
+                "check": "entailed",
+                "why": [],
+                "text": text,
+                "spans": [],
+            }
+    for sid, x in settled.items():
+        report.checks[sid] = {
+            "check": x.check,
+            "why": []
+            if x.check in KEPT
+            else [FREE_WHY.get(x.check, "refused at two looks when it was written")],
+            "text": x.text,
+            "spans": [],
+        }
     seed = hashlib.sha256(ctx.run_id.encode()).hexdigest()
     planted = canaries(frame, seed, settings.verify_canaries) if rewrite and audit else []
     report.canaries = len(planted)
@@ -1262,17 +1412,27 @@ def verify_paper(
     random.Random(seed).shuffle(pool)
 
     def run_pool(pool: list[Item], tag: str) -> None:
-        for n in range(0, len(pool), batch):
-            ctx.checkpoint()
-            chunk = pool[n : n + batch]
-            try:
-                follows, claims = _ask_batch(
-                    ctx, ask, chunk, shared, f"verify-{tag}-{n // batch + 1}", role
-                )
-            except Exception as exc:  # noqa: BLE001 - an unanswered sentence stays pending
+        ctx.checkpoint()
+        chunks = [pool[n : n + batch] for n in range(0, len(pool), batch)]
+
+        def asked(k: int, chunk: list[Item]):
+            def job():
+                try:
+                    return _ask_batch(ctx, ask, chunk, shared, f"verify-{tag}-{k + 1}", role), None
+                except Exception as exc:  # noqa: BLE001 - an unanswered sentence stays pending
+                    return None, exc
+
+            return job
+
+        # Each batch is judged against the same record, never against another batch: the
+        # batches are asked at once, and judged in their order.
+        answers = side_by_side(ctx, [asked(k, c) for k, c in enumerate(chunks)])
+        for chunk, (got, exc) in zip(chunks, answers, strict=True):
+            if got is None:
                 for i in chunk:
                     i.check, i.why = "pending", [f"the verifier could not run: {exc}"[:200]]
                 continue
+            follows, claims = got
             for i in chunk:
                 try:
                     judge(i, follows.get(i.sid), claims.get(i.sid), shared, frame)
@@ -1282,6 +1442,23 @@ def verify_paper(
                     i.check, i.why = "pending", [f"a check failed on it: {exc!r}"[:200]]
 
     run_pool(pool, "1")
+    # A sentence the verifier gave no answer for is asked once more, alone with the others it
+    # skipped: an unanswered sentence is no finding, and it would stay open in the paper.
+    unanswered = [i for i in pool if i.check == "pending"]
+    if unanswered:
+        run_pool(unanswered, "again")
+    # A sentence the passes refuse is looked at once more, with the other refused ones, before
+    # it counts as refused: one look refuses about a fifth of the sentences that do follow from
+    # the record, a second look lets most of those through, and a sentence planted to be false
+    # is refused at both (measured on sentences whose answer is known). A sentence a rule of
+    # code fails is not asked again: code answers the same twice.
+    refused = [i for i in pool if i.check == "failed" and not i.ruled]
+    if refused and getattr(settings, "verify_second_look", True):  # absent in a bare test host
+        first = {i.sid: list(i.why) for i in refused}
+        run_pool(refused, "second")
+        for i in refused:
+            if i.check == "pending":  # no second answer: the first one stands
+                i.check, i.why = "failed", first[i.sid]
     report.canaries_passed = [c.text for c in planted if c.check in ("entailed", "speculative")]
     # Each sentence's words before any fix: a fix the check still finds does not follow is not
     # taken, so the sentence goes back to them (a fix told to add no fact added four things the
@@ -1292,7 +1469,10 @@ def verify_paper(
     current = paper
     for attempt in range(settings.verify_attempts if rewrite else 0):
         failing = [i for i in items if i.check == "failed" and i.sid not in given_up]
-        if not failing:
+        # Past the stage's time one rewrite is still asked for, never a second: a sentence the
+        # check found does not follow is the fault a reader forgives least, and its rewrite is
+        # one call a batch.
+        if not failing or (attempt and out_of_time(ctx)):
             break
         # A rewrite still breaking a rule after its last try is not taken: the sentence stays as
         # it was, failed, and is asked again in the next attempt without being judged twice.
@@ -1476,6 +1656,37 @@ def with_inserted_checked(paper: Paper, inserted: list[Item], report: Report) ->
                 paragraphs.append(p.model_copy(update={"sentences": kept}))
         sections.append(sec.model_copy(update={"paragraphs": paragraphs or sec.paragraphs}))
     return paper.model_copy(update={"sections": sections})
+
+
+def back_to_checked(
+    paper: Paper, before: Paper, report: Report, faults: Faults
+) -> tuple[Paper, list[str]]:
+    """A paragraph that a revision left with a sentence the final check finds does not follow
+    goes back to its words from ``before`` the review, when every sentence of it had passed
+    there and going back breaks nothing the paper kept: a revision never trades a sentence that
+    followed for one that does not. Returns the paper and what was put back, for the list of
+    what is open (the issue the revision answered is open again)."""
+    failed = sorted(
+        {sid.rsplit(".s", 1)[0] for sid, c in report.checks.items() if c["check"] == "failed"}
+    )
+    out, undone = paper, []
+    for pid in failed:
+        now, was = out.paragraph(pid), before.paragraph(pid)
+        if now is None or was is None:
+            continue
+        if [s.text for s in now.sentences] == [s.text for s in was.sentences]:
+            continue  # no revision made it: it failed as it was written
+        if any(s.origin == "model" and s.check not in KEPT for s in was.sentences):
+            continue
+        candidate = out.replace_paragraph(was)
+        if broken_form(faults(out), candidate, faults):
+            continue
+        out = candidate
+        undone.append(
+            f"{pid}: a revision left a sentence that does not follow from the record; the "
+            "paragraph reads as it did before the review, and what the revision answered is open"
+        )
+    return out, undone
 
 
 def held_drops(paper: Paper, items: list[Item], frame: Frame, faults: Faults) -> set[str]:
@@ -2143,5 +2354,6 @@ def _apply(
                 report.fallback += 1
         abstract = passed
     else:
-        abstract = whole
+        # An abstract not judged here (one judged at two looks as it was written) stands.
+        abstract = whole if ids else paper.abstract
     return paper.model_copy(update={"sections": sections, "title": title, "abstract": abstract})

@@ -132,7 +132,23 @@ def weigh_problems(
             problems.append(f"{w.statement}: say why no claim would change, from the record")
         if w.threat and w.threat not in threats:
             problems.append(f"{w.statement}: {w.threat} is not one of the threats given")
+        # What a limit weighed as changing no claim says of itself is printed in the
+        # supplementary table, where a statement's id names nothing a reader was told of.
+        if w.changes == "no":
+            for name, words in (("why", w.why), ("remedy", w.remedy), ("size", w.size)):
+                ids = printed_ids(words, [*limits, *sorted(claims)])
+                if ids:
+                    problems.append(
+                        f"{w.statement}: {name} names {', '.join(ids)} by id, and the "
+                        "supplementary table prints it as written: say what that statement "
+                        "states (the comparison, the estimate) in words"
+                    )
     return problems
+
+
+def printed_ids(words: str, ids: list[str]) -> list[str]:
+    """The statement ids a text names as words of their own ("F1 compares …")."""
+    return [s for s in ids if re.search(rf"(?<![\w-]){re.escape(s)}(?![\w-])", words or "")]
 
 
 def weigh_limits(

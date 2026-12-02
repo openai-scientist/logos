@@ -41,14 +41,24 @@ from logos_writing.comparability import (
 from logos_writing.tokens import TOKEN, cite_keys
 
 SYNTHESIS_PLAN = "SynthesisPlan.json"
-#: Words a text uses for an aspect of how well a model predicts without naming a measure, each
-#: with the bank's metric entries that measure that aspect. The bank's entries do not yet say
-#: which aspect each measures, so this grouping of its ids is code's until they do.
-ASPECTS: dict[str, tuple[re.Pattern[str], tuple[str, ...]]] = {
-    "discrimination": (re.compile(r"\bdiscriminat\w*", re.I), ("met.roc-auc",)),
-    "calibration": (re.compile(r"\bcalibrat\w*", re.I), ("met.brier-score", "met.ece")),
-    "error": (re.compile(r"\berrors?\b", re.I), ("met.mae", "met.rmse")),
-}
+
+
+def aspect_words(aspect: str) -> re.Pattern[str]:
+    """The words a text uses for an aspect of predictive performance the bank names
+    ("calibration": calibrated, calibrating; "error": errors)."""
+    if aspect.endswith("ion"):
+        return re.compile(rf"\b{re.escape(aspect[:-3])}\w*", re.I)
+    return re.compile(rf"\b{re.escape(aspect)}s?\b", re.I)
+
+
+def aspects_of(entries: list[dict]) -> dict[str, set[str]]:
+    """Each aspect of predictive performance the bank's metric entries name (``aspects``), with
+    the ids of the entries that report it."""
+    out: dict[str, set[str]] = {}
+    for e in entries:
+        for a in e.get("aspects") or []:
+            out.setdefault(a, set()).add(e["id"])
+    return out
 
 
 def _says(term: str, text: str) -> bool:
@@ -89,8 +99,8 @@ def tested_metrics(pkg) -> list:
 def untested_measures(text: str, pkg, metrics: list[dict] = ()) -> list[str]:
     """The measures a text names that no confirmatory analysis of a tested hypothesis reports:
     a metric of the protocol, by its name or by the names of the bank entry it is
-    (``metrics``: the bank's metric entries of the run's frame), or an aspect of prediction
-    (discrimination, calibration, error) none of whose bank measures the study tested."""
+    (``metrics``: the bank's metric entries of the run's frame), or an aspect of predictive
+    performance the bank's entries name none of whose measures the study tested."""
     spec = pkg.protocol.specification
     entries = [m for m in metrics if isinstance(m.get("id"), str)]
     tested = tested_metrics(pkg)
@@ -103,9 +113,9 @@ def untested_measures(text: str, pkg, metrics: list[dict] = ()) -> list[str]:
         named = [n for n in metric_names(m, entries) if n.lower() not in allowed and _says(n, text)]
         if named:
             out.append(named[0])
-    for word, (pattern, ids) in ASPECTS.items():
-        if pattern.search(text) and not set(ids) & tested_ids:
-            out.append(word)
+    for aspect, ids in aspects_of(entries).items():
+        if aspect_words(aspect).search(text) and not ids & tested_ids:
+            out.append(aspect)
     return list(dict.fromkeys(out))
 
 
@@ -529,6 +539,11 @@ def annotate(plan: SynthesisPlan, atoms: list[CardAtom], pkg, metrics: list[dict
     return SynthesisPlan(comparisons=out)
 
 
+#: How the two measures of a comparison are worded ("that study reports recall, this study
+#: recall at 20% flagged"): the sentence that bounds the comparison takes the two names from it.
+THAT_STUDY_REPORTS, THIS_STUDY = "that study reports ", ", this study "
+
+
 def _metric_words(source, study_metric: str, metrics: list[dict]) -> str:
     """The two measures as a sentence of the paper names them: the source's by the bank's name of
     its entry, with the point and the scope its own words give; this study's by its protocol
@@ -546,7 +561,9 @@ def _metric_words(source, study_metric: str, metrics: list[dict]) -> str:
             if source.scope not in ("macro", "micro", "weighted")
             else f" ({source.scope})"
         )
-    return f"that study reports {theirs}, this study {study_metric}"
+    mine = study_metric.strip()
+    mine = mine[:1].lower() + mine[1:] if not mine[:2].isupper() else mine
+    return f"{THAT_STUDY_REPORTS}{theirs}{THIS_STUDY}{mine}"
 
 
 def _set_attribute(attributes: list, name: str, same: bool, atom) -> list:

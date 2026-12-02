@@ -130,13 +130,30 @@ def test_the_plan_records_the_metric_as_code_classified_it():
 
 
 def test_a_locked_comparison_on_an_unrelated_metric_is_refused():
-    f1 = _atom("card-andika", "andikaputra2025", 2, "The F1 score rose to 0.78.")
+    # The bank relates the RMSE to no measure recall at k stands beside.
+    f1 = _atom("card-andika", "andikaputra2025", 2, "The RMSE of the predicted grade was 0.31.")
     plan = annotate(
         SynthesisPlan(comparisons=[_comparison(finding=f1.atom_id)]), [f1, DATA], PKG, METRICS
     )
     keys = {"card-andika": "andikaputra2025"}
     told = plan_problems(plan, [f1, DATA], keys, {"H1"}, {("card-andika", "H1"): "CMP1"})
     assert any("another measure" in t for t in told)
+
+
+def test_another_measure_of_the_same_performance_compares_in_direction_only():
+    """The area under the ROC curve and recall at k are different measures; the bank relates
+    both to recall. A prior result on one stands beside this study's on the other in direction,
+    and the reason says their values are never set against each other."""
+    by_name = {m["id"]: m for m in METRICS}
+    assert "met.roc-auc" not in by_name["met.recall-at-k"]["related"]
+    auc = metric_ref("ROC-AUC values were 0.836 and 0.917.", METRICS)
+    mine = metric_ref("Recall at 20% flagged", METRICS)
+    classed = classify(mine, auc, METRICS)
+    assert classed.comparability == "direction"
+    assert "the bank relates to Recall" in classed.reason
+    assert (
+        classify(mine, metric_ref("The RMSE was 0.31.", METRICS), METRICS).comparability == "none"
+    )
 
 
 def test_the_bounds_sentence_names_the_metric_difference_and_the_shared_data():
@@ -147,8 +164,13 @@ def test_the_bounds_sentence_names_the_metric_difference_and_the_shared_data():
     said = comparison_bounds_sentence(c, "andikaputra2025")
     assert said is not None
     assert "share the data set, outcome and metric" not in said
-    assert "metric" in said and "compared in direction, not in size" in said
+    # The difference in measure is said by the two measures' names, in running case.
+    assert said.startswith("Recall")
+    assert "in that study and recall at 20% flagged in this one are different measures" in said
+    assert "compared in direction, not in size" in said
     assert "not independent evidence" in said
+    # What the source's sentences do not state is never said to be unreported by the study.
+    assert "does not report" not in said
 
 
 def _data(**kw):

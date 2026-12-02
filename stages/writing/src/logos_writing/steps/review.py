@@ -72,6 +72,7 @@ from logos_writing.steps.common import (
     latest_paper,
     ledger_lines,
     planned_paragraphs,
+    side_by_side,
     sources_brief,
     stage_event,
     statements_brief,
@@ -181,6 +182,24 @@ class Conflict(BaseModel):
 
 class ConflictsOut(BaseModel):
     conflicts: list[Conflict]
+
+
+def same_disagreement(pairs: list[Conflict], by_id: dict[str, dict]) -> list[list[Conflict]]:
+    """The conflicts grouped into disagreements, in order: pairs that share a comment, set the
+    same two reviewers against each other and find the same one stricter are one disagreement,
+    which the researcher is asked once (one comment set against three of another reviewer was
+    asked three times, each with the same answer)."""
+    groups: list[tuple[set[str], tuple[str, str], list[Conflict]]] = []
+    for c in pairs:
+        strict, other = (c.a, c.b) if c.stricter == "a" else (c.b, c.a)
+        sides = (by_id[strict]["reviewer"], by_id[other]["reviewer"])
+        home = next((g for g in groups if g[1] == sides and g[0] & {c.a, c.b}), None)
+        if home is None:
+            groups.append(({c.a, c.b}, sides, [c]))
+        else:
+            home[0].update((c.a, c.b))
+            home[2].append(c)
+    return [g[2] for g in groups]
 
 
 # ---------- the paper, part by part ----------
@@ -345,16 +364,39 @@ def block_problems(
     *,
     quotes: bool,
 ) -> list[str]:
-    """What a reading of one part breaks."""
+    """What a reading of one part breaks. Two things code knows are set first, never asked: a
+    ref that names nothing the reviewer was given is dropped (what the reading still owes by
+    its refs is asked below), and an issue on a missing thing has no words to quote."""
+    for lv in out.levels:
+        lv.evidence_refs = [r for r in lv.evidence_refs if r in known]
+    for i in out.issues:
+        i.evidence_refs = [r for r in i.evidence_refs if r in known]
+        if i.problem_kind == "missing":
+            i.quote = editor.ABSENT
+    # An issue of the last round whose text did not change, and which the authors did not rebut,
+    # is not resolved: code knows it, so it marks it, whatever the reading says or leaves out.
+    # A mark on what was no issue of this part is dropped.
+    out.previous = [p for p in out.previous if p.issue_id in previous]
+    marks = {p.issue_id: p for p in out.previous}
+    for pid, old in previous.items():
+        if not unchanged(old["locator"]) or old.get("response", {}).get("outcome") == "rebutted":
+            continue
+        if pid not in marks:
+            out.previous.append(
+                PreviousIssue(
+                    issue_id=pid,
+                    status="not_resolved",
+                    note="the text did not change and the authors did not rebut it",
+                )
+            )
+        elif marks[pid].status == "resolved":
+            marks[pid].status = "not_resolved"
     problems = []
     given = [lv.criterion for lv in out.levels]
     problems += [f"give a level to {c}" for c in asked if c not in given]
     problems += [f"{c} is not a criterion of this part" for c in given if c not in asked]
     problems += [f"{c} has two levels" for c in set(given) if given.count(c) > 1]
     for lv in out.levels:
-        bad = [r for r in lv.evidence_refs if r not in known]
-        if bad:
-            problems.append(f"{lv.criterion}: unknown refs {bad}")
         if lv.level <= 2 and not any(i.criterion == lv.criterion for i in out.issues):
             problems.append(f"{lv.criterion}: a level of {lv.level} needs an issue on it")
         if lv.level == 4 and not lv.evidence_refs:
@@ -365,8 +407,6 @@ def block_problems(
             problems.append(f"{at}: {i.locator} is not a place in this part")
             continue
         absent = i.quote.strip().lower() == editor.ABSENT
-        if i.problem_kind == "missing" and not absent:
-            problems.append(f'{at}: a missing thing is quoted as "absent"')
         if not absent:
             if quotes and not editor.quote_found(
                 editor.DeskEvidence(locator=i.locator, quote=i.quote), read
@@ -375,26 +415,11 @@ def block_problems(
             inside = set(read.sentence_ids(i.locator)) | {i.locator}
             if not set(i.evidence_refs) & inside:
                 problems.append(f"{at}: name a sentence inside {i.locator} among its refs")
-        bad = [r for r in i.evidence_refs if r not in known]
-        if bad:
-            problems.append(f"{at}: unknown refs {bad}")
     answered = {a.item for a in out.checklist}
     problems += [f"answer checklist item {i}" for i in items if i not in answered]
-    marked = {p.issue_id: p for p in out.previous}
+    marked = {p.issue_id for p in out.previous}
+    # What is left to ask: the issues whose text changed or which the authors rebutted.
     problems += [f"mark the previous issue {i}" for i in previous if i not in marked]
-    for pid, p in marked.items():
-        old = previous.get(pid)
-        if old is None:
-            problems.append(f"{pid} is not a previous issue of this part")
-        elif (
-            p.status == "resolved"
-            and unchanged(old["locator"])
-            and old.get("response", {}).get("outcome") != "rebutted"
-        ):
-            problems.append(
-                f"{pid}: the text at {old['locator']} did not change and the authors did not "
-                "rebut it; it is not resolved"
-            )
     return problems
 
 
@@ -418,11 +443,12 @@ def read_part(
     readings: dict[str, BlockReview] = {}
     gaps: list[str] = []
     passes = ("A", "B")[: ctx.settings.review_passes]
-    for name in passes:
+
+    def reading(name: str) -> tuple[BlockReview, list[str]]:
         ctx.checkpoint()
         checks = [0]
 
-        def check(out: BlockReview, _final: bool, checks=checks) -> list[str]:
+        def check(out: BlockReview, _final: bool) -> list[str]:
             checks[0] += 1
             return block_problems(
                 out,
@@ -441,7 +467,7 @@ def read_part(
             + (RUBRIC_MEMORY if previous else "")
             + (bank_writing.BANK_REVIEW if task.get("bank") else "")
         )
-        out, left = ask(
+        return ask(
             ctx,
             f"review-{round_}-{part.key}-{name}",
             role=role,
@@ -450,6 +476,10 @@ def read_part(
             schema=BlockReview,
             check=check,
         )
+
+    # The readings never see each other's answer: they run at once.
+    made = side_by_side(ctx, [lambda name=name: reading(name) for name in passes])
+    for name, (out, left) in zip(passes, made, strict=True):
         readings[name] = out
         gaps += [f"{part.key} reading {name}: {p}" for p in left]
     levels: dict[str, dict] = {}
@@ -609,6 +639,29 @@ def route_of(issue: dict, frame: Frame, read: editor.Reading) -> str:
 
 #: The checklist items whose issues bear on the study's soundness.
 SCIENTIFIC_ITEMS = {i.item_id for i in rubrics.CHECKLIST if i.scientific}
+
+
+def researcher_directives(tag: str, point: str, said: str, locators: list[str]) -> list[dict]:
+    """The researcher's own answer to two reviewers who disagree, as an issue for the revision at
+    each place the reviewers named: what the researcher said is what the revision does."""
+    if not said:
+        return []
+    out = []
+    for k, where in enumerate(dict.fromkeys(locators), start=1):
+        mine = _issue(
+            f"researcher-{tag}-{k}",
+            "researcher",
+            "researcher",
+            locator=where,
+            severity="major",
+            problem=f"On {point}, the researcher decided: {said}",
+            fix=said,
+            verified_by="researcher",
+            route="revision",
+        )
+        mine["decision_class"] = decision_class(mine)
+        out.append(mine)
+    return out
 
 
 def decision_class(issue: dict) -> str:
@@ -963,7 +1016,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         if bank_frame_of(ctx) is not None
         else None
     )
-    for part in parts:
+
+    def reader_of(part: rubrics.Part):
+        """What code scored of the part, and the reading of the rest: a call to make, or the
+        result that stands without one."""
         block = rubrics.RUBRICS[part.block]
         own_scores = {c: s for (b, c), s in scores.items() if b == part.block}
         asked = [
@@ -997,79 +1053,84 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 "previous": {},
                 "readings": {},
             }
-        elif (
+            return own_scores, lambda: (result, [])
+        if (
             prior
             and part.key in prior_parts
             and not previous
             and not any(view.read.section_of(s) in part.sections or s in locs for s in changed)
         ):
             # Nothing changed here and nothing was open: the last reading stands.
-            result = {**prior_parts[part.key], "kept": True}
-        else:
-            task = {
-                "block": part.block,
-                "reviewer": part.reviewer,
-                "title": block.title,
-                "criteria": [
-                    {"criterion": c.criterion_id, "weight": c.weight, "check": c.check}
-                    for c in block.criteria
-                    if c.criterion_id in asked
-                ],
-                "critical_gates": list(block.gates),
-                "part": view.text(part),
-                "code_scored": {c: s.as_json() for c, s in own_scores.items()},
-                "code_findings": sorted(
-                    {p for sec in part.sections for p in failing_by_section.get(sec, set())}
-                ),
-                "checklist_code": {
-                    k: a.as_json()
-                    for k, a in answers.items()
-                    if rubrics.ITEMS[k].block == part.block
-                },
-                "checklist": [{"item": i, "text": rubrics.ITEMS[i].text} for i in items],
-                "statements": statements_brief(
-                    {
-                        k: v
-                        for k, v in frame.statements.items()
-                        if any(k in read.carries.get(s, []) for s in locs)
-                    }
-                ),
-                "ledger": ledger_lines(frame.evidence),
-                "editor_notes": desk.notes,
-                "cards_missing": not frame.cards,
-            }
-            if part.reviewer in ("method", "evidence"):
-                task["study"] = study
-                task["design_checks"] = desk.design
-            if part.reviewer == "method":
-                task["reporting_checklist"] = [r.as_json() for r in checklist_rows]
-            if part.reviewer == "evidence":
-                task["sources"] = sources_brief(frame.sources + frame.candidates)
-            if part.reviewer == "writing" and (
-                bank := bank_writing.review_brief(ctx, paper, part.sections, bank_checks)
-            ):
-                task["bank"] = bank
-            if part.reviewer == "writing":
-                task["measures"] = measures
-                task["reader"] = story.get("reader", {})
-                task["glossary"] = glossary(pkg)["terms"]
-            if previous:
-                task["previous"] = [
-                    {
-                        "issue_id": iid,
-                        "locator": i["locator"],
-                        "quote": i["quote"],
-                        "problem": i["problem"],
-                        "severity": i["severity"],
-                        "response": i["response"],
-                        "changed": sorted(s for s in changed if s.startswith(i["locator"])),
-                    }
-                    for iid, i in previous.items()
-                ]
-            result, left = read_part(
-                ctx, part, round_, task, asked, items, previous, view, known, before
-            )
-            gaps += left
+            kept = {**prior_parts[part.key], "kept": True}
+            return own_scores, lambda: (kept, [])
+        task = {
+            "block": part.block,
+            "reviewer": part.reviewer,
+            "title": block.title,
+            "criteria": [
+                {"criterion": c.criterion_id, "weight": c.weight, "check": c.check}
+                for c in block.criteria
+                if c.criterion_id in asked
+            ],
+            "critical_gates": list(block.gates),
+            "part": view.text(part),
+            "code_scored": {c: s.as_json() for c, s in own_scores.items()},
+            "code_findings": sorted(
+                {p for sec in part.sections for p in failing_by_section.get(sec, set())}
+            ),
+            "checklist_code": {
+                k: a.as_json() for k, a in answers.items() if rubrics.ITEMS[k].block == part.block
+            },
+            "checklist": [{"item": i, "text": rubrics.ITEMS[i].text} for i in items],
+            "statements": statements_brief(
+                {
+                    k: v
+                    for k, v in frame.statements.items()
+                    if any(k in read.carries.get(s, []) for s in locs)
+                }
+            ),
+            "ledger": ledger_lines(frame.evidence),
+            "editor_notes": desk.notes,
+            "cards_missing": not frame.cards,
+        }
+        if part.reviewer in ("method", "evidence"):
+            task["study"] = study
+            task["design_checks"] = desk.design
+        if part.reviewer == "method":
+            task["reporting_checklist"] = [r.as_json() for r in checklist_rows]
+        if part.reviewer == "evidence":
+            task["sources"] = sources_brief(frame.sources + frame.candidates)
+        if part.reviewer == "writing" and (
+            bank := bank_writing.review_brief(ctx, paper, part.sections, bank_checks)
+        ):
+            task["bank"] = bank
+        if part.reviewer == "writing":
+            task["measures"] = measures
+            task["reader"] = story.get("reader", {})
+            task["glossary"] = glossary(pkg)["terms"]
+        if previous:
+            task["previous"] = [
+                {
+                    "issue_id": iid,
+                    "locator": i["locator"],
+                    "quote": i["quote"],
+                    "problem": i["problem"],
+                    "severity": i["severity"],
+                    "response": i["response"],
+                    "changed": sorted(s for s in changed if s.startswith(i["locator"])),
+                }
+                for iid, i in previous.items()
+            ]
+        return own_scores, lambda: read_part(
+            ctx, part, round_, task, asked, items, previous, view, known, before
+        )
+
+    # Each part is read on its own, from what was built for it before any is read: they run at
+    # once, and their results are taken in the order of the parts.
+    readers = [reader_of(part) for part in parts]
+    read_parts = side_by_side(ctx, [reader for _, reader in readers])
+    for part, (own_scores, _), (result, left) in zip(parts, readers, read_parts, strict=True):
+        gaps += left
         for c, s in own_scores.items():
             result["levels"][c] = {"level": s.level, "code": s.as_json()}
         # The measures of a section outside its thresholds hold its clarity below 4.
@@ -1268,6 +1329,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # A new issue on text that did not change is checked before it counts.
     late_confirmed = 0
     if prior:
+        to_rule: list[dict] = []
         for i in new:
             if not view.unchanged(i["locator"], before):
                 continue
@@ -1279,7 +1341,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 i["verified_by"] = "code"
                 late_confirmed += 1
                 continue
-            ruling, left = ask(
+            to_rule.append(i)
+
+        def ruled(i: dict) -> tuple[LateRuling, list[str]]:
+            return ask(
                 ctx,
                 f"late-{round_}-{i['issue_id']}",
                 role="review",
@@ -1298,6 +1363,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     ["give the severity it holds at"] if o.holds and o.severity is None else []
                 ),
             )
+
+        # Each late issue is ruled on alone, from its own place in the text: they run at once.
+        rulings = side_by_side(ctx, [lambda i=i: ruled(i) for i in to_rule])
+        for i, (ruling, left) in zip(to_rule, rulings, strict=True):
             gaps += [f"late issue: {p}" for p in left]
             if ruling.holds:
                 i["severity"] = ruling.severity or i["severity"]
@@ -1403,15 +1472,18 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             ],
         )
         by_id = {c["comment_id"]: c for c in reviewed}
-        for n, c in enumerate(x for x in found.conflicts if x.a in by_id and x.b in by_id):
+        pairs = [x for x in found.conflicts if x.a in by_id and x.b in by_id]
+        for n, group in enumerate(same_disagreement(pairs, by_id)):
+            c = group[0]
             strict, other = (c.a, c.b) if c.stricter == "a" else (c.b, c.a)
+            more = f" (with {len(group) - 1} more of its comments on it)" if len(group) > 1 else ""
             if n < DESK_ASKS_LEFT - desk.asked:
                 answer = ctx.ask(
                     f"Two reviewers disagree on {c.point}. Whose advice do you take?",
                     [
                         AskOption(
                             id="strict",
-                            label=f"{by_id[strict]['reviewer']}: {by_id[strict]['issue']}",
+                            label=f"{by_id[strict]['reviewer']}: {by_id[strict]['issue']}{more}",
                         ),
                         AskOption(
                             id="lenient",
@@ -1422,6 +1494,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     "The stricter advice is the safer test; both reports are kept either way.",
                 )
                 choice, by = answer.option_id, answer.by
+                said = (getattr(answer, "text", "") or "").strip()
             else:
                 choice = ctx.assume(
                     f"Whose advice on {c.point}?",
@@ -1429,16 +1502,33 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     "strict",
                     "only three questions per stage",
                 )
-                by = "agent"
-            settled_now.add(other if choice == "strict" else strict)
-            decisions.append(
-                {
-                    "stop": "K14",
-                    "point": c.point,
-                    "taken": strict if choice == "strict" else other,
-                    "by": by,
-                }
-            )
+                by, said = "agent", ""
+            if choice not in ("strict", "lenient"):
+                # The researcher's own answer replaces both pieces of advice and is what the
+                # revision does, where the two reviewers put it (v143: "keep the question and
+                # state the absolute performance" was read as the lenient reviewer's and lost).
+                for x in group:
+                    settled_now |= {x.a, x.b}
+                comments += researcher_directives(
+                    f"{round_}-{n + 1}",
+                    c.point,
+                    said,
+                    [by_id[y]["locator"] for y in (strict, other)],
+                )
+                decisions.append({"stop": "K14", "point": c.point, "taken": "researcher", "by": by})
+                continue
+            # The answer holds for every pair of the one disagreement.
+            for x in group:
+                stricter, lenient = (x.a, x.b) if x.stricter == "a" else (x.b, x.a)
+                settled_now.add(lenient if choice == "strict" else stricter)
+                decisions.append(
+                    {
+                        "stop": "K14",
+                        "point": x.point,
+                        "taken": stricter if choice == "strict" else lenient,
+                        "by": by,
+                    }
+                )
     for c in comments:
         if c["comment_id"] in settled_now:
             c["settled"] = True

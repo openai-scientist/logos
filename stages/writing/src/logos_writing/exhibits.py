@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
 
 from logos_writing import figures as pf
-from logos_writing.evidence import VERDICT_WORDS, Evidence
+from logos_writing.evidence import VERDICT_WORDS, Evidence, level_words
 from logos_writing.style import PROPER
 from logos_writing.tokens import MINUS
 
@@ -55,6 +55,9 @@ def main_table(evidence: Evidence) -> Table | None:
     # computed on the confirmation rows, the search's own estimates are in the methods
     searched = bool((pkg.model_extra or {}).get("research_tree"))
     rows = []
+    # The table's level is the one most of its intervals have.
+    levels = [c.ci_level for c in comparisons if c.ci_level]
+    level = max(set(levels), key=levels.count) if levels else None
     for c in comparisons:
         a = analyses.get(c.analysis_id)
         hyp = ", ".join(a.hypothesis_ids) if a and a.hypothesis_ids else ""
@@ -66,6 +69,9 @@ def main_table(evidence: Evidence) -> Table | None:
             ]
         )
         interval = f"[{_num(c.ci_low)}, {_num(c.ci_high)}]" if c.ci_low is not None else ""
+        if interval and c.ci_level and c.ci_level != level:
+            # An interval at another level than the table's says so in its own cell.
+            interval += f" ({level_words(c.ci_level)})"
         rows.append(
             [
                 c.comparison_id,
@@ -78,8 +84,7 @@ def main_table(evidence: Evidence) -> Table | None:
                 *([f"confirmation, round {pkg.version}"] if searched else []),
             ]
         )
-    level = next((c.ci_level for c in comparisons if c.ci_level), None)
-    width = f"{level:.0%}" if level else ""
+    width = level_words(level) if level else ""
     metric = next(
         (m for m in pkg.protocol.specification.metrics if m.primary),
         pkg.protocol.specification.metrics[0],
@@ -87,7 +92,12 @@ def main_table(evidence: Evidence) -> Table | None:
     return Table(
         "tab:main",
         f"Comparisons in {_lowered(metric.name)}. "
-        + caption_conditions(pkg, metric, level)
+        + caption_conditions(pkg, metric, level, any(r[3] == "exploratory" for r in rows))
+        + (
+            " An interval at another level gives it after the interval."
+            if len(set(levels)) > 1
+            else ""
+        )
         + " Verdicts follow the decision rule of the protocol."
         + abbreviations_note(rows, pkg),
         [
@@ -122,20 +132,29 @@ def _lowered(text: str) -> str:
 ROLE_ORDER = ("baseline", "control", "proposed", "ablation", "sensitivity")
 
 
-def caption_conditions(pkg, metric, level: float | None) -> str:
+def caption_conditions(pkg, metric, level: float | None, explored: bool = False) -> str:
     """What a reader needs to read the numbers apart from the text: the sign, the direction of
-    the metric, what an interval is and what each value is taken over."""
+    the metric, what an interval is and what each value is taken over. The design's splits are
+    what the planned analyses are taken over; an exploratory row may be taken over other records
+    (without some students, over folds of entry groups), so with one in the table the splits are
+    said of the other rows only, which its Kind column marks."""
     splits = pkg.design.randomization.splits
     methods = {a.interval for a in pkg.analyses() if a.interval}
     over = (
-        f" Each value is taken over {len(splits)} splits of {splits[0].n_test} test records."
+        (
+            f" Rows not marked exploratory are each taken over {len(splits)} splits of "
+            f"{splits[0].n_test} test records."
+            if explored
+            else f" Each value is taken over {len(splits)} splits of {splits[0].n_test} test "
+            "records."
+        )
         if splits and len({s.n_test for s in splits}) == 1
         else ""
     )
     interval = (
         f" Intervals are {next(iter(methods))[:1].lower() + next(iter(methods))[1:]}s."
         if len(methods) == 1
-        else (f" Intervals are {level:.0%} intervals." if level else "")
+        else (f" Intervals are {level_words(level)} intervals." if level else "")
     )
     return (
         f"Estimates are target minus control; {metric.direction} {_lowered(metric.name)} is "
@@ -233,6 +252,10 @@ def tables(evidence: Evidence) -> dict[str, Table]:
     return {t.key: t for t in out}
 
 
+#: The supplementary table that holds the results by group (``verbalize.SUPPLEMENTARY``).
+BY_GROUP = "S2"
+
+
 def suffixed(key: str) -> tuple[str, ...]:
     return (f"{key}.ci", f"{key}.lo", f"{key}.hi", f"{key}.n")
 
@@ -258,6 +281,17 @@ def shown(evidence: Evidence) -> dict[str, set[str]]:
                 if any(m in d.descriptive_id for m in metrics)
             }
         out[e.key] = keys
+    # The supplementary table of results by group, named in the text by its number: it shows
+    # every result by group the record counts (v142 pointed its shares at Table 2).
+    by_group = {
+        k
+        for d in pkg.results.descriptives
+        if d.analysis_id and d.n is not None
+        for k in (d.descriptive_id, *suffixed(d.descriptive_id))
+        if k in evidence.ledger
+    }
+    if by_group:
+        out[f"Supplementary Table {BY_GROUP}"] = by_group
     return out
 
 

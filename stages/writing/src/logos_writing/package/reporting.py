@@ -326,8 +326,13 @@ class Context:
         )
 
     def find(self, pattern: str, sections: tuple[str, ...] = ()) -> str | None:
-        """The first sentence whose text matches, in these sections (any when empty)."""
+        """The first sentence whose text matches, in these sections (any when empty). A
+        paragraph of the record printed in prose holds every fact of the sentences code wrote
+        for it (the stage keeps the prose only then), so it reports what those sentences say,
+        in whatever words the prose says it (v142: "we fitted one-hot encoding … on its training
+        part" reported the preprocessing a search for "fitted on" missed)."""
         rx = re.compile(pattern, re.I)
+        facts = getattr(self.frame, "record_facts", {}) or {}
         for s in self.sections:
             if sections and s.section_id not in sections:
                 continue
@@ -336,6 +341,8 @@ class Context:
                     shown = self.words(x.text)
                     if rx.search(shown) and not PLACEHOLDER.fullmatch(x.text.strip()):
                         return f"{p.paragraph_id}.s{n}"
+                if p.paragraph_id in facts and rx.search(self.words(facts[p.paragraph_id])):
+                    return p.paragraph_id
         return None
 
     def placeholder(self, pattern: str) -> str | None:
@@ -377,6 +384,21 @@ def _found(
     if held:
         return "placeholder", held, "the authors complete it", False
     return "missing", "", note, True
+
+
+def _objective(c: Context) -> tuple[State, str, str, bool]:
+    """The study's objective is reported where a sentence of the Introduction or the Methods
+    carries the objective statement, whatever word it says it with ("we set out to", "the
+    aim"); else where the word itself stands."""
+    for s in c.sections:
+        if s.section_id not in ("introduction", "methods"):
+            continue
+        for p in s.paragraphs:
+            for n, x in enumerate(p.sentences, start=1):
+                kinds = {getattr(c.frame.statements.get(i), "type", "") for i in x.statements}
+                if "objective" in kinds:
+                    return "reported", f"{p.paragraph_id}.s{n}", "", True
+    return _found(c, r"\bobjective\b", ("methods", "introduction"))
 
 
 def _section(c: Context, section_id: str, what: str) -> tuple[State, str, str, bool]:
@@ -635,7 +657,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         ),
         False,
     ),
-    "objective": lambda c, i: _found(c, r"\bobjective\b", ("methods", "introduction")),
+    "objective": lambda c, i: _objective(c),
     "dates": lambda c, i: _found(c, r"\b(19|20)\d\d\b", ("data",), gap=r"date"),
     "imbalance": lambda c, i: _found(
         c, r"\b(imbalance|base rate|rate of|class)\b", ("methods", "data", "results")

@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+from collections import Counter
 from typing import Literal
 
 from logos_contract import RevisionItem
@@ -15,7 +16,7 @@ from logos_engine import RunContext, StepResult
 from pydantic import BaseModel, Field
 
 from logos_writing import craft, decisions, style
-from logos_writing.edits import Faults, broken_form
+from logos_writing.edits import SENTENCE_NO, Faults, broken_form
 from logos_writing.exhibits import tables
 from logos_writing.feedback import Feedback
 from logos_writing.paper import (
@@ -26,6 +27,7 @@ from logos_writing.paper import (
     ParagraphContract,
     SectionDraft,
     draft_problems,
+    free_sections,
     front_problems,
     new_problems,
     paragraph_problems,
@@ -49,6 +51,7 @@ from logos_writing.steps.common import (
     case_of,
     frame_of,
     ledger_lines,
+    out_of_time,
     sources_brief,
     stage_event,
     statements_brief,
@@ -202,6 +205,127 @@ def response_letter(log: list[dict]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def revise_free_section(
+    ctx: RunContext,
+    paper: Paper,
+    section_id: str,
+    issues: list[dict],
+    frame: Frame,
+    round_: int,
+    faults: Faults | None = None,
+    rulings: dict[str, str] | None = None,
+) -> tuple[Paper, list[Response], list[dict], list[str]]:
+    """A section written free, revised a paragraph at a time by its own editor (spec 15, 5.6):
+    each issue goes to the paragraph it names, or that holds the words it quotes, with what it
+    asks as the paragraph's first rule; a revision is kept when no sentence of it is refused at
+    two looks and the paper keeps every rule it kept. The researcher's rulings on sentences the
+    checker refuses (given at sign-off, with why) let those words stand, recorded as ruled."""
+    from logos_writing.free import Judge, reads, revise_paragraph
+    from logos_writing.steps.common import record_sections
+
+    section = paper.section(section_id)
+    assert section is not None
+    judge = Judge(
+        ctx,
+        frame,
+        list(record_sections(ctx, frame.evidence, frame.sources, frame.profile).values()),
+    )
+    by_paragraph: dict[str, list[dict]] = {}
+    unplaced: list[dict] = []
+    for i in issues:
+        pid = _paragraph_of(i["locator"])
+        if section_paragraph(paper, section_id, pid) is None:
+            quoted = (i.get("quote") or "").strip()
+            pid = next(
+                (
+                    p.paragraph_id
+                    for p in section.paragraphs
+                    if quoted and quoted in " ".join(reads(x.text, frame) for x in p.sentences)
+                ),
+                "",
+            )
+        if pid:
+            by_paragraph.setdefault(pid, []).append(i)
+        else:
+            unplaced.append(i)
+    responses = [
+        Response(
+            issue_id=i["comment_id"],
+            outcome="not_fixed",
+            note="it names no paragraph of the section, and quotes none of its words",
+        )
+        for i in unplaced
+    ]
+    diffs: list[dict] = []
+    left: list[str] = []
+    for pid, mine in by_paragraph.items():
+        ctx.checkpoint()
+        para = section_paragraph(paper, section_id, pid)
+        asks = [
+            f"{i['issue']}" + (f" {i['suggestion']}" if i.get("suggestion") else "") for i in mine
+        ]
+
+        def guard(p: DraftParagraph, paper=paper) -> str | None:
+            return (
+                broken_form(faults(paper), paper.replace_paragraph(p), faults) if faults else None
+            )
+
+        new, why = revise_paragraph(
+            ctx,
+            frame,
+            paper,
+            para,
+            asks,
+            f"revise-{round_}-{pid}",
+            guard=guard,
+            judge=judge,
+            rulings=rulings,
+        )
+        if why or new is para:
+            note = why[0] if why else "the revision changed nothing"
+            responses += [
+                Response(issue_id=i["comment_id"], outcome="not_fixed", note=note) for i in mine
+            ]
+            left += why
+            continue
+        diffs += semantic_diff(para, new)
+        paper = paper.replace_paragraph(new)
+        responses += [answered(i, para, new, frame) for i in mine]
+    return paper, responses, diffs, left
+
+
+def answered(issue: dict, before: DraftParagraph, after: DraftParagraph, frame: Frame) -> Response:
+    """Whether a revision answered an issue, by a test of the text, never by the reviser's word:
+    the words the issue quotes no longer stand as they did. An issue that quotes nothing is
+    answered by the change it was given to."""
+    from logos_writing.free import reads
+
+    quoted = " ".join((issue.get("quote") or "").split())
+    if quoted:
+        then = " ".join(" ".join(reads(x.text, frame) for x in before.sentences).split())
+        now = " ".join(" ".join(reads(x.text, frame) for x in after.sentences).split())
+        if quoted in then and quoted in now:
+            return Response(
+                issue_id=issue["comment_id"],
+                outcome="not_fixed",
+                note="the words it quotes still stand in the revised paragraph",
+            )
+    return Response(issue_id=issue["comment_id"], outcome="fixed")
+
+
+#: Where the researcher's rulings on sentences the checker refuses are kept: each the printed
+#: words of one sentence and why they stand, given at sign-off.
+RULINGS = "rulings"
+
+
+def rulings_of(ctx: RunContext, feedback: Feedback) -> dict[str, str]:
+    return {
+        x["sentence"]: x["why"]
+        for x in feedback.load(ctx, RULINGS) or []
+        if x.get("sentence") and x.get("why")
+    }
+
+
 def revise_section(
     ctx: RunContext,
     paper: Paper,
@@ -223,16 +347,29 @@ def revise_section(
 
     repeats_before = set(repeats_of(paper, section_id, frame))
     base = faults(paper) if faults is not None else None
+    # The paragraphs an issue names: the others stay as they are. An issue that names the
+    # section and no paragraph of it leaves every paragraph open to the revision.
+    ids = {p.paragraph_id for p in section.paragraphs}
+    named = {_paragraph_of(i["locator"]) for i in issues}
+    only = named if named <= ids else None
+    # What the section's own rules found before the revision: a revision is held to adding
+    # none, as each paragraph is when it is taken, so a fault the section already had never
+    # sends a patch that answers its issue back to be written again.
+    stood = _unnumbered(draft_problems(SectionDraft(paragraphs=section.paragraphs), mine, frame))
 
     def check(out: SectionRevision, final: bool) -> list[str]:
-        short = section_length_problems(section_id, out.paragraphs, frame) if long_enough else []
+        given = [p for p in out.paragraphs if only is None or p.paragraph_id in only]
         candidate = paper
-        for p in out.paragraphs:
+        for p in given:
             if candidate.paragraph(p.paragraph_id) is not None:
                 candidate = candidate.replace_paragraph(p)
+        after = candidate.section(section_id)
+        whole = after.paragraphs if after is not None else out.paragraphs
+        short = section_length_problems(section_id, whole, frame) if long_enough else []
         broke = list((faults(candidate) - base).elements()) if faults is not None else []
+        added = _unnumbered(draft_problems(SectionDraft(paragraphs=whole), mine, frame)) - stood
         return (
-            draft_problems(SectionDraft(paragraphs=out.paragraphs), mine, frame)
+            list(added)
             + [f"length: {p}" for p in short]
             + [x for x in repeats_of(candidate, section_id, frame) if x not in repeats_before]
             + [f"the revision breaks what the paper kept: {x}" for x in dict.fromkeys(broke)]
@@ -250,6 +387,7 @@ def revise_section(
             "paragraphs": [p.model_dump(mode="json") for p in section.paragraphs],
             "contracts": [c.model_dump(mode="json") for c in mine],
             "issues": issues,
+            **({"revise_only": sorted(only)} if only is not None else {}),
             "statements": statements_brief(
                 {k: v for k, v in frame.statements.items() if k in carried}
             ),
@@ -268,8 +406,8 @@ def revise_section(
     revised = paper
     for p in section.paragraphs:
         new = by_id.get(p.paragraph_id)
-        if new is None:
-            continue
+        if new is None or (only is not None and p.paragraph_id not in only):
+            continue  # a paragraph no issue names stays as it was, whatever the writer gave
         new = with_placeholder(
             new.model_copy(
                 update={
@@ -385,6 +523,11 @@ def adjudicate_contests(
         )
         e["ruling"] = ruling.ruling
     feedback.save(ctx, decisions.FILE, found)
+
+
+def _unnumbered(problems: list[str]) -> Counter:
+    """Problems counted without their sentence numbers, so one that only moved is not new."""
+    return Counter(SENTENCE_NO.sub("", p) for p in problems)
 
 
 def issue_locator(issues: list[dict], comment_id: str) -> str:
@@ -510,10 +653,20 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         if section_id == "front":
             keywords = paper.keywords
 
-            def check(out: FrontRevision, final: bool, mine=mine, keywords=keywords) -> list[str]:
-                return front_problems(
+            stood = Counter(
+                front_problems(
+                    Front(title=paper.title, abstract=paper.abstract, keywords=keywords), frame
+                )
+            )
+
+            def check(
+                out: FrontRevision, final: bool, mine=mine, keywords=keywords, stood=stood
+            ) -> list[str]:
+                # Held to adding no fault, as the front is when it is taken.
+                found = front_problems(
                     Front(title=out.title, abstract=out.abstract, keywords=keywords), frame
-                ) + _responses(out.responses, mine)
+                )
+                return list(Counter(found) - stood) + _responses(out.responses, mine)
 
             out, left = ask(
                 ctx,
@@ -533,6 +686,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 check=check,
             )
             title, abstract = neutralize(out.title, frame), neutralize(out.abstract, frame)
+            if not any(i["locator"] == "title" for i in mine):
+                title = paper.title  # no issue names the title: it stays as it was
             before = front_problems(
                 Front(title=paper.title, abstract=paper.abstract, keywords=keywords), frame
             )
@@ -562,9 +717,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 paper = paper.model_copy(update={"title": title, "abstract": abstract})
                 responses += out.responses
         else:
-            paper, given, changed, left = revise_section(
-                ctx, paper, section_id, mine, frame, contracts, round_, faults
-            )
+            # Each section's answers count, whoever wrote it: v142 dropped the answers of the
+            # sections written free, and every finding on them read "No revised part answered it".
+            if section_id in free_sections(paper):
+                paper, given, changed, left = revise_free_section(
+                    ctx, paper, section_id, mine, frame, round_, faults, rulings_of(ctx, feedback)
+                )
+            else:
+                paper, given, changed, left = revise_section(
+                    ctx, paper, section_id, mine, frame, contracts, round_, faults
+                )
             responses += given
             diffs += changed
         gaps += [f"revision {section_id}: {p}" for p in left]
@@ -650,6 +812,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         and round_ < min(ctx.settings.review_rounds, ctx.limits.max_auto_revisions + 1)
         and ctx.passes_left("review") > 0
         and ctx.budget.remaining > ctx.settings.final_reserve_tokens
+        and not out_of_time(ctx)
     )
     feedback.save(ctx, "last", {"paper": paper.model_dump(mode="json"), "round": round_})
     if again:

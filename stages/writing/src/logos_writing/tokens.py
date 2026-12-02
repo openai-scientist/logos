@@ -24,6 +24,9 @@ TOKEN = re.compile(r"\{\{\s*([A-Za-z0-9_.:\-]+?)\s*(?:\|\s*([a-z0-9]+)\s*)?\}\}"
 UNRESOLVED_OPEN = "⟦unresolved:"
 UNRESOLVED = UNRESOLVED_OPEN + " {}⟧"
 CITE = re.compile(r"\[@([^\]\s;]+(?:\s*;\s*@[^\]\s;]+)*)\]")
+#: A citation mark a writer typed round brackets about: the mark prints its own, so the typed
+#: pair goes ("([@a; @b])" printed "((A, 2020; B, 2021))").
+WRAPPED_CITE = re.compile(r"\(\s*(" + CITE.pattern + r")\s*\)")
 FORMATS = ("pct", "d1", "d2", "d3", "d4", "int", "signed")
 MINUS = "−"
 # A numeral not glued to a word: "GB-ES1", "t06" and "H2" are names, not numbers.
@@ -211,6 +214,14 @@ def token_problems(
         problems.append(
             f"a broken mark (“{broken[0] if broken else ''}”): write each mark as {{{{key}}}}"
         )
+    # A label of one of this paper's figures or tables typed outside a mark prints as it stands
+    # ("(tab:main)"): an exhibit is pointed at by its mark.
+    problems += [
+        f"“{label}” is typed as text and would print as it stands: point at it by its mark "
+        f"{{{{{label}}}}}"
+        for label in sorted(labels)
+        if re.search(rf"(?<![\w:\-]){re.escape(label)}(?![\w\-])", left)
+    ]
     problems += exhibit_place_problems(text)
     problems += count_problems(text, ledger)
     for sentence in re.split(r"(?<=[.!?])\s+", text):
@@ -260,6 +271,7 @@ def count_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     after it ("{{A4-171.n}} dropouts" prints "34 dropouts dropouts")."""
     out = []
     named: frozenset[str] | None = None
+    counted: frozenset[str] | None = None
     for m in TOKEN.finditer(text):
         entry = ledger.get(m[1])
         if entry is None or entry.kind != "count":
@@ -277,15 +289,79 @@ def count_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
         nouns |= COUNT_NOUNS
         rest = TOKEN.sub(" # ", text[m.end() :])
         following = re.match(r"[^.;:,()#]*", rest)[0]
-        repeated = [
-            w for w in re.findall(r"[A-Za-z]+", following)[:3] if w.lower().rstrip("s") in nouns
-        ]
+        typed = re.findall(r"[A-Za-z]+", following)
+        repeated = [w for w in typed[:3] if w.lower().rstrip("s") in nouns]
+        # A noun of several words says more than what is counted ("runs per condition",
+        # "inconclusive tests"): one of its words again in the same clause says it twice
+        # ("5 runs per condition were evaluated per condition").
+        if len(head_noun(entry.noun).split()) > 1:
+            own = nouns - COUNT_NOUNS
+            repeated += [w for w in typed[3:] if w.lower().rstrip("s") in own]
         if entry.noun and repeated:
             out.append(
                 f"{{{{{m[1]}}}}} already prints its noun (“{render_value(entry, None)}”); do not "
                 f"name what it counts again after it (“{repeated[0]}”)"
             )
+            continue
+        # The word right after a count is another thing the record counts ("3,630 records
+        # students"): two nouns in a row, where the mark has said what is counted.
+        after = re.match(r"\s*([A-Za-z]+)", rest)
+        if entry.noun and after:
+            if counted is None:
+                counted = counted_nouns(ledger)
+            word = after[1].lower().rstrip("s")
+            if word in counted and word not in nouns:
+                out.append(
+                    f"{{{{{m[1]}}}}} prints “{render_value(entry, None)}”, and “{after[1]}” right "
+                    "after it names what is counted a second time, in another word: let the "
+                    "mark say what is counted, and say the rest after a preposition "
+                    f"(“{render_value(entry, None)} of …”, “… for …”)"
+                )
     return out
+
+
+def recount_problems(text: str, ledger: dict[str, Entry], lists: dict[str, set[int]]) -> list[str]:
+    """A count followed by another noun of the record that the package's own texts use for a
+    list of the same size ("{{signals.confirmatory_tests}} planned comparisons" prints "3
+    confirmatory tests planned comparisons", where the package says "three planned comparisons"):
+    the same things counted twice, in two names. ``lists``: the noun of each list the package
+    states, with its sizes (``TypedNumbers.lists``)."""
+    out = []
+    counted: frozenset[str] | None = None
+    for m in TOKEN.finditer(text):
+        entry = ledger.get(m[1])
+        if entry is None or entry.kind != "count" or not entry.noun:
+            continue
+        value = _value_of(str(entry.value))
+        rest = TOKEN.sub(" # ", text[m.end() :])
+        words = re.findall(r"[A-Za-z]+", re.match(r"[^.;:,()#]*", rest)[0])[:2]
+        if value is None or not words:
+            continue
+        if counted is None:
+            counted = counted_nouns(ledger)
+        own = {w.lower().rstrip("s") for w in head_noun(entry.noun).split()}
+        again = [
+            w
+            for w in words
+            if w.lower().rstrip("s") in counted - own and value in lists.get(w.lower(), ())
+        ]
+        if again:
+            out.append(
+                f"{{{{{m[1]}}}}} prints “{render_value(entry, None)}”, and “{' '.join(words)}” "
+                f"after it counts the same {value} things again in other words: let the mark say "
+                "what is counted"
+            )
+    return out
+
+
+def counted_nouns(ledger: dict[str, Entry]) -> frozenset[str]:
+    """What the record's counts count, each as one word without its plural ending: the noun
+    itself, the last word of what a count prints ("dropouts" of "flagged dropouts")."""
+    return frozenset(
+        head_noun(e.noun).split(" ")[-1].lower().rstrip("s")
+        for e in ledger.values()
+        if e.kind == "count" and e.noun and len(head_noun(e.noun).split(" ")[-1]) > 3
+    )
 
 
 def verdict_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
@@ -329,12 +405,45 @@ def pointer_problems(text: str, shown: dict[str, set[str]]) -> list[str]:
     wrong place. A pointer with no value of its own ("Table 2 lists the comparisons") is fine."""
     keys = [k for k, _ in token_keys(text)]
     values = {k for k in keys if not k.startswith(("fig:", "tab:"))}
-    return [
-        f"{{{{{k}}}}} is named, but it shows none of the values the sentence prints; point at "
-        f"the exhibit that shows them, or drop the pointer"
+    out = [
+        f"{{{{{k}}}}} is named, but it shows none of the values the sentence prints; "
+        + held_where(values, shown)
         for k in dict.fromkeys(keys)
         if values and k in shown and shown[k] and not values & shown[k]
     ]
+    # A pointer closes the clause it ends: the values of that clause (since the last semicolon)
+    # are what it sends the reader to, not those of an earlier clause the table happens to show
+    # ("… changed recall by +0.002 (95% interval …); among 721, 22.6% had … (Table 2)", v142).
+    # A supplementary table is named by its number in words ("Supplementary Table S2").
+    pointers = [(m.start(), m[1], f"{{{{{m[1]}}}}}") for m in TOKEN.finditer(text)]
+    pointers += [(m.start(), m[0], m[0]) for m in SUPPLEMENTARY_POINTER.finditer(text)]
+    for at, k, named in sorted(pointers):
+        if not (k.startswith(("fig:", "tab:")) or k in shown) or not shown.get(k):
+            continue
+        if any(named in o for o in out):
+            continue
+        clause = text[:at].rsplit(";", 1)[-1]
+        said = {x for x, _ in token_keys(clause) if not x.startswith(("fig:", "tab:"))}
+        if said and not said & shown[k]:
+            out.append(
+                f"{named} closes a clause whose values it does not show "
+                f"({', '.join(sorted(said))}); " + held_where(said, shown)
+            )
+    return out
+
+
+def held_where(values: set[str], shown: dict[str, set[str]]) -> str:
+    """Where the reader finds ``values``: the exhibit that shows them all, named as the text
+    names it, or no pointer."""
+    holds = sorted(t for t, keys in shown.items() if values <= keys)
+    if not holds:
+        return "point at the exhibit that shows them, or drop the pointer"
+    where = f"{{{{{holds[0]}}}}}" if holds[0].startswith(("fig:", "tab:")) else holds[0]
+    return f"they are shown in {where}: point there"
+
+
+#: A supplementary table named in words, as the paper names it.
+SUPPLEMENTARY_POINTER = re.compile(r"Supplementary Table S\d+")
 
 
 #: How many of a table's values one sentence prints when it points at that table: the one or
@@ -366,13 +475,13 @@ def table_count_problems(text: str, shown: dict[str, set[str]]) -> list[str]:
 def carried_pointer_problems(
     text: str, carried: Iterable[Iterable[str]], shown: dict[str, set[str]]
 ) -> list[str]:
-    """The same for a sentence that prints no value but carries statements: it points at an
-    exhibit for what those statements rest on, so the exhibit must show one of their values
-    ("the reruns are reported (Table 2)" when Table 2 holds none of the reruns' values).
+    """The same for a pointer whose clause prints no value while the sentence carries
+    statements: it points at an exhibit for what those statements rest on, so the exhibit must
+    show one of their values ("the reruns are reported (Table 2)" when Table 2 holds none of the
+    reruns' values). A clause that prints values is held by ``pointer_problems``; the clause is
+    the pointer's own, back to the last semicolon (v142pf3: "GB-ES1 had higher recall … than
+    GB-E (Supplementary Table S2); H1 was {{H1.verdict}}" passed, the verdict being a value).
     ``carried``: the keys of each statement the sentence carries."""
-    keys = [k for k, _ in token_keys(text)]
-    if any(not k.startswith(("fig:", "tab:")) for k in keys):
-        return []  # it prints values: the rule above holds it
     rests = {
         base
         for ks in carried
@@ -380,12 +489,29 @@ def carried_pointer_problems(
         if not k.startswith(("fig:", "tab:"))
         for base in (k, k.removesuffix(".ci"), k.split(".")[0])
     }
-    return [
-        f"{{{{{k}}}}} is named, but it shows none of the values of what the sentence says; "
-        "point at the exhibit that shows them, or drop the pointer"
-        for k in dict.fromkeys(keys)
-        if rests and k in shown and shown[k] and not rests & shown[k]
-    ]
+    if not rests:
+        return []
+    # A supplementary table is named in words; v143 sent the H2 and H4 results, which Table 2
+    # shows, to "Supplementary Table S2" (results by group).
+    pointers = [(m.start(), m[1], f"{{{{{m[1]}}}}}") for m in TOKEN.finditer(text)]
+    pointers += [(m.start(), m[0], m[0]) for m in SUPPLEMENTARY_POINTER.finditer(text)]
+    known = {k for k in rests if any(k in v for v in shown.values())}
+    out: list[str] = []
+    for at, k, named in sorted(pointers):
+        if k not in shown or not shown[k] or rests & shown[k]:
+            continue
+        # The pointer's clause, from the semicolon before it to the one after it: a pointer may
+        # stand before the values it shows ("gives {{fig:fig3}} {{A4-171.n}}").
+        clause = text[:at].rsplit(";", 1)[-1] + text[at:].split(";", 1)[0]
+        if any(not x.startswith(("fig:", "tab:")) for x, _ in token_keys(clause)):
+            continue  # it prints values: the rule above holds it
+        problem = (
+            f"{named} is named, but it shows none of the values of what the sentence says; "
+            + held_where(known, shown)
+        )
+        if problem not in out:
+            out.append(problem)
+    return out
 
 
 #: Words a share's denominator follows when it is written as what the share is taken over.
@@ -394,6 +520,22 @@ OVER = re.compile(r"\b(of|among|out of|across|over)\s+(the\s+)?$", re.I)
 HAS_PROPERTY = re.compile(
     r"^\s*(had|has|have|lacked|lack|sat|were|was|did|showed|scored|received|missed)\b", re.I
 )
+
+
+#: A share printed in brackets right after the count it is taken over: "Of {{A5.n}} ({{A5|pct}}),
+#: students had …" reads as the count being that share of something else (v143 results-6).
+SHARE_AFTER_OWN_N = re.compile(r"\{\{([^{}|]+)\.n\}\}\s*\(\s*\{\{\1(?:\|[a-z]+)?\}\}\s*\)")
+
+
+def share_after_count_problems(text: str) -> list[str]:
+    """A share set in brackets after its own denominator: the reader takes the count for the
+    part and the share for its size in some other whole. The share says how many of the count
+    have the property."""
+    return [
+        f"{{{{{m[1]}}}}} is set in brackets after {{{{{m[1]}.n}}}}, the count it is taken over: "
+        f"say what share of them has the property (“{{{{{m[1]}|pct}}}} of {{{{{m[1]}.n}}}} had …”)"
+        for m in SHARE_AFTER_OWN_N.finditer(text)
+    ]
 
 
 def denominator_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
@@ -411,6 +553,50 @@ def denominator_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
                 f"{{{{{key}}}}} is how many {{{{{base}}}}} is taken over, not how many have the "
                 f"property: write it after “of” or “among” (“{{{{{base}|pct}}}} of {{{{{key}}}}}”)"
             )
+    return out
+
+
+#: Typed words that say what a share is taken over, after it ("of flagged students") or before it
+#: in its clause ("among flagged students, the share … was"): up to four words.
+TYPED_OVER_AFTER = re.compile(r"^\s+(?:of|among)\s+((?:[A-Za-z-]+\s+){0,3}[A-Za-z-]+)")
+TYPED_OVER_BEFORE = re.compile(r"\bamong\s+((?:[A-Za-z-]+\s+){0,3}[A-Za-z-]+)", re.I)
+
+
+def taken_over_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A share whose record says what it is taken over (its unit, "share of flagged dropout
+    cases", with a count of them) is said of that, not of another thing typed beside it: a share
+    of cases said of students reads as a share of students (an outside review of v142: cases
+    and students told apart). Typed words that name no plural thing are left alone."""
+    out = []
+    for m in TOKEN.finditer(text):
+        key = m[1]
+        entry = ledger.get(key)
+        if entry is None or entry.kind != "share" or f"{key}.n" not in ledger:
+            continue
+        unit = (entry.unit or "").lower()
+        if not unit.startswith("share of "):
+            continue
+        own = unit.split()[-1].rstrip("s")
+        start = max(text.rfind(";", 0, m.start()), text.rfind(". ", 0, m.start()))
+        before = text[start + 1 : m.start()]
+        end = min(
+            [i for i in (text.find(";", m.end()), text.find(". ", m.end())) if i >= 0]
+            or [len(text)]
+        )
+        phrases = []
+        if (after := TYPED_OVER_AFTER.match(text[m.end() : end])) is not None:
+            phrases.append(after[1])
+        if "{{" not in before and (among := TYPED_OVER_BEFORE.search(before)) is not None:
+            phrases.append(among[1])
+        for phrase in phrases:
+            words = [w.lower() for w in phrase.split()]
+            plural = [w for w in words if w.endswith("s") and len(w) > 3]
+            if plural and own not in {w.rstrip("s") for w in words}:
+                out.append(
+                    f"{{{{{key}}}}} is a {unit}; “{phrase}” names another thing it is not taken "
+                    f"over: say it of the {unit.removeprefix('share of ')}, or print what it is "
+                    f"taken over by its mark ({{{{{key}.n}}}})"
+                )
     return out
 
 
@@ -440,6 +626,37 @@ def share_form_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     return out
 
 
+#: What a value printed before it is "of": a noun, as the whole document's check reads it.
+OF_NOUN = re.compile(r"^\s+of\s+(?:the\s+|all\s+)?[a-z]+")
+
+
+def fraction_of_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A value printed as a fraction of one right before "of" and a noun reads as a share of that
+    noun, as the document's last check finds it ("0.006 of room", v142pf9 Limitations): a
+    difference is said as how far one value is from another ("fell 0.006 below the ceiling"),
+    and a share before what it is taken over prints as a percentage (``share_form_problems``)."""
+    out = []
+    for m in TOKEN.finditer(text):
+        key, form = m[1], m[2]
+        entry = ledger.get(key)
+        if entry is None or entry.kind in ("count", "word", "interval") or form in ("pct", "int"):
+            continue
+        rest = text[m.end() :]
+        if TAKEN_OVER.match(rest) or not OF_NOUN.match(rest):
+            continue
+        # "within 0.006 of the highest value" says how far: a distance, not a share.
+        if re.search(r"\bwithin\s*$", text[: m.start()]):
+            continue
+        if re.fullmatch(r"[+−-]?0\.\d{2,3}", render_value(entry, form)):
+            of = OF_NOUN.match(rest)[0].strip()
+            out.append(
+                f"{{{{{key}}}}} prints a fraction of one right before “{of}”, which reads as a "
+                "share of it: say how far one value is from the other (“fell "
+                f"{{{{{key}}}}} below …”), or print a share as {{{{{key}|pct}}}}"
+            )
+    return out
+
+
 VALUE_KINDS = ("estimate", "interval", "bound", "share", "number")
 MAX_VALUES = 4  # readers keep a few numbers straight in a sentence; more belong in a table
 
@@ -460,6 +677,31 @@ def value_list_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
         "its interval count once): the tables show the rest, so print only the values the claim "
         "needs and point at the table"
     ]
+
+
+def noun_after_count_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """A count prints its noun, so a second noun phrase right after it reads as one run-on noun
+    ("{{signals.inconclusive_tests}} confirmatory intervals included zero" printed "2
+    inconclusive tests confirmatory intervals …", v142pf5 Limitations): the writer took the mark
+    for a bare number. Read as two words after the mark, neither a function word, the second a
+    plural."""
+    from logos_writing.style import FUNCTION_WORDS
+
+    out = []
+    for m in TOKEN.finditer(text):
+        entry = ledger.get(m[1])
+        if entry is None or entry.kind != "count" or not entry.noun or m[2]:
+            continue
+        after = re.match(r"\s+([a-z][a-z-]*)\s+([a-z][a-z-]*s)\b", text[m.end() :])
+        # A relative word opens a clause about the counted things ("… whose intervals …").
+        if after and not {after[1], after[2]} & FUNCTION_WORDS and not after[1].startswith("wh"):
+            out.append(
+                f"{{{{{m[1]}}}}} prints “{counted(round(entry.value), entry.noun)}” itself, so "
+                f"“{after[1]} {after[2]}” after it makes one run-on noun: say what the "
+                f"{entry.noun} have (“{{{{{m[1]}}}}}, whose {after[1]} {after[2]} …”), or print "
+                f"the number alone (“{{{{{m[1]}|int}}}} {after[1]} {after[2]}”)"
+            )
+    return out
 
 
 def noun_repeat_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
@@ -546,17 +788,20 @@ def stated_counts(text: str) -> list[tuple[str, int]]:
     ]
 
 
-def typed_number_problems(text: str, ledger: dict[str, Entry], allowed: TypedNumbers) -> list[str]:
+def typed_number_problems(
+    text: str, ledger: dict[str, Entry], allowed: TypedNumbers, given: Iterable[str] = ()
+) -> list[str]:
     """Numbers typed outside the marks (numerals and number words from two up) that are not a
     year, not the number of a figure, table or section, not inside a name the package gives,
     not printed by a mark in the same sentence, and not the size of a list code knows. "One" is
-    not counted: it is a pronoun as often as a number."""
+    not counted: it is a pronoun as often as a number. ``given``: the figures a source's own
+    sentence gives, which a comparison with that source may state as the source does."""
     printed = {
         n
         for k, form in token_keys(text)
         if k in ledger
         for n in numerals_of([render_value(ledger[k], form)])
-    }
+    } | set(given)
     bare = NAMED.sub(" ", strip_marks(text))
     # Plain-ASCII text can hold a plain-ASCII name only if its lowercase form holds the name's:
     # the regex runs only for the few names a sentence may use.
@@ -586,6 +831,27 @@ def typed_number_problems(text: str, ledger: dict[str, Entry], allowed: TypedNum
     return list(dict.fromkeys(out))
 
 
+def twin_word_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
+    """Two marks joined by "and" that print the same words, with no number among them, read as
+    one word said twice ("the claims remain inconclusive and inconclusive"): the words are said
+    once for both."""
+    out = []
+    marks = list(TOKEN.finditer(text))
+    for a, b in zip(marks, marks[1:], strict=False):
+        if text[a.end() : b.start()].strip(" ,") != "and":
+            continue
+        first, second = ledger.get(a[1]), ledger.get(b[1])
+        if first is None or second is None:
+            continue
+        said = render_value(first, a[2])
+        if said == render_value(second, b[2]) and not any(c.isdigit() for c in said):
+            out.append(
+                f"{a[0]} and {b[0]} print the same words, which reads “{said} and {said}”: say "
+                "them once for both, with one of the marks"
+            )
+    return out
+
+
 def render(
     text: str,
     ledger: dict[str, Entry],
@@ -603,15 +869,21 @@ def render(
     def citation(match: re.Match[str]) -> str:
         return cite([k.strip().lstrip("@") for k in match[1].split(";")])
 
+    return CITE.sub(citation, TOKEN.sub(value, ranges_once(WRAPPED_CITE.sub(r"\1", text), ledger)))
+
+
+def ranges_once(text: str, ledger: dict[str, Entry]) -> str:
+    """Two counts of one noun as the ends of a range: the noun follows the range once ("26–37
+    more dropouts"), in the Markdown and in the LaTeX alike (v143's PDF printed "28 more
+    dropouts to 38 more dropouts")."""
+
     def ranged(match: re.Match[str]) -> str:
-        # Two counts of one noun as the ends of a range: the noun follows the range once
-        # ("26–37 more dropouts").
         low, high = ledger.get(match[1]), ledger.get(match[3])
         if low and high and low.kind == high.kind == "count" and low.noun == high.noun:
             return f"{{{{{match[1]}|int}}}}{match[2]}{{{{{match[3]}}}}}"
         return match[0]
 
-    return CITE.sub(citation, TOKEN.sub(value, COUNT_RANGE.sub(ranged, text)))
+    return COUNT_RANGE.sub(ranged, text)
 
 
 #: Two plain marks joined as the ends of a range.

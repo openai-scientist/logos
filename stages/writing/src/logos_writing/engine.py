@@ -422,7 +422,25 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                     e["decision_class"] == "scientific"
                 ):
                     contests.append(e["issue_id"])
-        if answer.action != "comment" and not accepted and not contests:
+        # A sentence the checker refused, kept for the researcher to rule on, stands on the
+        # researcher's ruling: the words of the sentence as printed and why they stand. It is
+        # recorded as ruled, never as passed, and the paper is checked again with it.
+        ruled = [
+            {
+                "sentence": str(x["sentence"]).strip(),
+                "why": str(x["why"]).strip(),
+                "by": _who(answer),
+            }
+            for x in answer.params.get("rulings") or []
+            if isinstance(x, dict)
+            and str(x.get("sentence", "")).strip()
+            and str(x.get("why", "")).strip()
+        ]
+        if ruled:
+            from logos_writing.steps.revision import RULINGS
+
+            feedback.save(ctx, RULINGS, (feedback.load(ctx, RULINGS) or []) + ruled)
+        if answer.action != "comment" and not accepted and not contests and not ruled:
             return None
         if not ctx.passes_left("revision"):
             return None

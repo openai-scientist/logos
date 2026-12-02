@@ -27,7 +27,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from logos_writing.threat_reading import held_refs
+from logos_writing.threat_reading import LEDGER, STUDY, held_refs
 
 #: Where the reading is kept, in the step that reads it.
 TECHNIQUE_TABLE = "TechniqueTable.json"
@@ -137,8 +137,8 @@ def read_techniques(
         "kind": "technique_read",
         "techniques": items,
         "plan": plan,
-        "study": study,
-        "ledger": list(ledger_lines),
+        STUDY: study,
+        LEDGER: list(ledger_lines),
     }
     first, _ = ask(
         ctx,

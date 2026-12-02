@@ -17,7 +17,7 @@ from logos_writing.bank.mapping import (
 from logos_writing.paper import ParagraphContract, StepChoice
 from logos_writing.steps.bank_writing import move_weight
 
-BLUEPRINTS = Path(__file__).parent / "fixtures" / "writing_bank" / "blueprints-2026.11.12.json.gz"
+BLUEPRINTS = Path(__file__).parent / "fixtures" / "writing_bank" / "blueprints-2026.11.13.json.gz"
 
 
 def _blueprint(context_id: str = "pt.ieee-access.empirical") -> dict:

@@ -241,6 +241,18 @@ def test_an_abstract_that_leaves_out_a_verdict_that_was_not_shown_is_flagged():
     assert told and "H2, H4" in told[0]
     full = "H1 was {{H1.verdict}}. H2 and H4 were {{H2.verdict}}."
     assert abstract_verdict_problems(full, frame) == []
+    # A result said as the numbers code printed is reported too: the estimate with its interval
+    # is the result itself, and a failed one is not left out by being said so.
+    judged = {
+        j.hypothesis_id: j.comparison_ids[0] for j in frame.evidence.judgements if j.comparison_ids
+    }
+    numbers = " ".join(
+        f"The difference was {{{{{judged[h]}}}}} {{{{{judged[h]}.ci}}}}." for h in ("H2", "H4")
+    )
+    assert abstract_verdict_problems("H1 was {{H1.verdict}}. " + numbers, frame) == []
+    # The estimate without its interval does not report it.
+    bare = f"The difference was {{{{{judged['H2']}}}}}."
+    assert "H2" in abstract_verdict_problems("H1 was {{H1.verdict}}. " + bare, frame)[0]
 
 
 def test_verdicts_stated_in_results_do_not_put_them_in_the_conclusion():
@@ -325,8 +337,18 @@ def test_a_verdict_is_stated_once_a_section():
         ),
     ]
     assert any("verdict of H2" in p for p in said_once_problems("conclusion", told, frame))
-    once = [told[0], ("conclusion-1.s4", Sentence(text="The gain difference was {{A2}}."))]
+    once = [told[0], ("conclusion-1.s4", Sentence(text="The gain did not differ clearly."))]
     assert said_once_problems("conclusion", once, frame) == []
+    # A value the Results report is not printed again in the Conclusion, which says what the
+    # findings show; in the Results the same sentence stands.
+    again = ("conclusion-1.s4", Sentence(text="The gain difference was {{A2}}."))
+    assert any(
+        "is reported in another section" in p
+        for p in said_once_problems("conclusion", [told[0], again], frame)
+    )
+    assert not any(
+        "is reported in another section" in p for p in said_once_problems("results", [again], frame)
+    )
 
 
 def test_a_call_that_ends_without_an_answer_keeps_its_best_one():
@@ -875,6 +897,13 @@ def test_an_interval_is_said_to_resample_the_unit_its_comparison_resampled():
         "{{A1-course.ci}}."
     )
     assert len(resample_unit_problems(swapped, frame)) == 2
+    # A method that says "over the courses of each test set" resamples courses, not "the".
+    from logos_writing.paper import UNIT_OF
+
+    assert UNIT_OF.search("Bootstrap over the courses of each test set, 2,000 resamples")[1] == (
+        "courses"
+    )
+    assert UNIT_OF.search("Paired bootstrap over test students, 10,000 resamples")[1] == "students"
 
 
 def test_the_point_said_again_where_the_story_says_it_is_no_repeat_and_is_never_dropped():
@@ -1583,6 +1612,23 @@ def test_a_planned_sentence_that_cites_rests_on_sentences_of_its_sources():
     assert cited_span_problems(carried, frame) == []
     stray = SentencePlan(role="evidence", cites=[], spans=["feng2026#abstract.1"])
     assert any("which it does not cite" in p for p in cited_span_problems(stray, frame))
+    # v141: a sentence that said a background resting on three studies cited three others beside
+    # them, one for the opposite of what it reports. A source the statement does not rest on is
+    # not cited where the statement is said.
+    frame.sources.append(
+        Source(key="wiji2026", citation="y", note="", status="verified", abstract="Bands help.")
+    )
+    beside = SentencePlan(
+        role="qualification",
+        statements=["BG9"],
+        cites=["feng2026", "wiji2026"],
+        spans=["wiji2026#abstract.1"],
+    )
+    (told,) = cited_span_problems(beside, frame)
+    assert "it says BG9, which rests on feng2026, and cites wiji2026 beside them" in told
+    # A sentence that carries no statement of prior work cites on its own spans, as before.
+    own = SentencePlan(role="evidence", cites=["wiji2026"], spans=["wiji2026#abstract.1"])
+    assert cited_span_problems(own, frame) == []
 
 
 def test_a_source_sentence_is_the_evidence_of_one_sentence_of_a_section():
@@ -1716,7 +1762,8 @@ def test_a_planned_result_is_reported_in_codes_core_sentence_and_printed_once():
     core = frame.core_of(contract.sentences[1])
     assert core == (
         "The mean gain in recall at 20% flagged of GB-ES1 over GB-E was {{A1}} (95% interval "
-        "{{A1.ci}}); H1 was {{H1.verdict}}."
+        "{{A1.ci}}); H1 was {{H1.verdict}}; the whole interval lies beyond the smallest effect "
+        "of interest, 0.05."
     )
     written = DraftParagraph(
         paragraph_id="results-2",
@@ -1798,6 +1845,15 @@ def test_an_abbreviation_is_defined_before_the_reader_meets_it():
         ("discussion-3.s6", Sentence(text="Another reported macro-F1 and weighted F1 by seed.")),
     ]
     assert abbreviation_problems("introduction", scores, frame) == []
+    # The number of a supplementary table the paper itself gives is its label, not an
+    # abbreviation (v138: "S7" was flagged in the sentence another rule asks to name the table);
+    # a true abbreviation beside it, and a number no table of the paper has, are still held.
+    exhibits = [("limitations-8.s4", Sentence(text="Supplementary Table S7 lists the limits."))]
+    assert abbreviation_problems("introduction", exhibits, frame) == []
+    other = [("limitations-8.s4", Sentence(text="Supplementary Table S9 lists the limits."))]
+    assert ["S9" in p for p in abbreviation_problems("introduction", other, frame)] == [True]
+    beside = [("limitations-8.s4", Sentence(text="Supplementary Table S7 gives the ECE values."))]
+    assert ["ECE" in p for p in abbreviation_problems("introduction", beside, frame)] == [True]
 
 
 def test_by_its_gap_the_section_cites_every_study_the_count_means():
@@ -1993,6 +2049,11 @@ def test_a_study_named_as_subject_is_given_its_year_and_reported_in_the_past():
     assert any("past tense" in p for p in attribution_problems("Feng (2026) evaluates it.", [feng]))
     assert attribution_problems("Martins et al. (2023) reported a gain.", [martins]) == []
     assert attribution_problems("Early records predict dropout [@martins2023].", [martins]) == []
+    # A free writer's "(Martins et al., 2023 [@martins2023])" prints the bracket inside itself.
+    typed = attribution_problems(
+        "Gradient boosting performed better (Martins et al., 2023 [@martins2023]).", [martins]
+    )
+    assert any("typed beside the mark" in p for p in typed)
     # "et al." from three authors; two are both named.
     pair = src("ab", ["Realinho, V.", "Machado, J."], 2022)
     assert (short_authors(martins), short_authors(pair)) == (
@@ -2607,6 +2668,23 @@ def test_what_a_flag_reads_into_a_measurement_is_said_as_possible_never_as_found
         "Whether those units had stopped reporting cannot be told from the data.",
     ):
         assert reading_problems(fine, pkg) == [], fine
+    # A reading that says its claim as possible and then what the data cannot tell: saying the
+    # second part ("the records do not date …") says no claim as found.
+    hedged = SimpleNamespace(
+        flag_id="F-early",
+        rationale="23% of flagged dropouts sat no first-semester evaluation, so some flags may "
+        "come after the student stopped attending; the data has no date to tell",
+    )
+    pkg = SimpleNamespace(results=SimpleNamespace(flags=[hedged]))
+    for fine in (
+        "The records do not date when students stopped attending, so they cannot show that a "
+        "flag preceded departure.",
+        "Some flags may have come after students stopped attending.",
+    ):
+        assert reading_problems(fine, pkg) == [], fine
+    assert reading_problems(
+        "The check indicates that some flags came after students stopped attending.", pkg
+    )
     # A rationale that reads nothing into what it measured holds no reading.
     plain = SimpleNamespace(flag_id="F-x", rationale="Its difference is the most it could bring")
     assert flag_readings(SimpleNamespace(results=SimpleNamespace(flags=[plain]))) == {}
@@ -2909,6 +2987,41 @@ def test_a_sentence_the_contract_does_not_plan_carries_a_statement_or_a_planned_
         }
     )
     assert unplanned_bare_problems(split, contract, frame) == []
+
+
+def test_the_sentence_that_names_the_table_of_limits_set_aside_is_no_padding():
+    """v140: the Limitations had to name the supplementary table of the limits weighed as
+    changing no claim, and the plan held no sentence for it, so every writing of the section
+    broke one rule or the other."""
+    from logos_writing.limit_weighing import ASIDE_TABLE
+    from logos_writing.paper import unplanned_bare_problems
+
+    frame = _frame()
+    frame.statements |= {
+        "LIM-1": Statement(statement_id="LIM-1", type="limitation", status="bounded")
+    }
+    contract = ParagraphContract(
+        paragraph_id="limitations-2",
+        job="The last limit.",
+        moves=["scope"],
+        sentences=[SentencePlan(role="topic", statements=["LIM-1"])],
+    )
+    written = DraftParagraph(
+        paragraph_id="limitations-2",
+        sentences=[
+            Sentence(text="The data come from one site.", role="topic", statements=["LIM-1"]),
+            Sentence(text=f"{ASIDE_TABLE} lists the limits weighed as changing no claim."),
+        ],
+    )
+    # With no limit set aside the sentence is one the plan does not hold.
+    assert len(unplanned_bare_problems(written, contract, frame)) == 1
+    frame.aside = [{"statement_id": "LIM-2"}]
+    assert unplanned_bare_problems(written, contract, frame) == []
+    # Any other unplanned sentence is still padding.
+    other = written.model_copy(
+        update={"sentences": [*written.sentences, Sentence(text="The site is large.")]}
+    )
+    assert len(unplanned_bare_problems(other, contract, frame)) == 1
 
 
 def test_no_more_than_two_sentences_of_a_section_open_with_the_same_three_words():
@@ -3702,13 +3815,117 @@ def test_a_claim_carried_to_other_settings_of_the_kind_the_record_names_is_caugh
 def test_the_introduction_and_related_work_read_only_the_values_their_statements_carry():
     """They report none of the study's results, so their writers are not given the whole ledger;
     the rule on what each section prints is unchanged."""
-    from logos_writing.paper import PRINTS_LITTLE, READS_LITTLE, printable
+    from logos_writing.paper import printable, reading_little, recalling
     from logos_writing.steps.common import ledger_lines
 
     frame = _frame()
     for section in ("introduction", "related_work"):
-        allowed = printable(section, [], [], frame, READS_LITTLE)
+        allowed = printable(section, [], [], frame, reading_little(frame))
         assert allowed is not None and not allowed & set(frame.ledger)
         assert len(ledger_lines(frame.evidence, allowed)) < len(ledger_lines(frame.evidence))
-        assert section not in PRINTS_LITTLE and printable(section, [], [], frame) is None
-    assert printable("results", [], [], frame, READS_LITTLE) is None
+        assert section not in recalling(frame) and printable(section, [], [], frame) is None
+    assert printable("results", [], [], frame, reading_little(frame)) is None
+
+
+def test_the_venue_s_profile_says_which_sections_discuss_the_results_without_reporting_them():
+    """The Discussion, the Limitations and the Conclusion: each names a result in words and
+    prints no value another section reports. The profile marks them; no list in code does."""
+    from logos_writing.paper import printable, recalling
+
+    frame = _frame()
+    marked = [s.section_id for s in frame.profile.sections if s.recalls_results]
+    assert recalling(frame) == tuple(marked)
+    assert set(marked) == {"discussion", "limitations", "conclusion"}
+    assert printable("conclusion", [], [], frame) is not None
+    assert (
+        printable("results", [], [], frame) is None and printable("methods", [], [], frame) is None
+    )
+
+
+def test_a_comparison_may_state_its_source_s_figures_and_no_other_sentence_may():
+    """A comparison with prior work states what the source reported with the figures the
+    source's own sentence gives. Only a sentence that carries the comparison may type them, and
+    only as that sentence gives them."""
+    from logos_writing.cards import CardAtom
+    from logos_writing.tokens import TypedNumbers
+
+    frame = _frame()
+    frame.allowed = TypedNumbers()
+    quote = "The ROC-AUC values were 0.836, 0.917 and 0.935, respectively."
+    frame.atoms = [CardAtom("CARD:c1.finding1", "c1", "feng2026", "finding", quote, quote)]
+    frame.statements["CMP1"] = Statement(
+        statement_id="CMP1", type="comparison", status="supported", sources=["feng2026"]
+    )
+
+    def typed(text: str, **kw) -> list[str]:
+        return [p for p in frame.text_problems("s", text, **kw) if "typed numbers" in p]
+
+    said = "Feng (2026) reported ROC-AUC values of 0.836 and 0.917."
+    assert "0.836" in typed(said)[0]
+    assert typed(said, statements=["CMP1"]) == []
+    assert typed(said, sources=["feng2026"]) == []
+    # A figure the source's sentence does not give is typed by no one: not rounded, not derived.
+    (told,) = typed("Feng (2026) reported a rise of 0.081, from 0.84.", statements=["CMP1"])
+    assert "0.081" in told and "0.84" in told
+    # A sentence that carries no comparison types none of them, though it cites the source.
+    assert frame.source_figures(["F1"]) == set()
+
+
+def test_a_comparison_keeps_its_source_s_figures_when_its_wording_is_approved():
+    """v140: the comparisons were worded with their sources' figures and the approval took them
+    out ("reporting an AUC;"), since it held a comparison to the rule of every other claim."""
+    from logos_writing.cards import CardAtom
+    from logos_writing.steps.evaluate import Approved, approval_problems
+    from logos_writing.tokens import TypedNumbers
+
+    frame = _frame()
+    frame.allowed = TypedNumbers()
+    quote = "We observe a substantial increase, reaching an AUC of 0.86."
+    frame.atoms = [CardAtom("CARD:c1.finding1", "c1", "behr2020", "finding", quote, quote)]
+    text = (
+        "Behr et al. (2020) reported an AUC of 0.86; this study found a difference in recall of "
+        "{{A1}}."
+    )
+    cmp1 = Statement(
+        statement_id="CMP1", type="comparison", status="proposed", text=text, sources=["behr2020"]
+    )
+    frame.statements["CMP1"] = cmp1
+    worded = Approved(statement_id="CMP1", approved_text=text, negation="")
+    assert not [p for p in approval_problems(worded, cmp1, "indicate", "", frame) if "typed" in p]
+    # A figure its source does not give is still typed by no one.
+    other = Approved(statement_id="CMP1", approved_text=text.replace("0.86", "0.91"), negation="")
+    assert [p for p in approval_problems(other, cmp1, "indicate", "", frame) if "typed" in p]
+
+
+def test_a_section_written_free_is_planned_for_what_it_carries_not_where_each_sentence_stands():
+    frame = _frame()
+    discussion = OutlineSection(
+        section_id="discussion", purpose="p", moves=["answer"], statements=["F1", "C1"]
+    )
+    # An evidence sentence with nothing to show breaks a placement rule of the planned path.
+    loose = SectionContracts(
+        paragraphs=[
+            ParagraphContract(
+                paragraph_id="discussion-1",
+                job="Answer it.",
+                moves=["answer"],
+                sentences=[SentencePlan(role="evidence", statements=["F1", "C1"])],
+            )
+        ]
+    )
+    assert any(
+        "an evidence sentence shows" in p for p in contract_problems(loose, discussion, frame, [])
+    )
+    # Written free, the writer places its own sentences: only what the section carries counts.
+    assert contract_problems(loose, discussion, frame, [], placement=False) == []
+    short = loose.model_copy(
+        update={
+            "paragraphs": [
+                loose.paragraphs[0].model_copy(
+                    update={"sentences": [SentencePlan(role="evidence", statements=["F1"])]}
+                )
+            ]
+        }
+    )
+    left = contract_problems(short, discussion, frame, [], placement=False)
+    assert left == ["statements allocated here but carried by no paragraph: ['C1']"]

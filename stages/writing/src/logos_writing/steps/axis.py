@@ -46,6 +46,8 @@ from logos_writing.steps.common import (
     ceiling_of,
     frame_of,
     ledger_lines,
+    prior_keys,
+    reading_lines,
     running,
     sources_brief,
     stage_event,
@@ -63,6 +65,7 @@ from logos_writing.threat_reading import (
     read_threats,
     standard_items,
     statement_id,
+    stating,
     unchecked,
 )
 from logos_writing.threat_reading import checklist_items as threat_checklist
@@ -707,6 +710,13 @@ def record_key_problems(s: Statement, seeds: dict[str, Statement], evidence: Evi
         return []
     named = set(seed.keys) | {k for k, _ in token_keys(seed.text)}
     named |= {k for o in mine for group in o.requires for k in group}
+    # A hypothesis the record's words name ("H3 deferred") has its verdict printed by its mark,
+    # as every verdict is: that mark is the record's word for it.
+    named |= {
+        f"{h.hypothesis_id}.verdict"
+        for h in evidence.pkg.protocol.specification.hypotheses
+        if re.search(rf"\b{re.escape(h.hypothesis_id)}\b", seed.text)
+    }
     extra = sorted({k for k, _ in token_keys(s.text)} - named)
     if not extra:
         return []
@@ -936,11 +946,170 @@ def comparison_statement_problems(
     return []
 
 
+def borne_out(
+    sources: list[str], rests: list[str], labels: dict[str, str], spans: dict[str, dict]
+) -> tuple[list[str], list[str]]:
+    """The sources and source sentences a statement keeps after its last reading: a sentence
+    the reader found not to say what the statement says of it is dropped, and with it a source
+    left with no sentence that bears the statement out, so the paper never cites a source for
+    what it does not say. A statement no sentence bears out keeps what it was given: what the
+    reader found stays among the open issues, for the authors."""
+    off = {x for x in rests if labels.get(x) in OFF_SOURCE}
+    kept = [x for x in rests if x not in off]
+    if not off or not kept:
+        return list(sources), list(rests)
+    still = {spans[x]["source"] for x in kept if x in spans}
+    gone = {spans[x]["source"] for x in off if x in spans} - still
+    return [k for k in sources if k not in gone], kept
+
+
+def unreviewed_work_problems(given: dict, research: dict, unreadable: set[str]) -> list[str]:
+    """The hypothesis stage found the prior studies in lines of work: each of its gaps, with the
+    studies that show it. A review that leaves a line out is thinner than its own evidence, so
+    each line with two or more readable studies is said in a gap or a background that cites at
+    least two of them (``research``: the gaps by id; ``given``: the statements by id)."""
+    told = [
+        set(s.sources)
+        for s in given.values()
+        if s.type in ("gap", "background") and s.status != "blocked"
+    ]
+    out = []
+    for gap in research.values():
+        read = [k for k in gap.keys if k not in unreadable]
+        if len(read) < 2 or any(len(have & set(read)) >= 2 for have in told):
+            continue
+        out.append(
+            f"no gap or background says how the studies of {gap.gap_id} stand together "
+            f"({', '.join(read)}): add a background that says what they studied and found, "
+            "citing at least two of them, each on a sentence of its own, and promising nothing "
+            "of this study"
+        )
+    return out
+
+
+def left_out_study_problems(given: dict, research: dict, unreadable: set[str]) -> list[str]:
+    """A gap of the hypothesis stage rests on every study of its cards. The paper's gap worded
+    from it is held to all of them: a study left out may be the one that already reports part of
+    what the gap calls unknown, and a reader who knows it reads the gap as overstated (The Craft
+    of Research, 16.2: the gap is what the cited work leaves open). So each readable study of a
+    gap the paper words its own from is a source of some gap or background."""
+    told = {
+        k
+        for s in given.values()
+        if s.type in ("gap", "background") and s.status != "blocked"
+        for k in s.sources
+    }
+    worded = {
+        g
+        for s in given.values()
+        if s.type == "gap" and s.status != "blocked"
+        for g in s.from_gaps
+        if g in research
+    }
+    out = []
+    for gap_id in sorted(worded):
+        left = [k for k in research[gap_id].keys if k not in unreadable and k not in told]
+        if left:
+            out.append(
+                f"{gap_id} rests on {len(research[gap_id].keys)} studies and no gap or background "
+                f"cites {', '.join(left)}: say in a gap or a background what each reports on the "
+                "gap's question, on a sentence of its own. A study that reports part of what the "
+                "gap calls unknown narrows the gap: say what it reports, then what stays open"
+            )
+    return out
+
+
+def compared_study_problems(given: dict, compared: list[str], unreadable: set[str]) -> list[str]:
+    """A study the supplementary comparison sets beside this study's result (``compared``) is
+    read by the reviewer of the paper as part of its literature: one the text never discusses
+    reads as listed and not weighed (The Craft of Research, 6.3: say how the result stands to
+    the work the reader knows). So each readable one is a source of some gap, background or
+    comparison, which says what it studied and reports, and how it differs from this study."""
+    told = {
+        k
+        for s in given.values()
+        if s.type in ("gap", "background", "comparison") and s.status != "blocked"
+        for k in s.sources
+    }
+    left = [k for k in compared if k not in unreadable and k not in told]
+    if not left:
+        return []
+    return [
+        f"the supplementary comparison sets {', '.join(left)} beside this study's result and no "
+        "gap, background or comparison cites it: add for each a background that says what it "
+        "studied and reports, from its own sentences, and how its data, measure or way of "
+        "testing differ from this study's, on a sentence of its own"
+    ]
+
+
+def twin_conclusion_problems(given: dict) -> list[str]:
+    """A conclusion drawn from some of the findings a broader conclusion is drawn from: the
+    broader one, concluding from them too, says its point again (a main point that ended on
+    the paper's second conclusion). Each finding is drawn into one conclusion. Two conclusions
+    drawn from the same findings may still claim different things, and are left to the readers."""
+    drawn = {
+        s.statement_id: {x for x in s.links_from if x in given and given[x].type == "finding"}
+        for s in given.values()
+        if s.type == "conclusion" and s.status != "blocked"
+    }
+    return [
+        f"statement {broad}: it is drawn from {', '.join(sorted(mine))}, which {part} concludes "
+        f"from, so it says {part}'s point again: draw each finding into one conclusion (take "
+        f"them out of {broad}'s links_from and words, leaving them to {part}), or make the two "
+        "one conclusion"
+        for part, mine in drawn.items()
+        for broad, theirs in drawn.items()
+        if mine and mine < theirs
+    ]
+
+
+def _compared(s) -> list[str]:
+    """The sources a comparison sets beside this study: it may state their figures as they do."""
+    return list(s.sources) if s.type == "comparison" else []
+
+
+def left_uncompared(given: dict, pairs: list[dict]) -> dict[str, list[str]]:
+    """The findings a prior result stands beside (``pairs``) that no comparison links from, each
+    with the sources of those results."""
+    compared = {
+        x
+        for s in given.values()
+        if s.type == "comparison" and s.status != "blocked"
+        for x in s.links_from
+    }
+    left: dict[str, list[str]] = {}
+    for p in pairs:
+        if p["finding"] not in compared and p["source"] not in left.setdefault(p["finding"], []):
+            left[p["finding"]].append(p["source"])
+    return left
+
+
+def uncompared_problems(given: dict, pairs: list[dict], declined: dict[str, str]) -> list[str]:
+    """A finding with prior results beside it is set beside one of them, or the writer says why
+    none of them is on the finding's own question (``declined``, by finding): how a result
+    stands to prior work is never left out in silence (The Craft of Research, 6.3)."""
+    return [
+        f"finding {fid}: comparable_results give prior results beside it ({', '.join(sources)}) "
+        "and no comparison links from it: add the comparison with the source result on its own "
+        'question, or name the finding in "uncompared" with why none of those results is on '
+        "its question"
+        for fid, sources in left_uncompared(given, pairs).items()
+        if not (declined.get(fid) or "").strip()
+    ]
+
+
+class Uncompared(BaseModel):
+    finding: str = Field(description="A finding comparable_results give prior results for")
+    why: str = Field(max_length=400, description="Why none of them is on its own question")
+
+
 class RegistryOut(BaseModel):
     statements: list[StatementOut] = Field(min_length=1)
     #: Statements of the writer's own an earlier answer gave that this one takes back: every
     #: other statement an earlier answer gave stays as last given.
     withdrawn: list[str] = Field(default_factory=list)
+    #: The findings with prior results beside them that the writer sets beside none, with why.
+    uncompared: list[Uncompared] = Field(default_factory=list)
 
 
 def merged(out: RegistryOut, kept: dict[str, StatementOut], seeds: Iterable[str]) -> RegistryOut:
@@ -983,12 +1152,15 @@ def source_checks(
     statements: list[StatementOut],
     spans: dict[str, dict],
     research: dict[str, str] | None = None,
+    abstracts: dict[str, str] | None = None,
 ) -> tuple[list[SpanCheck], list[str]]:
     """Each pair of a gap or background and a source sentence it rests on, as a reader who never
     wrote it judges it, and what that reading left unlabelled. A gap worded from the hypothesis
     stage's gaps (``research``: their words by id) is also read against each of them: it may
-    call unknown no more than they do."""
+    call unknown no more than they do. ``abstracts``: each source's abstract by its key, in
+    which the reader reads the sentence (what its "respectively" or "these models" refer to)."""
     research = research or {}
+    abstracts = abstracts or {}
     pairs = [
         {
             "statement_id": s.statement_id,
@@ -996,6 +1168,12 @@ def source_checks(
             "statement": s.text,
             "span_id": x,
             "source_sentence": spans[x]["text"],
+            **(
+                {"source_context": told}
+                if (told := abstracts.get(spans[x]["source"], "")).strip()
+                and told.strip() != spans[x]["text"].strip()
+                else {}
+            ),
         }
         for s in statements
         if s.type in ("gap", "background", "comparison") and s.status != "blocked"
@@ -1074,20 +1252,35 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # The threats the bank ties to the design and the paper's steps, read against the record: one
     # that applies, or may, and that no analysis checks is a limitation the paper states.
     from logos_writing.bank.threats import design_entries, frame_threats, record_design
+    from logos_writing.threat_signals import study_facts
 
     bank = bank_frame_of(ctx)
     threat_table = read_threats(
         ask,
         ctx,
-        frame_threats(bank, record_design(evidence.pkg)),
+        frame_threats(bank, record_design(evidence.pkg), study_facts(evidence.pkg)),
         brief(evidence, case),
         evidence,
         design_entries(bank, record_design(evidence.pkg)),
-        ledger_lines(evidence),
+        reading_lines(evidence),
         feedback.load(ctx, GATE) or [],
         standards := [],
     )
+    stated = {sid for sid, s in seeds.items() if s.type == "limitation"}
     for t in unchecked_threats(threat_table):
+        # A threat whose ground is a limit the record states itself (a condition, a violated
+        # check, the exclusion rule) is that limitation: the paper states it once, there.
+        if told := stating(t.get("refs") or [], stated):
+            t["stated_by"] = told
+            # What the record computed that tests the threat in part is that limitation's to
+            # show: its statement may print those results.
+            first = seeds[told[0]]
+            shown = [k for k in t.get("checks") or [] if k in evidence.ledger]
+            if [k for k in shown if k not in first.keys]:
+                seeds[told[0]] = first.model_copy(
+                    update={"keys": list(dict.fromkeys([*first.keys, *shown]))}
+                )
+            continue
         sid = statement_id(t["threat"])
         seeds[sid] = Statement(
             statement_id=sid,
@@ -1126,6 +1319,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # The gaps the hypothesis stage found before the study: the paper's gap is worded from them,
     # those whose cards the paper may cite (a gap cites at least one source).
     research = {g.gap_id: g for g in frame.research_gaps if g.keys}
+    # The studies the supplementary comparison sets beside this study's result: each is said in
+    # the text too.
+    compared = prior_keys(ctx, frame)
     # The prior results on the metric of one of the findings: the only ones a comparison sets
     # beside this study's.
     pairs = (
@@ -1136,7 +1332,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
 
     def seed_problems(s: Statement) -> list[str]:
         where = f"statement {s.statement_id}"
-        return frame.text_problems(where, s.text) + [
+        return frame.text_problems(where, s.text, sources=_compared(s)) + [
             f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)
         ]
 
@@ -1165,7 +1361,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 problems.append(f"{sid} keeps its type {s.type} and status {s.status}")
         for s in out.statements:
             where = f"statement {s.statement_id}"
-            problems += frame.text_problems(where, s.text)
+            problems += frame.text_problems(where, s.text, sources=_compared(s))
             problems += [f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)]
             problems += [f"{where}: {p}" for p in shared_verdict_problems(s.text, frame.ledger)]
             problems += [f"{where}: {p}" for p in foreign_verdict_problems(s.text, frame)]
@@ -1252,6 +1448,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             if bad_keys:
                 problems.append(f"{where}: {bad_keys} are not ledger keys")
         problems += reviewed_together_problems(out.statements, reviewed)
+        problems += twin_conclusion_problems(given)
+        problems += unreviewed_work_problems(given, research, unreadable)
+        problems += left_out_study_problems(given, research, unreadable)
+        problems += compared_study_problems(given, compared, unreadable)
+        problems += uncompared_problems(given, pairs, declined)
         unknown = sorted({x for s in out.statements for x in s.links_from} - set(given))
         if unknown:
             problems.append(f"links from unknown statements {unknown}")
@@ -1273,11 +1474,14 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # The writer's own statements as last given, across its answers and its calls: one it leaves
     # out of a later answer stays, one it withdraws is gone.
     kept: dict[str, StatementOut] = {}
+    # Why a finding with prior results beside it is set beside none, as the writer last said.
+    declined: dict[str, str] = {}
 
     def remember(out: RegistryOut) -> RegistryOut:
         whole = merged(out, kept, seeds)
         kept.clear()
         kept.update({s.statement_id: s for s in whole.statements if s.statement_id not in seeds})
+        declined.update({u.finding: u.why for u in out.uncompared})
         return whole
 
     # The fixed statements whose draft breaks a rule of every statement: the writer words them in
@@ -1312,8 +1516,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # A second reader, who never wrote them, reads each source sentence and then what a
     # statement says of it; a statement its sentences do not bear out is worded again once.
     words = {g.gap_id: g.text for g in research.values()}
+    abstracts = {x.key: x.abstract for x in frame.sources if x.abstract}
     checks, unchecked = source_checks(
-        ctx, f"source-check-{len(comments)}", out.statements, spans, words
+        ctx, f"source-check-{len(comments)}", out.statements, spans, words, abstracts
     )
     # What the writer could not mend in its repairs, or the reader found, is put to it afresh.
     if left or any(c.label in OFF_SOURCE for c in checks):
@@ -1329,7 +1534,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         )
         out = remember(out)
         checks, unchecked = source_checks(
-            ctx, f"source-check-{len(comments)}-again", out.statements, spans, words
+            ctx, f"source-check-{len(comments)}-again", out.statements, spans, words, abstracts
         )
     labels: dict[str, dict[str, str]] = {}
     for c in checks:
@@ -1380,6 +1585,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             )
         else:
             status = s.status
+            borne = borne_out(s.sources, s.spans, labels.get(s.statement_id, {}), spans)
             if s.type in ("conclusion", "implication", "comparison") and status != "blocked":
                 status = "proposed"
             if s.type in ("gap", "background") and status != "blocked":
@@ -1392,9 +1598,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 status=status,
                 text=s.text,
                 keys=[k for k in s.keys if k in frame.ledger],
-                sources=[k for k in s.sources if k in frame.keys],
-                spans=[x for x in s.spans if x in spans],
-                span_checks=labels.get(s.statement_id, {}),
+                sources=[k for k in borne[0] if k in frame.keys],
+                spans=[x for x in borne[1] if x in spans],
+                span_checks={
+                    x: label for x, label in labels.get(s.statement_id, {}).items() if x in borne[1]
+                },
                 from_gaps=[g for g in dict.fromkeys(s.from_gaps) if g in research]
                 if s.type == "gap"
                 else [],
@@ -1419,6 +1627,17 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     registry = reanchored(registry)
 
     decisions = check_requests(ctx, threat_table, evidence.pkg)
+    decisions += [
+        {
+            "stop": "comparison",
+            "statement": fid,
+            "answer": "not_compared",
+            "sources": sources,
+            "why": declined.get(fid, ""),
+            "by": "assistant",
+        }
+        for fid, sources in left_uncompared(registry, pairs).items()
+    ]
     asked = 0
     for s in list(registry.values()):
         if s.type != "finding" or s.status != "inconclusive" or asked >= 3:

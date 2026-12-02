@@ -12,13 +12,13 @@ import json
 from logos_engine import RunContext, StepResult
 
 from logos_writing import lay
-from logos_writing.cards import comparison_rows
 from logos_writing.checkpoints import STATE
 from logos_writing.compile import compile_pdf
 from logos_writing.decisions import entries as decision_entries
 from logos_writing.desk import LETTER_JSON, LETTER_MD, LETTER_SCHEMA, letter_markdown
 from logos_writing.desk import STATE as DESK
 from logos_writing.desk import open_items as desk_open_items
+from logos_writing.document import document_problems
 from logos_writing.exhibits import tables
 from logos_writing.feedback import Feedback
 from logos_writing.gates import Signature
@@ -28,6 +28,7 @@ from logos_writing.prompts import LAY
 from logos_writing.readiness import open_issues
 from logos_writing.render import AUTHOR_BLOCK, blind_version, cited_keys, markdown, review_version
 from logos_writing.rubrics import _metadata_missing as metadata_missing
+from logos_writing.steps.bank_writing import declarations_asked
 from logos_writing.steps.common import (
     APPROVALS,
     DECISIONS,
@@ -47,6 +48,9 @@ from logos_writing.steps.common import (
     decisions_of,
     frame_of,
     package_of,
+    prior_keys,
+    prior_rows,
+    prior_summary,
     stage_event,
     statements_brief,
     threat_checklist,
@@ -56,12 +60,15 @@ from logos_writing.steps.common import (
 from logos_writing.steps.draft import SECTION_ORDER, figure_titles, step_of
 from logos_writing.steps.revision import RESPONSE_LETTER, response_letter
 from logos_writing.steps.signoff import (
+    BYLINE,
     ai_statement,
     back_matter,
     body_placeholders,
     check,
+    declared_of,
     disclosure_of,
     last_answer,
+    printed_texts,
     render_files,
 )
 from logos_writing.style import words
@@ -138,6 +145,7 @@ def package_files(
             tables(frame.evidence),
             figure_titles(frame),
             polish=frame.polish,
+            listed=prior_keys(ctx, frame),
         ).encode()
         built = compile_pdf(
             {**pdf_files, "paper.tex": blind_version(files["paper.tex"].decode()).encode()},
@@ -149,7 +157,7 @@ def package_files(
             gaps.append("the anonymized version was not built: " + "; ".join(built.errors))
         files["title_page.md"] = (
             f"# {paper.title}\n\n"
-            + AUTHOR_BLOCK.removeprefix("\\author{").removesuffix("}")
+            + (paper.byline or AUTHOR_BLOCK.removeprefix("\\author{").removesuffix("}"))
             + "\n\n"
             + "\n".join(
                 p.text
@@ -325,11 +333,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         else Signature(sign["action"], sign.get("actor", ""), sign.get("at", ""))
     )
     ai = ai_statement(ctx, gates_answered)
-    matter, placeholders = back_matter(pkg, ai)
+    matter, placeholders = back_matter(pkg, ai, declarations_asked(ctx), declared_of(ctx))
     paper = Paper.model_validate(ctx.read_json("signoff", PAPER_JSON))
-    paper = paper.model_copy(update={"back_matter": matter})
+    paper = paper.model_copy(
+        update={"back_matter": matter, "byline": declared_of(ctx).get(BYLINE, "")}
+    )
     placeholders = body_placeholders(paper) + placeholders
     verifier = ctx.read_json("signoff", VERIFIER)
+    # The printed document read whole once more, as sign-off read it.
+    md, supplied, tex, _ = printed_texts(ctx, frame, pkg, paper, None)
+    document = document_problems(frame, md, supplied, tex)
     readiness, rows, verification = check(
         ctx,
         frame,
@@ -352,6 +365,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             ),
             ctx.settings.required_approvers,
         ),
+        document=document,
     )
     md, files, compiled = render_files(ctx, frame, pkg, paper, readiness.banner)
     format_gaps = package_files(ctx, frame, paper, md, files, feedback)
@@ -386,7 +400,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     }
     disclosure = disclosure_of(ai, matter)
     desk_state = feedback.load(ctx, DESK)
-    cited = [x for x in frame.sources if x.key in set(cited_keys(paper))]
+    # The references hold the studies the supplementary comparison names beside the cited ones:
+    # what is missing of either is the authors' to complete.
+    listed = {*cited_keys(paper), *prior_keys(ctx, frame)}
+    cited = [x for x in frame.sources if x.key in listed]
     issues = open_issues(
         readiness,
         frame.candidates,
@@ -431,8 +448,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     files["VerifierReport.json"] = json.dumps(verifier, indent=2).encode()
     files["Supplementary.md"] = supplement.supplementary(
         frame.evidence,
-        comparison_rows(frame.atoms, frame.sources, frame.evidence.pkg),
+        prior_rows(ctx, frame),
         frame.aside,
+        prior_summary(ctx, frame),
     ).encode()
     files["ModelCard.md"] = supplement.model_card(
         frame.evidence,

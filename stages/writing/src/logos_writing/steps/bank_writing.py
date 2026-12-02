@@ -16,6 +16,7 @@ from logos_writing.bank.data import Bank
 from logos_writing.bank.guidance import conflicts, paper_rules, section_guidance, step_techniques
 from logos_writing.bank.mapping import steps_of
 from logos_writing.bank.threats import record_design
+from logos_writing.bank.wording import declaration_purposes
 from logos_writing.paper import Paper, ParagraphContract
 from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE
 from logos_writing.steps.common import bank_frame_of
@@ -55,6 +56,12 @@ def _bank(ctx: RunContext) -> tuple[Bank, Any] | None:
     if frame is None:
         return None
     return Bank.from_frame(frame), frame
+
+
+def declarations_asked(ctx: RunContext) -> dict[str, str]:
+    """What the bank says each declaration states, by declaration type; empty without a bank."""
+    got = _bank(ctx)
+    return declaration_purposes(got[0]) if got else {}
 
 
 def paper_brief(ctx: RunContext) -> dict[str, Any] | None:
@@ -262,6 +269,24 @@ def paragraph_steps(brief: dict[str, Any] | None, contract: ParagraphContract) -
         return []
     moves = {m["move"]: [s["step"] for s in m["steps"]] for m in brief["moves"]}
     return list(dict.fromkeys(s for m in contract.moves for s in moves.get(m, [])))
+
+
+def settle_steps(brief: dict[str, Any] | None, draft: Any, contracts: list[ParagraphContract]):
+    """Name the step of each sentence whose paragraph leaves no choice: the one step its moves
+    draw on, or none where they draw on none. A writer is asked only where there is a step to
+    choose; what code knows it fills in, and the trace holds the same step either way."""
+    if not brief:
+        return
+    of = {c.paragraph_id: c for c in contracts}
+    for p in draft.paragraphs:
+        contract = of.get(p.paragraph_id)
+        if contract is None:
+            continue
+        steps = paragraph_steps(brief, contract)
+        if len(steps) > 1:
+            continue
+        for s in p.sentences:
+            s.step = steps[0] if steps else ""
 
 
 def step_problems(brief: dict[str, Any] | None, draft: Any, contracts: list[ParagraphContract]):
@@ -949,15 +974,8 @@ def review_brief(
     }
 
 
-#: The paragraph planner's instructions for the bank's rules, added only when a run has one.
-BANK_PLAN = """
-"bank_plan" gives the Writing Bank's rules for planning this section's paragraphs (release
-"release"): its paragraph and section rules, the rules of the whole paper's plan, and the
-venue's paragraph plan ("paragraphs": each type, what it does, the width its opening and closing
-sentences take, and the bank steps its slots take). A "rule" is followed in the plan; a
-"suggestion", and the venue's paragraph plan, where they fit the skeleton and its patterns.
-The skeleton, its patterns, the statements and the rules above come first: where the bank
-differs from them, they win.
+#: How a section's planner chooses among the venue's steps, added only when a run has a bank.
+VENUE_STEPS = """\
 "venue_steps" gives the steps of the venue's genre this section can do, each with what it is
 for and how much the genre expects it ("expectation"). A step the genre makes obligatory is
 always done. For each of the others, decide whether this paper does it, as an author who knows
@@ -966,6 +984,19 @@ did not expect is a reason to address it; a decision the study serves, to draw i
 implication), and leave out one the paper has nothing for. Give each choice in "steps" with its
 reason from this paper's record, never from the genre alone.
 """
+#: The paragraph planner's instructions for the bank's rules, added only when a run has one.
+BANK_PLAN = (
+    """
+"bank_plan" gives the Writing Bank's rules for planning this section's paragraphs (release
+"release"): its paragraph and section rules, the rules of the whole paper's plan, and the
+venue's paragraph plan ("paragraphs": each type, what it does, the width its opening and closing
+sentences take, and the bank steps its slots take). A "rule" is followed in the plan; a
+"suggestion", and the venue's paragraph plan, where they fit the skeleton and its patterns.
+The skeleton, its patterns, the statements and the rules above come first: where the bank
+differs from them, they win.
+"""
+    + VENUE_STEPS
+)
 FRONT_MOVES = """
 "abstract_moves" gives the moves of the venue's abstract, in order, each with its steps and how
 much the genre expects them. Write the abstract along them: every step the genre makes

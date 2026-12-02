@@ -24,7 +24,7 @@ from logos_writing.journal import GENERIC
 from logos_writing.steps.common import bank_frame_of, base_profile
 
 FIXTURES = Path(__file__).parent / "fixtures" / "writing_bank"
-RELEASE = "2026.11.12"
+RELEASE = "2026.11.13"
 
 
 def _read(name: str):

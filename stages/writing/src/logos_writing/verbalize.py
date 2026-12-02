@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from logos_writing import patterns
 from logos_writing.evidence import Evidence, ceiling_of_package, chosen_directions
 from logos_writing.journal import deviation_analyses, verdict_free
 from logos_writing.paper import TO_COMPLETE, DraftParagraph, Sentence, WrittenSection
@@ -22,7 +23,7 @@ CODE_SECTIONS = ("data", "methods")
 #: Each supplementary table and what it gives; the package module writes them.
 SUPPLEMENTARY = {
     "S1": "every run's value of every metric",
-    "S2": "the results by group, with each group's size",
+    "S2": "the results by group, each with the count it is taken over",
     "S3": "each model's tuning grid and the inputs it used, with when each input is known",
     "S4": "the analysis plan as it was locked",
     "S5": "the deviations from the plan and the analyses added after the lock",
@@ -43,20 +44,67 @@ def _end(text: str) -> str:
 
 
 def _lower(text: str) -> str:
-    """A phrase from the package, lowered to sit inside a sentence (acronyms keep their case)."""
+    """A phrase from the package, lowered to sit inside a sentence. An acronym keeps its case,
+    and so does an identifier (a first word with a digit in it: "A1 with its interval …")."""
     head, _, rest = text.partition(" ")
-    keep = len(head) > 1 and head[1].isupper()
+    keep = len(head) > 1 and (head[1].isupper() or any(c.isdigit() for c in head))
     return text if keep else head[:1].lower() + head[1:] + (" " + rest if rest else "")
 
 
-def _join(items: list[str]) -> str:
+def _join(items: list[str], word: str = "and") -> str:
     if len(items) < 3:
-        return " and ".join(items)
-    return ", ".join(items[:-1]) + f" and {items[-1]}"
+        return f" {word} ".join(items)
+    return ", ".join(items[:-1]) + f" {word} {items[-1]}"
+
+
+def _planned_like(added, shared: dict) -> str:
+    """The planned analysis whose method an added analysis repeats, named as the paper names it:
+    of the planned analyses with its method and interval, the one making its comparison (A2
+    again in the runs as first made is made as A2 is, not as A1 is), the only one, or all of
+    them when the record does not tell which. Empty when no planned analysis has its method.
+    The record names the analysis repeated first, as its estimand opens ("A2 in the runs as
+    first made"); its comparison tells it otherwise."""
+    group = shared.get((added.method, added.interval), [])
+    head = added.estimand.split(" ", 1)[0]
+    same = [a for a in group if a.analysis_id == head]
+    if not same:
+        same = [a for a in group if a.comparison and a.comparison == added.comparison]
+    if len(same) == 1:
+        return same[0].analysis_id
+    return _join([a.analysis_id for a in group])
 
 
 def _upper(text: str) -> str:
     return text[:1].upper() + text[1:]
+
+
+def _the(phrase: str) -> str:
+    """A noun phrase of the package with "the" before it, unless it already opens with it: an
+    estimand recorded as "the log odds ratio …" is not said "the the log odds ratio"."""
+    phrase = phrase.strip()
+    return phrase if phrase.lower().startswith("the ") else f"the {phrase}"
+
+
+#: How the record says a field has no value, with why: "none: own unpublished data".
+ABSENT = "none:"
+#: A value the record gives as an identifier of its own, words joined by underscores.
+IDENTIFIER = re.compile(r"[a-z]+(?:_[a-z]+)+")
+
+
+def _absent(value) -> str | None:
+    """Why a field of the record has no value, when the record says so ("none: <why>"); None for
+    a field that holds one. A paper never prints the statement of an absence as the value."""
+    text = str(value or "").strip()
+    if not text.lower().startswith(ABSENT):
+        return None
+    return text[len(ABSENT) :].strip().rstrip(".") or "no reason is recorded"
+
+
+def _in_words(value: str) -> str:
+    """A value the record gives as one identifier ("logistic_regression", "random_rows"), in
+    words; any other text (a class name, a sentence, a column) as it is."""
+    text = value.strip()
+    return text.replace("_", " ") if IDENTIFIER.fullmatch(text) else text
 
 
 def tuning_sentences(spec) -> list[str]:
@@ -177,11 +225,31 @@ def data_section(evidence: Evidence, sources: list[Source]) -> list[DraftParagra
     out: list[DraftParagraph] = []
     for n, d in enumerate(pkg.provenance.data, start=1):
         key = d.data_id
-        source = [
-            f"We used *{d.name}* ({d.version}), released under {d.license}"
-            + _cite(d.citation, sources),
-            f"The study population was {_lower(spec.population)}",
+        # A field the record says has no value is not printed as one: what the source lacks is
+        # said once, with the record's reason.
+        states = d.states or {}
+        lacks: dict[str, list[str]] = {}
+        held: dict[str, str] = {}
+        for name in ("version", "license", "citation"):
+            value = getattr(d, name)
+            why = _absent(value)
+            if why is not None or states.get(name) == "none_by_nature":
+                lacks.setdefault(why or "it has none by its nature", []).append(name)
+            elif value:
+                held[name] = value
+        used = f"We used *{d.name}*"
+        if "version" in held:
+            used += f" ({held['version']})"
+        if "license" in held:
+            used += f", released under {held['license']}"
+        if "citation" in held:
+            used += _cite(held["citation"], sources)
+        source = [used]
+        source += [
+            f"The record gives no {_join(names, 'or')} for it: {_lower(why)}"
+            for why, names in lacks.items()
         ]
+        source.append(f"The study population was {_lower(spec.population)}")
         units = [u for u in spec.units if u.nested_in]
         source += [
             f"The unit of analysis was the {u.name.lower()}, {_lower(u.definition)}; "
@@ -209,9 +277,19 @@ def data_section(evidence: Evidence, sources: list[Source]) -> list[DraftParagra
             and v not in d.classes.values()  # already said as a class count
             and f"{key}.{k}" in ledger
         }
+
         # What the data hold, apart from what a check of them found none of.
-        counts = [f"{{{{{key}.{k}}}}}" for k, v in facts.items() if v]
-        none_of = [f"{{{{{key}.{k}}}}}" for k, v in facts.items() if not v]
+        def counted(k: str, key: str = key) -> str:
+            """A count with what it counts: the mark prints its noun, and where that noun is
+            not the fact's own name ("2,193 records" of the confirmation part), the name is
+            said beside it."""
+            name = k.replace("_", " ")
+            noun = str(getattr(ledger[f"{key}.{k}"], "noun", "") or "").lower()
+            stem = name[:-1] if name.endswith("s") else name
+            return f"{{{{{key}.{k}}}}}" + ("" if stem in noun else f" ({name})")
+
+        counts = [counted(k) for k, v in facts.items() if v]
+        none_of = [counted(k) for k, v in facts.items() if not v]
         shares = [
             f"a {k.replace('_', ' ')} of {{{{{key}.{k}|pct}}}}"
             for k in d.facts
@@ -239,9 +317,10 @@ def data_section(evidence: Evidence, sources: list[Source]) -> list[DraftParagra
         + _join([f"group {g.group_id} ({g.columns} columns: {_lower(g.name)})" for g in used])
     ]
     # A reader who wants to repeat the study needs the columns of each group: the package names
-    # them, or the authors give the list.
+    # them, in the supplementary table of the inputs (a list of every variable reads as a table,
+    # never as a sentence), or the authors give the list.
     if all(g.column_names for g in used):
-        inputs += [f"Group {g.group_id} holds {_join(g.column_names)}" for g in used]
+        inputs.append("Supplementary Table S3 names the columns of each group")
     else:
         inputs.append(
             "The columns of each group are listed in [[To be completed by the authors: the names "
@@ -288,14 +367,22 @@ def _grid(grid: dict) -> str:
     )
 
 
+def works_of(reference: str) -> list[str]:
+    """The works one reference of the record names: a record may give two for one method
+    ("Schuirmann (1987) …; Lakens (2017) …"), and each is a source of its own."""
+    return [w.strip() for w in reference.split("; ") if w.strip()]
+
+
 def _cited(named: str, plural: bool, references: list, sources: list[Source], missing: str) -> str:
     """The sentence that cites the works ``named`` is taken from: the verified sources the
     package's references name, else the place the authors fill in. ``references``: one for each
     use, None where the package gives none."""
-    wanted = list(dict.fromkeys(references))
+    wanted = list(dict.fromkeys(w for r in references for w in (works_of(r) if r else [None])))
     keys = [m for r in wanted if r and (m := _cite(r, sources)).startswith(" [@")]
     if wanted and None not in wanted and len(keys) == len(wanted):
-        return f"{named} {'were' if plural else 'was'} used as published{''.join(keys)}"
+        # Works cited together stand in one bracket: two side by side print "(A, 2003) (B, 1961)".
+        cited = "; ".join(dict.fromkeys(k.strip()[1:-1] for k in keys))
+        return f"{named} {'were' if plural else 'was'} used as published [{cited}]"
     return f"{named} {'are' if plural else 'is'} cited as " + TO_COMPLETE.format(missing)
 
 
@@ -397,21 +484,36 @@ ATTRIBUTE_NAMES = {
 
 def comparison_bounds_sentence(comparison, key: str) -> str | None:
     """How far a prior study's evaluation is like this one, as code words it from the synthesis
-    plan: what the two share, where they differ, and what the source does not report, each as
-    the plan records it, then what that leaves of the comparison. Asked to bound a comparison,
-    the writer named four things the source never reported (an operating point, overlap
-    handling, exclusions, timing) and called its population different from this study's own.
-    None when the plan records no difference and nothing unreported."""
+    plan: what the two share and where they differ, each as the plan records it from the
+    source's own sentences, then what that leaves of the comparison. Asked to bound a
+    comparison, the writer named four things the source never reported (an operating point,
+    overlap handling, exclusions, timing) and called its population different from this study's
+    own. What the source's sentences do not state is left unsaid: a study read from its abstract
+    that names no split procedure may well report one, so "does not report" would be a claim
+    about the study that the reading cannot bear. A data set is said to differ only where code
+    found it another, never because the sentences do not name it. None when the plan records
+    no difference."""
     from logos_writing.cards import NOT_REPORTED
+    from logos_writing.synthesis import THAT_STUDY_REPORTS, THIS_STUDY
 
     def named(attrs) -> str:
         return _join([ATTRIBUTE_NAMES[a] for a in dict.fromkeys(attrs)])
 
-    shared = [a.attribute for a in comparison.attributes if a.same and a.atom_id != NOT_REPORTED]
-    apart = [a.attribute for a in comparison.attributes if not a.same and a.atom_id != NOT_REPORTED]
-    silent = [a.attribute for a in comparison.attributes if a.atom_id == NOT_REPORTED]
     one_data = getattr(comparison, "same_data", "") == "same"
-    if not apart and not silent and not one_data:
+    another_data = getattr(comparison, "same_data", "") == "different"
+    measures = getattr(comparison, "metric_words", "")
+    stated = [a for a in comparison.attributes if a.atom_id != NOT_REPORTED]
+    # The data set both analysed is said at the end, with what it means for the comparison.
+    shared = [a.attribute for a in stated if a.same and not (one_data and a.attribute == "dataset")]
+    apart = [
+        a.attribute
+        for a in stated
+        if not a.same
+        and not (a.attribute == "metric" and measures)  # said by the two measures' names
+        and not (a.attribute == "dataset" and not another_data)
+    ]
+    differs = bool(apart or measures)
+    if not differs and not one_data:
         return None
     if shared and apart:
         said = f"That study and this one share the {named(shared)} but differ in {named(apart)}"
@@ -421,18 +523,23 @@ def comparison_bounds_sentence(comparison, key: str) -> str | None:
         said = f"That study and this one share the {named(shared)}"
     else:
         said = ""
-    if silent:
-        unsaid = f"that study does not report its {named(silent)}"
-        said = f"{said}, and {unsaid}" if said else _upper(unsaid)
-    measures = getattr(comparison, "metric_words", "")
     if measures:
-        said = f"{said} ({measures})"
-    if not apart and not silent:
+        # The two measures open the sentence by their names, so that the bounds of two
+        # comparisons do not open alike ("That study and this one …" twice in one paragraph).
+        theirs, _, mine = measures.removeprefix(THAT_STUDY_REPORTS).partition(THIS_STUDY)
+        if measures.startswith(THAT_STUDY_REPORTS) and mine:
+            both = f"{_upper(theirs)} in that study and {mine} in this one are different measures"
+            rest = said.replace("That study and this one", "the two studies", 1)
+            said = f"{both}, and {rest}" if said else both
+        else:
+            said = f"{said}; {measures}" if said else _upper(measures)
+    if not differs:
         # The same measure and setting on the same data set: compared in size, but not as
         # independent evidence.
+        lead = f"{said}; as both" if said else "As both"
         return (
-            f"{said}; as both analyse the same data set, their agreement is not independent "
-            f"evidence [@{key}]."
+            f"{lead} analyse the same data set, their agreement is not independent evidence "
+            f"[@{key}]."
         )
     end = f"{said}, so the two results are compared in direction, not in size"
     if one_data:
@@ -441,6 +548,105 @@ def comparison_bounds_sentence(comparison, key: str) -> str | None:
             ", and as both analyse the same data set, their agreement is not independent evidence"
         )
     return f"{end} [@{key}]."
+
+
+def what_made(entry) -> str | None:
+    """What a script or an environment of the record made, when the record says it (its note)."""
+    note = getattr(entry, "note", None)
+    return note.strip().rstrip(".") if isinstance(note, str) and note.strip() else None
+
+
+def _made(entry, link: str) -> str:
+    made = what_made(entry)
+    return f"{link}{made}" if made else ""
+
+
+def robustness_sentences(pkg) -> list[str]:
+    """How each robustness check was made: a comparison the record gives as a check of a planned
+    analysis is computed by a method of its own, and the Results report its interval, so the
+    Methods say that method. Checks made the same way are said together, with whether the plan
+    asked for them (``planned``) and, for one made after the runs, when (``made_at``)."""
+    by_method: dict[str, list] = {}
+    for c in pkg.results.comparisons:
+        if c.role == "robustness" and c.method:
+            by_method.setdefault(c.method, []).append(c)
+    out = []
+    for method, group in by_method.items():
+        ids = [c.comparison_id for c in group]
+        of = list(dict.fromkeys(c.analysis_id for c in group if c.analysis_id))
+        each = ", respectively," if len(ids) > 1 and len(ids) == len(of) else ""
+        extra = [c.model_extra or {} for c in group]
+        planned = all(x.get("planned") for x in extra)
+        lead = (
+            "As the locked plan asked, as robustness checks" if planned else "As robustness checks"
+        )
+        if len(ids) == 1:
+            lead = lead.replace("robustness checks", "a robustness check")
+        sentence = f"{lead}, {_join(ids)} repeated {_join(of)}{each} by {_lower(method)}"
+        late = [(c, x["made_at"]) for c, x in zip(group, extra, strict=True) if x.get("made_at")]
+        if late:
+            when = _join(list(dict.fromkeys(_day(_at(at)) for _, at in late)))
+            left_out = _join([c.comparison_id for c, _ in late])
+            ran = _day(pkg.execution.started_at)
+            sentence += (
+                f"; the runs of {ran} left out {left_out}, which was made on {when} from the "
+                "scores the planned runs stored"
+            )
+        out.append(sentence)
+    return out
+
+
+def _at(stamp):
+    """A moment of the record, given as text or as a datetime."""
+    from datetime import datetime
+
+    return (
+        stamp
+        if isinstance(stamp, datetime)
+        else datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    )
+
+
+#: "once", "twice", then a count in words.
+TIMES = ("", "once", "twice")
+
+
+def amendment_sentences(pkg) -> list[str]:
+    """What became of the plan after the lock: how often it was amended, when, to which version,
+    and whether the outcomes had been seen. The lock names one version and the record's plan
+    another; without this a reader cannot tell which plan was fixed before the runs. The digest
+    of the plan as it stands is given with the digest of the locked one."""
+    amendments = sorted(pkg.protocol.amendments, key=lambda a: a.to_version)
+    if not amendments:
+        return []
+    n = len(amendments)
+    times = TIMES[n] if n < len(TIMES) else f"{_count_word(n)} times"
+    days = _join(list(dict.fromkeys(_day(a.at) for a in amendments)))
+    seen = sum(a.outcome_accessed for a in amendments)
+    if seen == n:
+        outcomes = (
+            ", each time after the outcomes had been seen"
+            if n > 1
+            else (", after the outcomes had been seen")
+        )
+    elif seen:
+        outcomes = f", {_count_word(seen)} of these after the outcomes had been seen"
+    else:
+        outcomes = ", before any outcome had been seen"
+    out = [
+        f"After the lock the protocol was amended {times}, on {days}, to version "
+        f"{amendments[-1].to_version}{outcomes}; Supplementary Table S5 gives the reason for "
+        "each amendment and what it changed"
+    ]
+    # What a later amendment took back of an earlier one is said, so a reader of the history
+    # need not infer it from two entries that read as contradicting each other.
+    for a in amendments:
+        for undone in (a.model_extra or {}).get("undoes") or []:
+            out.append(
+                f"{a.amendment_id} took back {undone['what']} that {undone['amendment_id']} had "
+                "made, so the rule in force is that of the locked plan"
+            )
+    return out
 
 
 def method_references(pkg) -> list[str]:
@@ -532,14 +738,22 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         f"To {_lower(spec.objective).rstrip('.')}, the study asked a {spec.claim_kind} question: "
         f"{spec.question}",
         "The data were split by the rule the study protocol states: "
-        + _quoted(random.method)
+        + _quoted(_in_words(random.method))
         + (
-            f" Each of the {len(splits)} splits ({_lower(splits[0].method)}) holds "
+            f" Each of the {len(splits)} splits ({_lower(_in_words(splits[0].method))}) holds "
             f"{{{{{splits[0].split_id}.n_train}}}} for training and "
             f"{{{{{splits[0].split_id}.n_test}}}} for testing"
-            if splits and same
+            if splits and same and splits[0].n_train
             else ""
         ),
+    ]
+    # A part of the rows with none to train on is no training split: it is named as the record
+    # names it, with the rows it holds.
+    design += [
+        f"The {_in_words(x.split_id)} part ({_lower(_in_words(x.method))}) holds "
+        f"{{{{{x.split_id}.n_test}}}}"
+        for x in splits
+        if not x.n_train
     ]
     # Each paragraph opens on what its procedure was for, then gives the procedure (Schimel,
     # Writing Science, 8.1: "To characterize …, … was incubated").
@@ -554,7 +768,8 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         else []
     )
     models += [
-        f"{t.treatment_id} ({t.role}) is {t.model} on group{'s' if len(t.inputs) > 1 else ''} "
+        f"{t.treatment_id} ({t.role}) is {_in_words(t.model)} on "
+        f"group{'s' if len(t.inputs) > 1 else ''} "
         + _join(list(t.inputs))
         + _tuned(t, spec.treatments[:i])
         for i, t in enumerate(spec.treatments)
@@ -562,11 +777,11 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
     # Each hypothesis id is tied to what it says where the paper first names it: every
     # hypothesis of the protocol, by the id the record gives it, so any section may call it by
     # its label. One the protocol put off says so, with why.
-    models += [f"{h.hypothesis_id} states that {_lower(h.statement)}" for h in tested]
-    models += [deferred_sentence(h) for h in spec.hypotheses if h.status != "planned"]
-    models += tuning_sentences(spec)
+    stated = [f"{h.hypothesis_id} states that {_lower(h.statement)}" for h in tested]
+    stated += [deferred_sentence(h) for h in spec.hypotheses if h.status != "planned"]
+    fitted = tuning_sentences(spec)
     preprocessing = preprocessing_sentences(spec)
-    models += preprocessing
+    fitted += preprocessing
     # A step the plan named but some runs did not follow is said where the step is, so the two
     # paragraphs never read as two accounts of one procedure.
     at_step = [
@@ -575,7 +790,7 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         if (step := _step_word(dev.planned))
         and any(re.search(rf"\b{re.escape(step)}\b", t, re.I) for t in preprocessing)
     ]
-    models += [
+    fitted += [
         f"In the runs as first made, {_lower(dev.description.rstrip('.'))} "
         f"(deviation {dev.deviation_id})"
         for dev in at_step
@@ -583,14 +798,16 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
     # Secondary data fix their own sample: the size is what the data hold, not a power
     # calculation's.
     if not getattr(pkg.design, "power", None) and not getattr(spec, "power", None):
-        models.append("The sample size was fixed by the data available; no power analysis set it")
+        fitted.append("The sample size was fixed by the data available; no power analysis set it")
     # Methods and software taken from others are cited where they are used: the package names
     # them but holds no reference, so the authors add one.
-    software = list(dict.fromkeys(_method_name(t.model) for t in spec.treatments if t.model))
+    software = list(
+        dict.fromkeys(_method_name(_in_words(t.model)) for t in spec.treatments if t.model)
+    )
     if software:
         models.append(
             _cited(
-                _join(software),
+                _upper(_join(software)),
                 len(software) > 1,
                 [t.reference for t in spec.treatments if t.model],
                 list(sources),
@@ -638,16 +855,25 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         name = next(m.name for m in metrics if m.metric_id == ceiling.metric_id)
         evaluation.append(f"{name} has a ceiling set by the data: {_lower(ceiling.basis)}")
     analysis: list[str] = []
+    # Analyses that share a method and an interval say them once, after what each estimated.
+    shared: dict[tuple[str, str | None], list] = {}
     for a in pkg.analyses():
-        if a.analysis_class != "confirmatory":
-            continue
-        analysis.append(
-            f"To test {_join(a.hypothesis_ids)}, {a.analysis_id} estimated the "
-            f"{_lower(a.estimand)}, using a {_lower(a.method)}"
-            + (f", with a {_lower(a.interval)}" if a.interval else "")
-        )
+        if a.analysis_class == "confirmatory":
+            shared.setdefault((a.method, a.interval), []).append(a)
+    for (method, interval), group in shared.items():
+        how = f"a {_lower(method)}" + (f", with a {_lower(interval)}" if interval else "")
+        estimated = [
+            f"To test {_join(a.hypothesis_ids)}, {a.analysis_id} estimated "
+            f"{_the(_lower(a.estimand))}"
+            for a in group
+        ]
+        if len(group) == 1:
+            analysis.append(f"{estimated[0]}, using {how}")
+        else:
+            analysis += estimated
+            analysis.append(f"{_join([a.analysis_id for a in group])} each used {how}")
     named = [
-        _lower(_method_name(x))
+        _lower(_in_words(_method_name(x)))
         for a in pkg.analyses()
         if a.analysis_class == "confirmatory"
         for x in (a.method, a.interval or "")
@@ -668,10 +894,12 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
     analysis.append(_end(spec.decision_rule))
     multiplicity = dict.fromkeys(a.multiplicity for a in pkg.analyses() if a.multiplicity)
     analysis += [f"On multiplicity: {_end(_lower(m))}" for m in multiplicity]
+    analysis += robustness_sentences(pkg)
+    searched: list[str] = []
     if "tree.tried" in ledger and "tree.tests" in ledger:
         # the search that came before the confirmation is disclosed with its counts
         method = (pkg.model_extra.get("research_tree") or {}).get("multiplicity") or {}
-        analysis.append(
+        searched.append(
             "The search tried {{tree.tried}} and ran {{tree.tests}}"
             + (
                 ", with p-values adjusted by the Benjamini-Hochberg procedure across all of them"
@@ -690,7 +918,7 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
             picks = _join(
                 [f"{n} {{{{tree.{n}}}}} ({{{{tree.{n}.ci}}}})" for n, _ in chosen_directions(pkg)]
             )
-            analysis.append(
+            searched.append(
                 f"Of these, the researcher chose {{{{tree.chosen}}}} to confirm; their estimates"
                 f"{where} were exploratory, computed on the rows the search used: {picks}"
             )
@@ -700,29 +928,72 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
                 for a in pkg.analyses()
                 for node in (a.model_extra or {}).get("node_ids") or []
             ]
-            analysis.append(
+            searched.append(
                 "The tested method was chosen out of these tries, so those estimates are not "
                 "evidence for the claim; the confirmation"
                 + (" in round {{tree.confirm_round}}" if "tree.confirm_round" in ledger else "")
                 + " tests the chosen direction on rows no try touched"
                 + (f": {_join(ran)}" if ran else "")
             )
+    explored: list[str] = []
     exploratory = [a for a in spec.analyses if a.analysis_class == "exploratory"]
     if exploratory:
-        analysis.append(
+        explored.append(
             "The exploratory analyses were "
             + _join([f"{a.analysis_id} ({_lower(a.estimand)})" for a in exploratory])
         )
     # Why each procedural choice was made, and by whom, as the record of the decisions says it
     # (the step that justifies procedural decisions): a choice with no reason on record is said
     # to be the default, never given a reason the record does not hold.
-    analysis += decision_sentences(pkg)
-    added = pkg.results.added_analyses
-    analysis += [
-        f"{a.analysis_id} was added after the lock, on {_day(a.added_at)}, and is exploratory: "
-        f"{_lower(a.reason)}"
-        for a in added
+    explored += decision_sentences(pkg)
+    # The analyses added after the lock, each named with what it estimates; when and why each
+    # was added is the supplement's (Supplementary Table S5), as the paper's allocation of the
+    # record between the text and the supplement holds: the text gives what a reader needs to
+    # judge the results, the supplement how the record came to be (an outside review of v142:
+    # the Methods read as an audit log).
+    added = [f"{a.analysis_id} ({_lower(a.estimand)})" for a in pkg.results.added_analyses]
+    if added:
+        n = len(added)
+        explored.append(
+            f"After the lock, the study added {_count_word(n)} exploratory "
+            f"analys{'is' if n == 1 else 'es'}; Supplementary Table S5 gives when and why each "
+            "was added"
+        )
+    # How each added analysis was made: the method of a planned analysis by that analysis's
+    # name, any other method in the record's words, each said once for the analyses that share it.
+    made_by: list[str] = []
+    made: dict[tuple[str, str | None, str], list[str]] = {}
+    for a in pkg.results.added_analyses:
+        made.setdefault((a.method, a.interval, _planned_like(a, shared)), []).append(a.analysis_id)
+    # Each added analysis is said once, with what it estimates, where its method is (an outside
+    # review of v143: a list of them, "They were …; They also were …", read as data, not prose).
+    estimand = {a.analysis_id: _lower(a.estimand) for a in pkg.results.added_analyses}
+    for (method, interval, like), ids in made.items():
+        named = [f"{i} ({estimand[i]})" if estimand.get(i) else i for i in ids]
+        used = f"{_join(named)} {'used' if len(ids) == 1 else 'each used'}"
+        if like:
+            made_by.append(f"{used} the method of {like}")
+        else:
+            made_by.append(
+                f"{used} a {_lower(method)}" + (f", with a {_lower(interval)}" if interval else "")
+            )
+    # A method of an added analysis that the planned analyses do not use is cited where the
+    # record names the work it is taken from.
+    planned_works = {a.reference for group in shared.values() for a in group}
+    taken = [
+        a for a in pkg.results.added_analyses if a.reference and a.reference not in planned_works
     ]
+    if taken:
+        ids = _join([a.analysis_id for a in taken])
+        made_by.append(
+            _cited(
+                f"The method{'s' if len(taken) > 1 else ''} of {ids}",
+                len(taken) > 1,
+                [a.reference for a in taken],
+                list(sources),
+                f"the publication of the method{'s' if len(taken) > 1 else ''} of {ids}",
+            )
+        )
     lock = pkg.protocol.lock
     history: list[str] = []
     if lock is not None:
@@ -770,25 +1041,33 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
                 )
                 + "; Supplementary Table S5 gives the rerun's results"
             )
-    reproduce = [
-        "To let others repeat the analysis, the record fixes its code, environment and data by "
-        "their SHA-256 checksums"
-    ]
-    for c in pkg.provenance.code:
-        reproduce.append(f"The analysis runs with `{c.command}` (code SHA-256 {c.sha256[:12]}…)")
-    for e in pkg.provenance.environments:
-        reproduce.append(
-            f"The environment is {e.runtime} with {e.packages} packages pinned by `{e.lockfile}` "
-            f"(SHA-256 {e.lockfile_sha256[:12]}…)"
-            + (f", on {_lower(e.hardware)}" if e.hardware else "")
-        )
-    reproduce += [f"The data file has SHA-256 {d.sha256[:12]}…" for d in pkg.provenance.data]
+    # What became of the plan after the lock closes the paragraph of the lock.
     if lock is not None:
-        reproduce.append(
-            f"The protocol (version {lock.ees_version}, SHA-256 {lock.ees_sha256[:12]}…) and the "
-            f"job matrix {pkg.design.matrix_id} (SHA-256 {lock.matrix_sha256[:12]}…) were fixed "
-            "at the lock"
+        history += amendment_sentences(pkg)
+    # How to repeat the analysis, said in summary: the checksums and the environment in full are
+    # the supplement's (Supplementary Table S6), the commands the Code availability statement's.
+    reproduce = [
+        "To let others repeat the analysis, the record fixes its code, environment, data and "
+        "plan by their SHA-256 checksums; Supplementary Table S6 lists each"
+        + (
+            ", with the record's conventions of counting and rounding"
+            if pkg.conventions.notes
+            else ""
         )
+        + ", and the Code availability statement gives the commands that repeat the runs"
+    ]
+    envs = pkg.provenance.environments
+    if envs and len({(e.lockfile, e.packages) for e in envs}) == 1:
+        e = envs[0]
+        reproduce.append(
+            f"Every run used the {e.packages} packages pinned by `{e.lockfile}`, under "
+            + _join(list(dict.fromkeys(x.runtime for x in envs)))
+        )
+    reproduce += [
+        f"The record gives no command for {c.code_id}: {_lower(why)}"
+        for c in pkg.provenance.code
+        if (why := _absent(c.command)) is not None
+    ]
     reproduce.append(
         "All planned runs completed ({{runs.completed}}), with {{runs.failed}} and {{runs.retries}}"
         if ledger["runs.completed"].value == ledger["runs.planned"].value
@@ -802,14 +1081,75 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         + _join([f"{what} (Supplementary Table {k})" for k, what in tables[:3]]),
         "It also gives " + _join([f"{what} (Supplementary Table {k})" for k, what in tables[3:]]),
     ]
-    return [
-        _para("methods-1", design, "design"),
-        _para("methods-2", models, "models"),
-        _para("methods-3", evaluation, "evaluation"),
-        _para("methods-4", analysis, "analysis"),
-        _para("methods-5", history, "lock_and_deviations"),
-        _para("methods-6", reproduce, "reproducibility"),
+    # A move the record gives more than a paragraph holds is written as several, each on one of
+    # its topics: the models, the hypotheses they test and how they were fitted; the planned
+    # analyses, the search before them, the analyses explored and added, and how those were made.
+    # A topic that starts a paragraph opens on what it was for, as every Methods paragraph does.
+    held = len(spec.hypotheses)
+    moves: list[tuple[str, list[tuple[str, list[str]]]]] = [
+        ("design", [("", design)]),
+        (
+            "models",
+            [
+                ("", models),
+                (
+                    f"To fix what each test was to show, the protocol stated "
+                    f"{_count_word(held)} hypothes{'es' if held > 1 else 'is'} by label",
+                    stated,
+                ),
+                (
+                    "To fit the models, the study chose their settings and prepared their "
+                    "inputs as follows",
+                    fitted,
+                ),
+            ],
+        ),
+        ("evaluation", [("", evaluation)]),
+        (
+            "analysis",
+            [
+                ("", analysis),
+                ("To choose what to confirm, the study searched before it tested", searched),
+                (
+                    "To look beyond the planned tests, the study also ran analyses that decide "
+                    "no hypothesis",
+                    explored,
+                ),
+                (
+                    "To compute the analyses added after the lock, the study used the methods "
+                    "that follow",
+                    made_by,
+                ),
+            ],
+        ),
+        ("lock_and_deviations", [("", history)]),
+        ("reproducibility", [("", reproduce)]),
     ]
+    out: list[DraftParagraph] = []
+    for move, topics in moves:
+        for sentences in _paragraphs_of(topics):
+            out.append(_para(f"methods-{len(out) + 1}", sentences, move))
+    return out
+
+
+def _paragraphs_of(topics: list[tuple[str, list[str]]]) -> list[list[str]]:
+    """The topics of one move as paragraphs, in order. A topic joins the paragraph before it
+    while the two hold no more sentences than a paragraph is planned with, or when either is too
+    short to stand alone; a topic is never cut. ``topics``: each topic's sentences, with the
+    sentence that says what it was for, written only when the topic starts a paragraph that is
+    not the move's first."""
+    low, high = patterns.SENTENCES
+    out: list[list[str]] = []
+    for n, (opening, topic) in enumerate(topics):
+        if not topic:
+            continue
+        rest = sum(len(t) for _, t in topics[n + 1 :])
+        short = len(topic) < low and not rest
+        if out and (len(out[-1]) + len(topic) <= high or len(out[-1]) < low or short):
+            out[-1] = [*out[-1], *topic]
+        else:
+            out.append([*([opening] if opening and out else []), *topic])
+    return out
 
 
 #: An abbreviation: a word of capitals, with digits or a hyphenated part ("AUROC", "SHA-256").
@@ -913,7 +1253,7 @@ def result_sentence(evidence: Evidence, cid: str, scale: bool) -> str | None:
     if role == "component" and comparison.label:
         # A part of the analysis's estimate: said by its own name, and judged by none.
         return _end(
-            f"The {_lower(without_ids(comparison.label, pkg))} was {{{{{cid}}}}}{unit} "
+            f"{_upper(_the(_lower(without_ids(comparison.label, pkg))))} was {{{{{cid}}}}}{unit} "
             f"({label} {{{{{cid}.ci}}}})"
         )
     if role == "robustness":
@@ -922,11 +1262,11 @@ def result_sentence(evidence: Evidence, cid: str, scale: bool) -> str | None:
         how = f" ({_lower(comparison.method)})" if comparison.method else ""
         estimand = _lower(without_ids(analysis.estimand, pkg))
         return _end(
-            f"Under the robustness check{how}, the {estimand} was "
+            f"Under the robustness check{how}, {_the(estimand)} was "
             f"{{{{{cid}}}}}{unit} ({label} {{{{{cid}.ci}}}})"
         )
     estimand = _lower(without_ids(analysis.estimand, pkg))
-    text = f"The {estimand} was {{{{{cid}}}}}{unit} ({label} {{{{{cid}.ci}}}})"
+    text = f"{_upper(_the(estimand))} was {{{{{cid}}}}}{unit} ({label} {{{{{cid}.ci}}}})"
     if scale and f"{cid}.cases.lo" in ledger:
         text += (
             f", that is, {{{{{cid}.cases}}}} per test set (from {{{{{cid}.cases.lo}}}} to "
@@ -935,7 +1275,30 @@ def result_sentence(evidence: Evidence, cid: str, scale: bool) -> str | None:
     verdicts = [h for h in analysis.hypothesis_ids if f"{h}.verdict" in ledger]
     if verdicts:
         text += "; " + _join([f"{h} was {{{{{h}.verdict}}}}" for h in verdicts])
-    return _end(text)
+    return _end(text + minimum_clause(analysis, comparison))
+
+
+def minimum_clause(analysis, comparison) -> str:
+    """Where the analysis's rule asks the estimate to reach a smallest effect of interest, what
+    its interval says of that effect: a rule met by the estimate alone does not show the effect
+    is at least that large (a reviewer of v142: "0.060 [0.010, 0.110]" would pass it). The near
+    end of the interval says it, from the rule and the interval, both the record's."""
+    rule = analysis.decision
+    lo, hi, est = comparison.ci_low, comparison.ci_high, comparison.estimate
+    if rule is None or not rule.min_effect or lo is None or hi is None or est is None:
+        return ""
+    up = rule.direction != "less"
+    edge = rule.null_value + rule.min_effect if up else rule.null_value - rule.min_effect
+    if (est < edge) if up else (est > edge):
+        return ""  # the estimate itself falls short: the verdict says it
+    if (lo > edge) if up else (hi < edge):
+        return (
+            f"; the whole interval lies beyond the smallest effect of interest, {rule.min_effect}"
+        )
+    return (
+        "; the interval does not exclude an effect smaller than the smallest effect of interest, "
+        f"{rule.min_effect}"
+    )
 
 
 def components_sentence(evidence: Evidence, cids: list[str]) -> str | None:
@@ -1024,10 +1387,54 @@ def result_sentences(evidence: Evidence) -> set[str]:
     return out
 
 
+def identifiers_of(pkg) -> set[str]:
+    """The identifiers the record uses as values of its own (a model family, a way of
+    splitting, a kind of metric: "logistic_regression"), apart from the names of its columns:
+    every field of the record that holds one identifier and nothing else."""
+    found: set[str] = set()
+
+    def walk(node) -> None:
+        if isinstance(node, str):
+            if IDENTIFIER.fullmatch(node):
+                found.add(node)
+        elif isinstance(node, dict):
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(pkg.model_dump(mode="json"))
+    columns = {c for g in pkg.protocol.specification.inputs for c in g.column_names or []}
+    return found - columns
+
+
+def in_words(paragraphs: list[DraftParagraph], identifiers: set[str]) -> list[DraftParagraph]:
+    """The paragraphs with each identifier of the record said in words wherever it stands in
+    prose ("the one logistic regression estimate"); marks, citations and code keep theirs."""
+    if not identifiers:
+        return paragraphs
+    known = "|".join(sorted(map(re.escape, identifiers), key=len, reverse=True))
+    word = re.compile(rf"(?<![\w.-])(?:{known})(?![\w.-])")
+
+    def said(text: str) -> str:
+        parts = re.split(f"({HELD.pattern})", text)
+        for j in range(0, len(parts), 2):  # the even parts are prose
+            parts[j] = word.sub(lambda m: m[0].replace("_", " "), parts[j])
+        return "".join(parts)
+
+    return [
+        p.model_copy(
+            update={"sentences": [x.model_copy(update={"text": said(x.text)}) for x in p.sentences]}
+        )
+        for p in paragraphs
+    ]
+
+
 def code_sections(evidence: Evidence, sources: list[Source], headings: dict[str, str]):
     """The sections code writes, by section id."""
     data, methods = data_section(evidence, sources), methods_section(evidence, sources)
-    spelled = spell_out(data + methods)
+    spelled = in_words(spell_out(data + methods), identifiers_of(evidence.pkg))
     data, methods = spelled[: len(data)], spelled[len(data) :]
     return {
         "data": WrittenSection(

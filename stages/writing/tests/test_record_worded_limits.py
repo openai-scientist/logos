@@ -105,3 +105,37 @@ def test_the_numbers_of_a_condition_kept_in_the_record_s_words_are_the_record_s(
     assert typed_number_problems("The rows detect 0.56 of it.", evidence.ledger, allowed) == [
         "0.56"
     ]
+
+
+def test_a_hypothesis_the_record_s_words_name_has_its_verdict_printed_by_its_mark():
+    """v139, v140: the record's condition says "(H3 deferred)". One rule has every verdict
+    printed by its mark and another kept the record's limitation to the keys the record names,
+    so the statement was sent back whichever way it was worded. The mark of a hypothesis the
+    record's words name is the record's word for its verdict."""
+    evidence = build_evidence(_pkg(check={**CHECK, "value": 22.68}))
+    seeds = {s.statement_id: s for s in seed(evidence, [])}
+    hypothesis = evidence.pkg.protocol.specification.hypotheses[0].hypothesis_id
+    limit = seeds["LIM-A1-vif"]
+    seeds["LIM-A1-vif"] = limit.model_copy(update={"text": f"{limit.text} ({hypothesis} deferred)"})
+    said = limit.model_copy(update={"text": f"{hypothesis} was {{{{{hypothesis}.verdict}}}}."})
+    assert record_key_problems(said, seeds, evidence) == []
+    # A verdict of a hypothesis the record's words do not name is still no key of the record.
+    seeds["LIM-A1-vif"] = limit
+    assert record_key_problems(said, seeds, evidence)
+
+
+def test_the_counts_a_threat_rests_on_are_in_the_ledger_under_the_names_its_reading_cites():
+    """v139: "Seven analyses were added after the lock" could only be typed, so the statement
+    was sent back and kept its draft. The facts code counts for the bank's signals are ledger
+    counts, printed by mark with what they count."""
+    from logos_writing.threat_signals import study_facts
+    from logos_writing.tokens import render_value
+
+    evidence = build_evidence(_pkg(check=CHECK))
+    facts = study_facts(evidence.pkg)
+    assert facts and all(f"signals.{name}" in evidence.ledger for name in facts)
+    entry = evidence.ledger["signals.confirmatory_tests"]
+    assert entry.kind == "count" and entry.value == facts["confirmatory_tests"]
+    assert render_value(entry, None).endswith(
+        "confirmatory test" if entry.value == 1 else "confirmatory tests"
+    )

@@ -41,10 +41,12 @@ from logos_writing.steps.common import (
     brief,
     case_of,
     ledger_lines,
+    out_of_time,
     statements_brief,
 )
 from logos_writing.steps.guard import faults_of
 from logos_writing.steps.readback import contracts_of, rewrite
+from logos_writing.steps.reader import edit_for_reader
 from logos_writing.synthesis import brief as synthesis_brief
 from logos_writing.tokens import cite_keys, render, token_keys
 from logos_writing.verify import verify_paper
@@ -704,6 +706,8 @@ def settle(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[Paper, dict, li
     rounds: list[list[dict]] = []
     gaps: list[str] = []
     for n in range(1, WHOLE_ROUNDS + 1):
+        if n > 1 and out_of_time(ctx):
+            break  # the paper was read once; it is not read again past the stage's time
         ctx.checkpoint()
         current = paper
         read, left = ask(
@@ -752,6 +756,9 @@ def settle(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[Paper, dict, li
                 for f in r["findings"]
             ]
             break
+    # The paragraphs are edited once for their reader, before the text is read for what it says
+    # twice and by the verifier, so an edit is read like any sentence a model wrote.
+    paper, edited = edit_for_reader(ctx, frame, paper, faults)
     # What the text says twice is said once before the verifier reads it, so a rewrite made for
     # it is read like any other.
     paper, twice, _ = said_twice(ctx, frame, paper, faults)
@@ -790,6 +797,7 @@ def settle(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[Paper, dict, li
         paper,
         {
             "rounds": rounds,
+            "reader_edit": edited,
             "said_twice": twice,
             "verifier": {
                 "sentences": report.model_sentences,
@@ -851,7 +859,7 @@ def final_gate(ctx: RunContext, frame: Frame, paper: Paper, faults: Faults, repo
     record: list[dict] = []
     for n in range(1, FINAL_ROUNDS + 1):
         fixable = {pid: ps for pid, ps in located(paper, faults, report).items() if pid}
-        if not fixable:
+        if not fixable or out_of_time(ctx):
             break
         changed = False
         for pid, notes in fixable.items():

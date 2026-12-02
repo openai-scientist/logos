@@ -1,5 +1,6 @@
 """The threats to validity the Writing Bank holds for one paper: those of the design the
-researcher chose, and those the research context ties to the paper's steps. The writing stage's
+researcher chose, those the research context ties to the paper's steps, and those whose signals
+hold for the study (``threat_signals``). The writing stage's
 critics read them as knowledge of where a claim of this design can be wrong; whether one applies
 to this study is theirs to argue from the record, and the judge's to rule (logos spec 15, 2.4).
 A draft entry is a suggestion: it never decides anything by itself."""
@@ -7,6 +8,8 @@ A draft entry is a suggestion: it never decides anything by itself."""
 from __future__ import annotations
 
 from typing import Any
+
+from logos_writing.threat_signals import holding
 
 #: What a critic is given of each threat.
 FIELDS = (
@@ -18,15 +21,19 @@ FIELDS = (
     "reportingFrame",
     "status",
     "verification",
+    "signals",
 )
 
 
-def frame_threats(frame: Any, record_design: str | None = None) -> list[dict[str, Any]]:
+def frame_threats(
+    frame: Any, record_design: str | None = None, facts: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
     """The threats of the run's bank frame (``WritingBankFrame``), each once, with where the bank
-    ties it: the design (``design:<id>``) or a step of the blueprint (``step:<id>``). The design is
-    the one the researcher chose at the frame, else the one the plan chose before the lock
-    (``record_design``, from the result package), when the frame was chosen before the design.
-    Empty for a run without a frame."""
+    ties it: the design (``design:<id>``) or a step of the blueprint (``step:<id>``), or the fact
+    of the study one of its signals holds on (``signal:<fact>``; ``facts``: the study's facts).
+    The design is the one the researcher chose at the frame, else the one the plan chose before
+    the lock (``record_design``, from the result package), when the frame was chosen before the
+    design. Empty for a run without a frame."""
     if frame is None:
         return []
     entries = {e["id"]: e for e in frame.collections.get("threats") or [] if "id" in e}
@@ -45,6 +52,9 @@ def frame_threats(frame: Any, record_design: str | None = None) -> list[dict[str
                 tid = t.get("id") if isinstance(t, dict) else t
                 if tid:
                     tied.setdefault(tid, []).append(f"step:{step.get('id')}")
+    for tid, entry in entries.items():
+        for s in holding(entry, facts or {}):
+            tied.setdefault(tid, []).append(f"signal:{s['fact']}")
     out = []
     for tid, where in tied.items():
         entry = entries.get(tid)

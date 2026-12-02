@@ -640,6 +640,7 @@ def run_checkpoint(
     built breaks hard rules (``failing``, the scorecard's rows of them): only what they name is
     built again, told what fails; None when it cannot place them, and ``build`` runs instead."""
     note: str | None = None
+    notes: list[str] = []
     options, artifacts = build(note)
     n = edits = 0
     while True:
@@ -680,7 +681,11 @@ def run_checkpoint(
         if n == rounds:
             return options[0][1], decision
         n += 1
-        note = decision.note
+        # Every note the researcher gave at this checkpoint is handed on: a rebuild that read
+        # only the last one undid what the one before it had asked for.
+        if decision.note:
+            notes.append(decision.note)
+        note = notes_together(notes)
         failing = [
             r
             for r in decision.scorecard.get("rows", [])
@@ -694,6 +699,18 @@ def run_checkpoint(
                 options, artifacts = mended
                 continue
         options, artifacts = build(note)
+
+
+def notes_together(notes: list[str]) -> str:
+    """The notes a researcher gave at one checkpoint as one note: a single note as it is; more,
+    in the order given, each standing unless a later one says otherwise. "" with none (build it
+    again unchanged)."""
+    if len(notes) < 2:
+        return notes[0] if notes else ""
+    return (
+        "The researcher gave these notes in turn. Each still stands; where two disagree, follow "
+        "the later one. " + " ".join(f"({i}) {n}" for i, n in enumerate(notes, start=1))
+    )
 
 
 #: Every checkpoint whose scorecard and options a step returns, by file-safe key.

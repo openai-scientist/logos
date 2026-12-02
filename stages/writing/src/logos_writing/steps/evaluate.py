@@ -58,6 +58,7 @@ from logos_writing.steps.common import (
     FROZEN,
     GRAPH,
     LABELS,
+    LIMIT_PLAN,
     all_sources,
     ask,
     ceiling_of,
@@ -65,6 +66,7 @@ from logos_writing.steps.common import (
     frame_of,
     ledger_lines,
     package_of,
+    reading_lines,
     research_decision,
     stage_event,
 )
@@ -136,7 +138,11 @@ def approval_problems(
     """Why a claim's wording cannot be approved as it stands."""
     where = st.statement_id
     text = x.approved_text.strip()
-    out = one_sentence_problems(where, text) + frame.text_problems(where, text)
+    # A comparison states its source's figures as the source gives them, here as where it was
+    # first worded: an approval that forbade them took them out of the claim to lock.
+    out = one_sentence_problems(where, text) + frame.text_problems(
+        where, text, statements=[st.statement_id]
+    )
     out += [f"{where}: {p}" for p in typed_verdict_problems(text, frame.ledger)]
     out += [f"{where}: {p}" for p in shared_verdict_problems(text, frame.ledger)]
     out += [f"{where}: {p}" for p in foreign_verdict_problems(text, frame)]
@@ -314,6 +320,12 @@ def plan_view(plan: ArgumentPlan, shown) -> list[str]:
         return [r.source for r in plan.relations if r.target == target and r.kind == kind]
 
     out = ["", "## Argument plan", ""]
+    if plan.refused:
+        # First, where the researcher reads it: a change they sent that was not taken, with why.
+        # Under the checks at the end it went unread, and the same change was sent again.
+        out += ["### Your changes that were not applied", ""]
+        out += [f"- {r}" for r in plan.refused]
+        out += ["", "Each part named above keeps its words from before your change.", ""]
     out.append(
         "Parts marked “inferred” are the run's proposals: accept, reword or drop each one. The "
         "record itself is not changed."
@@ -347,9 +359,6 @@ def plan_view(plan: ArgumentPlan, shown) -> list[str]:
                 ]
                 out += [f"    - response: {line(a)}" for a in answers] or ["    - no response"]
     out += [f"- limitation: {line(i.item_id)}" for i in plan.items if i.role == "limitation"]
-    if plan.refused:
-        out += ["", "### Decisions not applied", ""]
-        out += [f"- {r}" for r in plan.refused]
     out += ["", "### Checks", ""]
     for r in plan.report:
         mark = "pass" if r.passed else ("fails" if r.kind == "H" else "to look at")
@@ -367,8 +376,7 @@ def inconsistencies(ctx: RunContext, pkg, statements: list[dict], claims: Any = 
     from logos_writing.evidence import question_scope
     from logos_writing.question_reading import QUESTION_TABLE, unanswered, unsettled
     from logos_writing.steps.axis import THREAT_TABLE
-    from logos_writing.threat_reading import statement_id as threat_statement
-    from logos_writing.threat_reading import unchecked, undecided
+    from logos_writing.threat_reading import stated_in, unchecked, undecided
 
     out = []
     kept = [e for e in statements if e.get("label") != "OUT"]
@@ -398,7 +406,7 @@ def inconsistencies(ctx: RunContext, pkg, statements: list[dict], claims: Any = 
             f"the threat '{t['name']}' applies ({t['ground']}) and no check of the record tests "
             "it fully, but the plan states it nowhere"
             for t in unchecked(table)
-            if t["status"] == "approved" and threat_statement(t["threat"]) not in held
+            if t["status"] == "approved" and stated_in(t) not in held
         ]
         # An approved threat the record cannot say applies is the researcher's to decide.
         out += [
@@ -408,10 +416,6 @@ def inconsistencies(ctx: RunContext, pkg, statements: list[dict], claims: Any = 
             if t["status"] == "approved"
         ]
     return out
-
-
-#: How each limitation of the locked claims was weighed, and where the paper states it.
-LIMIT_PLAN = "LimitPlan.json"
 
 
 def place_limits(
@@ -425,7 +429,7 @@ def place_limits(
     from logos_writing.limit_weighing import ASIDE_TABLE, weigh_limits
 
     weights, minor = weigh_limits(
-        ask, ctx, statements, cards, ledger_lines(frame.evidence), threat_rows(ctx), comments
+        ask, ctx, statements, cards, reading_lines(frame.evidence), threat_rows(ctx), comments
     )
     if not minor:
         return weights, [], None
@@ -579,7 +583,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 negation=d.negation or old.get("negation", ""),
             )
             return approval_problems(x, st, level, qualifier, frame)
-        out = one_sentence_problems(where, d.text) + frame.text_problems(where, d.text)
+        out = one_sentence_problems(where, d.text) + frame.text_problems(
+            where, d.text, statements=[sid]
+        )
         kept = {k for k, _ in token_keys(d.text)}
         lost = [k for k, _ in token_keys(item.text) if k not in kept]
         if lost:
