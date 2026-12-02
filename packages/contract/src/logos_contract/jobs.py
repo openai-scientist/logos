@@ -300,6 +300,10 @@ class BundleAsk(ContractModel):
     # The smallest number of rows a level of the exposure, or an estimate's own support, may have
     # for the result to leave the runner.
     min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
+    # The columns the dataset recorded as a measurement (a scale or a count), set
+    # by the stage from the dataset's dictionary, never from the code. Such a column has no levels
+    # to count, however few distinct values it has.
+    measured: list[str] = []
 
     @model_validator(mode="after")
     def _purpose_has_its_inputs(self) -> "BundleAsk":

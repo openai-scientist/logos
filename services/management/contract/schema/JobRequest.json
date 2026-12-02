@@ -88,6 +88,14 @@
           "title": "Max Unpacked Bytes",
           "type": "integer"
         },
+        "measured": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Measured",
+          "type": "array"
+        },
         "min_cell": {
           "default": 5,
           "minimum": 1,

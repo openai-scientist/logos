@@ -12,6 +12,7 @@
   "folds": 5,
   "input": null,
   "max_unpacked_bytes": 1500000000,
+  "measured": [],
   "min_cell": 5,
   "outcome": null,
   "purpose": "explore",

@@ -27,6 +27,7 @@ from logos_analysis.frame import writes
 from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import DropRows, MissingCodes, RowFilter, Transform
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
 from logos_contract.jobs import (
     DERIVE_KINDS,
@@ -449,6 +450,11 @@ def _request(
         outcome=outcome,
         exposure=exposure,
         min_cell=settings.min_cell,
+        measured=[
+            str(row["column"])
+            for row in snapshot.dictionary
+            if row.get("column") and row.get("measure") in NUMERIC_MEASURES
+        ],
     )
     return JobRequest(
         kind="bundle",

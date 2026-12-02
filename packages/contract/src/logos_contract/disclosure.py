@@ -139,13 +139,19 @@ def small_cells(obj: Any, min_cell: int) -> list[Finding]:
 
 
 def small_level(
-    column: str, counts: Mapping[Any, int], min_cell: int, *, numeric: bool = False
+    column: str,
+    counts: Mapping[Any, int],
+    min_cell: int,
+    *,
+    numeric: bool = False,
+    measured: bool = False,
 ) -> Finding | None:
     """A finding when a level of a categorical ``column`` has fewer than ``min_cell`` rows, else
     None. ``counts`` maps each level to its number of rows. A column whose every value is a
     number and that has more than ``MAX_LEVELS`` distinct values is a measurement (``numeric``):
-    it has no levels to count."""
-    if numeric and len(counts) > MAX_LEVELS:
+    it has no levels to count. So is a numeric column the dataset recorded as a measurement
+    (``measured``), whatever its count of distinct values."""
+    if numeric and (measured or len(counts) > MAX_LEVELS):
         return None
     for level, n in counts.items():
         if n < min_cell:
