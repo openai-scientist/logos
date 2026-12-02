@@ -1055,7 +1055,10 @@ def _split_step(
     left_out = main_rows is not None and main_rows < used
     if not kept:
         key = "r_split_all_left_out" if left_out else "r_split_all"
-        return say(key, lang, used=fmt(used), main=fmt(main_rows))
+        if key == "r_split_all" and parts.get("exploration"):
+            key = "r_split_all_explored"  # the table's other rows were not in the analyses
+        explored = fmt(parts.get("exploration", 0))
+        return say(key, lang, used=fmt(used), main=fmt(main_rows), explored=explored)
     key = "r_split_left_out" if left_out else "r_split"
     return say(key, lang, by_unit=by_unit, used=fmt(used), kept=fmt(kept), main=fmt(main_rows))
 
@@ -1099,10 +1102,15 @@ def _road_lines(
     if bundle.ended_blind:
         # nothing was computed, so no line may say a result was computed or a hypothesis tested
         lines.append(say("r_road_blind_end", lang))
-    elif plan.hypotheses and all(
-        (h.get("split_choice") or {}).get("kind") == "exploratory_all" for h in plan.hypotheses
+    elif (
+        plan.hypotheses
+        and all(
+            (h.get("split_choice") or {}).get("kind") == "exploratory_all" for h in plan.hypotheses
+        )
+        and (rows := _main_rows(bundle)) is not None
     ):
-        lines.append(say("r_road_exploratory_all", lang))
+        # the rows are those the executed program used, not the rows the choice names
+        lines.append(say("r_road_exploratory_all", lang, rows=fmt(rows)))
     elif not bundle.confirmatory_results:
         lines.append(say("r_road_no_confirmatory", lang))
     else:

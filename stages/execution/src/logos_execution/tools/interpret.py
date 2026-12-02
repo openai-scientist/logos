@@ -30,9 +30,11 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from logos_contract.artifacts.story import MARK
+from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
 from logos_contract.handoff_finding import CLAIM_WORDS
 from logos_engine import Finish, Tool
 from logos_engine.context import RunContext
+from logos_engine.decisions import of_workspace
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, CallSpec, HarnessRule, Workspace
 from logos_engine.harness.calls import call, system_of
@@ -147,7 +149,8 @@ The parts of a reading:
 - rests_on: the one or two assumptions that would change the conclusion if they were wrong (for
   example whether an adjusted column comes before the exposure and the outcome, or is shaped by
   them). For each: who made it (made_by: the researcher, code, the agent, or no_one when nobody
-  stated it; the records of the kind decision say who decided the adjustment); at least two
+  stated it; the records of the kind decision say who decided the adjustment; code sets it from
+  the actor of the records you cite, so cite the record that states the assumption); at least two
   alternatives, each the case and what the result means in that case, citing the specification
   that shows it (the main result, a fork, a test after the unseal); and settles: the observation or
   the researcher's answer that would decide it.
@@ -159,7 +162,9 @@ The parts of a reading:
   ruled_out names, in a line each, a kind the records of
   the run rule out, with the record that does.
 - size: how big the effect is in practice, in the practical-scale fact when the task holds one,
-  against the margin the researcher set (the fact v.<id>.margin).
+  against the margin the researcher set (the fact v.<id>.margin). A fact's unit is its scale: a
+  log-odds or other model coefficient is not a change in the outcome column, so name its scale,
+  and for a change in the outcome use the average marginal effect fact when the task holds one.
 - against_known: the records of the kind study are the evidence cards on the same pair. Say where
   the direction agrees or differs and, where the scale is the same, how the size compares; give a
   candidate reason for a difference. Where the cards cannot be compared, say so.
@@ -517,28 +522,45 @@ def records_of(
                     "kind": CARD,
                     "text": f"an exploratory lead: {lead.column} relates to {lead.target} on the "
                     f"exploration rows; {lead.why or 'no reason recorded'}",
+                    "by": "agent",
                 }
         for i, note in enumerate(hypothesis.get("covariate_notes") or []):
-            own[f"{hid}.decision{i}"] = {"kind": DECISION, "text": str(note)}
+            own[f"{hid}.decision{i}"] = {"kind": DECISION, "text": str(note), "by": "code"}
+        # the adjustment set in force, with the actor its own record names
+        adjusted = in_force(of_workspace(ws, plan.decisions), ADJUSTMENT_SET, hid)
+        if adjusted is not None:
+            own[f"{hid}.adjustment_set"] = {
+                "kind": DECISION,
+                "text": f"the adjustment set of the main program, set by the {adjusted.by}: "
+                f"{', '.join(adjusted.value or []) or 'no column'}. {adjusted.reason}".strip(),
+                "by": adjusted.by,
+            }
         decided = (robustness.get(hid) or {}).get("code_decided") or []
         for i, entry in enumerate(d for d in decided if isinstance(d, dict)):
             own[f"{hid}.code{i}"] = {
+                "by": "code",
                 "kind": DECISION,
                 "text": f"code decided: {entry.get('decision')} Why: {entry.get('reason')} "
                 f"{entry.get('reopen') or ''}".strip(),
             }
         for name in flags.get(hid) or []:
-            own[f"{hid}.{name}"] = {"kind": FLAG, "text": f"code raised the flag {name}"}
+            own[f"{hid}.{name}"] = {
+                "kind": FLAG,
+                "text": f"code raised the flag {name}",
+                "by": "code",
+            }
         grade = grades.get(verdict["experiment_id"]) or {}
         for i, reason in enumerate(grade.get("reasons", [])):
             own[f"{hid}.limit{i}"] = {
                 "kind": LIMIT,
                 "text": f"a limit that bears on the claim: {reason}",
+                "by": "code",
             }
         for i, note in enumerate(grade.get("notes") or []):
             own[f"{hid}.note{i}"] = {
                 "kind": LIMIT,
                 "text": f"a limit that leaves the claim: {note}",
+                "by": "code",
             }
     for entry in listing(ws, rivals.KEY):
         if entry["hypothesis_id"] in found:
@@ -546,6 +568,7 @@ def records_of(
                 "kind": RIVAL,
                 "text": f"the rival {name_of(entry['rival'])}, put forward by "
                 f"{entry['rival'].get('by') or 'the hypothesis stage'}; its test: {finding(entry)}",
+                "by": str(entry["rival"].get("by") or "agent"),
             }
     for hid, cards in (studies or {}).items():
         if hid in found:
@@ -659,7 +682,12 @@ def task_of(task: Task, nonce: str) -> dict[str, Any]:
     for hypothesis, verdict in task.hypotheses:
         hid = hypothesis["id"]
         own = [
-            {"id": rid, "kind": r["kind"], "text": frame(r["text"], nonce)}
+            {
+                "id": rid,
+                "kind": r["kind"],
+                "text": frame(r["text"], nonce),
+                **({"by": r["by"]} if r.get("by") else {}),
+            }
             for rid, r in list(task.records.get(hid, {}).items())[:MAX_RECORDS]
         ]
         hypotheses.append(
@@ -944,6 +972,26 @@ def _quoted(texts: Iterator[str], facts: dict[str, dict[str, Any]]) -> list[dict
     return [{"key": k, **facts[k]} for k in keys if k in facts]
 
 
+def _made_by(a: _Assumption, records: dict[str, dict[str, str]]) -> MadeBy:
+    """Who made an assumption, from the actor of the records it cites, not from the model's word:
+    the researcher only when a cited record is theirs, else the agent when a cited record is
+    not code's, else code. A record with no actor (a result, a study) says nothing. When no cited
+    record names an actor the model's word cannot be checked: ``agent`` and ``no_one`` stand, and
+    ``researcher`` or ``code`` becomes ``no_one``. The model's own ``no_one`` always stands, since
+    it says nobody stated the assumption."""
+    if a.made_by == "no_one":
+        return "no_one"
+    cited = {*a.refs, *(ref for alt in a.alternatives for ref in alt.refs)}
+    actors = {
+        str(by) for ref in cited if (by := (records.get(ref) or {}).get("by")) is not None
+    }
+    if "researcher" in actors:
+        return "researcher"
+    if actors:
+        return "agent" if actors - {"code"} else "code"
+    return "agent" if a.made_by == "agent" else "no_one"
+
+
 def published(task: Task, answer: _Answer) -> dict[str, Any]:
     """The object: each unit that passed every blocking check, each that did not named in its
     reading's ``not_published`` and in the findings, and each word to review as a finding."""
@@ -991,7 +1039,7 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
         out: dict[str, Any] = {
             "hypothesis_id": hid,
             "rests_on": [
-                a.model_dump(mode="json")
+                {**a.model_dump(mode="json"), "made_by": _made_by(a, task.records.get(hid, {}))}
                 for i, a in enumerate(reading.rests_on)
                 if kept(RESTS_ON, i)
             ],

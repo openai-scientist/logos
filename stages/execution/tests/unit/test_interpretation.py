@@ -129,6 +129,41 @@ def test_a_digit_inside_a_column_name_of_the_table_is_no_number(done):
     assert not any("number outside a mark" in f.text for f in named)
 
 
+def test_who_made_an_assumption_comes_from_the_records_it_cites_not_the_model(done):
+    from logos_execution.tools.interpret import DECISION, published, task_for
+
+    ctx, ws = done
+    task = task_for(ctx, ws)
+    hid = mains(ws)[0][0]["id"]
+    own = task.records[hid]
+    # a record with an actor, and a result, which names none
+    code_ref = next(r for r, v in sorted(own.items()) if v.get("by") == "code")
+    result_ref = next(r for r, v in sorted(own.items()) if not v.get("by"))
+    own[f"{hid}.said"] = {"kind": DECISION, "text": "the researcher set it", "by": "researcher"}
+
+    def maker(cited: str) -> str:
+        raw = good_answer(ws)
+        raw["readings"][0]["rests_on"] = [
+            {
+                "assumption": "An adjusted column comes before the exposure.",
+                "made_by": "researcher",  # the model's word, which code does not take
+                "alternatives": [
+                    {"case": "It does.", "reading": "The estimate stands.", "refs": [result_ref]},
+                    {"case": "It does not.", "reading": "It moves.", "refs": [result_ref]},
+                ],
+                "settles": "The researcher's answer on the order.",
+                "refs": [cited],
+            }
+        ]
+        del raw["readings"][0]["left_out"]["rests_on"]
+        out = published(task, _Answer.model_validate(raw))
+        return out["readings"][0]["rests_on"][0]["made_by"]
+
+    assert maker(code_ref) == "code"  # no cited record is the researcher's
+    assert maker(result_ref) == "no_one"  # no cited record names an actor: the word is unchecked
+    assert maker(f"{hid}.said") == "researcher"  # control: a cited researcher record is
+
+
 def test_a_reason_that_is_published_holds_no_mark(done):
     ctx, ws = done
     from logos_execution.tools.interpret import published, task_for

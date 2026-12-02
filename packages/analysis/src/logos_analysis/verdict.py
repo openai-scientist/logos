@@ -641,8 +641,8 @@ def judge_claim(
             value = EXPLORATORY
             codes.insert(0, EXPLORATORY_ALL)
             parts[0] = (
-                "exploratory: consistent with the hypothesis on all rows, not confirmed; no part "
-                "was held back to test it"
+                "exploratory: consistent with the hypothesis on the rows analysed, not confirmed; "
+                "no part was held back to test it"
                 + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
         elif weak:

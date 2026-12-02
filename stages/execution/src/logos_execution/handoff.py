@@ -358,6 +358,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         reviews=review_notes(ws.get(REVIEW), plan.open_gaps),
         records=records,
         question=(case.get("problem") or {}).get("text") or None,
+        question_by=(case.get("problem") or {}).get("source"),
     )
     verdicts, step = settled_steps(bundle.verdicts, findings, plan.hypotheses)
     records = step_records(ws, records, findings)

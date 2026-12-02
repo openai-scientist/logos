@@ -29,6 +29,21 @@ _REASON_KIND = (
 _ESTIMATE_FIELDS = ("value", "ci_low", "ci_high", "p_value", "n_used")
 
 
+_SCALED = frozenset({"value", "ci_low", "ci_high", "ci90_low", "ci90_high", "se"})
+
+
+def _unit(estimate: dict[str, Any], field: str) -> str:
+    """The scale of an estimate's number, as the result states it (``log_odds_ratio``, ...), so a
+    reading cannot pass a coefficient off as a change in the outcome itself."""
+    return str(estimate.get("metric") or "") if field in _SCALED else ""
+
+
+def _marginal_unit(marginal: dict[str, Any], field: str) -> str:
+    if field not in _SCALED:
+        return ""
+    return f"average marginal effect ({marginal.get('kind') or 'change'}), on the probability scale"
+
+
 def _kind(reason: str) -> Validity:
     return next(
         (kind for start, kind in _REASON_KIND if reason.startswith(start)),
@@ -46,7 +61,7 @@ def _verdict(b: StoryBuilder, verdict: dict[str, Any], grade: dict[str, Any], re
         b.fact(f"{p}.certainty_cell", cell, source)
     if estimate := result.get("estimate"):
         for field in _ESTIMATE_FIELDS:
-            b.fact(f"{p}.{field}", estimate.get(field), source)
+            b.fact(f"{p}.{field}", estimate.get(field), source, unit=_unit(estimate, field))
     if grade:
         b.fact(f"{p}.grade", grade["grade"], source)
         if computation := grade.get("computation"):
@@ -105,7 +120,13 @@ def _specifications(b: StoryBuilder, ws: Workspace, main_ids: set[str]) -> None:
             continue
         own = {k: v for k, v in entry.items() if not (rid in main_ids and k == "estimate")}
         for path, number in _numbers(own):
-            b.fact(f"v.{hid}.r.{rid}.{path}", number, f"result:{rid}")
+            head, _, field = path.rpartition(".")
+            unit = ""
+            if head == "estimate" and isinstance(entry.get("estimate"), dict):
+                unit = _unit(entry["estimate"], field)
+            elif head == "marginal_effect" and isinstance(entry.get("marginal_effect"), dict):
+                unit = _marginal_unit(entry["marginal_effect"], field)
+            b.fact(f"v.{hid}.r.{rid}.{path}", number, f"result:{rid}", unit=unit)
     for hid, found in mapping(ws, "evalues").items():
         if isinstance(found, dict):
             for path, number in _numbers(found):

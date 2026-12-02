@@ -993,6 +993,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Cả {used} dòng được dùng cho các phân tích đã lên kế hoạch và không dòng nào được giữ "
         "lại.",
     ),
+    "r_split_all_explored": (
+        "- The {used} rows of the confirmation part went to the planned analyses; the other "
+        "{explored} rows were explored earlier and are not in them. No rows were kept back.",
+        "- {used} dòng của phần xác nhận được dùng cho các phân tích đã lên kế hoạch; {explored} "
+        "dòng còn lại đã được khám phá trước đó và không nằm trong đó. Không dòng nào được giữ "
+        "lại.",
+    ),
     "r_split_all_left_out": (
         "- The part held {used} rows; the plan left some out, so the main analysis used {main} "
         "rows. No rows were kept back.",
@@ -1045,12 +1052,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "dừng lần chạy, và các khoảng trống của giai đoạn nói rõ là kiểm tra nào.",
     ),
     "r_road_exploratory_all": (
-        "- A confirmation part was drawn, but the researcher chose all rows, exploratory, "
-        "before any confirmation value was read. Code computed every planned result from the "
-        "locked plan on every row; no result is a confirmation.",
-        "- Một phần xác nhận đã được chia, nhưng nhà nghiên cứu chọn dùng mọi dòng ở chế độ khám "
-        "phá trước khi đọc bất kỳ giá trị xác nhận nào. Mã tính mọi kết quả đã lên kế hoạch từ "
-        "kế hoạch đã khóa trên mọi dòng; không kết quả nào là xác nhận.",
+        "- A confirmation part was drawn, but the researcher chose to treat the result as "
+        "exploratory. Code computed every planned result from the locked plan on the {rows} rows "
+        "the planned program reads (the confirmation part of the split); no result is a "
+        "confirmation.",
+        "- Một phần xác nhận đã được chia, nhưng nhà nghiên cứu chọn coi kết quả là khám phá. Mã "
+        "tính mọi kết quả đã lên kế hoạch từ kế hoạch đã khóa trên {rows} dòng mà chương trình "
+        "đã lên kế hoạch đọc (phần xác nhận của lần chia); không kết quả nào là xác nhận.",
     ),
     "r_road_no_confirmatory": (
         "- No planned confirmatory result was computed in this run, so no result here was kept "
