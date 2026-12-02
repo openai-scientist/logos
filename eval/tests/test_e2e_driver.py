@@ -941,6 +941,14 @@ def test_the_simulated_researcher_gives_no_answer_without_a_usable_default() -> 
     assert researcher.log[-1]["could_not"]
     declared = researcher.answer({**gate, "default_option_id": "approve"}, "dataset")
     assert declared == {"action": "answer", "option_id": "approve"}
+    # a default that asks for typed words is never sent empty
+    typed = {**gate, "options": [{"option_id": "other"}, {"option_id": "skip"}]}
+    assert researcher.answer({**typed, "default_option_id": "other"}, "dataset") == {
+        "action": "answer",
+        "option_id": "skip",
+    }
+    assert researcher.answer({**typed, "options": [{"option_id": "other"}],
+                              "default_option_id": "other"}, "dataset") is None
 
 
 def test_e2e_a_gate_the_simulated_researcher_cannot_answer_ends_the_trial_once_with_the_reason(
@@ -1062,6 +1070,64 @@ def test_the_simulated_researcher_answers_only_the_requested_timing_subjects() -
         "option_id": "answer",
         "params": {"work hours before quality score": "changed", "machine age": "before"},
     }
+
+
+@pytest.mark.parametrize(
+    ("gate", "meant", "expected"),
+    [
+        # the timing gate of a live run, its prompt cut at 800 characters: a list line cut short
+        # and a column only the option names are still answered
+        (
+            "timing",
+            None,
+            {
+                "option_id": "answer",
+                "params": {
+                    "machine_age_band": "before",
+                    "operator_tenure_years": "before",
+                    "baseline_flagged_for_review": "changed",
+                },
+            },
+        ),
+        # the reading of the lock objection puts the column where the researcher meant: recorded
+        ("confirm_reading", "after", {"option_id": "record"}),
+        # a positive control: the reading puts it on the other side, so it is not what it meant
+        ("confirm_reading", "before", {"option_id": "not_meant"}),
+    ],
+)
+def test_the_simulated_researcher_answers_the_gates_of_a_live_run_as_one_who_knows_the_task(
+    gate: str, meant: str | None, expected: dict[str, Any]
+) -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    gates = json.loads((FIXTURES.parent / "researcher_gates.json").read_text(encoding="utf8"))
+    columns = [
+        "maintenance_hours",
+        "output_quality",
+        "machine_age_band",
+        "baseline_flagged_for_review",
+        "operator_tenure_years",
+    ]
+    researcher = Researcher(
+        question={"exposure": "maintenance_hours", "outcome": "output_quality"},
+        columns=columns,
+        knowledge=Knowledge(
+            orders={
+                "machine_age_band": "before",
+                "operator_tenure_years": "before",
+                "baseline_flagged_for_review": "changed",
+            }
+        ),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    if meant:
+        researcher.objected = [
+            {"text": "", "subject": "baseline_flagged_for_review", "word": meant}
+        ]
+    body = researcher.answer(gates[gate], "experiment_design")
+    assert body == {"action": "answer", **expected}
 
 
 @pytest.mark.parametrize(

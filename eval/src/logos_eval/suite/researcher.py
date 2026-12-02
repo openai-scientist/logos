@@ -27,6 +27,8 @@ APPROVE, REJECT, OTHER = "approve", "reject", "other"
 STATE, SKIP = "state", "skip"
 ANSWER = "answer"
 NOT_KNOWN = "unknown"
+#: The options of the question that restates what the researcher said and asks to record it.
+NOT_MEANT, RECORD = "not_meant", "record"
 #: The actions the engines name on the questions this researcher answers, in any language.
 TIMING = "experiment_design.confirm_timing"
 MARGIN = "experiment_design.ask_margin"
@@ -119,6 +121,9 @@ class Researcher:
     #: The values of its table's columns (``extent_of``): it brought the table and knows them.
     extent: dict[str, dict[str, Any]] = field(default_factory=dict)
     log: list[dict[str, Any]] = field(default_factory=list)
+    #: What it said at its last objection at the lock, which the next "this is what I understood"
+    #: question asks it to confirm: ``text``, and for a column's order its ``subject`` and ``word``.
+    objected: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_truth(
@@ -214,8 +219,23 @@ class Researcher:
                 "why": "this is the question the study was set up to answer",
             }
             return {"action": "answer", "option_id": STATE, "params": params}, "own question", None
+        if {NOT_MEANT, RECORD} <= set(options):
+            return self._confirm_reading(prompt)
         if action == TIMING and ANSWER in options:
-            listed = set(TIMING_LINE.findall(prompt))
+            # the gate shows at most a few hundred characters: a list line cut short still starts
+            # with its column, and the option that takes the proposed orders names the columns
+            # it proposes
+            starts = [
+                c
+                for line in prompt.split("\n")
+                if line.startswith("- ")
+                for c in self.columns
+                if re.match(rf"{re.escape(c)}(?!\w)", line[2:])
+            ]
+            proposed = self.named(
+                " ".join(str(o.get("description") or "") for o in options.values())
+            )
+            listed = set(TIMING_LINE.findall(prompt)) | set(starts) | set(proposed)
             known = {c: w for c, w in self.knowledge.orders.items() if c in listed}
             pair = f"{q['exposure']} before {q['outcome']}"
             if pair in listed and (order := self.knowledge.orders.get(q["outcome"])):
@@ -235,9 +255,9 @@ class Researcher:
         if action == MARGIN:
             pair = {q["exposure"], q["outcome"]} <= set(self.named(prompt))
             if self.knowledge.margin_sd is None or not pair or OTHER not in options:
-                choice = NOT_KNOWN if NOT_KNOWN in options else gate.get("default_option_id")
+                said = {"action": "answer", "option_id": NOT_KNOWN}
                 return (
-                    {"action": "answer", "option_id": choice},
+                    said if NOT_KNOWN in options else self._recommended(gate),
                     "no margin in mind for this pair",
                     None,
                 )
@@ -279,6 +299,15 @@ class Researcher:
         records = [r for r in (gate.get("data") or {}).get("records") or [] if isinstance(r, dict)]
         if records and OTHER in options and (wrong := self._contradicted(records)):
             said = " ".join(f"{r['id']}: {words}" for r, words in wrong)
+            self.objected = [
+                {
+                    "text": words,
+                    "subject": r.get("subject") if r.get("kind") == "column_time" else None,
+                    "word": "after" if self.knowledge.orders.get(r.get("subject")) == "changed"
+                    else "before",
+                }
+                for r, words in wrong
+            ]
             return (
                 {"action": "answer", "option_id": OTHER, "text": said},
                 f"records that contradict what it knows: {[r['id'] for r, _ in wrong]}",
@@ -314,6 +343,39 @@ class Researcher:
                 "adjustment set, the rows or the form of the exposure against what it knows",
             )
         return self._recommended(gate), "nearest option: the recommended one", None
+
+    def _confirm_reading(self, prompt: str) -> tuple[dict[str, Any], str, str | None]:
+        """The question that restates what the researcher said and asks to record it: ``record``
+        unless the restatement puts a column on the other side of the exposure than it meant;
+        ``not_meant`` then, and when it said nothing to restate. The gate shows a few hundred
+        characters, so a line it cut off cannot contradict it. The only words it reads are the
+        column's name and the order words it said itself."""
+        objected, self.objected = self.objected, []
+        if not objected:
+            return (
+                {"action": "answer", "option_id": NOT_MEANT},
+                "it said nothing at the lock that this reading could be of",
+                None,
+            )
+        for said in objected:
+            if said["subject"]:
+                # the line of the reading that names the column, without the words it quotes
+                line = next((x for x in prompt.split("\n") if said["subject"] in x), "")
+                line = re.sub(r"\"[^\"]*\"", "", line)
+                opposite = "before" if said["word"] == "after" else "after"
+                if re.search(rf"\b{opposite}\b", line) and not re.search(
+                    rf"\b{said['word']}\b", line
+                ):
+                    return (
+                        {"action": "answer", "option_id": NOT_MEANT},
+                        f"the reading puts {said['subject']} {opposite}, it meant {said['word']}",
+                        None,
+                    )
+        return (
+            {"action": "answer", "option_id": RECORD},
+            "the reading does not contradict what it said",
+            None,
+        )
 
     def _contradicted(self, records: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
         """The records of the lock question's data that contradict what the researcher knows,
@@ -399,7 +461,11 @@ class Researcher:
     def _recommended(self, gate: dict[str, Any]) -> dict[str, Any] | None:
         """The option the question declares as its default; ``None`` (no answer, the question
         stays open and the log says so) when it declares none that it offers. The first option is
-        never a stand-in: at the lock it is the objection."""
+        never a stand-in: at the lock it is the objection. A default that asks for typed words
+        (``other``) is not an answer without them: the researcher says it does not know, or
+        skips, when the question offers that, else leaves the question open."""
         options = [o.get("option_id") for o in gate.get("options") or []]
         choice = gate.get("default_option_id")
+        if choice == OTHER:
+            choice = next((o for o in (NOT_KNOWN, SKIP) if o in options), None)
         return {"action": "answer", "option_id": choice} if choice in options else None
