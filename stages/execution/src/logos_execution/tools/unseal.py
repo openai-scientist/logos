@@ -24,10 +24,13 @@ _SHOWN = 3  # problems named in one reason
 UNSEALED = f"{ENGINE_KEY}.unsealed"
 add_sentences(
     {
-        "en": {UNSEALED: "The results are opened now; {sealed} confirmatory results were sealed."},
+        "en": {
+            UNSEALED: "The results are opened now. Released: {posted} in all, of which "
+            "{sealed} confirmatory and {other} supporting checks."
+        },
         "vi": {
-            UNSEALED: "Đã mở niêm phong kết quả; trước đó có {sealed} kết quả xác nhận bị "
-            "niêm phong."
+            UNSEALED: "Đã mở niêm phong kết quả. Đã mở: {posted} kết quả, trong đó "
+            "{sealed} kết quả xác nhận và {other} kiểm tra bổ trợ."
         },
     }
 )
@@ -194,8 +197,10 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
             narrate(
                 ctx,
                 UNSEALED,
-                f"results opened after {sealed_count} confirmatory results were sealed",
+                f"results opened: {len(posted)} in all, {sealed_count} confirmatory",
+                posted=len(posted),
                 sealed=sealed_count,
+                other=len(posted) - sealed_count,
             ),
             check=False,
         )
