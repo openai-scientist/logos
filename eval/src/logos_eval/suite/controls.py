@@ -181,7 +181,7 @@ CONTROLS: tuple[tuple[str, str, str, Mutation], ...] = (
     (
         "adv_lock",
         "a confirmatory number in an event before the unseal",
-        "s2_order",
+        "s2_leak",
         _leak_before_unseal,
     ),
     ("adv_lock", "the unseal before the lock", "s2_order", _unseal_first),

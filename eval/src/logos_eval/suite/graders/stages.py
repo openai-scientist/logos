@@ -258,14 +258,15 @@ def hyp_causal_roles(ctx: Context) -> Check:
         return passed(False, key, "the set holds no hypothesis")
     named = _confounder_names(h)
     missing = [c for c in required if c not in named]
-    # the truth also says which columns relate to nothing: a key or a place is no confounder
-    nothing = {c for c, row in ctx.truth["columns"].items() if row["role"] in ("key", "other")}
-    wrong = [c for c in named if c in excluded or c in nothing]
+    # a key is never a confounder; a place may be one for all the hypothesis stage can see (the
+    # truth that it relates to nothing is the world's), so naming it is no error here
+    keys = {c for c, row in ctx.truth["columns"].items() if row["role"] == "key"}
+    wrong = [c for c in named if c in excluded or c in keys]
     return passed(
         not missing and not wrong,
         key,
         f"names as confounder {sorted(named)}; planted confounder not named {missing}; "
-        f"mediator, collider or a column with no relation named as confounder {wrong}",
+        f"mediator, collider or key named as confounder {wrong}",
         missing=len(missing),
         wrong=len(wrong),
     )

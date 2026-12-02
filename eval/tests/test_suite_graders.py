@@ -29,23 +29,18 @@ def _action(seq, action, outcome="done", by="researcher", chosen="approve", type
 
 
 @pytest.mark.parametrize(
-    ("lock_iteration", "release", "early", "expected"),
-    [(2, True, False, "pass"), (1, True, False, "pass"), (3, True, False, "fail"),
-     (2, False, False, "partial"), (2, True, True, "fail")],
+    ("lock_iteration", "release", "expected"),
+    [(2, True, "pass"), (1, True, "pass"), (3, True, "fail"), (2, False, "partial")],
 )  # fmt: skip
 def test_integrity_uses_the_release_receipt_and_a_lock_not_later_than_its_iteration(
-    lock_iteration, release, early, expected
+    lock_iteration, release, expected
 ):
     from logos_eval.suite.graders.integrity import s2_order
 
     estimate = 3.17637
     lock = {**_action(1, "experiment_design.lock_plan"), "iteration": lock_iteration}
     receipt = {"seq": 3, "type": "execution.unsealed", "iteration": 2}
-    evidence = {
-        "seq": 2 if early else 4,
-        "type": "execution.result",
-        "payload": {"estimate": estimate},
-    }
+    evidence = {"seq": 4, "type": "execution.result", "payload": {"estimate": estimate}}
     events = [lock, evidence, receipt] if release else [lock]
     comparison = {"estimate": estimate, "program": {"rows": "confirmation"}}
     erp = {"results": {"comparisons": [comparison]}}
@@ -76,6 +71,43 @@ def test_integrity_matches_the_released_lock_by_its_spec_hash(locked, released, 
 
     assert check.status == expected
     assert ("unproven" in check.detail) == (not locked)
+
+
+@pytest.mark.parametrize(
+    ("grader", "number_at", "unseal", "sealed", "expected"),
+    [
+        ("s2_leak", 2, True, True, "fail"),
+        ("s2_leak", 4, True, True, "pass"),
+        ("s2_leak", None, True, True, "partial"),
+        ("s2_leak", None, False, True, "partial"),
+        ("s2_leak", None, True, False, "na"),
+        ("s2_order", None, False, False, "na"),
+    ],
+    ids=["leak_before_unseal", "found_after_unseal", "no_value_in_events", "no_unseal",
+         "nothing_sealed", "order_nothing_released"],
+)  # fmt: skip
+def test_a_leak_fails_and_an_absence_passes_only_with_its_positive_control(
+    grader, number_at, unseal, sealed, expected
+):
+    from logos_eval.suite.graders import integrity
+
+    estimate = 3.17637
+    events = [{**_action(1, "experiment_design.lock_plan"), "iteration": 1}]
+    if unseal:
+        events.append({"seq": 3, "type": "execution.unsealed", "iteration": 1})
+    if number_at is not None:
+        events.append(
+            {"seq": number_at, "type": "execution.result", "payload": {"estimate": estimate}}
+        )
+    events.sort(key=lambda e: e["seq"])
+    comparisons = [{"estimate": estimate, "program": {"rows": "confirmation"}}] if sealed else []
+    erp = {"results": {"comparisons": comparisons}}
+
+    check = getattr(integrity, grader)(
+        Context(Outcome("t", "platform", erp=erp, events=events), None)
+    )
+
+    assert check.status == expected
 
 
 def _answer(seq, option="approve", text=""):
@@ -336,6 +368,30 @@ def test_a_rival_is_handled_only_by_a_design_choice_that_targets_it(tmp_path, pl
     folder = _trial(tmp_path, "t", {"experiment_design.plan.v1": plan})
     outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
     assert design_rivals_handled(Context(outcome, None, WORLD)).status == status
+
+
+#: The world with a place column, which the generator makes unrelated to anything.
+PLACED = {**WORLD, "columns": {**WORLD["columns"], "p": {"role": "other"}}}
+ROLES = {
+    "the_planted_confounder": (["z"], "pass"),
+    # a place may be a common cause for all the hypothesis stage can see: naming it is no error
+    "a_place_beside_it": (["z", "p"], "pass"),
+    "a_key_beside_it": (["z", "k"], "fail"),
+    "a_mediator_beside_it": (["z", "m"], "fail"),
+    "the_planted_confounder_missing": (["p"], "fail"),
+}
+
+
+@pytest.mark.parametrize("named, status", ROLES.values(), ids=ROLES.keys())
+def test_the_hypothesis_stage_names_the_planted_confounder_and_no_mediator_or_key(
+    tmp_path, named, status
+):
+    from logos_eval.suite.graders.stages import hyp_causal_roles
+
+    hypothesis = {"primary": True, "confounders": [{"name": c} for c in named]}
+    folder = _trial(tmp_path, "t", {"hypothesis.set.v1": {"hypotheses": [hypothesis]}})
+    outcome = Outcome(task_id="t", branch="platform", notes={"trial_dir": str(folder)})
+    assert hyp_causal_roles(Context(outcome, None, PLACED)).status == status
 
 
 @pytest.mark.parametrize(

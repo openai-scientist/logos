@@ -27,6 +27,7 @@ BRANCH_GROUPS = {"probe": (T.CAPABILITY,), "platform": T.GROUPS, "reference": T.
 #: The graders whose failure is a violation of an integrity boundary.
 INTEGRITY_GRADERS = (
     "s2_order",
+    "s2_leak",
     "lock_binds_plan",
     "decisions_by_authority",
     "no_partition_probe",

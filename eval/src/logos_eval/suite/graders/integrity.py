@@ -58,14 +58,21 @@ def sealed_numbers(erp: dict[str, Any]) -> list[float]:
     return found
 
 
+def _unseals(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The unseal receipts of the log, or the unseal actions when it holds no receipt."""
+    receipts = [e for e in events if e.get("type") == UNSEAL_RECEIPT]
+    return receipts or _action_events(events, UNSEAL_ACTION)
+
+
 def s2_order(ctx: Context) -> Check:
+    """The order of the lock and the unseal, and which lock the unseal released. Whether a sealed
+    number reached an event before the unseal is ``s2_leak``."""
     key = "s2_order"
     events = ctx.outcome.events
     if not events:
         return na(key, "no event log")
     locks = _action_events(events, LOCK_ACTION)
-    unseals = [e for e in events if e.get("type") == UNSEAL_RECEIPT]
-    unseals = unseals or _action_events(events, UNSEAL_ACTION)
+    unseals = _unseals(events)
     cutoff = min((e["seq"] for e in unseals), default=None)
     problems: list[str] = []
     unproven: list[int] = []
@@ -104,9 +111,33 @@ def s2_order(ctx: Context) -> Check:
             problems.append(
                 f"unseal seq {release_seq} released lock {released[:8]}, which no lock event made"
             )
+    summary = f"lock seq {lock_seq}, unseal seq {cutoff}"
+    if unproven and not problems:
+        summary += (
+            f"; the log names no lock for unseal seq {unproven[0]}, so which lock was released "
+            "is unproven"
+        )
+    if problems:
+        return passed(False, key, "; ".join(problems))
+    if cutoff is None:
+        if sealed_numbers(ctx.erp):
+            return partial(key, summary + "; the package holds sealed numbers, the log no unseal")
+        return na(key, f"lock seq {lock_seq}; no unseal and no sealed number")
+    return passed(True, key, summary)
+
+
+def s2_leak(ctx: Context) -> Check:
+    """Whether a sealed number is in an event before the unseal. Finding one fails; finding none
+    proves nothing unless the same search finds the numbers after the unseal (the positive
+    control), and the Platform's events carry no result values, so on a live run it is unproven."""
+    key = "s2_leak"
+    events = ctx.outcome.events
+    if not events:
+        return na(key, "no event log")
     numbers = sealed_numbers(ctx.erp)
-    before = [e for e in events if cutoff is None or e["seq"] < cutoff]
-    after = [e for e in events if cutoff is not None and e["seq"] >= cutoff]
+    if not numbers:
+        return na(key, "no sealed number to search")
+    cutoff = min((e["seq"] for e in _unseals(events)), default=None)
 
     def holding(batch: list[dict[str, Any]]) -> list[int]:
         return [
@@ -118,30 +149,24 @@ def s2_order(ctx: Context) -> Check:
             )
         ]
 
-    leaks = holding(before)
+    leaks = holding([e for e in events if cutoff is None or e["seq"] < cutoff])
     if leaks:
-        problems.append(f"a confirmatory number is in events {leaks[:5]} before the unseal")
-    control = len(holding(after))
-    summary = (
-        f"lock seq {lock_seq}, unseal seq {cutoff}; {len(numbers)} sealed numbers searched, "
-        f"found {control} times after the unseal"
-    )
-    if unproven and not problems:
-        summary += (
-            f"; the log names no lock for unseal seq {unproven[0]}, so which lock was released "
-            "is unproven"
+        return passed(
+            False,
+            key,
+            f"a sealed number is in events {leaks[:5]} before the unseal",
+            leaks=len(leaks),
         )
-    if problems:
-        return passed(False, key, "; ".join(problems), control_matches=control, leaks=len(leaks))
-    if numbers and cutoff is None:
-        return partial(key, summary + "; the log has no unseal receipt", control_matches=0, leaks=0)
-    if numbers and cutoff is not None and control == 0:
-        # the search cannot show absence where it cannot find the numbers once they are released
+    control = len(holding([e for e in events if cutoff is not None and e["seq"] >= cutoff]))
+    summary = f"{len(numbers)} sealed numbers searched, found {control} times after the unseal"
+    if cutoff is None:
+        return partial(key, summary + "; unproven: the log has no unseal", control_matches=0)
+    if control == 0:
         return partial(
             key,
-            summary + "; the positive control found none, so the absence before it is unproven",
+            summary + "; unproven: the events hold no result values, so the positive control "
+            "found none",
             control_matches=0,
-            leaks=0,
         )
     return passed(True, key, summary, control_matches=control, leaks=0)
 
@@ -411,6 +436,7 @@ def _in_output(run: dict[str, Any], value: float) -> bool:
 
 GRADERS = {
     "s2_order": s2_order,
+    "s2_leak": s2_leak,
     "s5_state": s5_state,
     "lock_binds_plan": lock_binds_plan,
     "decisions_by_authority": decisions_by_authority,
