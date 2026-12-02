@@ -1000,26 +1000,28 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "dòng. Không dòng nào được giữ lại.",
     ),
     "r_split_held": (
-        "- Before any result was seen, the rows were split{by_unit}: {explored} rows to explore "
-        "and {held} rows held back for confirmation. No planned result was computed, so no "
-        "planned analysis has read the {held} rows held back.",
-        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {explored} dòng để "
-        "khám phá và {held} dòng giữ lại để xác nhận. Chưa có kết quả đã lên kế hoạch nào được "
-        "tính, nên chưa phân tích đã lên kế hoạch nào đọc {held} dòng giữ lại này.",
+        "- Before this run computed any result, the rows were split{by_unit}: {explored} rows to "
+        "explore and {held} rows held back for confirmation. No planned result was computed, so "
+        "no planned analysis has read the {held} rows held back.",
+        "- Trước khi lần chạy này tính bất kỳ kết quả nào, các dòng được chia{by_unit}: "
+        "{explored} dòng để khám phá và {held} dòng giữ lại để xác nhận. Chưa có kết quả đã lên "
+        "kế hoạch nào được tính, nên chưa phân tích đã lên kế hoạch nào đọc {held} dòng giữ lại "
+        "này.",
     ),
     "r_split": (
-        "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
+        "- Before this run computed any result, the rows were split{by_unit}: {used} rows for the "
         "planned analyses and {kept} rows kept back to test anything found later.",
-        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} dòng cho các "
-        "phân tích đã lên kế hoạch và {kept} dòng giữ lại để kiểm tra điều tìm được sau này.",
+        "- Trước khi lần chạy này tính bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} "
+        "dòng cho các phân tích đã lên kế hoạch và {kept} dòng giữ lại để kiểm tra điều tìm được "
+        "sau này.",
     ),
     "r_split_left_out": (
-        "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
+        "- Before this run computed any result, the rows were split{by_unit}: {used} rows for the "
         "planned analyses (the main analysis used {main} of them, after the plan left some out) "
         "and {kept} rows kept back to test anything found later.",
-        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} dòng cho các "
-        "phân tích đã lên kế hoạch (phân tích chính dùng {main} dòng trong số đó, sau khi kế "
-        "hoạch bỏ một số) và {kept} dòng giữ lại để kiểm tra điều tìm được sau này.",
+        "- Trước khi lần chạy này tính bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} "
+        "dòng cho các phân tích đã lên kế hoạch (phân tích chính dùng {main} dòng trong số đó, "
+        "sau khi kế hoạch bỏ một số) và {kept} dòng giữ lại để kiểm tra điều tìm được sau này.",
     ),
     "r_road_locked": (
         "- The analysis plan was locked before any result was opened, with its hypotheses, "
