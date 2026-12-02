@@ -1566,8 +1566,10 @@ async def _ask_until_met(
             state.limited.pop(item.key, None)
         return status, ""
     made = pipeline.entries()[before:]
-    if not made:
-        return None  # the call made no gate (it failed): the item goes on as stuck
+    if not any(e.gate_id or e.options for e in made):
+        # no question was put (the call failed, or was refused unasked as a proposal the
+        # researcher refused too often): the item goes on as stuck instead of being asked again
+        return None
     return status, item.key if any(e.typed for e in made) else ""
 
 
