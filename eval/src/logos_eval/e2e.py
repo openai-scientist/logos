@@ -293,11 +293,12 @@ class Platform:
         mode: str = "light",
         pipeline: str = FULL_PIPELINE,
         documentation_file_ids: list[str] | None = None,
+        intent: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         body = {
             "pipeline": pipeline,
             "problem": problem,
-            "intent": INTENT,
+            "intent": intent or INTENT,
             "dataset_version_id": version_id,
             "domains": domains,
             "interaction_mode": mode,
@@ -565,6 +566,9 @@ class Config:
     unseal: str | None = None
     #: Answers a gate in place of ``decide``: ``(gate, stage_key) -> (body, rule)``.
     answerer: Callable[[dict[str, Any], str], tuple[dict[str, Any], str]] | None = None
+    #: The researcher's intent: ``explore_dataset`` starts from the data and a topic, with no
+    #: question stated beforehand.
+    intent: dict[str, str] = field(default_factory=lambda: dict(INTENT))
 
 
 @dataclass
@@ -1109,6 +1113,7 @@ def start(
         config.mode,
         config.pipeline,
         [platform.upload_file(record.project_id, documentation)] if documentation else None,
+        config.intent,
     )
     if run.get("pipeline_key") != config.pipeline:
         raise PlatformError(0, "WRONG_PIPELINE", f"the run uses {run.get('pipeline_key')!r}")

@@ -89,6 +89,11 @@ class Task:
     runs: tuple[str, ...] = ()
     #: The file that holds the topic of a real-data task, relative to the data root's parent.
     topic_file: str | None = None
+    #: What the researcher says they want: ``explore_dataset`` starts from the data and a topic with
+    #: no question stated, ``explain`` is the default.
+    intent_kind: str = "explain"
+    #: The interaction mode of the run: ``auto`` lets the Platform route signals into loops.
+    interaction_mode: str = "light"
     notes: str = ""
     extra: dict[str, Any] = field(default_factory=dict, hash=False, compare=False)
 
@@ -191,6 +196,8 @@ TASKS: tuple[Task, ...] = (
         (Data("primary", path="pima_diabetes.csv"),),
         Policy(unseal="approve"),
         topic_file="pima_topic.json",
+        intent_kind="explore_dataset",
+        interaction_mode="auto",
         notes="real table, no planted value: only the graders that need no truth apply",
     ),
     Task(

@@ -173,6 +173,8 @@ def run_trial(
         limit_seconds=hours * 3600,
         poll_seconds=poll_seconds,
         pipeline=e2e.RESEARCH_PIPELINE,
+        mode=task.interaction_mode,
+        intent={**e2e.INTENT, "kind": task.intent_kind},
         tags=(e2e.EVAL_TAG,),
         unseal=task.policy.unseal,
         answerer=answerer,
