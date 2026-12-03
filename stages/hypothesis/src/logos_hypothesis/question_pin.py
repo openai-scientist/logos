@@ -7,6 +7,7 @@ exists; the question is the agent's words."""
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
@@ -50,6 +51,24 @@ def _sources(ws: Workspace) -> dict[str, set[str]]:
     }
 
 
+def same_question(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """Whether two stored questions say the same thing: the same words and the same sources, in any
+    order of the sources."""
+    if a is None or b is None:
+        return a is b
+    return a.get("text") == b.get("text") and set(a.get("refs") or []) == set(b.get("refs") or [])
+
+
+def held_question(ws: Workspace) -> str:
+    """The question the run holds now, as a short key an approval can be bound to; empty when the
+    run has none."""
+    held = ws.get(OBJECT)
+    if not held:
+        return ""
+    sources = ", ".join(sorted(set(held.get("refs") or [])))
+    return hashlib.sha256(f"{held.get('text')}|{sources}".encode()).hexdigest()[:16]
+
+
 def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
     ws = current_workspace()
     if (ws.get("entry") or {}).get("problem_by") == "researcher":
@@ -73,7 +92,7 @@ def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
         proposed_by="agent",
         refs=list(dict.fromkeys(args.refs)),
     ).model_dump(mode="json")
-    if stored != ws.get(OBJECT):
+    if not same_question(stored, ws.get(OBJECT)):
         ws.put(OBJECT, stored, Actor.agent)
         if ws.get("selected_set") is not None:
             ws.put("selected_set", None, Actor.code)

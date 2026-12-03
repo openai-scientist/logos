@@ -142,6 +142,7 @@ from logos_hypothesis.hypotheses import (
 from logos_hypothesis.ideas import RECORD_IDEAS, idea_tools, open_sources
 from logos_hypothesis.inquiry import WRITE_RIVALS, rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
+from logos_hypothesis.question_pin import OBJECT as PINNED_QUESTION
 from logos_hypothesis.question_pin import PIN_QUESTION, question_tools
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.review_lines import review_lines
@@ -172,7 +173,7 @@ READABLE = (
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "risks_sent_back", "research_ledger",
     "carried_answers", "covariate_roles_asked", "prior_support", "syntheses", "research_ideas",
-    "pinned_question",
+    PINNED_QUESTION,
 )  # fmt: skip
 
 

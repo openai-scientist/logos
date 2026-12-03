@@ -39,6 +39,7 @@ from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.i18n import add_templates
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from logos_hypothesis import (
     column_logic,
@@ -317,9 +318,19 @@ EXPLANATION_MAX = 400
 EXPLANATION_REFUSED_OVER = 2 * EXPLANATION_MAX
 
 
+def _question_now() -> str:
+    try:
+        return question_pin.held_question(current_workspace())
+    except RuntimeError:  # built outside a run
+        return ""
+
+
 class SelectArgs(BaseModel):
     ids: list[str]
     primary: str
+    #: The question the run held when the call was made, set by code and kept in the call that waits
+    #: for the researcher: an answer approves the set under that question only.
+    asked_under: SkipJsonSchema[str] = Field(default_factory=_question_now)
     explanation: str = Field(
         default="",
         description="What you propose and why, in your own words and in the researcher's "
@@ -1919,6 +1930,11 @@ GUARDS = [select_guard]
 
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if args.asked_under != question_pin.held_question(ws):
+        return {
+            "error": "the question changed after this set was put to the researcher, so their "
+            "answer is not about the question the run holds now; select the set again"
+        }
     ids, dropped, advice = with_pairs(
         ws,
         with_student(ws, list(args.ids)),

@@ -42,8 +42,10 @@ from logos_hypothesis.handoff import (
 )
 from logos_hypothesis.hypotheses import (
     ProposeArgs,
+    SelectArgs,
     SupportArgs,
     _judge_support,
+    _select_set,
     approve_handed_set,
     check_selected_set,
     record_hypothesis,
@@ -511,7 +513,16 @@ def test_a_changed_question_reopens_the_existing_selection():
             "noise_bar": 0.02,
             "n": 80,
             "candidates": 6,
-        }
+        },
+        {
+            "id": "lead:JobSat:Tenure",
+            "target": "JobSat",
+            "column": "Tenure",
+            "p_value": 0.02,
+            "noise_bar": 0.02,
+            "n": 80,
+            "candidates": 6,
+        },
     ]
     ws.put("snapshot", {**SNAPSHOT, "leads": leads}, Actor.code)
     ws.put(
@@ -522,17 +533,27 @@ def test_a_changed_question_reopens_the_existing_selection():
     approve_handed_set(ws, "first")
     assert check_selected_set(ws).ok
     changed = question_pin.PinQuestionArgs(
-        question="How does age relate to job satisfaction?", refs=["lead:JobSat:Age"]
+        question="How does age relate to job satisfaction?",
+        refs=["lead:JobSat:Age", "lead:JobSat:Tenure"],
     )
     with bound_workspace(ws):
         assert "error" in question_pin._pin(
             None, changed.model_copy(update={"question": " Why is BMI? "})
         )
         assert check_selected_set(ws).ok
+        # a call put to the researcher under the first question, answered after the pin changed
+        waiting = SelectArgs(ids=["H1", "H2"], primary="H2")
         reply = question_pin._pin(None, changed)
+        assert "error" in _select_set(None, waiting)
     assert reply["ok"]
     assert not check_selected_set(ws).ok
+    with bound_workspace(ws):
+        assert "error" not in _select_set(None, SelectArgs(ids=["H1", "H2"], primary="H2"))
+    ws.put("selected_set", None, Actor.code)
     approve_handed_set(ws, "second")
+    assert check_selected_set(ws).ok
+    with bound_workspace(ws):  # the same sources in another order are the same question
+        question_pin._pin(None, changed.model_copy(update={"refs": list(reversed(changed.refs))}))
     assert check_selected_set(ws).ok
     result = build_hypothesis_set(ws)
     assert result is not None and result.question is not None
