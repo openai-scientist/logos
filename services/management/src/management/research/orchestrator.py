@@ -2016,6 +2016,25 @@ async def _next_stage_inputs(
     if parse_schema_id(artifact.schema_id) not in takes and not any(
         parse_schema_id(schema) in takes for schema in others
     ):
+        # an explore round hands the next stage nothing yet: the researcher chose findings, and
+        # the stage goes back to the one that locks them, as it does when it ends the pipeline
+        back = set(pipeline[index].loop_back_to)
+        design = next(
+            (c.stage_key for c in reversed(pipeline[:index]) if c.stage_key in back), None
+        )
+        chosen = (await _chosen_findings(db, app_state, stage_run) if design else None) or []
+        if chosen:
+            return [], MissingInput(
+                (PLATFORM_EXPERIMENT_RESULT,),
+                f"The {stage_run.stage_key} stage explored and the researcher chose "
+                f"{len(chosen)} finding(s) to confirm; the {next_config.stage_key} stage starts "
+                f"from the result of the round that tests them. Send this stage back to "
+                f"{design}: it locks them with you, then the next round tests them on the "
+                "sealed rows.",
+                None,
+                design,
+                explore_round=True,
+            )
         raise APIError(
             409,
             "SCHEMA_MISMATCH",

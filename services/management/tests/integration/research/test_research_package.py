@@ -404,7 +404,11 @@ FLOW_PIPELINES = {
         | ({"loop_back_to": ["hypothesis", "experiment_design"]} if key == "execution" else {})
         for key in RESEARCH
     ],
-    "dataset_first": [{"stage_key": key, "engine": key} for key in (*RESEARCH, "writing")],
+    "dataset_first": [
+        {"stage_key": key, "engine": key}
+        | ({"loop_back_to": ["hypothesis", "experiment_design"]} if key == "execution" else {})
+        for key in (*RESEARCH, "writing")
+    ],
     "manuscript": [{"stage_key": "writing", "engine": "writing"}],
 }
 
@@ -671,12 +675,16 @@ async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can
     assert stop["repair"] is None
 
 
-async def test_an_auto_run_that_explored_stops_at_the_design_stage_for_the_researcher(flow):
+# a run that goes on to writing stops the same way: the writing stage takes no explore round
+@pytest.mark.parametrize("pipeline", ["research", "dataset_first"])
+async def test_an_auto_run_that_explored_stops_at_the_design_stage_for_the_researcher(
+    flow, pipeline
+):
     chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
     execution = flow.fakes["execution"]
     execution.extra_artifacts = []
     execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
-    run = await flow.start("research", mode="auto")
+    run = await flow.start(pipeline, mode="auto")
     for key in RESEARCH:
         row = await flow.newest(run, key)
         await flow.fakes[key].open_review_gate(row.engine_run_id)  # auto: publishes at once
