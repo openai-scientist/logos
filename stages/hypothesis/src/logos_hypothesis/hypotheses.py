@@ -951,9 +951,10 @@ def _shortfalls(ws: Workspace, found: list[dict[str, Any]]) -> list[str]:
     problems: list[str] = []
     if missing := unanswered_gaps(ws):
         problems.append(
-            f"no hypothesis sits on the chosen gaps {', '.join(missing)}: propose one on each "
-            "(basis gap with a card of its cell, or basis question or theory when it holds none); "
-            "when none can stand, call cannot_repair and say why, and the researcher sees it"
+            f"no hypothesis sits on the chosen gaps {', '.join(missing)}: propose one on each, "
+            "with the basis the object candidate_pool lists for it (gap when its cell holds a "
+            "card, question or theory when it holds none); when none can stand, call "
+            "cannot_repair and say why, and the researcher sees it"
         )
     if len(found) < (least := _min_set(ws)):
         problems.append(f"{len(found)} hypotheses; propose at least {least}")
