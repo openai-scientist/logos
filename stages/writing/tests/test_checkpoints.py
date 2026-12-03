@@ -87,6 +87,20 @@ def test_auto_takes_a_plan_with_its_failing_rule_kept_and_stops_on_a_written_sec
     assert checkpoints.load_state(ctx, feedback)["S:results"]["status"] == "evaluated_fail"
 
 
+@pytest.mark.parametrize("keep_failing", [True, False])
+def test_the_argument_plan_goes_on_with_its_failing_rule_only_when_it_is_kept(
+    tmp_path, keep_failing
+):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(InteractionMode.auto)
+    checkpoints.evaluated(ctx, feedback, "P1", _card("P1", hard=1), "d")
+    assert checkpoints.answered(ctx, feedback, "P1", "agent", keep_failing=keep_failing) is (
+        keep_failing
+    )
+    entry = checkpoints.load_state(ctx, feedback)["P1"]
+    assert entry.get("accepted_hard") == (1 if keep_failing else None)
+
+
 def test_only_the_researcher_approves_and_only_after_the_checkpoints_before(tmp_path):
     feedback = Feedback(tmp_path)
     ctx = Ctx(answers=[("A", "")])

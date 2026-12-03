@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 from logos_contract import InteractionMode
-from logos_engine import RunContext, StepError, StepResult
+from logos_engine import RunContext, StepResult
 from pydantic import BaseModel
 
 from logos_writing import checkpoints, craft, style
@@ -635,13 +635,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         ctx, feedback, "P1", card, checkpoints.digest(plan.model_dump(mode="json"))
     )
     if ctx.mode == InteractionMode.auto:
-        if card.h_failed:
-            raise StepError(
-                "CHECKPOINT_FAILED",
-                "P1 (the argument plan) has hard rules failing, so it is not taken for the "
-                f"researcher: {card.summary()}",
-            )
-        checkpoints.answered(ctx, feedback, "P1", "agent")
+        # the agent takes the plan with a failing hard rule kept as a limit, as the researcher
+        # keeps one; a written section still stops on its own
+        checkpoints.answered(ctx, feedback, "P1", "agent", keep_failing=True)
     # What the researcher decided reaches the paper: a dropped claim is not written, a reworded
     # one is stated in their words, and a reworded warrant is the card's.
     out_of_plan = {i.split(":", 1)[1] for i in gone}

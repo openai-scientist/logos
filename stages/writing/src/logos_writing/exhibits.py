@@ -415,7 +415,13 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
     x, y, group = figure.x.field, figure.y.field, figure.group
     fig, ax = plt.subplots(figsize=(6.0, max(3.4, 0.45 * len(rows) + 1.4)))
     if figure.chart == "interval":
-        # one row per analysis, named by its label; the horizontal axis is the estimate
+        # one row per analysis, named by its label; the horizontal axis is the estimate. A row
+        # with no computed estimate or interval (not computed, hidden) has nothing to draw.
+        rows = [
+            r
+            for r in rows
+            if all(_number(r.get(k)) is not None for k in ("estimate", "ci_low", "ci_high"))
+        ]
         labels = [str(r.get(x, "")) for r in rows]
         est = [float(r["estimate"]) for r in rows]
         lo = [float(r["ci_low"]) for r in rows]

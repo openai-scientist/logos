@@ -350,7 +350,9 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             kept = feedback.load(ctx, OPEN_AT_LOCK) or []
             feedback.save(ctx, OPEN_AT_LOCK, kept + [a for a in answered if a not in kept])
         if answer.action == "approve":
-            locked = checkpoints.answered(ctx, feedback, "P1", "researcher")
+            locked = checkpoints.answered(
+                ctx, feedback, "P1", "researcher", keep_failing=not ctx.passes_left("axis")
+            )
             fails = ctx.read_json("evaluate", c.LABELS).get("plan_fails") or []
             if not locked and fails and ctx.passes_left("axis"):
                 # A plan that breaks a hard rule is never written from: it goes back to the

@@ -612,10 +612,16 @@ def plan_scorecard(report: list[Any]) -> Scorecard:
 
 
 def answered(
-    ctx: RunContext, feedback: Feedback, key: str, by: Literal["researcher", "agent"]
+    ctx: RunContext,
+    feedback: Feedback,
+    key: str,
+    by: Literal["researcher", "agent"],
+    keep_failing: bool = False,
 ) -> bool:
     """A checkpoint shown as an artifact gate (the lock) was approved: it is, unless its hard
-    rules fail or one before it is not approved. Returns whether it is now approved."""
+    rules fail or one before it is not approved. With ``keep_failing`` (no repair is left, or an
+    auto run takes the plan) a plan goes on with its failing hard rules recorded as accepted, as a
+    plan checkpoint the researcher keeps. Returns whether it is now approved."""
     state = load_state(ctx, feedback)
     mine = state.get(key, {})
     earlier = [
@@ -623,13 +629,16 @@ def answered(
         for k, v in state.items()
         if _order_of(k) < _order_of(key) and v.get("status") != "approved"
     ]
-    approved = not mine.get("h_failed") and not earlier
+    hard = mine.get("h_failed") or 0
+    kept = hard if keep_failing and key in ORDER else 0
+    approved = (not hard or bool(kept)) and not earlier
     state[key] = {
         **mine,
         "status": "approved" if approved else mine.get("status", "evaluated_fail"),
         "by": by,
         "at": _now(),
         **({"waiting_for": earlier} if earlier else {}),
+        **({"accepted_hard": kept} if approved and kept else {}),
     }
     feedback.save(ctx, STATE, state)
     return approved
