@@ -735,6 +735,11 @@ def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
         ("balance", None),
         ("sensitivity", "spec_curve"),
     }
+    # the writing stage reads the y field of a bar as its number
+    for figure in body["figures"]:
+        if figure["chart"] == "bar":
+            field = figure["y"]["field"]
+            assert all(isinstance(r.get(field), int | float) for r in figure["rows"]), figure
     drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval") and f not in sets]
     intervals = [f for f in drawn if f["chart"] == "interval"]
     assert intervals and [f for f in drawn if f["chart"] == "bar"]

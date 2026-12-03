@@ -387,8 +387,10 @@ def set_figures(
                     "chart": "bar",
                     "kind": "balance",
                     "reference": IMBALANCE_AT,
-                    "x": {"field": "smd", "label": say("figure_smd", lang), "unit": None},
-                    "y": {"field": "label", "label": "Covariate", "unit": None},
+                    # the value on y, as in every other bar figure: a reader of the package
+                    # takes the y field of a bar as its number
+                    "x": {"field": "label", "label": "Covariate", "unit": None},
+                    "y": {"field": "smd", "label": say("figure_smd", lang), "unit": None},
                     "group": None,
                     "rows": [
                         {
