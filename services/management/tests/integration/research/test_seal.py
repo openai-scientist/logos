@@ -313,7 +313,12 @@ async def _unseal(harness, run_id: str, gate: str) -> None:
                 stage_run_id=stage.id,
                 gate_id=gate,
                 action="answer_gate",
-                payload={"option_id": "approve", "gate_action": "execution.unseal"},
+                payload={
+                    "option_id": "approve",
+                    "gate_action": "execution.unseal",
+                    "shown_lock_id": LOCK.id,
+                    "shown_entry_ids": ["H1-main"],
+                },
                 actor="user",
                 decided_by_user_id=(await db.get(ResearchRun, UUID(run_id))).created_by_user_id,
             )

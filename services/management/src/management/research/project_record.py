@@ -446,18 +446,24 @@ _QUESTION_CHARS = 200
 
 
 #: Gate payload keys that describe the question, not the answer: a retry compares without them.
-QUESTION_KEYS = ("question", "topic", "gate_action")
+QUESTION_KEYS = ("question", "topic", "gate_action", "shown_lock_id", "shown_entry_ids")
 #: The topic of the question that asks, column by column, what the exposure could have changed.
 TIMING_TOPIC = "timing"
 #: The topic of a smallest effect that matters the researcher stated.
 MARGIN_TOPIC = "margin"
 
 
-def gate_question(gate: dict[str, Any] | None) -> dict[str, str]:
+def gate_question(gate: dict[str, Any] | None) -> dict[str, Any]:
     """The decision a gate asks, to be kept with the answer: the first line of its prompt without
     the frame label (``question``), its header in lower case (``topic``) and the name the engine
-    gave to what it decides (``gate_action``); each is left out when the gate has none."""
-    found: dict[str, str] = {}
+    gave to what it decides (``gate_action``); each is left out when the gate has none. A gate that
+    names the lock and the result ids it opens (``data``) keeps them as ``shown_lock_id`` and
+    ``shown_entry_ids``: what the researcher was shown when they approved."""
+    found: dict[str, Any] = {}
+    data = (gate or {}).get("data")
+    if isinstance(data, dict) and isinstance(data.get("entry_ids"), list):
+        found["shown_entry_ids"] = sorted(str(x) for x in data["entry_ids"])
+        found["shown_lock_id"] = str(data.get("lock_id", ""))
     if isinstance((action := (gate or {}).get("action")), str) and action:
         found["gate_action"] = action
     header = (gate or {}).get("header")

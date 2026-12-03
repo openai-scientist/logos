@@ -125,6 +125,7 @@ def _researcher_approval(
         header=HEADER,
         action=UNSEAL.name,
         yours=True,
+        data={"lock_id": lock_id, "entry_ids": sorted(entry_ids)},  # what the approval covers
         counted=False,  # code asks, not the agent: it spends none of the agent's questions
     )
     if answer.by != "researcher":
@@ -173,16 +174,21 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
             # the search was refused: it stops, and the unseal is asked once more with the
             # programs and exactly the held entries the refusal names as left out
             search.drop(ctx, ws, f"the Platform refused the unseal ({refused.code})")
+            # a changed set is a new question: the approval covers what was shown, no more
+            entry_ids = sorted({*programs.receipts(ws), *left_out})
+            gate_id, declined = _researcher_approval(ctx, ws, lock.id, entry_ids)
+            if declined:
+                return refuse(declined)
             request = request.model_copy(
-                update={"entry_ids": sorted({*programs.receipts(ws), *left_out})}
+                update={"entry_ids": entry_ids, "approval_gate_id": gate_id}
             )
             try:
                 released = ctx.unseal_blocking(request)
             except EnvelopeRefused as again:
                 return refuse(f"the Platform refused the unseal ({again.code}): {again.message}")
         judging.store_results(ws, released)
-        # every entry the request releases, the search's too, so the count is the receipt's
-        posted = set(request.entry_ids)
+        # every entry the Platform released, the search's too; a commit holds no result
+        posted = {e.entry_id for e in released.entries if e.kind != "commit"}
         sealed_count = sum(
             s.envelope_kind == programs.CONFIRMATORY and s.entry_id in posted
             for s in programs.slots(plan_of(ws))
