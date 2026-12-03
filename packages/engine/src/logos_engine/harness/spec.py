@@ -468,6 +468,10 @@ def _check(h: HarnessSpec) -> None:
             raise SpecError(f"item {item.key!r} requires unknown items: {', '.join(unknown)}")
     if problems := outcome_problems(h.contract, h.outcomes):
         raise SpecError("; ".join(problems))
+    tool_names = {ht.tool.name for ht in h.tools}
+    for o in h.outcomes:
+        if unknown := sorted(set(o.withheld) - tool_names):
+            raise SpecError(f"outcome {o.key!r} withholds unknown tools: {', '.join(unknown)}")
     prefix = h.engine_key + "."
     for name, action in h.actions.items():
         if not name.startswith(prefix) or not action.name.startswith(prefix):
