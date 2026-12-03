@@ -8,12 +8,15 @@ import json
 import pytest
 from logos_contract.actions import ActionType
 from logos_contract.handoff import CandidateDisposition
+from logos_engine.harness import Actor
 from logos_engine.harness.contract import current_unit
 from logos_engine.harness.loop import bound_workspace
 
-from logos_hypothesis import candidates
+from logos_hypothesis import candidates, gaps, question_pin
 from logos_hypothesis.hypotheses import EXPLORATION_SCANS, PROPOSE, SELECT_SET, record_hypothesis
+from tests.unit.test_admissibility import proposal
 from tests.unit.test_data_hypotheses import _test, candidate_args, scanned
+from tests.unit.test_student_claim import workspace
 
 
 def _dispose(ws, **fields):
@@ -84,3 +87,43 @@ def test_only_the_claims_task_a_question_or_code_may_propose_or_select(unit, ref
         finally:
             current_unit.reset(token)
         assert bool(said) is refused
+
+
+def test_a_chosen_gap_with_no_card_is_proposed_from_the_pool_and_the_pinned_question():
+    """The pool lists the gap with the bases it can use and the quote of the other cell's card, so
+    a proposal on the gap needs no read of ``cards``; with no map, the question it names is the
+    pinned one, and without the pin the same proposal is refused."""
+    ws = workspace()
+    gap = {"exposure": "remote", "outcome": "satisfaction"}
+    columns = {"exposure_column": "RemoteWork", "outcome_column": "JobSat"}
+    ws.put(gaps.CANDIDATES, {"ranked": [{"id": "G1", **gap, **columns}]}, Actor.code)
+    ws.put(gaps.SELECTED, {"ids": ["G1"], "cells": [{**gap, **columns}]}, Actor.code)
+    cell = next(c for c in candidates.build_pool(ws) if c["id"] == "literature:remotexsatisfaction")
+    assert cell["cards"] == [] and set(cell["bases"]) == {"theory"}  # positive control: no pin yet
+    ws.put(question_pin.OBJECT, {"text": "q", "refs": ["gap:G1"]}, Actor.agent)
+    pool = candidates.build_pool(ws)
+    cell = next(c for c in pool if c["id"] == "literature:remotexsatisfaction")
+    assert set(cell["bases"]) == {"question", "theory"} and cell["chosen_gap"] == [columns]
+    other = next(c for c in pool if c["id"] == "literature:sizexsatisfaction")
+    assert other["cards"][0]["effects"][0]["quote"] == "r"
+    made = record_hypothesis(
+        ws,
+        proposal(
+            exposure="remote",
+            exposure_column="RemoteWork",
+            outcome="satisfaction",
+            column="JobSat",
+        ),
+    )
+    assert "id" in made, made
+    ws.put(question_pin.OBJECT, None, Actor.agent)
+    refused = record_hypothesis(
+        ws,
+        proposal(
+            exposure="remote",
+            exposure_column="RemoteWork",
+            outcome="satisfaction",
+            column="JobSat",
+        ),
+    )
+    assert "basis question needs" in json.dumps(refused)

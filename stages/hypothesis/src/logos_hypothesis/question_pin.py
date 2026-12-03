@@ -25,6 +25,8 @@ PIN_QUESTION = ActionType(name="hypothesis.pin_question", group=ActionGroup.cont
 #: The workspace object: the question as the agent last stated it.
 OBJECT = "pinned_question"
 _TEXT_CHARS = 600  # leave room for the selected hypotheses in the same question
+#: The most ids of one kind a refusal lists; the answer is read again in every turn after it.
+_IDS_SHOWN = 8
 
 
 class PinQuestionArgs(BaseModel):
@@ -36,7 +38,7 @@ class PinQuestionArgs(BaseModel):
         description="What it comes from: the stored ID of a research lead of the snapshot, "
         "gap:<id> for a ranked gap, card:<id> for an evidence card, "
         "dataset_question:<id> for a question in the dataset brief, "
-        "or mapping:dataset for the working question from Dataset.",
+        "or mapping:dataset for the working question of the dataset reading, when it has one.",
     )
     reason: str = Field(
         default="",
@@ -104,9 +106,15 @@ def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
         if name not in sources.get(kind, set()):
             bad.append(ref)
     if bad:
+        wrong = {ref.partition(":")[0] for ref in bad}
         return {
             "error": f"no such source in this run: {', '.join(bad)}",
-            "sources": {kind: sorted(found) for kind, found in sources.items()},
+            "available": {kind: len(found) for kind, found in sources.items()},
+            "ids_of_the_kind_named": {
+                kind: [*sorted(found)[:_IDS_SHOWN], *(["..."] if len(found) > _IDS_SHOWN else [])]
+                for kind, found in sources.items()
+                if kind in wrong
+            },
         }
     stored = ResearchQuestion(
         text=question,

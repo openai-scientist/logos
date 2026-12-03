@@ -1812,7 +1812,15 @@ async def _repairs_once(
                     ),
                     task=pending["task"],
                     frame_results=True,
-                    tools=[*wrapped_now(), *builtins, request_tool(pipeline.entries)],
+                    tools=[
+                        *(
+                            t
+                            for t in wrapped_now()
+                            if outcome is None or t.name not in outcome.withheld
+                        ),
+                        *builtins,
+                        request_tool(pipeline.entries),
+                    ],
                     finish=Finish(
                         Repaired,
                         _accepted(

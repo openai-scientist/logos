@@ -3,10 +3,10 @@
 Code lists four kinds of candidate from records it already keeps: the pairs of the exploration
 scans that cleared the false discovery rate (rank and direction, never a size), the rivals of the
 hypotheses with their own predictions and the check on the exploration rows, the cells of the
-evidence map with their direct and indirect studies, and the dictionary columns that may modify
-an effect. It judges none. The agent records one disposition for each candidate it considered:
-propose it under a hypothesis, merge it with another, leave it with a reason, or name the data it
-would need.
+evidence map with their direct and indirect studies (a chosen gap stays when it holds none, with
+the bases a proposal on it can use), and the dictionary columns that may modify an effect. It
+judges none. The agent records one disposition for each candidate it considered: propose it under
+a hypothesis, merge it with another, leave it with a reason, or name the data it would need.
 
 Readiness is kept per origin of hypothesis, literature and data. A row is green when a hypothesis
 of that origin stands on a record that traces back; otherwise it is red and says what was looked
@@ -25,7 +25,7 @@ from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, cur
 from logos_engine.harness.contract import current_unit
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_hypothesis import exploration, snapshot_view
+from logos_hypothesis import exploration, gaps, snapshot_view
 from logos_hypothesis.evidence import rivals
 from logos_hypothesis.hypotheses import (
     DATA,
@@ -33,6 +33,7 @@ from logos_hypothesis.hypotheses import (
     PROPOSE,
     SELECT_SET,
     _hypotheses,
+    question_columns,
     researcher_claim,
     trace_problems,
 )
@@ -51,6 +52,8 @@ KINDS = (LITERATURE, DATA)
 _MODIFIERS = 12
 #: The most effects the pool shows for one card of a cell.
 _CARD_EFFECTS = 3
+#: The most characters of the quote of one effect the pool shows.
+_QUOTE_CHARS = 160
 
 Action = Literal["propose", "merge", "leave", "need_data"]
 
@@ -80,11 +83,8 @@ def _data_candidates(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def _rival_candidates(ws: Workspace) -> list[dict[str, Any]]:
-    held = {h["id"] for h in _hypotheses(ws)}
     found = []
     for hid, record in (ws.get(rivals.RIVALS) or {}).items():
-        if hid not in held:
-            continue
         for n, rival in enumerate(record.get("rivals") or [], start=1):
             found.append(
                 {
@@ -104,8 +104,8 @@ def _rival_candidates(ws: Workspace) -> list[dict[str, Any]]:
 
 
 def _card_line(card: dict[str, Any], appraisal: dict[str, Any], indirect: bool) -> dict[str, Any]:
-    """One card of a cell in a few words: who was studied, how, and which way each effect went. The
-    quotes stay in the object ``cards``."""
+    """One card of a cell in a few words: who was studied, how, which way each effect went and the
+    start of its quote, so a proposal that cites the card needs no read of the object ``cards``."""
 
     def said(field: str) -> str:
         return (card.get(field) or {}).get("value") or ""
@@ -119,8 +119,17 @@ def _card_line(card: dict[str, Any], appraisal: dict[str, Any], indirect: bool) 
         "population_match": appraisal.get("population_match"),
         "effects": [
             {
-                k: e.get(k)
-                for k in ("exposure_column", "outcome", "direction", "measure", "result_population")
+                **{
+                    k: e.get(k)
+                    for k in (
+                        "exposure_column",
+                        "outcome",
+                        "direction",
+                        "measure",
+                        "result_population",
+                    )
+                },
+                "quote": (e.get("quote") or "")[:_QUOTE_CHARS],
             }
             for e in (card.get("effects") or [])[:_CARD_EFFECTS]
         ],
@@ -135,13 +144,24 @@ def _literature_candidates(ws: Workspace) -> list[dict[str, Any]]:
         c["key"]: c.get("label", c["key"])
         for c in [*protocol.get("exposures", []), *protocol.get("outcomes", [])]
     }
+    chosen: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for pick in (ws.get(gaps.SELECTED) or {}).get("cells") or []:
+        chosen.setdefault((pick["exposure"], pick["outcome"]), []).append(pick)
     found = []
     for cell in (ws.get("evidence_map") or {}).get("cells") or []:
         indirect_ids = set(cell.get("indirect_card_ids") or [])
         indirect = len(indirect_ids)
         related = len(cell.get("related_card_ids") or [])
-        if not (cell["study_count"] or related):
+        picks = chosen.get((cell["exposure"], cell["outcome"]), [])
+        if not (cell["study_count"] or related or picks):
             continue
+        lines = [
+            _card_line(cards[i], appraised.get(i) or {}, i in indirect_ids)
+            for i in dict.fromkeys(
+                [*(cell.get("card_ids") or []), *(cell.get("related_card_ids") or [])]
+            )
+            if i in cards
+        ]
         found.append(
             {
                 "id": f"literature:{cell['exposure']}x{cell['outcome']}",
@@ -156,15 +176,36 @@ def _literature_candidates(ws: Workspace) -> list[dict[str, Any]]:
                 "certainty": cell.get("certainty"),
                 "testable": cell.get("testable"),
                 "gaps": cell.get("gaps") or [],
-                "cards": [
-                    _card_line(cards[i], appraised.get(i) or {}, i in indirect_ids)
-                    for i in dict.fromkeys(
-                        [*(cell.get("card_ids") or []), *(cell.get("related_card_ids") or [])]
-                    )
-                    if i in cards
-                ],
+                "cards": lines,
+                **(
+                    {
+                        "chosen_gap": [
+                            {k: p[k] for k in ("exposure_column", "outcome_column") if k in p}
+                            for p in picks
+                        ],
+                        "bases": _bases(ws, picks, bool(lines)),
+                    }
+                    if picks
+                    else {}
+                ),
             }
         )
+    return found
+
+
+def _bases(ws: Workspace, picks: list[dict[str, Any]], has_cards: bool) -> dict[str, str]:
+    """The bases a proposal on a chosen gap can use, each with what it asks: a gap rests on a card
+    of the cell, a question on a column the question names, a theory on a mechanism."""
+    named = question_columns(ws)
+    found = {}
+    if has_cards:
+        found["gap"] = "cite a card of this cell"
+    if any(
+        p.get("exposure_column") in named["exposure"] or p.get("outcome_column") in named["outcome"]
+        for p in picks
+    ):
+        found["question"] = "a column of this gap is one the question names"
+    found["theory"] = "write the mechanism in one sentence"
     return found
 
 
@@ -174,7 +215,7 @@ def _modifier_candidates(ws: Workspace) -> list[dict[str, Any]]:
     rows = [
         row
         for column, row in snapshot_view.dictionary(snapshot).items()
-        if row.get("role") == "covariate" and column not in named
+        if (row.get("role") or "other") in ("covariate", "other") and column not in named
     ]
     return [
         {
@@ -272,15 +313,17 @@ def _link_problem(c: dict[str, Any], d: Disposition, held: dict[str, dict[str, A
     if c["kind"] == "literature" and (h["exposure"], h["outcome"]) != (c["exposure"], c["outcome"]):
         return f"{h['id']} does not sit on the cell {c['exposure']} x {c['outcome']}"
     if c["kind"] == "rival":
-        original = held[c["of"]]
-        if h["id"] == original["id"] or h["claim_key"] == original["claim_key"]:
+        original = held.get(c["of"])
+        if original is not None and (
+            h["id"] == original["id"] or h["claim_key"] == original["claim_key"]
+        ):
             return "link the rival to a distinct hypothesis with its own prediction"
         difference = h.get("difference") or {}
         changed_columns = {
             col
             for role, names in h["variables"].items()
             for col in names
-            if col not in original["variables"].get(role, [])
+            if col not in ((original or {}).get("variables") or {}).get(role, [])
         }
         if difference.get("from_id") != original["id"] and not changed_columns.intersection(
             c["columns"]
@@ -410,7 +453,12 @@ def _tried(ws: Workspace, kind: str, pool: list[dict[str, Any]]) -> str:
         found = [c for c in pool if c["kind"] == "data"]
         return f"{len(answered)} scan(s) tested {tested} pairs and {len(found)} cleared the rate"
     log = ws.get("search_log") or []
-    cells = [c for c in pool if c["kind"] == "literature"]
+    cells = [
+        c
+        for c in pool
+        if c["kind"] == "literature"
+        and (c["direct_studies"] or c["indirect_studies"] or c["related_studies"])
+    ]
     return (
         f"{len(log)} searches, {len(ws.get('cards') or [])} cards, {len(cells)} cells with a "
         f"study ({sum(c['indirect_studies'] for c in cells)} indirect studies)"

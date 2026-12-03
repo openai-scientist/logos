@@ -459,11 +459,28 @@ def _names(text: str, column: str) -> bool:
 
 def question_columns(ws: Workspace) -> dict[str, set[str]]:
     """The columns the question map of the snapshot names as an exposure and as an outcome (the
-    outcome the researcher defined in the dataset stage among them)."""
+    outcome the researcher defined in the dataset stage among them). A table with no map, the
+    open case, has the columns the pinned question cites: the pair of a gap, or the variables of a
+    question of the dataset brief (which name no side, so they stand on both)."""
     found: dict[str, set[str]] = {"exposure": set(), "outcome": set()}
     for row in (ws.get("snapshot") or {}).get("question_map") or []:
         if row.get("kind") in found and row.get("column"):
             found[str(row["kind"])].add(str(row["column"]))
+    if any(found.values()):
+        return found
+    refs = (ws.get(question_pin.OBJECT) or {}).get("refs") or []
+    ranked = {g["id"]: g for g in (ws.get(gaps.CANDIDATES) or {}).get("ranked") or []}
+    briefed = {q["id"]: q for q in (ws.get("question") or {}).get("dataset_candidates") or []}
+    for ref in refs:
+        kind, _, name = str(ref).partition(":")
+        if kind == "gap" and name in ranked:
+            for side, key in (("exposure", "exposure_column"), ("outcome", "outcome_column")):
+                if ranked[name].get(key):
+                    found[side].add(str(ranked[name][key]))
+        elif kind == "dataset_question" and name in briefed:
+            for column in briefed[name].get("variables") or []:
+                found["exposure"].add(str(column))
+                found["outcome"].add(str(column))
     return found
 
 
@@ -504,7 +521,8 @@ def trace_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
 def basis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     """Why the basis of a hypothesis does not hold. gap: at least one card of its cell, unless the
     researcher added it. question: an exposure column the question names as an exposure, an outcome
-    column it names as an outcome, or a column the researcher typed about the selection. theory: a
+    column it names as an outcome (the pinned question's, with no map), or a column the researcher
+    typed about the selection. theory: a
     mechanism."""
     variables = h["variables"]
     if h.get("basis") == HypothesisBasis.gap and not h["card_ids"] and h.get("origin") != "user":
@@ -933,9 +951,10 @@ def _shortfalls(ws: Workspace, found: list[dict[str, Any]]) -> list[str]:
     problems: list[str] = []
     if missing := unanswered_gaps(ws):
         problems.append(
-            f"no hypothesis sits on the chosen gaps {', '.join(missing)}: propose one on each "
-            "(basis gap with a card of its cell, or basis question or theory when it holds none); "
-            "when none can stand, call cannot_repair and say why, and the researcher sees it"
+            f"no hypothesis sits on the chosen gaps {', '.join(missing)}: propose one on each, "
+            "with the basis the object candidate_pool lists for it (gap when its cell holds a "
+            "card, question or theory when it holds none); when none can stand, call "
+            "cannot_repair and say why, and the researcher sees it"
         )
     if len(found) < (least := _min_set(ws)):
         problems.append(f"{len(found)} hypotheses; propose at least {least}")

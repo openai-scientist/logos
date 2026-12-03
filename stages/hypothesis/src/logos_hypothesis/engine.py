@@ -228,9 +228,10 @@ last run: those are proposals, and the question is the object "question", never 
 
 What you must keep:
 - Every number comes from a tool; you write none. Code computes the size of an effect, the counts
-  and the map. A hypothesis rests on cards whose effect is about its own exposure and outcome
-  columns, and its population is the people the question's map names, never a wider group
-  silently.
+  and the map. A hypothesis on a gap that holds cards rests on cards whose effect is about its
+  own exposure and outcome columns; on a gap that holds none it rests on the question or on a
+  mechanism, as the object "candidate_pool" lists for that gap. Its population is the people the
+  question's map names, never a wider group silently.
 - The literature is searched in English whatever language the run speaks. A rapid review draws on
   indirect evidence (the same mechanism, a neighbouring exposure or population, labelled
   indirect): the population criterion of the protocol admits the target population and
@@ -282,8 +283,8 @@ What you must keep:
   propose_hypothesis refuses it for the columns of an earlier claim of theirs is it their rival.
   When the researcher rejects the set and asks to change an answer code used (their claim
   or their gaps), call ask_again with that topic. A column that is in no concept has no cell: amend
-  the protocol, lock it and run the review again before the selection is approved; after approval,
-  propose with basis question or theory.
+  the protocol, lock it and run the review again before the selection is approved; in a task
+  that has no tool for the protocol and after approval, propose with basis question or theory.
 
 Finish when the item or the outcome you were given is met: an outcome is met when each of its
 items is green or not applicable. A red search_log or a failed source does not stop a task for
@@ -454,10 +455,11 @@ def _claims_task(ws: Workspace) -> str:
         "Develop the researcher's question into hypotheses worth testing: what this part owes is "
         "propose_hypothesis calls and a select_set, and its tokens are a fixed allowance that "
         "every turn spends again on all that was read so far. Read the object "
-        '"candidate_pool" first: each of its candidates carries its ids, its basis and, for a cell '
-        'of the map, its cards in a line each (who was studied, which way each effect went); the '
-        'object "cards" holds their quotes, and a card is read when a proposal turns on its words, '
-        "not as a survey. Start from what the "
+        '"candidate_pool" first: each of its candidates carries its ids and, for a cell of the '
+        "map, its cards in a line each (who was studied, which way each effect went, the start of "
+        "each quote); a gap you were given that holds no card is listed too, with the bases a "
+        'proposal on it can use. The object "cards" holds the full quotes, and a card is read '
+        "when a proposal turns on its words, not as a survey. Start from what the "
         'run holds: the object "snapshot" (the dataset hand-off with its findings and limits, '
         "and research leads when it has them), the evidence cards and the map, the brief, "
         '"earlier_results" and "exploration_scans" when they exist, and the researcher\'s own '
@@ -522,6 +524,16 @@ OUTCOMES = (
         task=_claims_task,
         # nothing follows it: its task ends with the stage's time, not after a task's own limit
         ends_at=1.0,
+        # the work of the review and of the choice of gaps is done before it starts
+        withheld=(
+            "write_protocol",
+            "lock_protocol",
+            "review_round",
+            "build_map",
+            "write_brief",
+            "synthesise_effects",
+            "record_gap_choice",
+        ),
     ),
 )
 CONTRACT = [

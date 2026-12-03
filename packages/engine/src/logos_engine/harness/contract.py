@@ -358,6 +358,10 @@ class ContractOutcome:
     ends_at: float | None = None
     #: Active seconds and tokens this outcome leaves for the work that follows.
     reserve: Callable[[Any], tuple[float, int]] | None = None
+    #: The names of the stage's tools the task of this outcome is not offered. Each tool offered
+    #: costs its schema in every turn of the task, so a task leaves out the tools of work that
+    #: belongs to another outcome. ``()``: it is offered them all.
+    withheld: tuple[str, ...] = ()
 
 
 class ItemStatus(BaseModel):
