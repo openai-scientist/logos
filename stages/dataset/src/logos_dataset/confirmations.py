@@ -713,7 +713,9 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
                     if answer.option_id == CODE_UNKNOWN
                     else "the answer chose neither"
                 )
-                ctx.assume(question, [o.label for o in options], "keep the rows as real 0s", why)
+                # what the run does with no answer: the 0s stay and are analysed both ways
+                unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
+                ctx.assume(question, [o.label for o in options], unknown, why)
         held = recorded(ws)
         put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
         if kept is not None:
@@ -932,7 +934,10 @@ def _ask_codes(
             why = "the researcher does not know"
         else:
             why = "the answer was not the researcher's"
-        ctx.assume(question, [o.label for o in _codes_options()], "keep the values", why)
+        # what the run does with no answer: the values stay and are analysed both ways
+        options = _codes_options()
+        unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
+        ctx.assume(question, [o.label for o in options], unknown, why)
 
 
 def named_code_items(ws: Workspace, counted: dict[tuple[str, str], int]) -> list[dict[str, Any]]:
