@@ -15,7 +15,8 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract.disclosure import binary_ones_small, zero_count_shown
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.disclosure import binary_ones_small, is_small, zero_count_shown
 from logos_contract.handoff_dataset import Finding
 from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS, citable_ids, with_background
 from logos_engine.harness import Actor, Workspace
@@ -217,7 +218,8 @@ def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
     # of the profile is code's, and two scopes of one count would give a small difference back
     zeros = zero_count_shown(summary.get("n_zero"), summary.get("n_zero_of"), min_cell)
     held = {k: v for k, v in summary.items() if k not in ("n_zero", "n_zero_of")}
-    scope = {} if zeros is None else {"n_zero": zeros, "n_zero_of": summary["n_zero_of"]}
+    of = summary.get("n_zero_of")
+    scope = {} if zeros is None and of is None else {"n_zero": zeros, "n_zero_of": of}
     shown = {**variable, "summary": {**held, **counts, **extremes, **scope}}
     known = [v for v in variable.get("values") or [] if v.get("count") is not None]
     if known and counts["n_valid"] is None and summary.get("n_valid") is not None:
@@ -233,11 +235,12 @@ def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
     the Lock may read), with the scope said."""
     min_cell = limits_of(ws).min_cell
     held = zero_counts_of(ws)
+    why = statistics_scope(ws)
     return {
         **stored,
         "variables": [
             variable_shown(
-                _exploration_view(v, held.get(v["name"]), bool(held), min_cell), min_cell
+                _exploration_view(v, held.get(v["name"]), bool(held), min_cell, why), min_cell
             )
             for v in stored["variables"]
         ],
@@ -248,11 +251,29 @@ ZERO_COUNTS = "zero_counts"
 #: The value statistics of a numeric column that a card shows.
 STATISTICS = ("mean", "sd", "min", "p25", "median", "p75", "max")
 NOT_SPLIT = "not read: the rows are not split yet"
+NOT_READ_YET = "not read: the exploration rows are not read for the stored mask yet"
+NOT_READ_BACK = "not read: the read of the exploration rows was withheld or refused"
+NOT_COUNTED = "not read: the exploration read holds no count of this column"
 EXPLORATION = "exploration rows"
 
 
+def statistics_scope(ws: Workspace) -> str:
+    """Where the statistics of a card were read, or why they were not read."""
+    key = zero_key(ws)
+    if key is None:
+        return NOT_SPLIT
+    held = ws.get(ZERO_COUNTS) or {}
+    if held.get("key") != key:
+        return NOT_READ_YET
+    return EXPLORATION if held.get("columns") else NOT_READ_BACK
+
+
 def _exploration_view(
-    variable: dict[str, Any], counted: dict[str, Any] | None, split: bool, min_cell: int
+    variable: dict[str, Any],
+    counted: dict[str, Any] | None,
+    split: bool,
+    min_cell: int,
+    why: str = NOT_SPLIT,
 ) -> dict[str, Any]:
     """``variable`` with what the exploration rows hold of its values in place of the file's."""
     counted = counted or {}
@@ -260,17 +281,30 @@ def _exploration_view(
     levels = counted.get("levels") or {}
     summary = {**variable["summary"], **{k: stats.get(k) for k in STATISTICS}}
     summary |= {"n_zero": counted.get("n_zero"), "n_zero_of": counted.get("n_of")}
+    # the filled cells of the exploration rows give back their empty cells against the rows the
+    # split states, so few empty cells withhold the count and the largest level
+    few_empty = is_small(counted.get("missing"), min_cell)
+    if few_empty:
+        summary |= {"n_zero": None, "n_zero_of": None}
     if binary_ones_small(
-        summary.get("mean"), summary.get("min"), summary.get("max"), counted.get("n_of"), min_cell
-    ):  # the mean of a 0/1 column times its cells is the cells that hold 1
+        summary.get("mean"),
+        summary.get("min"),
+        summary.get("max"),
+        counted.get("n_of"),
+        min_cell,
+        counted.get("distinct"),
+    ):  # the mean of a two-valued column times its cells is the cells that hold one value
         summary |= {"mean": None, "sd": None}
     if variable.get("type") == "numeric":
-        summary["statistics_scope"] = EXPLORATION if counted else NOT_SPLIT
+        summary["statistics_scope"] = (
+            EXPLORATION if counted else (why if why != EXPLORATION else NOT_COUNTED)
+        )
     shown = {**variable, "summary": summary}
     if "values" in variable:
-        shown["values"] = [
-            {**x, "count": levels.get(x["value"]) if split else None} for x in variable["values"]
-        ]
+        rows = {x["value"]: levels.get(x["value"]) if split else None for x in variable["values"]}
+        if few_empty and any(rows.values()):
+            rows[max((k for k in rows if rows[k] is not None), key=lambda k: rows[k])] = None
+        shown["values"] = [{**x, "count": rows[x["value"]]} for x in variable["values"]]
     return shown
 
 
@@ -278,7 +312,11 @@ def with_exploration_statistics(ws: Workspace, variable: dict[str, Any]) -> dict
     """``variable`` with the value statistics of its column read in the exploration rows."""
     held = zero_counts_of(ws)
     return _exploration_view(
-        variable, held.get(variable["name"]), bool(held), limits_of(ws).min_cell
+        variable,
+        held.get(variable["name"]),
+        bool(held),
+        limits_of(ws).min_cell,
+        statistics_scope(ws),
     )
 
 
@@ -588,10 +626,19 @@ def zeros_unassessed(ws: Workspace) -> list[str]:
     }
     min_cell = limits_of(ws).min_cell
     held = zero_counts_of(ws)
+    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+
+    def measured(column: str) -> bool:
+        # a 0/1 flag or a nominal code holds 0 as one of its labels, not as a value to doubt
+        found = variables.get(column) or {}
+        distinct = (found.get("summary") or {}).get("n_distinct")
+        return found.get("measure") in NUMERIC_MEASURES and (distinct or 0) > 2
+
     return [
         c
         for c in complete_columns(ws)
         if c not in read
+        and measured(c)
         and (
             zero_count_shown(
                 (held.get(c) or {}).get("n_zero"), (held.get(c) or {}).get("n_of"), min_cell

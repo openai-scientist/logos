@@ -223,7 +223,7 @@ def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> in
     reaches the floor of a cell: a value held by none and by a few rows are both None, and the
     count of a small cell never leaves."""
 
-    def empty(read: dict[str, list[str]]) -> int:
+    def empty(read: dict[str, list[str]]) -> int | None:
         call = tables.call(
             "marginals",
             columns=[column],
@@ -231,10 +231,16 @@ def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> in
             min_cell=limits_of(ws).min_cell,
             rows=screen.exploration_rows(ws),
         )
-        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], what_if(ws, read))
+        mask = (ws.get("split") or {}).get("mask_digest")  # a changed table never redraws the rows
+        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], what_if(ws, read), mask)
+        if "error" in answer:  # the rows are not those of the stored mask
+            return None
         return int(((answer.get("marginals") or {}).get(column) or {}).get("missing") or 0)
 
-    held = empty({column: [value]}) - empty({})
+    with_value, without = empty({column: [value]}), empty({})
+    if with_value is None or without is None:
+        return None
+    held = with_value - without
     return held if held >= limits_of(ws).min_cell else None
 
 

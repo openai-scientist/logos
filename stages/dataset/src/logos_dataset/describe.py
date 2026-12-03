@@ -79,7 +79,6 @@ def variable_view(v: dict[str, Any]) -> dict[str, Any]:
                     {
                         "value": x["value"],
                         "label": x.get("label"),
-                        "count": x.get("count"),
                         "missing": x.get("missing") or None,
                     }
                 )

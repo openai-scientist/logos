@@ -142,7 +142,7 @@ def _marginal_statistics(entry: dict, strict: bool, min_cell: int) -> dict | Non
         k: None if stats.get(k) is None else _signed_value(stats[k]) for k in ("mean", "min", "max")
     }
     if shown is not None and binary_ones_small(
-        value["mean"], value["min"], value["max"], entry.get("n"), min_cell
+        value["mean"], value["min"], value["max"], entry.get("n"), min_cell, entry.get("distinct")
     ):
         shown = {**shown, "mean": None, "sd": None}
     return shown

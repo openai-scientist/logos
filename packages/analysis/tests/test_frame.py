@@ -691,3 +691,16 @@ def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
     # a column the card does not describe takes no row out
     unknown = main.model_copy(update={"complete_on": ["nowhere"]})
     assert build_analysis(frame, card, unknown, keep_all(), 1).frame.index.equals(alone.index)
+
+
+def test_a_card_that_reads_the_exploration_rows_gives_no_bounds_to_reverse(card):
+    from logos_analysis.frame import card_bounds
+
+    age = next(v for v in card.variables if v.name == "age")
+    whole = age.model_copy(
+        update={"summary": age.summary.model_copy(update={"min": 20.0, "max": 30.0})}
+    )
+    assert card_bounds(whole) == (20.0, 30.0)  # positive control: a card of all rows gives its own
+    scope = {"statistics_scope": "exploration rows"}
+    explored = whole.model_copy(update={"summary": whole.summary.model_copy(update=scope)})
+    assert card_bounds(explored) is None  # a row outside the explored range would reverse out

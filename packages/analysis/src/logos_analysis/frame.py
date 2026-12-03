@@ -137,7 +137,11 @@ def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
     does not (a top-coded or hidden extreme is not the column's own), and the observed cells are
     used: the transform then learns its bounds from the rows."""
     summary = variable.summary
-    if summary.min is None or "top_coded" in variable.flags:
+    # a card that reads the exploration rows holds the range of those rows: a row outside it would
+    # reverse out of range, so the bounds are then learnt from the rows of the analysis
+    if summary.statistics_scope is not None or summary.min is None:
+        return None
+    if "top_coded" in variable.flags:
         return None
     return summary.min, summary.max
 

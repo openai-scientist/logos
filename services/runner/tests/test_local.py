@@ -172,14 +172,31 @@ def test_a_zero_count_that_names_few_rows_does_not_leave_the_runner(dataset, zer
     assert shown.n_valid == filled  # the other counts are handed over as they were
 
 
-@pytest.mark.parametrize(("ones", "kept"), [(3, False), (500, True)], ids=["few_ones", "many_ones"])
-def test_the_mean_of_a_binary_column_does_not_give_back_a_small_count(dataset, ones, kept):
+@pytest.mark.parametrize(
+    ("low", "ones", "distinct", "kept"),
+    [
+        (0.0, 3, 2, False),  # 3 cells hold 1
+        (1.0, 3, 2, False),  # a 1/2 column: 3 cells hold 2, the mean 1.003 gives them back
+        (1.0, 500, 2, True),  # positive control: many cells stay
+        (1.0, 3, 9, True),  # a column of many values with the same extremes keeps its mean
+    ],
+    ids=["zero_one", "one_two", "many_ones", "many_values"],
+)
+def test_the_mean_of_a_two_valued_column_does_not_give_back_a_small_count(
+    dataset, low, ones, distinct, kept
+):
     path, sha256, _ = dataset
     request = ask_request(sha256)
     result, _ = profile(request, path)
     variables = list(result.profile.variables)
     filled = variables[0].summary.n_valid
-    update = {"mean": ones / filled, "sd": 0.1, "min": 0.0, "max": 1.0, "n_distinct": 2}
+    update = {
+        "mean": low + ones / filled,
+        "sd": 0.1,
+        "min": low,
+        "max": low + 1,
+        "n_distinct": distinct,
+    }
     summary = variables[0].summary.model_copy(update=update)
     variables[0] = variables[0].model_copy(update={"summary": summary})
     forged = result.model_copy(

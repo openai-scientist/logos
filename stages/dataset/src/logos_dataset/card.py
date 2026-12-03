@@ -547,11 +547,14 @@ def render_markdown(
     if scale:
         counted = any(v.measure == "count" for v in scale)
         lines += ["", f"## {'Scale and count' if counted else 'Scale'} variables", ""]
-        lines += ["| Name | Valid | Mean | SD | Min | P25 | Median | P75 | Max |"]
+        scopes = sorted({v.summary.statistics_scope or "all rows" for v in scale})
+        lines += [f"Statistics are read in: {', '.join(scopes)}.", ""]
+        lines += ["| Name | Valid (rows read) | Mean | SD | Min | P25 | Median | P75 | Max |"]
         lines += ["|" + " --- |" * 9]
         for v in scale:
             s = v.summary
-            cells = [v.name, _count(s.n_valid), *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
+            read = s.n_zero_of if s.statistics_scope else s.n_valid
+            cells = [v.name, _count(read), *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
             cells += [_number(s.median), _number(s.p75), _number(s.max)]
             lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
     return "\n".join(lines) + "\n"

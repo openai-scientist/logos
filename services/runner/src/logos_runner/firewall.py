@@ -214,8 +214,10 @@ def _zeros_shown(summary: Summary, min_cell: int) -> Summary:
     update: dict = {}
     if shown != summary.n_zero or summary.n_zero_of is not None:
         update |= {"n_zero": shown, "n_zero_of": None}
-    ones = binary_ones_small(summary.mean, summary.min, summary.max, summary.n_valid, min_cell)
-    if ones and summary.n_distinct in (None, 2):
+    ones = binary_ones_small(
+        summary.mean, summary.min, summary.max, summary.n_valid, min_cell, summary.n_distinct
+    )
+    if ones:
         update |= {"mean": None, "sd": None}
     return summary.model_copy(update=update) if update else summary
 

@@ -277,7 +277,14 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if why_not := _scan_refusal(ws, args, kinds):
         return refuse(why_not)
     calls = _scan_calls(ws, args, kinds)
-    answers = tables.ask(ctx, ws, PRIMARY, calls, what_if(ws, args.treat_as_missing))
+    answers = tables.ask(
+        ctx,
+        ws,
+        PRIMARY,
+        calls,
+        what_if(ws, args.treat_as_missing),
+        (ws.get("split") or {}).get("mask_digest"),  # a changed table never redraws the rows
+    )
     return accepted(
         rows="exploration",
         **({"read_as": notes} if notes else {}),

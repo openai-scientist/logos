@@ -154,7 +154,13 @@ def marginals(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
                 stats = {k: None if v is None else _signed(v) for k, v in shown.items()}
             whole = bool(len(numbers)) and bool((numbers == np.round(numbers)).all())
             zeros = zero_count_shown(int((numbers == 0).sum()), len(numbers), a.min_cell)
-            entry |= {"kind": "numeric", "statistics": stats, "integer": whole, "n_zero": zeros}
+            entry |= {
+                "kind": "numeric",
+                "statistics": stats,
+                "integer": whole,
+                "n_zero": zeros,
+                "distinct": int(numbers.nunique()),
+            }
         else:
             counts = _texts(filled).value_counts()
             shown = {str(k): int(n) for k, n in counts.items() if n >= a.min_cell}

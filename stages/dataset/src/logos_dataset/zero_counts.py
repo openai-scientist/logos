@@ -71,6 +71,8 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
             counted[name] = {
                 "n_zero": entry.get("n_zero"),
                 "n_of": entry["n"],
+                "missing": entry.get("missing"),
+                "distinct": entry.get("distinct"),
                 "statistics": {k: _signed(stats.get(k)) for k in STATISTICS},
                 "levels": {x["label"]: x["count"] for x in entry.get("levels") or []},
             }

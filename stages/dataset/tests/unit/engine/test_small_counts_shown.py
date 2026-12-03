@@ -11,14 +11,19 @@ from logos_engine.harness.loop import _builtins, _ReadArgs
 
 from logos_dataset import derived, describe, engine, handoff, mapping, review
 from logos_dataset.handoff import build_data_card, build_snapshot
+from logos_dataset.tools import confirm
 from logos_dataset.workspace import (
     AGENT_VIEWS,
+    NOT_READ_BACK,
+    NOT_READ_YET,
+    NOT_SPLIT,
     STATISTICS,
     ZERO_COUNTS,
     put,
     put_anomalies,
     question_columns,
     stated_limits,
+    statistics_scope,
     zero_counts_of,
     zero_key,
     zeros_unassessed,
@@ -251,8 +256,9 @@ def test_describe_sends_no_level_count_that_adds_the_filled_rows_back(state):
     llm = ScriptedLLM(describe=lambda c: {"variables": [{"name": "Employment"}]})
     describe.describe_batch(host(llm), llm, card, ["Employment"], "", describe.Log())
     prompt = json.dumps(llm.calls[0].messages)
-    assert "120" in prompt  # positive control: the other level still shows its count
-    assert "477" not in prompt and "597" not in prompt
+    label = next(v for v in card["variables"] if v["name"] == "Employment")["values"][1]["value"]
+    assert label in prompt  # positive control: the levels are still named
+    assert "120" not in prompt and "477" not in prompt and "597" not in prompt  # no count of rows
 
 
 @pytest.mark.parametrize(
@@ -278,7 +284,7 @@ def test_the_zero_count_of_a_column_reaches_the_agent_unless_it_names_few_rows(
     read = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))  # what read_object serves
     seen = next(v for v in read["variables"] if v["name"] == "Pay")["summary"]
     assert seen.get("n_zero") == shown  # never the file's 261: one scope, the exploration rows
-    assert seen.get("n_zero_of") == (of if shown is not None else None)
+    assert seen.get("n_zero_of") == of  # the filled cells of the explored rows stay shown
     assert seen["n_valid"] is not None  # positive control: the filled rows stay shown
 
 
@@ -286,8 +292,17 @@ def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path):
     ctx, ws = prepared(tmp_path, away=True)
     mapped(ctx, ws)
     column = next(c for c in question_columns(ws) if _numeric(ws, c))
+    card = copy.deepcopy(ws.get("data_card"))
+    held = next(v for v in card["variables"] if v["name"] == column)
+    held["measure"], held["summary"]["n_distinct"] = "scale", 9
+    put(ws, "data_card", card, Actor.code)
     _explored(ws, **{column: {"n_zero": 40, "n_of": 300}})
     assert column in zeros_unassessed(ws)
+    held["summary"]["n_distinct"] = 2  # a 0/1 flag holds 0 as a label, not as a value to doubt
+    put(ws, "data_card", card, Actor.code)
+    assert column not in zeros_unassessed(ws)
+    held["summary"]["n_distinct"] = 9
+    put(ws, "data_card", card, Actor.code)
     assert any(f"{column}: the 0s" in x for x in handoff.build_snapshot(ws).table_limits)
     held = ws.get("confirmations") or {}
     put(
@@ -320,3 +335,73 @@ def test_the_zeros_counted_for_the_agent_are_those_of_the_exploration_rows(tmp_p
     shown = next(v for v in seen["variables"] if v["name"] == "Bonus")["summary"]
     assert (shown["n_zero"], shown["n_zero_of"]) == (counted["n_zero"], counted["n_of"])
     assert mapping._zeros(ws, "Bonus", 5)["cells_equal_to_0"] == counted["n_zero"]
+
+
+@pytest.mark.parametrize(
+    ("missing", "shown"), [(3, None), (50, 950)], ids=["few_empty", "many_empty"]
+)
+def test_few_empty_cells_in_the_explored_rows_withhold_the_count_that_gives_them_back(
+    tmp_path, missing, shown
+):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
+    card = copy.deepcopy(ws.get("data_card"))
+    card["variables"] = [
+        {
+            "name": "x",
+            "type": "numeric",
+            "summary": {"n_valid": 900, "n_missing": 100},
+            "values": [{"value": "a", "count": 1}, {"value": "b", "count": 1}],
+        },
+    ]
+    put(ws, "data_card", card, Actor.code)
+    read = {
+        "n_zero": 60,
+        "n_of": 1000 - missing,
+        "missing": missing,
+        "levels": {"a": 600, "b": 300},
+    }
+    _explored(ws, x=read)
+    view = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))["variables"][0]
+    assert view["summary"].get("n_zero_of") == (None if shown is None else 1000 - missing)
+    assert [v["count"] for v in view["values"]] == ([None, 300] if shown is None else [600, 300])
+
+
+def test_a_card_says_why_its_statistics_were_not_read(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    assert statistics_scope(ws) == NOT_SPLIT
+    mapped(ctx, ws)
+    put(ws, ZERO_COUNTS, {"key": "stale", "columns": {}}, Actor.code)
+    assert statistics_scope(ws) == NOT_READ_YET
+    _explored(ws)
+    assert statistics_scope(ws) == NOT_READ_BACK
+    _explored(ws, Pay={"n_of": 400, "statistics": dict.fromkeys(STATISTICS)})
+    assert statistics_scope(ws) == "exploration rows"  # positive control
+
+
+def test_the_card_text_names_the_rows_its_statistics_were_read_in(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
+    card = copy.deepcopy(ws.get("data_card"))
+    pay = next(v for v in card["variables"] if v["name"] == "Pay")
+    pay["measure"] = "scale"
+    put(ws, "data_card", card, Actor.code)
+    stats = {**dict.fromkeys(STATISTICS, 5.0), "min": 1.0, "max": 9.0}
+    _explored(ws, Pay={"n_of": 321, "n_zero": None, "statistics": stats})
+    text = handoff.build_data_card_markdown(ws)
+    row = next(x for x in text.splitlines() if x.startswith("| Pay |") and "321" in x)
+    assert "Statistics are read in: exploration rows" in text
+    assert str(pay["summary"]["n_valid"]) not in row.split("|")[2]  # the rows read, not the file's
+
+
+def test_a_zero_count_refuses_rows_that_are_not_the_stored_mask(tmp_path):
+    frame = pair.primary_frame()
+    frame.loc[frame.index % 10 == 9, "Bonus"] = "0"
+    ctx, ws = prepared(tmp_path, away=True, primary=frame.to_csv(index=False).encode())
+    mapped(ctx, ws)
+    column = "Bonus"
+    held = confirm._rows_holding(ctx, ws, column, "0")
+    assert held is not None  # positive control: the stored mask counts the zeros
+    split = {**ws.get("split"), "mask_digest": "0" * 64}
+    put(ws, "split", split, Actor.code)
+    assert confirm._rows_holding(ctx, ws, column, "0") is None  # another mask is refused
