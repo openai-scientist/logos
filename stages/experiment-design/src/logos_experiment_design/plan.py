@@ -163,6 +163,8 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         shown["sesoi_range"] = rule["sesoi_range"]
     if rule.get("power_curve"):
         shown["power_curve"] = rule["power_curve"]
+    if rule.get("sesoi_range_gap"):
+        shown["sesoi_range_gap"] = rule["sesoi_range_gap"]
     if unit := margin_unit(ws, hid):
         shown["sesoi_unit"] = unit
     if rule.get("sesoi_carried"):

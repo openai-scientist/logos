@@ -650,6 +650,7 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
         "sesoi_source": source,
         **({"sesoi_range": points} if points else {}),
         **({"power_curve": curve} if curve else {}),
+        **({"sesoi_range_gap": gap} if (gap := sesoi_points.share_gap(ws, hid)) else {}),
         # where the researcher gave the margin when it is an earlier answer used again
         **(
             {"sesoi_carried": statement["carried"]}

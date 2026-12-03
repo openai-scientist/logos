@@ -20,30 +20,65 @@ from logos_experiment_design.tools.decision import (
     _metric,
     _numeric_exposure,
     _spread_columns,
+    capped_correlation,
     convention_value,
     literature_value,
 )
-from logos_experiment_design.workspace import hypothesis_of, limits_of, mapping, part_rows
+from logos_experiment_design.workspace import (
+    limits_of,
+    mapping,
+    part_rows,
+    population_rows,
+    shown_levels,
+    variables_of,
+)
 
 #: The shares of the spread of the outcome offered as points: small, conventional small, medium.
 SD_SHARES = (0.1, 0.2, 0.5)
 SD_SHARE_KIND, LITERATURE_KIND, CONVENTION_KIND = "outcome_sd_share", "literature", "convention"
 
 
-def _scale(ws: Workspace, hid: str) -> tuple[float, float | None] | None:
+def _slope_exposure(ws: Workspace, hid: str) -> str | None:
+    """The numeric exposure of ``hid`` when its metric is a slope per unit of it, else None."""
+    return _numeric_exposure(ws, hid) if _metric(ws, hid) == "linear_coefficient" else None
+
+
+def _scale(ws: Workspace, hid: str) -> tuple[tuple[float, float | None] | None, str]:
     """The released spread of the outcome and, for a slope, the released interquartile range of
-    its exposure, when the metric is in the units of the outcome and the host released them; None
-    otherwise. A slope without a released range of its exposure gives no share point."""
+    its exposure on the scale the program uses, when the metric is in the units of the outcome and
+    the host released them; else None with the reason a share point of a slope cannot be offered
+    ("" when the metric has no share point at all). A slope is per unit of the exposure the
+    program regresses on: with that exposure transformed, or without a released range, a share
+    of the spread of the outcome would be read in the wrong units, so there is no share point."""
+    if _metric(ws, hid) not in OUTCOME_UNITS:
+        return None, ""
+    slope_on = _slope_exposure(ws, hid)
     columns = _spread_columns(ws, hid)
-    if not columns or _metric(ws, hid) not in OUTCOME_UNITS:
-        return None
+    if slope_on is not None and len(columns) == 1:
+        return None, (
+            f"not computed: the slope is per unit of {slope_on} as the program transforms it, and "
+            "the spread of the exposure on that scale is not released, so a share of the outcome "
+            "would be read in the wrong units"
+        )
+    if not columns:
+        return None, ""
     sd_y = releases.released_sd(ws, columns[0])
     if not sd_y:
-        return None
+        return None, ""
     if len(columns) == 1:
-        return sd_y, None
+        return (sd_y, None), ""
     iqr_x = releases.released_iqr(ws, columns[1])
-    return (sd_y, iqr_x) if iqr_x else None
+    if not iqr_x:
+        return None, (
+            f"not computed: the interquartile range of {columns[1]} is not released yet, so the "
+            "slope has no share of the outcome per unit of the exposure"
+        )
+    return (sd_y, iqr_x), ""
+
+
+def share_gap(ws: Workspace, hid: str) -> str | None:
+    """Why the share points of ``hid`` are not in its range, when code could name a reason."""
+    return _scale(ws, hid)[1] or None
 
 
 def sesoi_range(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -53,7 +88,7 @@ def sesoi_range(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     and ``k * SD_y`` for a difference. A literature point that rests on indirect evidence says
     so. A point that cannot be computed is left out."""
     found: list[dict[str, Any]] = []
-    if (scale := _scale(ws, hid)) is not None:
+    if (scale := _scale(ws, hid)[0]) is not None:
         sd_y, iqr_x = scale
         for share in SD_SHARES:
             value = share * sd_y / iqr_x if iqr_x else share * sd_y
@@ -67,13 +102,8 @@ def sesoi_range(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                     + ", from the spread released on the exploration rows",
                 }
             )
-    published, card = literature_value(ws, hid)
+    published, card, indirect = literature_value(ws, hid)
     if published is not None and published > 0:
-        h = hypothesis_of(ws, hid) or {}
-        indirect = any(
-            bool((h.get(name) or {}).get("indirect"))
-            for name in ("prior_effect_range", "sesoi_suggestion")
-        )
         found.append(
             {
                 "id": LITERATURE_KIND,
@@ -83,6 +113,7 @@ def sesoi_range(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 + (" (indirect evidence: another population or exposure)" if indirect else "")
                 + (f", card {card}" if card else ""),
                 **({"indirect": True} if indirect else {}),
+                **({"card_id": card} if card else {}),
             }
         )
     conventional, _ = convention_value(ws, hid)
@@ -92,10 +123,56 @@ def sesoi_range(ws: Workspace, hid: str) -> list[dict[str, Any]]:
                 "id": CONVENTION_KIND,
                 "value": float(conventional),
                 "kind": CONVENTION_KIND,
-                "source": "the conventional small effect of the field",
+                "source": "the conventional small effect of the field"
+                + (
+                    ", used because the cited card reports a larger effect than a small one"
+                    if capped_correlation(ws, hid) is not None
+                    else ""
+                ),
             }
         )
     return found
+
+
+def _covariate_df(ws: Workspace, program: dict[str, Any]) -> tuple[int, str]:
+    """The degrees of freedom the covariates of ``program`` use in the model: one for a numeric
+    covariate, the released levels less one for a categorical one (a merged group of rare levels
+    is one level). A categorical covariate whose levels are not released counts one, and the note
+    says the power is an approximation to that extent."""
+    variables = variables_of(ws)
+    total, unknown = 0, []
+    for name in program.get("covariates") or []:
+        if (variables.get(name) or {}).get("type") == "numeric":
+            total += 1
+            continue
+        column = shown_levels(ws, name)
+        if column is None:
+            total += 1
+            unknown.append(name)
+            continue
+        merged = 1 if (column.get("merged") or {}).get("count") else 0
+        levels = len(column.get("levels") or []) + merged
+        total += max(levels - 1, 1)
+    note = (
+        "the levels of " + ", ".join(unknown) + " are not released, so each counts one degree of "
+        "freedom and the power is an approximation"
+        if unknown
+        else "a categorical covariate counts its released levels less one"
+    )
+    return total, note
+
+
+def _program_rows(ws: Workspace, hid: str) -> tuple[int | None, str]:
+    """The confirmation rows the program of ``hid`` will use: the complete rows of the part, kept
+    in the share its levels filter keeps of the rows the releases read when that is counted."""
+    rows = part_rows(ws, "confirmation", complete=True)
+    if not rows:
+        return rows, ""
+    counts = population_rows(ws, hid)
+    if counts and (counts["kept"] + counts["left_out"]) > 0:
+        share = counts["kept"] / (counts["kept"] + counts["left_out"])
+        return int(rows * share), "the rows its population filter keeps, by the share kept so far"
+    return rows, "the complete confirmation rows, before any population filter of the program"
 
 
 def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -106,7 +183,7 @@ def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[s
     if not points:
         return None
     program = mapping(ws, "programs").get(hid) or {}
-    rows = part_rows(ws, "confirmation", complete=True)
+    rows, rows_note = _program_rows(ws, hid)
     exposure = _numeric_exposure(ws, hid)
     columns = _spread_columns(ws, hid)
     spreads = {
@@ -117,15 +194,20 @@ def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[s
     limits = limits_of(ws)
     reason = ""
     sd_y = sd_x = None
-    if _metric(ws, hid) != "linear_coefficient" or exposure is None or len(columns) != 2:
+    if _metric(ws, hid) != "linear_coefficient" or exposure is None:
         reason = "the power at a margin is computed for a slope of a numeric exposure only"
+    elif len(columns) != 2:
+        reason = (
+            f"the exposure {exposure} is transformed in the program and its spread on that scale "
+            "is not released"
+        )
     elif not rows:
         reason = "the number of confirmation rows is not known yet"
     else:
         sd_y, sd_x = spreads.get(columns[0]), spreads.get(columns[1])
         if not sd_y or not sd_x:
             reason = "the spread of the outcome or of the exposure is not released yet"
-    covariates = len(program.get("covariates") or [])
+    covariates, df_note = _covariate_df(ws, program)
     curve: list[dict[str, Any]] = []
     mde = None
     if not reason:
@@ -156,6 +238,8 @@ def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[s
         "n": int(rows) if rows else None,
         "alpha": limits.alpha,
         "n_covariates": covariates,
+        "covariate_df_note": df_note,
+        "rows_note": rows_note,
         "assumptions": {
             "sd_y": sd_y,
             "sd_x": sd_x,
