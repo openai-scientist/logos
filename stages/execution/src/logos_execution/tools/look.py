@@ -14,7 +14,7 @@ from logos_engine.harness import Workspace
 from logos_tables.power import normal_power, normal_shift
 from pydantic import BaseModel, Field
 
-from logos_execution import explore, handoff
+from logos_execution import explore, handoff, investigation, tree
 from logos_execution.report.evidence import evidence_of
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import AGENT_VIEWS, hypothesis_of, plan_of, sealed
@@ -54,11 +54,18 @@ class PowerArgs(HypothesisArgs):
 
 
 def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> dict[str, Any]:
-    value = ws.get(name) if name in VIEWS else None
-    if value is None:
-        shown = sorted(n for n in ws.names() if n in VIEWS)
-        return {"error": f"no object named {name!r} is written", "objects": shown}
-    shown = VIEWS[name](ws, value)
+    computed = name == investigation.KEY and tree.explore_round(ws)
+    if computed:
+        # computed from the tree and the plan as they stand; it is no stored object
+        shown: Any = investigation.view(ws)
+    else:
+        value = ws.get(name) if name in VIEWS else None
+        if value is None:
+            listed = sorted(n for n in ws.names() if n in VIEWS)
+            if tree.explore_round(ws):
+                listed = sorted([*listed, investigation.KEY])
+            return {"error": f"no object named {name!r} is written", "objects": listed}
+        shown = VIEWS[name](ws, value)
     if key is not None:
         if not isinstance(shown, dict) or key not in shown:
             keys = sorted(shown) if isinstance(shown, dict) else []
@@ -68,7 +75,7 @@ def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> 
     end = offset + READ_CHARS
     return {
         "name": name,
-        "version": ws.history(name)[-1],
+        "version": None if computed else ws.history(name)[-1],
         "value": text[offset:end],
         **({"truncated": True, "next_offset": end, "total": len(text)} if end < len(text) else {}),
     }

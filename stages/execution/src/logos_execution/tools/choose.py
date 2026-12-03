@@ -54,13 +54,23 @@ REVIEW_DUTY = (
     "Read the exploration round before the researcher chooses findings: the nodes of the tree with "
     "their estimates, the contrasts (the range of estimates of each hypothesis, the nodes whose "
     "sign is not the planned one, and the covariates each node keeps, drops or adds), and the "
-    "Engineer's proposal with its reasons. Look for: an estimate that changes sign or size between "
+    "Engineer's proposal with its reasons. Each node carries its quantity: the metric or the "
+    "expression its code returns, the reference group, the rows and the basis of its p value. Look "
+    "for: a proposal or a reason that names a different quantity than the node returns (a "
+    "difference between groups where the code returns the slope of one group, or a population the "
+    "node did not read); an estimate that changes sign or size between "
     "nodes while the reasons treat the direction as settled or call it unstable without saying "
     "which covariate moves it; a covariate that moves the estimate and was never examined on "
     "its own; reasons that claim more than the nodes support; a finding offered that rests on "
     "one node or one adjustment. Say what the researcher should weigh; do not say what to choose."
 )
-_REVIEW_TAXONOMY = {"unexplained_change", "unexamined_covariate", "overclaim", "thin_support"}
+_REVIEW_TAXONOMY = {
+    "unexplained_change",
+    "unexamined_covariate",
+    "overclaim",
+    "thin_support",
+    "quantity_mismatch",
+}
 
 
 def _exploration(args: ChooseArgs) -> Any:
@@ -68,7 +78,15 @@ def _exploration(args: ChooseArgs) -> Any:
         shown = tree.research_tree(ws)
         return {
             "nodes": [
-                {"node_id": n["node_id"], "status": n["status"], "line": n.get("line")}
+                {
+                    "node_id": n["node_id"],
+                    "hypothesis_id": n.get("hypothesis_id"),
+                    "status": n["status"],
+                    "line": n.get("line"),
+                    "estimate": n.get("estimate"),
+                    "p_bh": n.get("p_bh"),
+                    "quantity": n.get("quantity"),
+                }
                 for n in shown["nodes"]
             ],
             "contrasts": shown.get("contrasts") or [],
@@ -214,6 +232,9 @@ def _text(
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
+    if also := tree.explanatory(ws, [n["node_id"] for n in nodes])[:MAX_LISTED]:
+        lines.append(say("choose_also", lang))
+        lines += [say("choose_also_node", lang, line=n["line"]) for n in also]
     lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
     lines.append(
         say(

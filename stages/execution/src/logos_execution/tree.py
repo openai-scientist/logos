@@ -21,7 +21,7 @@ from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from logos_tables.fdr import benjamini_hochberg
 
-from logos_execution import names, search
+from logos_execution import names, quantity, search
 from logos_execution.workspace import (
     hypothesis_ids,
     hypothesis_of,
@@ -65,6 +65,8 @@ _WORDS = {
         "robustness": "sensitivity check",
         "estimate": "estimate {v} (95% interval {lo} to {hi}, {n} rows)",
         "p": "adjusted p {p}",
+        "p_from": "p from {basis}",
+        "quantity": "quantity: {what}",
         "failed": "failed: {error}",
         "not_computed": "not computed ({why}): the runner did not compute it, so this is not an "
         "error of the code and the same code is not repaired",
@@ -101,6 +103,8 @@ _WORDS = {
         "robustness": "kiểm tra độ nhạy",
         "estimate": "ước lượng {v} (khoảng 95% từ {lo} đến {hi}, {n} hàng)",
         "p": "p hiệu chỉnh {p}",
+        "p_from": "p từ {basis}",
+        "quantity": "đại lượng: {what}",
         "failed": "lỗi: {error}",
         "not_computed": "chưa tính được ({why}): bộ chạy không tính nó, nên đây không phải lỗi của "
         "mã và không sửa lại cùng mã đó",
@@ -230,6 +234,7 @@ def new_node(found: dict[str, Any], **fields: Any) -> dict[str, Any]:
         "estimate": None,
         "p_raw": None,
         "diagnostics": {},
+        "quantity": None,
         "fit": None,
         "code": None,
         "code_sha256": None,
@@ -461,6 +466,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                 "p_raw": node["p_raw"],
                 "p_bh": adjusted.get(node["node_id"]),
                 "diagnostics": node["diagnostics"],
+                "quantity": node.get("quantity"),
                 "error": node["error"],
                 "cause": node.get("cause"),
                 "line": "",
@@ -510,6 +516,8 @@ def line_of(
     )
     if public["p_bh"] is not None:
         text += f", {w['p'].format(p=_number(public['p_bh']))}"
+        if basis := quantity.p_basis_words(public.get("quantity"), language):
+            text += f" ({w['p_from'].format(basis=basis)})"
     reason = public["reason_code"] or ""
     if reason.startswith("outranked:"):
         text += f"; {w['outranked'].format(by=reason.split(':', 1)[1])}"
@@ -523,6 +531,8 @@ def line_of(
         text += "; " + w["outside_bounds"].format(
             measure=measure, value=_number(value), limit=_number((bounds or {}).get(measure))
         )
+    if what := quantity.short(public.get("quantity"), language):
+        text += f"; {w['quantity'].format(what=what)}"
     note = (node.get("note") or "").strip()
     if note and not any(c.isdigit() for c in note):
         text += f" ({note[:120]})"
@@ -612,7 +622,8 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
     group's first is listed apart (``sample_changing``), outside the range. Every figure is an
     estimate already in the tree, computed on the exploration rows."""
     out = []
-    stored = state(ws)["nodes"]
+    found = state(ws)
+    stored, language = found["nodes"], found["language"]
     for hid in hypothesis_ids(plan_of(ws)):
         hypothesis = hypothesis_of(plan_of(ws), hid) or {}
         main = hypothesis.get("program") or {}
@@ -635,8 +646,12 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
                 "estimate": value,
                 "ci_low": estimate.get("ci_low"),
                 "ci_high": estimate.get("ci_high"),
-                "metric": estimate.get("metric"),
+                # a registry node reports its family's metric; code returns whatever its analyze
+                # returns, so its metric is that expression: two quantities never share a range
+                "metric": (node.get("quantity") or {}).get("metric") or estimate.get("metric"),
                 "n_used": estimate.get("n_used"),
+                "quantity": quantity.short(node.get("quantity"), language),
+                "p_basis": (node.get("quantity") or {}).get("p_basis"),
             }
             if node["approach"] == REGISTRY:
                 own = list((node["program"] or main).get("covariates") or [])
@@ -743,6 +758,19 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
         "header": header_of(tree, language),
         "limits": gaps(ws),
     }
+
+
+def explanatory(ws: Workspace, offered: list[str]) -> list[dict[str, Any]]:
+    """The nodes that computed an estimate and are not offered for confirmation (a sensitivity
+    check, a crude or partly adjusted contrast): they explain or check the offered findings, so the
+    researcher reads them beside the choice and they stay in the tree and the package."""
+    return [
+        n
+        for n in research_tree(ws)["nodes"]
+        if n["status"] in (GOOD, CHOSEN)
+        and n["estimate"] is not None
+        and n["node_id"] not in offered
+    ]
 
 
 def split_same_estimate(

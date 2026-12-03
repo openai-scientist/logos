@@ -46,6 +46,15 @@ class AnalyzeArgs(BaseModel):
         max_length=400,
         description="One sentence on what this analysis does differently. It holds no number.",
     )
+    estimand: str = Field(
+        "",
+        max_length=300,
+        description="Own code in an explore round: say what the value your analyze returns is, "
+        "as the term or contrast, its reference group and its population (for example the "
+        "difference between the groups, or the slope inside one group). Code records the "
+        "expression your analyze returns beside it, and the researcher reads both. It holds no "
+        "number.",
+    )
     parent_id: str | None = Field(
         None,
         description="The analysis this one repairs (its code failed) or improves. Leave it empty "
@@ -146,12 +155,23 @@ def _in_tree(ctx: RunContext, ws: Workspace, args: AnalyzeArgs) -> dict[str, Any
         parent_id=args.parent_id,
         extra_columns=tuple(args.extra_columns),
         fork=args.fork,
+        estimand=args.estimand,
     )
     observe("analysis", [shown["node_id"]])
     # an ``error`` key marks a failed call, so a node that ran carries none
     return {
         k: shown[k]
-        for k in ("node_id", "kind", "status", "estimate", "p_raw", "p_bh", "diagnostics", "error")
+        for k in (
+            "node_id",
+            "kind",
+            "status",
+            "estimate",
+            "quantity",
+            "p_raw",
+            "p_bh",
+            "diagnostics",
+            "error",
+        )
         if k in shown and not (k == "error" and shown[k] is None)
     } | {
         **({"comparison_of": shown["parent_id"]} if args.fork and shown.get("parent_id") else {}),
@@ -165,8 +185,9 @@ def analyze_tool(ws: Workspace) -> Tool[Any]:
             return refuse(reason)
         if ws.get("blind_end"):
             return refuse("the run ended before the unseal, so there is nothing to analyse")
-        if args.note and (reason := number_refusal(ws, args.note)):
-            return refuse(reason)
+        for said in (args.note, args.estimand):
+            if said and (reason := number_refusal(ws, said)):
+                return refuse(reason)
         try:
             if tree.explore_round(ws):
                 return _in_tree(ctx, ws, args)

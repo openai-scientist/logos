@@ -1,7 +1,7 @@
 {
   "$id": "urn:research-contract:BundleEstimate",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+  "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals and, when its\nanalyze returned one, the p-value of the bundle's own test. An answer on the exploration rows\nis exploratory whatever its p-value.",
   "properties": {
     "ci90_high": {
       "title": "Ci90 High",
@@ -23,6 +23,20 @@
       "minimum": 0,
       "title": "N Used",
       "type": "integer"
+    },
+    "p_value": {
+      "anyOf": [
+        {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "P Value"
     },
     "value": {
       "title": "Value",

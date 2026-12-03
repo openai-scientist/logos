@@ -1241,6 +1241,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "khác và không phải phép tính lại độc lập.",
     ),
     "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
+    "choose_also": (
+        "Also computed on the exploration rows, not offered to confirm; they check or explain the "
+        "findings above:",
+        "Cũng đã tính trên các dòng khám phá, không đưa ra để xác nhận; chúng kiểm tra hoặc giải "
+        "thích các phát hiện ở trên:",
+    ),
+    "choose_also_node": ("- {line}", "- {line}"),
     "choose_best_held_out_fit": (
         "Best node of {hid}: {node}, the one with the lowest held-out loss among the nodes whose "
         "held-out fit was computed.",
