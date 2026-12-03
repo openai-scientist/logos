@@ -159,7 +159,10 @@ def build_story(ws: Workspace) -> StageStory:
             listed = b.fact(
                 "review.priority_listed", chosen.get("listed", 0), REVIEW_LIMIT, unit="records"
             )
-            order = f" The records read first were chosen by the agent ({read} of {listed} listed)."
+            order = (
+                f" {read} of the {listed} records the agent put first were read ahead of the "
+                "screening order."
+            )
         b.limitation(
             Validity.external,
             f"The reading of the literature stopped early ({cut['reason']}): {left_cards} "

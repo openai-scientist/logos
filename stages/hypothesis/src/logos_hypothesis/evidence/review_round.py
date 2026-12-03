@@ -134,9 +134,9 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
         Actor.code,
     )
     titles = {r["record_id"]: r.get("title", "") for r in ws.get("records") or []}
-    unread = [
-        {"record_id": r, "title": titles.get(r, "")} for r in records_without_card(ws)
-    ][:_SHOWN_UNREAD]
+    unread = [{"record_id": r, "title": titles.get(r, "")} for r in records_without_card(ws)][
+        :_SHOWN_UNREAD
+    ]
     return {
         **done,
         "prisma": ws.get("prisma"),
@@ -269,8 +269,8 @@ def _review_round(
             cut, stop = await appraise_waiting()
             if stop:
                 return stop
-        if args.priority:
-            listed = [r for r in dict.fromkeys(args.priority) if r in included]
+        listed = [r for r in dict.fromkeys(args.priority) if r in included]
+        if listed:
             made = {c.removeprefix("card-") for c in extracted}  # the cards of this call only
             done["priority"] = {"listed": len(listed), "read": sum(r in made for r in listed)}
         if extracted or failed_cards:
