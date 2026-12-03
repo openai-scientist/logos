@@ -67,6 +67,7 @@ from logos_dataset.workspace import (
     findings_of,
     is_exploring,
     limits_of,
+    outcome_column,
     put,
     put_anomalies,
     put_findings,
@@ -925,17 +926,22 @@ def analysis_unit(ws: Workspace) -> str | None:
     return coarsest_unit(ws.get("repeated_units") or [], limits_of(ws).split_min_units)
 
 
+def _working_outcome(ws: Workspace) -> list[str]:
+    outcome = outcome_column(ws)
+    return [outcome] if outcome and is_exploring(ws) else []
+
+
 def split_inputs(ws: Workspace) -> dict[str, Any]:
     """What the split depends on; a stored split with other inputs is stale."""
     recipe = ws.get("cleaning_recipe") or {}
     return {
-        "columns": sorted(question_columns(ws)),
+        "columns": _working_outcome(ws) or sorted(question_columns(ws)),
         "exploring": is_exploring(ws),
         "keeps_exploration": limits_of(ws).split_keeps_exploration,
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
         "analysis_unit": analysis_unit(ws),
-        "outcomes": sorted(declared_outcomes(ws)),
+        "outcomes": _working_outcome(ws) or sorted(declared_outcomes(ws)),
     }
 
 
@@ -1036,9 +1042,10 @@ def _population_levels(
 def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     """Count the filled cells and the levels of the cleaned table for the columns of the question
     map and of the recipe, decide the split again and store it with the digest of its mask; the
-    reason when the table could not answer. No split is stored while the question map names no
-    column, and with no column to count, no counts of an earlier recipe stay."""
-    columns = question_columns(ws)
+    reason when the table could not answer. A working outcome can start an open case's split.
+    With no column to count, no counts of an earlier recipe stay."""
+    working = _working_outcome(ws)
+    columns = list(dict.fromkeys([*question_columns(ws), *working]))
     stepped = {s.column for s in recipe_steps(ws)} - set(columns)
     counted_columns = [*columns, *sorted(stepped)]
     if not counted_columns:
@@ -1048,7 +1055,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     rows = question_rows(ws)
     pairs = pairs_of(rows)
     groups = [
-        complete_columns(ws),
+        working or complete_columns(ws),
         *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
         *([c] for c in counted_columns),
     ]
@@ -1092,17 +1099,20 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     )
     if not columns:
         return None
-    arms = weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
+    arms = (
+        None if working
+        else weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
+    )
     decision = decide(ws, n_rows, n_complete, arms)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
-    outcomes = declared_outcomes(ws)
+    outcomes = working or declared_outcomes(ws)
     split = tables.ask_one(
         ctx,
         ws,
         PRIMARY,
         "complete",
         recipe_of(ws),
-        groups=[columns],
+        groups=[working or columns],
         split={
             "seed_sha256": sha,
             "fractions": decision.fractions,

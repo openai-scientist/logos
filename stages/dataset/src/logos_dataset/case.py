@@ -1,7 +1,6 @@
 """The run's research case, read from ``inputs.params.case``.
 
-The dataset stage runs while the case is still a draft: the problem may be missing, because the
-questions this stage proposes become the problem.
+The dataset stage can start from a topic and a table. The hypothesis stage forms the question.
 """
 
 from __future__ import annotations

@@ -37,7 +37,15 @@ PIPELINES = {
         {"stage_key": "hypothesis", "engine": "hypothesis"},
         {"stage_key": "experiment_design", "engine": "experiment_design"},
     ],
-    "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS],
+    "dataset_first": [
+        {"stage_key": "dataset", "engine": "dataset"},
+        {"stage_key": "hypothesis", "engine": "hypothesis"},
+        {
+            "stage_key": "experiment_design",
+            "engine": "experiment_design",
+            "loop_back_to": ["hypothesis"],
+        },
+    ],
 }
 TEST_INTENT = {"kind": "test", "text": "Check whether the school explains exam scores"}
 EXPLORE = {"kind": "explore_dataset", "text": "Find out which questions the data can answer"}
@@ -255,6 +263,8 @@ async def _events(harness, run, kind):
         ("unchosen", True, 200, True),
         # control: the stage pinned nothing, so the case stays open and says so
         ("absent", True, 200, False),
+        ("absent", True, 200, "short"),
+        ("absent", True, 200, "redo"),
         # control: neither a brief nor a data card, and a brief nobody can read, stay refused
         ("absent", False, 409, False),
         ("broken", True, 409, False),
@@ -278,11 +288,13 @@ async def test_an_exploring_run_without_a_chosen_question_is_open_not_refused(
     base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
     case = (await client.get(base)).json()["data"]["case"]
     assert (case["status"], case["problem"]) == ("settled", None)
-    body = {"hypotheses": [{"id": "H1"}], **({"question": PINNED} if pinned else {})}
+    body = {"hypotheses": [{"id": "H1"}]}
+    if pinned:
+        body["question"] = {**PINNED, "text": " Why is BMI? "} if pinned == "short" else PINNED
     fakes["hypothesis"].extra_artifacts = [("hypothesis.set/v1", json.dumps(body).encode())]
     await _finish_stage(harness, client, session, project, run, fakes, "hypothesis")
     case = (await client.get(base)).json()["data"]["case"]
-    if pinned:
+    if pinned and pinned != "short":
         assert (case["problem"]["text"], case["problem"]["source"]) == (
             PINNED["text"],
             "hypothesis_proposed",
@@ -293,6 +305,28 @@ async def test_an_exploring_run_without_a_chosen_question_is_open_not_refused(
         ]
     else:
         assert case["problem"] is None
+        assert await _events(harness, run, "case.problem_open") == [{"goal": EXPLORE["text"]}]
+    if pinned == "redo":
+        stage_url = await _approve(
+            harness, client, session, project, run, fakes, "experiment_design"
+        )
+        sent = await client.post(
+            f"{stage_url}/send-back",
+            json={
+                "target_stage_key": "hypothesis",
+                "mode": "redo",
+                "note": "Reconsider the investigation",
+            },
+            headers=_headers(session),
+        )
+        assert sent.status_code == 200, sent.text
+        fakes["hypothesis"].extra_artifacts = [
+            ("hypothesis.set/v1", json.dumps({"hypotheses": [{"id": "H1"}]}).encode())
+        ]
+        await _finish_stage(harness, client, session, project, run, fakes, "hypothesis")
+        case = (await client.get(base)).json()["data"]["case"]
+        assert case["problem"] is None
+        assert [a["fields"] for a in case["amendments"]] == [["problem"], ["problem"]]
         assert await _events(harness, run, "case.problem_open") == [{"goal": EXPLORE["text"]}]
 
 

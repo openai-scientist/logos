@@ -1688,7 +1688,7 @@ def describe_selection(args: SelectArgs) -> str:
     carried = earlier.carried_lines(ws)
     said = " ".join(args.explanation.split())
     pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
-    asked = [f"Question (the agent's proposal): {_clip(str(pinned), 300)}"] if pinned else []
+    asked = [f"Question (the agent's proposal): {pinned}"] if pinned else []
     # the agent's words carry the reading; code lists the facts under static labels
     chosen = [
         _chosen_line(by_id[i], i == args.primary) if i in by_id else f"- {i}: not a hypothesis"
@@ -1713,6 +1713,7 @@ def describe_selection(args: SelectArgs) -> str:
         text = "\n".join(
             [
                 *asked,
+                *([show_marks(said)] if pinned and said else []),
                 f"Selected ({len(ids)}), primary {args.primary}:",
                 *note,
                 *chosen,
@@ -1732,7 +1733,7 @@ def describe_selection(args: SelectArgs) -> str:
             shown_studied -= 1
         else:
             shown -= 1
-    return f"{show_marks(said)}\n\n{text}" if said else text
+    return f"{show_marks(said)}\n\n{text}" if said and not pinned else text
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
@@ -1954,7 +1955,11 @@ def handed_set_lines(ws: Workspace) -> list[str]:
     chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
     if chosen is None:
         return []
-    return [SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"])]
+    pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
+    return [
+        *([f"Question (the agent's proposal): {pinned}"] if pinned else []),
+        SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"]),
+    ]
 
 
 def set_awaits_approval(ws: Workspace) -> bool:

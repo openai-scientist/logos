@@ -34,6 +34,7 @@ from logos_dataset.tools.common import refuse
 from logos_dataset.workspace import (
     PRIMARY,
     declared_outcomes,
+    is_exploring,
     limits_of,
     put,
     question_columns,
@@ -133,7 +134,7 @@ def _seed(target: str, columns: list[str]) -> int:
 def _refusal(ws: Workspace, args: RecordLeadsArgs, kinds: dict[str, str]) -> str | None:
     if off := _enabled(ws):
         return off
-    if not question_columns(ws):
+    if not is_exploring(ws) and not question_columns(ws):
         return "the question is not mapped to columns yet; map it first"
     if screen.exploration_rows(ws) is None:
         return "the rows are not split yet, and a lead is read on the exploration rows only"
@@ -154,12 +155,12 @@ def _repeated(names: list[str]) -> list[str]:
 def _scan_refusal(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -> str | None:
     if not limits_of(ws).outcome_tasks:
         return "scanning relations is off in this run"
-    if not question_columns(ws):
+    if not is_exploring(ws) and not question_columns(ws):
         return "the question is not mapped to columns yet; map it first"
     if screen.exploration_rows(ws) is None:
         return (
             "the rows are not split yet, so there are no exploration rows to read: the split "
-            "comes after the question is mapped and its outcome is set; scan again then"
+            "comes after the outcome is set; scan again then"
         )
     named = [args.target, *args.columns, *args.given, *args.treat_as_missing]
     if unknown := [c for c in named if c not in kinds]:

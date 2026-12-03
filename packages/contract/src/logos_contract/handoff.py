@@ -555,7 +555,7 @@ class ResearchQuestion(ContractModel):
     text: str = Field(min_length=1)
     #: Who proposed it: the agent, or the researcher whose words it states.
     proposed_by: Literal["agent", "researcher"]
-    #: What it comes from, each ``lead:<column>``, ``gap:<id>`` or ``card:<id>``.
+    #: What it comes from: a stored lead ID, ``gap:<id>`` or ``card:<id>``.
     refs: list[str] = Field(default_factory=list)
 
 

@@ -378,6 +378,10 @@ def _on_question_variable(anomaly: dict[str, Any], roles: dict[str, str]) -> boo
 
 
 def check_question_map(ws: Workspace) -> CheckResult:
+    if is_exploring(ws):
+        if not (ws.get("outcome") or {}).get("column"):
+            return CheckResult(False, "declare the working outcome with define_outcome")
+        return CheckResult(True)
     rows = question_rows(ws)
     if not rows:
         return CheckResult(False, "the question map is empty: map the question with map_question")
@@ -450,7 +454,7 @@ def question_map_draft(ws: Workspace) -> str:
 def check_split(ws: Workspace) -> CheckResult:
     """The split is current, has its mask digest and keeps every unit and every set of copied rows
     in one part. A runner that counts no overlap leaves it unchecked."""
-    if not question_rows(ws):
+    if not question_rows(ws) and not (is_exploring(ws) and (ws.get("outcome") or {}).get("column")):
         return CheckResult(True, "waits for the question map", not_applicable=True)
     split = ws.get("split")
     stale = "the split is out of date: map_question or define_outcome decides it again"

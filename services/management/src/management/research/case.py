@@ -337,13 +337,14 @@ REDONE_REASON = (
 
 #: Why the Platform amended a settled case itself: the hypothesis stage pinned its question.
 PINNED_REASON = "The hypothesis stage pinned the question of a run that began without one."
+OPEN_REASON = "The accepted hypothesis set leaves the question open."
 
 
-def restate_problem(run, problem: Problem, reason: str = REDONE_REASON) -> Amendment | None:
+def restate_problem(run, problem: Problem | None, reason: str = REDONE_REASON) -> Amendment | None:
     """A settled case takes a new problem as a disclosed amendment (the dataset stage redone, or
     the hypothesis stage's pinned question); None when the problem did not change."""
     case = load(run)
-    if case.problem == problem:
+    if case.problem == problem or (case.problem and case.problem.source == "researcher"):
         return None
     amendment = Amendment(
         version=case.version + 1, fields=["problem"], reason=reason, at=datetime.now(UTC)
@@ -485,19 +486,25 @@ async def pinned_question(db, app_state, stage_run) -> ResearchQuestion | None:
     try:
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
         found = json.loads(body).get("question")
-        return None if found is None else ResearchQuestion.model_validate(found)
+        if found is None:
+            return None
+        question = ResearchQuestion.model_validate(found)
+        text = " ".join(question.text.split())
+        if not TEXT_MIN <= len(text) <= TEXT_MAX:
+            return None
+        return question.model_copy(update={"text": text})
     except (OSError, ValueError, AttributeError):
         return None
 
 
-def pin_problem(run, question: ResearchQuestion) -> Amendment | None:
-    """Give the case the question the hypothesis stage pinned and the researcher approved with
-    its set, as a disclosed amendment. None when the researcher stated the question (it is never
-    replaced) or the problem did not change."""
-    case = load(run)
-    if case.problem is not None and case.problem.source == "researcher":
-        return None
-    problem = Problem(text=question.text.strip()[:TEXT_MAX], source="hypothesis_proposed")
+def pin_problem(run, question: ResearchQuestion | None) -> Amendment | None:
+    """Apply the accepted set's question, clearing a prior pin when the new set leaves it open."""
+    if question is None:
+        previous = load(run).problem
+        if previous is None or previous.source != "hypothesis_proposed":
+            return None
+        return restate_problem(run, None, OPEN_REASON)
+    problem = Problem(text=question.text, source="hypothesis_proposed")
     return restate_problem(run, problem, PINNED_REASON)
 
 
