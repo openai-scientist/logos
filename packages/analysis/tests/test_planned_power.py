@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
 from scipy import integrate
-from scipy.stats import norm
+from scipy.stats import nct, norm
+from scipy.stats import t as student
 
-from logos_analysis.planned_power import planned_power, type_m_ratio
+from logos_analysis.planned_power import planned_power, planned_power_words, type_m_ratio
 from logos_analysis.verdict import weak_confirmation
 
 
@@ -64,3 +65,40 @@ def test_a_low_planned_power_alone_holds_no_claim_and_an_unsealed_run_does():
     }
     assert weak_confirmation(hypothesis) is None
     assert weak_confirmation(hypothesis, unsealed=True) is not None  # positive control
+
+
+@pytest.mark.parametrize(("df", "two_sided"), [(6, True), (30, True), (12, False)])
+def test_type_m_of_a_t_test_matches_simulation(df, two_sided):
+    rng = np.random.default_rng(7)
+    shift = 1.4
+    crit = student.isf(0.025 if two_sided else 0.05, df)
+    z = rng.normal(shift, 1.0, 4_000_000)
+    se = np.sqrt(rng.chisquare(df, z.size) / df)
+    hit = (np.abs(z) if two_sided else z) > crit * se
+    power = nct.sf(crit, df, shift) + (nct.cdf(-crit, df, shift) if two_sided else 0.0)
+    assert hit.mean() == pytest.approx(power, abs=2e-3)
+    expected = np.abs(z[hit]).mean() / shift
+    assert type_m_ratio(power, 0.05, df, two_sided) == pytest.approx(expected, rel=5e-3)
+
+
+def test_type_m_of_a_large_t_test_is_the_normal_closed_form():
+    power = 0.4
+    assert type_m_ratio(power, 0.05, 200_000) == pytest.approx(type_m_ratio(power), rel=1e-3)
+
+
+def test_a_curve_with_its_test_reads_type_m_on_it_and_one_without_says_what_it_assumed():
+    points = [{"id": "a", "value": 0.4, "power": 0.4}]
+    rule = {"sesoi": 0.4, "power_curve": {"alpha": 0.05, "points": points, "df_den": 20}}
+    own = planned_power({"decision_rule": rule})
+    assert own["type_m_basis"].startswith("t test on 20 residual degrees")
+    assert own["points"][0]["type_m"] == pytest.approx(type_m_ratio(0.4, 0.05, 20))
+    rule["power_curve"] = {"alpha": 0.05, "points": points}
+    assumed = planned_power({"decision_rule": rule})
+    assert assumed["type_m_basis"] == "normal approximation, two-sided"
+    assert assumed["points"][0]["type_m"] == pytest.approx(type_m_ratio(0.4))
+
+
+def test_a_stated_effect_with_no_point_is_not_said_to_be_unstated():
+    said = planned_power_words(planned_power(_hypothesis(0.5)))
+    assert "none is stated" not in said and "0.5" in said
+    assert "none is stated" in planned_power_words(planned_power(_hypothesis(None)))  # control

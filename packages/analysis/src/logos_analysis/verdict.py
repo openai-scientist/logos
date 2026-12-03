@@ -274,8 +274,6 @@ EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
 #: The code of a supported verdict held at ``exploratory`` because the confirmation part cannot
 #: carry it (``weak_confirmation``).
 WEAK_CONFIRMATION = "weak_confirmation"
-#: The realised power under which an inconclusive verdict is read as underpowered.
-POWER_FLOOR = 0.5
 #: The reason ``weak_confirmation`` gives for confirmation rows an earlier run already unsealed.
 WEAK_UNSEALED = "The confirmation rows were already unsealed by an earlier run"
 

@@ -25,6 +25,7 @@ def evidence_of(
         computation=computation_state(result),
         bad_diagnostics=bad_diagnostics(result),
         power=(verdict or {}).get("realised_power"),
+        planned=(verdict or {}).get("planned_power"),
         unsealed=unsealed_before(verdict),
         experiment_id=(verdict or {}).get("experiment_id") or experiment_id,
         assessment=(verdict or {}).get("assessment"),

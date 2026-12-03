@@ -78,7 +78,7 @@ def refused(code: str) -> dict:
                 "power": {"realised": 0.2},
             },
             "not_enough_evidence",
-            "underpowered",
+            "inconclusive",
         ),
         (
             {
@@ -143,6 +143,27 @@ def test_the_state_and_cause_follow_the_facts_of_the_program(facts, state, code)
     found = evidence_state(experiment_id="h1-main", **facts)
     assert (found["state"], found["cause"]["code"]) == (state, code)
     assert found["cause"]["facts"]["experiment_id"] == "h1-main"
+
+
+def test_an_inconclusive_state_reports_the_power_as_facts_and_cuts_on_none():
+    planned = {"kind": "at_sesoi", "points": [{"power": 0.62, "type_m": 1.3}]}
+    low, high = (
+        evidence_state(
+            status=COMPUTED,
+            verdict="inconclusive",
+            computation="agreed",
+            power={"realised": realised},
+            planned=planned,
+        )
+        for realised in (0.05, 0.95)
+    )
+    for found in (low, high):
+        assert (found["state"], found["cause"]["code"]) == ("not_enough_evidence", "inconclusive")
+        assert found["cause"]["facts"]["planned_power"] == planned
+    assert (low["cause"]["facts"]["realised_power"], high["cause"]["facts"]["realised_power"]) == (
+        0.05,
+        0.95,
+    )
 
 
 def test_a_bad_diagnostic_names_the_checks():

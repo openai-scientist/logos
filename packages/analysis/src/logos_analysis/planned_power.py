@@ -13,27 +13,71 @@ from scipy.stats import norm
 _SAME_POINT = 1e-3
 
 
-def type_m_ratio(power: float, alpha: float = 0.05) -> float | None:
-    """The expected ``|estimate| / |true effect|`` among the significant results of a two-sided
-    z test of level ``alpha`` whose power at the true effect is ``power``. The estimate is normal
-    around the true effect (taken as 1, so its standard error is ``1 / shift``); ``shift`` is the
-    root of ``power = Phi(shift - z) + Phi(-shift - z)``, ``z = z_{1 - alpha/2}``. The ratio is the
-    closed form of ``E[|X| ; |X| > z se] / (power * effect)``. None when ``power`` is not above
+def _terms(shift: float, cut: float, two_sided: bool) -> tuple[float, float]:
+    """The probability that a standard normal estimate centred at ``shift`` is significant at the
+    cut (in the direction of the effect, or in either), and the integral of ``|x|`` over it."""
+    mass = float(norm.sf(cut - shift))
+    weighted = shift * mass + float(norm.pdf(cut - shift))
+    if two_sided:
+        low = float(norm.cdf(-cut - shift))
+        mass += low
+        weighted += -shift * low + float(norm.pdf(cut + shift))
+    return mass, weighted
+
+
+def type_m_ratio(
+    power: float, alpha: float = 0.05, df: float | None = None, two_sided: bool = True
+) -> float | None:
+    """The expected ``|estimate| / |true effect|`` among the significant results of a test of level
+    ``alpha`` whose power at the true effect is ``power`` (Gelman and Carlin, 2014). The estimate
+    is normal around the true effect, scaled to a standard error of one, so the effect is the
+    ``shift`` that gives ``power``. With ``df`` the test is the t test (the F test of one slope) on
+    that many residual degrees of freedom: the standard error is estimated, so the cut is
+    ``t_crit * sqrt(V / df)`` for a chi-square ``V``, and the ratio integrates over ``V``. Without
+    it the test is the normal one and the ratio has a closed form. ``two_sided=False`` counts only
+    significant estimates in the direction of the effect. None when ``power`` is not above
     ``alpha``, where a significant result says nothing of the size."""
+    from scipy.integrate import quad
+    from scipy.stats import chi2, nct, t
+
     if not (alpha < power < 1) or not 0 < alpha < 1:
         return None
-    z = float(norm.isf(alpha / 2))
-    low, high = 0.0, z + float(norm.isf(1e-15))
+    tail = alpha / 2 if two_sided else alpha
+    if df is None:
+        cut = float(norm.isf(tail))
+
+        def reach(shift: float) -> float:
+            return _terms(shift, cut, two_sided)[0]
+
+    else:
+        crit = float(t.isf(tail, df))
+
+        def reach(shift: float) -> float:
+            high = float(nct.sf(crit, df, shift))
+            return high + (float(nct.cdf(-crit, df, shift)) if two_sided else 0.0)
+
+    low, high = 0.0, 60.0
     for _ in range(200):
         mid = (low + high) / 2
-        if float(norm.cdf(mid - z) + norm.cdf(-mid - z)) < power:
+        got = reach(mid)
+        # the non-central t is undefined far out, where the power is one
+        if (got if got == got else 1.0) < power:
             low = mid
         else:
             high = mid
     shift = (low + high) / 2
-    upper = shift * float(norm.sf(z - shift)) + float(norm.pdf(z - shift))
-    lower = -shift * float(norm.cdf(-z - shift)) + float(norm.pdf(z + shift))
-    return (upper + lower) / (power * shift)
+    if df is None:
+        mass, weighted = _terms(shift, cut, two_sided)
+    else:
+        lo, hi = float(chi2.ppf(1e-13, df)), float(chi2.isf(1e-13, df))
+
+        def part(v: float, which: int) -> float:
+            cut = crit * math.sqrt(v / df)
+            return float(chi2.pdf(v, df)) * _terms(shift, cut, two_sided)[which]
+
+        mass = quad(part, lo, hi, args=(0,), epsabs=1e-12, epsrel=1e-9, limit=400)[0]
+        weighted = quad(part, lo, hi, args=(1,), epsabs=1e-12, epsrel=1e-9, limit=400)[0]
+    return weighted / (mass * shift)
 
 
 def _number(value: Any) -> float | None:
@@ -52,6 +96,16 @@ def planned_power(hypothesis: Mapping[str, Any]) -> dict[str, Any] | None:
     if not isinstance(curve, Mapping):
         return None
     alpha = _number(curve.get("alpha")) or 0.05
+    df = _number(curve.get("df_den"))
+    two_sided = curve.get("sided", "two") != "one"
+    # a curve that stores no test is read as the normal two-sided one, and says so
+    basis = (
+        f"t test on {df:g} residual degrees of freedom, {'two' if two_sided else 'one'}-sided"
+        if df is not None
+        else "normal approximation, two-sided"
+        if "sided" not in curve
+        else f"normal approximation, {'two' if two_sided else 'one'}-sided"
+    )
     points = []
     for point in curve.get("points") or []:
         power, value = _number(point.get("power")), _number(point.get("value"))
@@ -62,7 +116,7 @@ def planned_power(hypothesis: Mapping[str, Any]) -> dict[str, Any] | None:
                 "id": point.get("id"),
                 "value": value,
                 "power": power,
-                "type_m": type_m_ratio(power, alpha),
+                "type_m": type_m_ratio(power, alpha, df, two_sided),
             }
         )
     if not points:
@@ -74,6 +128,7 @@ def planned_power(hypothesis: Mapping[str, Any]) -> dict[str, Any] | None:
         "sesoi": stated,
         "points": chosen[:1] or points,
         "alpha": alpha,
+        "type_m_basis": basis,
         "n": curve.get("n"),
         "assumptions": curve.get("assumptions"),
     }
@@ -92,9 +147,14 @@ def planned_power_words(found: Mapping[str, Any] | None) -> str:
                 f", where a significant estimate would exaggerate it by about {p['type_m']:.1f}x"
             )
         parts.append(said)
-    lead = (
-        "at the stated smallest effect of interest: "
-        if found["kind"] == "at_sesoi"
-        else ("at the candidate smallest effects of interest (none is stated): ")
-    )
-    return lead + "; ".join(parts)
+    if found["kind"] == "at_sesoi":
+        lead = "at the stated smallest effect of interest: "
+    elif found.get("sesoi"):
+        lead = (
+            f"the plan computed no power at the stated smallest effect of interest "
+            f"({found['sesoi']:g}); at the candidate effects: "
+        )
+    else:
+        lead = "at the candidate smallest effects of interest (none is stated): "
+    basis = found.get("type_m_basis")
+    return lead + "; ".join(parts) + (f" (exaggeration: {basis})" if basis else "")
