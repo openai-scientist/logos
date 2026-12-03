@@ -12,8 +12,8 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset import screen, tables
+from logos_dataset.derived import recipe_of
 from logos_dataset.tables import TableAnswerWithheld
-from logos_dataset.tools.leads import what_if
 from logos_dataset.workspace import (
     PRIMARY,
     STATISTICS,
@@ -25,7 +25,9 @@ from logos_dataset.workspace import (
 )
 
 
-def _marginals(ctx: RunContext, ws: Workspace, columns: list[str], read: dict[str, list[str]]):
+def _marginals(ctx: RunContext, ws: Workspace, columns: list[str], mask: str) -> dict[str, Any]:
+    """The distribution of ``columns`` in the exploration rows on the stored mask. A call that would
+    label the rows otherwise than the stored digest is refused, never redrawn."""
     call = tables.call(
         "marginals",
         columns=columns,
@@ -33,7 +35,7 @@ def _marginals(ctx: RunContext, ws: Workspace, columns: list[str], read: dict[st
         min_cell=limits_of(ws).min_cell,
         rows=screen.exploration_rows(ws),
     )
-    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], what_if(ws, read))
+    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], recipe_of(ws), mask)
     return answer.get("marginals") or {}
 
 
@@ -45,39 +47,31 @@ def _signed(number: dict[str, Any] | None) -> float | None:
 
 
 def refresh(ctx: RunContext, ws: Workspace) -> None:
-    """Count the 0s again when the split or the recipe is not the one the stored counts were made
-    for. A column the profile found no 0 in is not asked; an answer the firewall withheld leaves
-    the columns uncounted, which reads as no count shown."""
+    """Count again when the stored mask or the recipe is not the one the stored counts were made
+    for. One call reads each numeric column once, with every 0 a 0 and the table as the recipe
+    leaves it; an answer the firewall withheld or refused leaves the columns uncounted, which
+    reads as no count shown."""
     key = zero_key(ws)
     if key is None or (ws.get(ZERO_COUNTS) or {}).get("key") == key:
         return
     variables = (ws.get("data_card") or {}).get("variables", [])
     barred = set(screen.no_value_names(variables))
-    columns = [v["name"] for v in variables if v["type"] == "numeric" and v["name"] not in barred]
-    zeroed = [
-        v["name"]
-        for v in variables
-        if v["name"] in columns and ((v.get("summary") or {}).get("n_zero") or 0) > 0
-    ]
+    columns = [v["name"] for v in variables if v["name"] not in barred]
     counted: dict[str, Any] = {}
     if columns:
         try:
-            base = _marginals(ctx, ws, columns, {})
-            zeros = _marginals(ctx, ws, zeroed, {c: ["0"] for c in zeroed}) if zeroed else {}
+            found = _marginals(ctx, ws, columns, ws.get("split")["mask_digest"])
         except TableAnswerWithheld:
-            base = zeros = {}
-        floor = limits_of(ws).min_cell
+            found = {}
         for name in columns:
-            if name not in base or base[name].get("n") is None:
+            entry = found.get(name) or {}
+            if entry.get("n") is None:
                 continue
-            stats = base[name].get("statistics") or {}
-            entry: dict[str, Any] = {
-                "n_zero": None,
-                "n_of": base[name]["n"],
+            stats = entry.get("statistics") or {}
+            counted[name] = {
+                "n_zero": entry.get("n_zero"),
+                "n_of": entry["n"],
                 "statistics": {k: _signed(stats.get(k)) for k in STATISTICS},
+                "levels": {x["label"]: x["count"] for x in entry.get("levels") or []},
             }
-            if name in zeros:
-                held = int(zeros[name].get("missing") or 0) - int(base[name].get("missing") or 0)
-                entry["n_zero"] = held if held >= floor else None
-            counted[name] = entry
     put(ws, ZERO_COUNTS, {"key": key, "columns": counted}, Actor.code)

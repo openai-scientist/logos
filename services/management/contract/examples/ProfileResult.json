@@ -69,7 +69,8 @@
         "n_zero_of": null,
         "p25": null,
         "p75": null,
-        "sd": null
+        "sd": null,
+        "statistics_scope": null
       },
       "type": "numeric",
       "values": [],

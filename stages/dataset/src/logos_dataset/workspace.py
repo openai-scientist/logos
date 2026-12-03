@@ -15,7 +15,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from logos_contract.disclosure import zero_count_shown
+from logos_contract.disclosure import binary_ones_small, zero_count_shown
 from logos_contract.handoff_dataset import Finding
 from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS, citable_ids, with_background
 from logos_engine.harness import Actor, Workspace
@@ -227,13 +227,18 @@ def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
 
 
 def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
-    """A data card as a model or a reader of the published card sees it."""
+    """A data card as a model or a reader of the published card sees it: the statistics, the zero
+    count and the rows of each level of a column read in the exploration rows, none while the rows
+    are not split (the file's own hold the values of the confirmation rows, which nothing before
+    the Lock may read), with the scope said."""
     min_cell = limits_of(ws).min_cell
-    zeros = zero_counts_of(ws)
+    held = zero_counts_of(ws)
     return {
         **stored,
         "variables": [
-            variable_shown(_with_zeros(v, zeros.get(v["name"])), min_cell)
+            variable_shown(
+                _exploration_view(v, held.get(v["name"]), bool(held), min_cell), min_cell
+            )
             for v in stored["variables"]
         ],
     }
@@ -242,46 +247,51 @@ def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
 ZERO_COUNTS = "zero_counts"
 #: The value statistics of a numeric column that a card shows.
 STATISTICS = ("mean", "sd", "min", "p25", "median", "p75", "max")
+NOT_SPLIT = "not read: the rows are not split yet"
+EXPLORATION = "exploration rows"
+
+
+def _exploration_view(
+    variable: dict[str, Any], counted: dict[str, Any] | None, split: bool, min_cell: int
+) -> dict[str, Any]:
+    """``variable`` with what the exploration rows hold of its values in place of the file's."""
+    counted = counted or {}
+    stats = counted.get("statistics") or {}
+    levels = counted.get("levels") or {}
+    summary = {**variable["summary"], **{k: stats.get(k) for k in STATISTICS}}
+    summary |= {"n_zero": counted.get("n_zero"), "n_zero_of": counted.get("n_of")}
+    if binary_ones_small(
+        summary.get("mean"), summary.get("min"), summary.get("max"), counted.get("n_of"), min_cell
+    ):  # the mean of a 0/1 column times its cells is the cells that hold 1
+        summary |= {"mean": None, "sd": None}
+    if variable.get("type") == "numeric":
+        summary["statistics_scope"] = EXPLORATION if counted else NOT_SPLIT
+    shown = {**variable, "summary": summary}
+    if "values" in variable:
+        shown["values"] = [
+            {**x, "count": levels.get(x["value"]) if split else None} for x in variable["values"]
+        ]
+    return shown
 
 
 def with_exploration_statistics(ws: Workspace, variable: dict[str, Any]) -> dict[str, Any]:
-    """``variable`` with the value statistics of its column read in the exploration rows, none
-    while the rows are not split: the file's own statistics hold the values of the confirmation
-    rows, which nothing before the Lock may read."""
-    stats = (zero_counts_of(ws).get(variable["name"]) or {}).get("statistics") or {}
-    return {**variable, "summary": {**variable["summary"], **{k: stats.get(k) for k in STATISTICS}}}
-
-
-def card_for_model(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
-    """The data card as a model reads it before the Lock: ``card_shown`` with the value statistics
-    and the zero count of each numeric column read in the exploration rows, and the scope said."""
-    shown = card_shown(
-        ws,
-        {**stored, "variables": [with_exploration_statistics(ws, v) for v in stored["variables"]]},
-    )
+    """``variable`` with the value statistics of its column read in the exploration rows."""
     held = zero_counts_of(ws)
-    scope = "exploration rows" if held else "not read: the rows are not split yet"
-    return {
-        **shown,
-        "variables": [
-            {**v, "summary": {**v["summary"], "statistics_scope": scope}}
-            if v.get("type") == "numeric"
-            else v
-            for v in shown["variables"]
-        ],
-    }
+    return _exploration_view(
+        variable, held.get(variable["name"]), bool(held), limits_of(ws).min_cell
+    )
 
 
 def zero_key(ws: Workspace) -> str | None:
-    """What the zero counts depend on: the split they are counted in and the recipe that cleans the
-    table; None while no split is stored."""
-    split = ws.get("split")
-    if not split or not split.get("fractions"):
+    """What the zero counts depend on: the digest of the stored mask they are counted on and the
+    recipe that cleans the table; None while the split has no stored mask."""
+    split = ws.get("split") or {}
+    mask = split.get("mask_digest")
+    if not mask or not split.get("fractions"):
         return None
-    drawn = [split["fractions"], split.get("unit_column"), split.get("outcomes")]
     steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
     return hashlib.sha256(
-        json.dumps([drawn, steps], sort_keys=True, default=str).encode()
+        json.dumps([mask, steps], sort_keys=True, default=str).encode()
     ).hexdigest()
 
 
@@ -295,13 +305,6 @@ def zero_counts_of(ws: Workspace) -> dict[str, dict[str, Any]]:
         if key is not None and (held or {}).get("key") == key
         else {}
     )
-
-
-def _with_zeros(variable: dict[str, Any], counted: dict[str, Any] | None) -> dict[str, Any]:
-    summary = {**variable["summary"], "n_zero": None, "n_zero_of": None}
-    if counted:
-        summary |= {"n_zero": counted.get("n_zero"), "n_zero_of": counted.get("n_of")}
-    return {**variable, "summary": summary}
 
 
 #: A split whose counts would name few rows keeps its kind, fractions and reason.
@@ -453,7 +456,7 @@ AGENT_VIEWS = {
     **dict.fromkeys(_AS_STORED, _as_stored),
     "anomalies": _anomalies_shown,
     "data_checks": _checks_shown,
-    "data_card": card_for_model,
+    "data_card": card_shown,
     "split": _split_shown,
     "profile": _profile_shown,
     "repeated_units": _units_shown,
@@ -572,36 +575,30 @@ ZEROS_UNASSESSED = (
 
 
 def zeros_unassessed(ws: Workspace) -> list[str]:
-    """The numeric columns of the question that hold a 0 and that nobody read: the agent named no 0
-    of the column to the researcher, no answer on its 0s is recorded and no statistical check of
-    the table is open on one. A record only; it asks and blocks nothing."""
-    held = ws.get("confirmations") or {}
-    answers = held.get("answers") or []
+    """The measured columns of the question whose exploration rows hold 0s, as the card shows the
+    count, and that nobody read: no answer on the 0 of the column is stored (a question that was
+    asked, or a statistical check that is open, is no reading). A record only; it asks and blocks
+    nothing."""
+    answers = (ws.get("confirmations") or {}).get("answers") or []
     read = {a["column"] for a in answers if a["kind"] == "outcome_floor"}
     read |= {
         a["column"]
         for a in answers
         if a["kind"] == CODE_KIND and "0" in {str(v) for v in a["answer"].get("values") or {}}
     }
-    read |= {
-        key.removeprefix(f"{CODE_KIND}:").rpartition(":")[0]
-        for key in held.get("asked") or []
-        if key.startswith(f"{CODE_KIND}:") and key.endswith(":0")
-    }
-    read |= {
-        c
-        for a in anomalies_of(ws)
-        if a["kind"] == CODE_KIND and str(a.get("value")) == "0"
-        for c in a["columns"]
-    }
-    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    min_cell = limits_of(ws).min_cell
+    held = zero_counts_of(ws)
     return [
         c
-        for c in question_columns(ws)
-        if (v := variables.get(c))
-        and v["type"] == "numeric"
-        and ((v.get("summary") or {}).get("n_zero") or 0) > 0
-        and c not in read
+        for c in complete_columns(ws)
+        if c not in read
+        and (
+            zero_count_shown(
+                (held.get(c) or {}).get("n_zero"), (held.get(c) or {}).get("n_of"), min_cell
+            )
+            or 0
+        )
+        > 0
     ]
 
 

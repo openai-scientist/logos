@@ -78,6 +78,19 @@ def zero_count_shown(n_zero: Any, n_of: Any, min_cell: int) -> int | None:
     return None if is_small(n_zero, min_cell) or is_small(n_of - n_zero, min_cell) else n_zero
 
 
+def binary_ones_small(mean: Any, low: Any, high: Any, n: Any, min_cell: int) -> bool:
+    """Whether the mean of a column that runs from 0 to 1 over ``n`` cells names a count between 1
+    and ``min_cell - 1``: the mean of a 0/1 column times its cells is the cells that hold 1, and the
+    others are what is left. A column of other values, with the same extremes, is hidden by the
+    same test, which only withholds a mean."""
+    if not all(isinstance(x, int | float) and not isinstance(x, bool) for x in (mean, low, high)):
+        return False
+    if low != 0 or high != 1 or not is_count(n):
+        return False
+    ones = round(mean * n)
+    return is_small(ones, min_cell) or is_small(n - ones, min_cell)
+
+
 def _is_matrix(value: Any) -> bool:
     """Rows of counts: a non-empty list whose items are lists of integers."""
     return (

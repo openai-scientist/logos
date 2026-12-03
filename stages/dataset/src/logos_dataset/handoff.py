@@ -20,6 +20,7 @@ from logos_contract.artifacts import (
     Split,
     SurveyDesign,
 )
+from logos_contract.disclosure import disclose
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
@@ -689,8 +690,10 @@ def _brief(ws: Workspace) -> DatasetBrief | None:
     chosen = next((q for q in doc["questions"] if q["id"] == outcome.get("question_id")), None)
     if chosen is None:
         return None
+    # the card goes up as the disclosure rule leaves it, and the brief names those bytes
+    published = disclose(encode(build_data_card(ws)), "application/json", limits_of(ws).min_cell)
     return DatasetBrief(
-        data_card_sha256=sha256(encode(build_data_card(ws))),
+        data_card_sha256=sha256(published.data),
         questions=[Question.model_validate(q) for q in doc["questions"]],
         chosen=Chosen(question_id=chosen["id"], text=chosen["text"], source="proposed"),
         domains=list((ws.get("intent") or {}).get("domains", [])),

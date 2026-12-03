@@ -17,7 +17,7 @@ from logos_tables.split import (
 
 from logos_dataset import derived, items, tables
 from logos_dataset.derived import decision_of
-from logos_dataset.workspace import PRIMARY, put
+from logos_dataset.workspace import PRIMARY, put, zero_key
 from tests.support import (
     as_researcher,
     asks,
@@ -214,11 +214,15 @@ def _set_attributes(ctx, ws, **fields):
     [(3, True), (30, False)],  # a count over the floor is the positive control
     ids=["small_cell", "clean"],
 )
-def test_a_small_count_in_the_card_is_marked_and_the_stage_goes_on(state, count, marked):
-    _, ws = state
+def test_a_small_count_in_the_card_is_marked_and_the_stage_goes_on(tmp_path, count, marked):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
     card = copy.deepcopy(ws.get("data_card"))
-    card["variables"][0]["values"] = [{"value": "x", "count": count}]
+    card["variables"][0]["values"] = [{"value": "x", "count": 99}]
     put(ws, "data_card", card)
+    # the card shows the rows of a level as the exploration rows hold them
+    held = {card["variables"][0]["name"]: {"n_of": 99, "levels": {"x": count}}}
+    put(ws, "zero_counts", {"key": zero_key(ws), "columns": held})
     shown = items.check_disclosure(ws)
     assert shown.ok
     assert ("variables[0].values[0].count" in shown.reason) is marked

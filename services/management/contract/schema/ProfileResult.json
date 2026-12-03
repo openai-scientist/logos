@@ -509,6 +509,18 @@
           ],
           "default": null,
           "title": "Sd"
+        },
+        "statistics_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statistics Scope"
         }
       },
       "required": [

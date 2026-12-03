@@ -436,7 +436,7 @@ def _first_page(
             lines += record.missing_lines(missing)
         lines += ["", "## Cleaning", "", *record.recipe_lines(snapshot.cleaning_recipe)]
     limits = snapshot.table_limits if snapshot is not None else fitness[1] if fitness else []
-    if fitness is not None and limits:
+    if limits:
         lines += [
             "",
             "## Limits of the table",

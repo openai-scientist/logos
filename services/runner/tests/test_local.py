@@ -172,6 +172,23 @@ def test_a_zero_count_that_names_few_rows_does_not_leave_the_runner(dataset, zer
     assert shown.n_valid == filled  # the other counts are handed over as they were
 
 
+@pytest.mark.parametrize(("ones", "kept"), [(3, False), (500, True)], ids=["few_ones", "many_ones"])
+def test_the_mean_of_a_binary_column_does_not_give_back_a_small_count(dataset, ones, kept):
+    path, sha256, _ = dataset
+    request = ask_request(sha256)
+    result, _ = profile(request, path)
+    variables = list(result.profile.variables)
+    filled = variables[0].summary.n_valid
+    update = {"mean": ones / filled, "sd": 0.1, "min": 0.0, "max": 1.0, "n_distinct": 2}
+    summary = variables[0].summary.model_copy(update=update)
+    variables[0] = variables[0].model_copy(update={"summary": summary})
+    forged = result.model_copy(
+        update={"profile": result.profile.model_copy(update={"variables": variables})}
+    )
+    shown = check(forged, request).profile.variables[0].summary
+    assert (shown.mean is not None) is kept and (shown.sd is not None) is kept
+
+
 def test_profile_splits_a_repeated_unit_whole(tmp_path):
     import numpy as np
     import pandas as pd

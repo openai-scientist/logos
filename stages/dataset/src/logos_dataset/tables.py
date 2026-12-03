@@ -117,11 +117,13 @@ def ask(
     source_id: str,
     calls: list[TableCall],
     recipe: TableRecipe | None = None,
+    split_mask_sha256: str | None = None,
 ) -> list[dict[str, Any]]:
     """The answers to ``calls`` over the table of ``source_id``, cleaned by ``recipe`` first when
     one is given. ``TableAnswerWithheld`` when the output firewall withheld one: inside a tool the
-    engine returns it to the model as the result of the call."""
-    answers = answered(ctx, ws, source_id, calls, recipe)
+    engine returns it to the model as the result of the call. With ``split_mask_sha256`` a call
+    that labels the rows otherwise than the stored mask does is refused, never redrawn."""
+    answers = answered(ctx, ws, source_id, calls, recipe, split_mask_sha256)
     if any(is_withheld(a) for a in answers):
         raise TableAnswerWithheld(source_id)
     return answers
@@ -133,6 +135,7 @@ def answered(
     source_id: str,
     calls: list[TableCall],
     recipe: TableRecipe | None = None,
+    split_mask_sha256: str | None = None,
 ) -> list[dict[str, Any]]:
     """The answers of ``ask``, computed where the table is, with a withheld answer left in place
     for a caller that can go on without it."""
@@ -156,6 +159,7 @@ def answered(
             # once the primary table has a split, the values of every column are read on its
             # exploration rows: until the question names an outcome any column may be one
             split=run_split(ws) if source_id == PRIMARY else None,
+            split_mask_sha256=split_mask_sha256,
         )
         with progress.reporting(ctx, asked[0].op):
             if source["location"] == "local":

@@ -83,6 +83,9 @@ class Summary(ContractModel):
     # exploration rows of the run's split, and ``n_zero_of`` is the filled cells of those rows.
     n_zero: int | None = Field(default=None, ge=0)
     n_zero_of: int | None = Field(default=None, ge=0)
+    # Where the statistics of a numeric column were read: "exploration rows" once the run's rows
+    # are split, otherwise they are None. The file's own statistics hold the confirmation rows.
+    statistics_scope: str | None = None
     mean: float | None = None
     sd: float | None = None
     min: float | None = None

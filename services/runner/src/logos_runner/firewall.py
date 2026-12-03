@@ -12,7 +12,7 @@ import typing
 
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import Summary, Variable
-from logos_contract.disclosure import small_cells, zero_count_shown
+from logos_contract.disclosure import binary_ones_small, small_cells, zero_count_shown
 from logos_contract.jobs import BundleAsk, BundleError, BundleErrorType, RefusalCause, input_columns
 from logos_tables.firewall import (
     TABLE_WORDS,
@@ -208,11 +208,16 @@ def _check_profile(result: JobResult, request: JobRequest) -> JobResult:
 
 def _zeros_shown(summary: Summary, min_cell: int) -> Summary:
     """``summary`` with no zero count that names few rows, or the few that are left of the filled
-    ones; the runner counts zeros of the whole table and states no other scope."""
+    ones, and no mean or sd of a 0/1 column that gives back such a count; the runner counts zeros
+    of the whole table and states no other scope."""
     shown = zero_count_shown(summary.n_zero, summary.n_valid, min_cell)
-    if shown == summary.n_zero and summary.n_zero_of is None:
-        return summary
-    return summary.model_copy(update={"n_zero": shown, "n_zero_of": None})
+    update: dict = {}
+    if shown != summary.n_zero or summary.n_zero_of is not None:
+        update |= {"n_zero": shown, "n_zero_of": None}
+    ones = binary_ones_small(summary.mean, summary.min, summary.max, summary.n_valid, min_cell)
+    if ones and summary.n_distinct in (None, 2):
+        update |= {"mean": None, "sd": None}
+    return summary.model_copy(update=update) if update else summary
 
 
 def _shown_values(v: Variable, min_cell: int) -> Variable:

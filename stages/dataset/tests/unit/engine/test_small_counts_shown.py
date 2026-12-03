@@ -18,6 +18,7 @@ from logos_dataset.workspace import (
     put,
     put_anomalies,
     question_columns,
+    stated_limits,
     zero_counts_of,
     zero_key,
     zeros_unassessed,
@@ -156,16 +157,23 @@ def test_a_value_only_the_confirmation_rows_hold_never_reaches_the_model(tmp_pat
     assert ws.get("data_card") == stored and "94.8" in json.dumps(stored)  # code keeps the file's
 
 
-def test_the_published_card_shows_no_extreme_value_of_an_identifier(state):
-    _, ws = state
+def _explored(ws, **columns) -> None:
+    """Store what the exploration rows hold of the columns, for the stored mask of the run."""
+    put(ws, ZERO_COUNTS, {"key": zero_key(ws), "columns": columns}, Actor.code)
+
+
+def test_the_published_card_shows_no_extreme_value_of_an_identifier(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
     card = ws.get("data_card")
-    numeric = next(v for v in card["variables"] if v["summary"].get("min") is not None)
-    numeric["kind"] = "identifier"
+    names = [v["name"] for v in card["variables"] if v["summary"].get("min") is not None][:2]
+    next(v for v in card["variables"] if v["name"] == names[0])["kind"] = "identifier"
     put(ws, "data_card", card, Actor.code)
+    seen = {"n_zero": None, "n_of": 400, "statistics": {**dict.fromkeys(STATISTICS), "min": 3.0}}
+    _explored(ws, **dict.fromkeys(names, seen))
     published = {v["name"]: v for v in build_data_card(ws)["variables"]}
-    assert published[numeric["name"]]["summary"]["min"] is None
-    others = [v for v in published.values() if v["name"] != numeric["name"]]
-    assert any(v["summary"].get("min") is not None for v in others)  # positive control
+    assert published[names[0]]["summary"]["min"] is None
+    assert published[names[1]]["summary"]["min"] == 3.0  # positive control: a measure keeps it
 
 
 def test_the_snapshot_withholds_a_split_with_a_small_part_and_keeps_exact_parts_otherwise(state):
@@ -180,8 +188,9 @@ def test_the_snapshot_withholds_a_split_with_a_small_part_and_keeps_exact_parts_
     assert build_snapshot(ws).split["parts"] == parts
 
 
-def test_a_level_count_does_not_rebuild_the_filled_rows_that_are_withheld(state, monkeypatch):
-    ctx, ws = state
+def test_a_level_count_does_not_rebuild_the_filled_rows_that_are_withheld(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
     values = [{"value": "a", "count": 600}, {"value": "b", "count": 397}]
     wide = [{"value": "a", "count": 500}, {"value": "b", "count": 450}]
     variables = [
@@ -189,7 +198,12 @@ def test_a_level_count_does_not_rebuild_the_filled_rows_that_are_withheld(state,
         {"name": "y", "summary": {"n_valid": 950, "n_missing": 50}, "values": wide},
     ]
     put(ws, "data_card", {"variables": variables}, Actor.code)
-    few, many = _read(monkeypatch, ctx, ws, "data_card")["variables"]
+    _explored(
+        ws,
+        x={"n_of": 997, "levels": {"a": 600, "b": 397}},
+        y={"n_of": 950, "levels": {"a": 500, "b": 450}},
+    )
+    few, many = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))["variables"]
     assert [v["count"] for v in few["values"]] == [None, 397]
     assert many["values"] == wide  # positive control
 
@@ -272,9 +286,7 @@ def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path):
     ctx, ws = prepared(tmp_path, away=True)
     mapped(ctx, ws)
     column = next(c for c in question_columns(ws) if _numeric(ws, c))
-    card = copy.deepcopy(ws.get("data_card"))
-    next(v for v in card["variables"] if v["name"] == column)["summary"]["n_zero"] = 40
-    put(ws, "data_card", card, Actor.code)
+    _explored(ws, **{column: {"n_zero": 40, "n_of": 300}})
     assert column in zeros_unassessed(ws)
     assert any(f"{column}: the 0s" in x for x in handoff.build_snapshot(ws).table_limits)
     held = ws.get("confirmations") or {}
@@ -284,8 +296,11 @@ def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path):
         {"answers": [], **held, "asked": [f"suspect_code:{column}:0"]},
         Actor.code,
     )
-    assert column not in zeros_unassessed(ws)  # positive control: a named 0 is a recorded reading
-    assert not any(f"{column}: the 0s" in x for x in handoff.build_snapshot(ws).table_limits)
+    assert column in zeros_unassessed(ws)  # a question that was asked is no reading
+    answer = {"kind": "suspect_code", "column": column, "answer": {"values": {"0": "keep"}}}
+    put(ws, "confirmations", {**held, "answers": [answer], "asked": []}, Actor.code)
+    assert column not in zeros_unassessed(ws)  # positive control: a stored answer is a reading
+    assert not any(f"{column}: the 0s" in x for x in stated_limits(ws))
 
 
 def _numeric(ws, column: str) -> bool:
