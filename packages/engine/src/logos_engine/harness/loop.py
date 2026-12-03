@@ -1911,7 +1911,7 @@ async def _repairs_once(
                     bool(reasons), now, spent_so_far, limit, pending["attempt"], max_attempts
                 )
                 if not cause and clock.over(_outcome_deadline(ctx, budgets, outcome)):
-                    cause = "The stage time kept for the outcomes that follow began."
+                    cause = "The time this outcome may use is over."
                 if not cause and goal and not m.boundary and result.output is not None:
                     # the agent finished the goal task with this row open: its stated limit
                     cause = "The agent finished its task with it still open."

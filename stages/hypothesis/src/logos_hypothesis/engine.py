@@ -133,6 +133,7 @@ from logos_hypothesis.hypotheses import (
     assume_handed_set,
     check_hypotheses,
     check_selected_set,
+    handed_over,
     handed_set_lines,
     hypotheses_view,
     hypothesis_tools,
@@ -494,6 +495,8 @@ OUTCOMES = (
         "hypotheses that stand against the evidence and the review, and the set the researcher "
         "approves",
         task=_claims_task,
+        # nothing follows it: its task ends with the stage's time, not after a task's own limit
+        ends_at=1.0,
     ),
 )
 CONTRACT = [
@@ -639,7 +642,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *adjustment_evidence.gaps(ws),
         *rival_findings(ws),
         *covariate_roles.unconfirmed_gaps(ws),
-        *candidates.readiness_gaps(ws),
+        *candidates.readiness_gaps(ws, (handed_over(ws) or {}).get("ids")),
     ]
 
 
