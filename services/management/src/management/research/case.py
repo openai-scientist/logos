@@ -336,10 +336,7 @@ REDONE_REASON = (
 
 
 #: Why the Platform amended a settled case itself: the hypothesis stage pinned its question.
-PINNED_REASON = (
-    "The hypothesis stage pinned the question of a run that began without one, and the "
-    "researcher approved its set."
-)
+PINNED_REASON = "The hypothesis stage pinned the question of a run that began without one."
 
 
 def restate_problem(run, problem: Problem, reason: str = REDONE_REASON) -> Amendment | None:

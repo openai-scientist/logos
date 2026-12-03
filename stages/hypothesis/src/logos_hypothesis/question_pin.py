@@ -79,7 +79,8 @@ def question_tools() -> list[HarnessTool]:
         "State the research question of a run that has none yet: the researcher gave a goal and a "
         "table, and this question is what the set of hypotheses answers. Form it from the "
         "snapshot's research leads, the ranked gaps and the evidence cards, name each source "
-        "(lead:<column>, gap:<id>, card:<id>), and call it once the hypotheses are written. A "
+        "(lead:<column>, gap:<id>, card:<id>), and call it before select_set, so the researcher "
+        "sees it with the set. A "
         "call replaces the question stated before. It is recorded as the agent's proposal, for the "
         "researcher to review with the set. Never write a number.",
         PinQuestionArgs,

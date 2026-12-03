@@ -47,6 +47,7 @@ from logos_hypothesis import (
     exposure_listing,
     gaps,
     ledger,
+    question_pin,
     snapshot_view,
     time_order,
 )
@@ -1686,6 +1687,8 @@ def describe_selection(args: SelectArgs) -> str:
     seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
     carried = earlier.carried_lines(ws)
     said = " ".join(args.explanation.split())
+    pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
+    asked = [f"Question (the agent's proposal): {_clip(str(pinned), 300)}"] if pinned else []
     # the agent's words carry the reading; code lists the facts under static labels
     chosen = [
         _chosen_line(by_id[i], i == args.primary) if i in by_id else f"- {i}: not a hypothesis"
@@ -1709,6 +1712,7 @@ def describe_selection(args: SelectArgs) -> str:
             studied.append(f"- and {more} more not studied, not shown here")
         text = "\n".join(
             [
+                *asked,
                 f"Selected ({len(ids)}), primary {args.primary}:",
                 *note,
                 *chosen,

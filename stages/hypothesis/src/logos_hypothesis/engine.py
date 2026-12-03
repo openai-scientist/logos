@@ -249,8 +249,8 @@ What you must keep:
   later study: a gap the set did not take, a rival the table cannot tell apart, studies that
   disagree. Write none when nothing is worth doing.
 - When the object "entry" holds no problem by the researcher (problem_by is not researcher), they
-  gave a goal and a table and no question: once the hypotheses are written, state the question
-  they answer with pin_research_question, from the leads, gaps and cards. It is recorded as your
+  gave a goal and a table and no question: before select_set, state the question the hypotheses
+  answer with pin_research_question, from the leads, gaps and cards. It is recorded as your
   proposal, for the researcher to review with the set; a pinned question may be stated again.
 - A hypothesis may be revised when a review finding, the earlier results or any evidence against it
   show the claim is wrong; the researcher's own claim is never replaced. A result of this file's
