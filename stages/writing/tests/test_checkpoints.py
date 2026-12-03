@@ -316,6 +316,19 @@ def test_a_rebuild_that_breaks_the_same_rule_is_not_recommended_again_and_none_i
         )
     assert raised.value.code == "CHECKPOINT_UNAPPROVED"
     assert left.asked[-1][1] == ["built", "unapproved"]
+    # A plan that breaks no rule, with one way and no rebuild left, is offered "unapproved" as
+    # its second choice, never a rebuild.
+    clean = Ctx(answers=[("built", "")])
+    checkpoints.checkpoint(
+        clean,
+        Feedback(tmp_path / "clean"),
+        "P4",
+        "Take it?",
+        [_option("built", key="P4")],
+        {},
+        again="last",
+    )
+    assert clean.asked[-1][1] == ["built", "unapproved"]
 
 
 def test_built_again_for_a_hard_rule_it_is_told_what_fails_and_mends_only_that(tmp_path):

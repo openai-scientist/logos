@@ -446,18 +446,25 @@ def _checkpoint_answer(
     # not offered: the researcher keeps a way with its failing rules on record, or writes a note.
     broken = bool(recommended.scorecard.h_failed)
     retry = broken and again_state == "same"
+    # One way and no rebuild left: the researcher keeps it (with its rules as limits, if it breaks
+    # any) or leaves it unapproved, which stops the stage at this gate and says why.
+    unapproved = AskOption(
+        id="unapproved",
+        label="Leave it unapproved: no rebuild is left",
+        description=(
+            "the paper stops at this plan; reopen the step with a note to rebuild it"
+            if key in ORDER
+            else "the section stays unapproved"
+        ),
+    )
     if broken and again_state == "last":
         choices = choices[:3]
         if len(choices) < 2:
-            # One way and no rebuild left: the researcher keeps it with its rules as limits or
-            # leaves it unapproved, which stops the stage at this gate and says why.
-            choices.append(
-                AskOption(id="unapproved", label="Leave it unapproved: no rebuild is left")
-            )
+            choices.append(unapproved)
     elif broken:
         choices = [*choices[:2], again]
     elif len(choices) < 2:
-        choices.append(again)
+        choices.append(unapproved if again_state == "last" else again)
     verdict = recommended.scorecard.verdict()
     if retry:
         why = (
