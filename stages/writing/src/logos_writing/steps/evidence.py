@@ -79,21 +79,39 @@ def recompute(pkg) -> list[dict]:
     comparisons = {c.comparison_id: c for c in pkg.results.comparisons}
     observations = {o.observation_id: o for o in pkg.results.observations}
     descriptives = {d.descriptive_id: d for d in pkg.results.descriptives}
+    nodes = {
+        n.get("node_id"): n
+        for n in ((pkg.model_extra or {}).get("research_tree") or {}).get("nodes") or []
+    }
+    records = {**observations, **descriptives}
     for f in pkg.figures:
+        # A figure that names no comparison, descriptive or observation (the richer sets name the
+        # hypothesis they describe) is a series computed for the figure itself: no record of the
+        # package holds its rows, so there is nothing to match them against.
+        named = [sid for sid in f.source_ids if sid in comparisons or sid in records]
+        if not named and not any(r.get("node_id") or r.get("comparison_id") for r in f.rows):
+            continue
         matched = 0
         for row in f.rows:
-            for sid in f.source_ids:
-                rec = comparisons.get(sid) or descriptives.get(sid) or observations.get(sid)
-                value = (
-                    getattr(rec, "estimate", None)
+            numbers = [v for v in row.values() if isinstance(v, int | float)]
+            if row.get("node_id"):
+                # a chosen direction is a node of the research tree: its estimate is the record
+                value = ((nodes.get(row["node_id"]) or {}).get("estimate") or {}).get("value")
+                found = [value]
+            elif row.get("comparison_id") in comparisons:
+                found = [comparisons[row["comparison_id"]].estimate]
+            else:
+                found = [
+                    getattr(comparisons[sid], "estimate", None)
                     if sid in comparisons
-                    else getattr(rec, "value", None)
-                )
-                if value is not None and any(
-                    isinstance(v, int | float) and abs(v - value) <= TOLERANCE for v in row.values()
-                ):
-                    matched += 1
-                    break
+                    else getattr(records.get(sid), "value", None)
+                    for sid in named
+                ]
+            if any(
+                value is not None and any(abs(v - value) <= TOLERANCE for v in numbers)
+                for value in found
+            ):
+                matched += 1
         out.append(
             {
                 "record": f.figure_id,

@@ -251,6 +251,38 @@ def test_when_every_way_breaks_a_hard_rule_code_recommends_building_it_again(tmp
     assert ctx.asked[1][2] == "built" and taken == "built" and decision.approved
 
 
+def test_a_rebuild_that_breaks_the_same_rule_is_not_recommended_again_and_none_is_offered_last(
+    tmp_path,
+):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    taken, decision = run_checkpoint(
+        ctx,
+        feedback,
+        "P4",
+        "Take it?",
+        lambda note: ([(_option("built", key="P4", hard=1), "plan")], {}),
+    )
+    # The first round recommends a rebuild; the same failure again recommends keeping the way,
+    # which the researcher's answer approves with the failing rule on record.
+    assert ctx.asked[0][2] == "again" and ctx.asked[1][2] == "built"
+    assert taken == "plan" and decision.approved
+    assert checkpoints.load_state(ctx, feedback)["P4"]["accepted_hard"] == 1
+    # With no rebuild left, "again" is not offered at all, and a note stops the stage at the
+    # gate instead of leaving the plan unapproved for the draft to refuse.
+    stuck = Ctx(answers=[("again", ""), ("other", "x"), ("other", "y")])
+    with pytest.raises(StepError) as raised:
+        run_checkpoint(
+            stuck,
+            Feedback(tmp_path / "other"),
+            "P4",
+            "Take it?",
+            lambda note: ([(_option("built", key="P4", hard=1), "plan")], {}),
+        )
+    assert raised.value.code == "CHECKPOINT_UNAPPROVED"
+    assert "again" not in stuck.asked[-1][1]
+
+
 def test_built_again_for_a_hard_rule_it_is_told_what_fails_and_mends_only_that(tmp_path):
     feedback = Feedback(tmp_path)
     ctx = Ctx(answers=[("again", ""), ("built", "")])

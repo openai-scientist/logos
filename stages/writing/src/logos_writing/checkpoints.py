@@ -268,6 +268,7 @@ def checkpoint(
     *,
     ask_researcher: bool = True,
     stop_on_hard: bool = True,
+    again: str = "",
 ) -> Decision:
     """Show a checkpoint and take the researcher's decision. ``options``: the version built
     first, then the others; ``artifacts``: what the researcher reads, by name, with its schema.
@@ -277,7 +278,9 @@ def checkpoint(
     caller builds the checkpoint again with it, at most ``NOTE_ROUNDS`` times.
     ``ask_researcher``: False when the researcher chose not to review this kind of checkpoint:
     it is scored and its options kept, and the recommended way is taken without asking.
-    ``stop_on_hard``: an auto run stops at this checkpoint when its hard rules fail."""
+    ``stop_on_hard``: an auto run stops at this checkpoint when its hard rules fail.
+    ``again``: "same" when building it again broke the same hard rules as before, so building it
+    again is no longer the way offered first; "last" when no rebuild is left to offer."""
     shown = rank([o for i, o in enumerate(options) if i == 0 or not o.scorecard.h_failed])
     shown = shown[:MAX_OPTIONS]
     withheld = [o.as_json() for o in options if o not in shown]
@@ -350,6 +353,7 @@ def checkpoint(
         artifacts,
         stop_on_hard,
         bool(built.scorecard.h_failed),
+        again,
     )
     return decision.model_copy(
         update={**seen, "scorecard": decision.scorecard or built.scorecard.as_json()}
@@ -413,6 +417,7 @@ def _checkpoint_answer(
     artifacts: dict[str, tuple[str, Any]],
     stop_on_hard: bool,
     built_failed: bool,
+    again_state: str = "",
 ) -> Decision:
     if ctx.mode == InteractionMode.auto:
         if recommended.scorecard.h_failed and stop_on_hard:
@@ -434,26 +439,45 @@ def _checkpoint_answer(
     ]
     again = AskOption(id="again", label="Build it again from the same inputs")
     # Every way still breaks a hard rule: none can be taken as it stands, so code recommends
-    # building it again rather than a way the steps after it would refuse.
+    # building it again rather than a way the steps after it would refuse. A rebuild that broke
+    # the same rules as the one before is not offered first again, and once none is left it is
+    # not offered: the researcher keeps a way with its failing rules on record, or writes a note.
     broken = bool(recommended.scorecard.h_failed)
-    if broken:
+    retry = broken and again_state == "same"
+    if broken and again_state == "last":
+        choices = choices[:3]
+    elif broken:
         choices = [*choices[:2], again]
     elif len(choices) < 2:
         choices.append(again)
-    why = (
-        f"Every way still breaks a hard rule ({recommended.scorecard.verdict()}), and one that "
-        "breaks a hard rule is not taken: code recommends building it again. Write a note "
-        "instead to have it rebuilt with your note."
-        if broken
-        else f"Code recommends {_inline(recommended.label)}: "
-        f"{recommended.scorecard.verdict()}. Write a note instead to have it rebuilt "
-        "with your note."
-    )
+    verdict = recommended.scorecard.verdict()
+    if retry:
+        why = (
+            f"Building it again broke the same hard rules ({verdict}), so another rebuild is not "
+            "recommended: keeping this way records those rules as its limits. Write a note "
+            "instead to have it rebuilt with your note."
+        )
+    elif broken and again_state == "last":
+        why = (
+            f"No rebuild is left, and this way breaks a hard rule ({verdict}): keeping it "
+            "records that rule as its limit."
+        )
+    elif broken:
+        why = (
+            f"Every way still breaks a hard rule ({verdict}), and one that breaks a hard rule is "
+            "not taken: code recommends building it again. Write a note instead to have it "
+            "rebuilt with your note."
+        )
+    else:
+        why = (
+            f"Code recommends {_inline(recommended.label)}: {verdict}. Write a note instead to "
+            "have it rebuilt with your note."
+        )
     try:
         answer = ctx.ask(
             f"{question} Read {', '.join([*artifacts, f'Scorecard_{key}.json'])}.",
             choices[:3],
-            "again" if broken else recommended.option_id,
+            recommended.option_id if retry or again_state == "last" or not broken else "again",
             why
             + (f" {gate_words.KEEP_FAILING}" if built_failed and key in ORDER else "")
             + " The rules of each way: "
@@ -643,6 +667,7 @@ def run_checkpoint(
     notes: list[str] = []
     options, artifacts = build(note)
     n = edits = 0
+    rebuilt: list[tuple[str, str, str]] | None = None
     while True:
         decision = checkpoint(
             ctx,
@@ -653,6 +678,13 @@ def run_checkpoint(
             artifacts,
             ask_researcher=ask_researcher,
             stop_on_hard=stop_on_hard,
+            again=(
+                "last"
+                if n == rounds
+                else "same"
+                if rebuilt is not None and rebuilt == _failing_rules(options[0][0])
+                else ""
+            ),
         )
         held = {o.option_id: x for o, x in options}
         if decision.option_id == "edit":
@@ -679,8 +711,19 @@ def run_checkpoint(
         if decision.option_id not in ("note", "again"):
             return held[decision.option_id], decision
         if n == rounds:
+            if decision.scorecard.get("h_failed") and key in ORDER:
+                # No rebuild is left and the researcher kept no way: the plan stays unapproved,
+                # and the draft cannot be written from it, so the stage stops here and says so.
+                raise StepError(
+                    "CHECKPOINT_UNAPPROVED",
+                    f"{key} ({TITLES.get(key, key)}) still breaks a hard rule after every "
+                    "rebuild and no way of it was kept: "
+                    f"{', '.join(r[0] for r in _failing_rules(options[0][0]))}. Keep a way as it "
+                    "stands to record its rules as limits, or reopen the step with a note.",
+                )
             return options[0][1], decision
         n += 1
+        rebuilt = _failing_rules(options[0][0]) if decision.option_id == "again" else None
         # Every note the researcher gave at this checkpoint is handed on: a rebuild that read
         # only the last one undid what the one before it had asked for.
         if decision.note:
@@ -699,6 +742,13 @@ def run_checkpoint(
                 options, artifacts = mended
                 continue
         options, artifacts = build(note)
+
+
+def _failing_rules(built: Option) -> list[tuple[str, str, str]]:
+    """The hard rules a built way breaks, each by rule, place and note."""
+    return sorted(
+        (r.rule, r.locator, r.note) for r in built.scorecard.rows if r.kind == "H" and not r.passed
+    )
 
 
 def notes_together(notes: list[str]) -> str:

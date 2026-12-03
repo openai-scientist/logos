@@ -1700,6 +1700,18 @@ def sentences_card(tree: ManuscriptTree, define: list[str]) -> Scorecard:
     return Scorecard(checkpoint="P5", rows=rows)
 
 
+def indirect_studies(pkg, keys: dict[str, str]) -> list[dict[str, str]]:
+    """The cards of the plan that the record calls indirect studies: each with how far it may be
+    compared, or "level not recorded" when no stage recorded it, which is never comparable."""
+    foundation = pkg.scientific_foundation
+    return [
+        {"card_id": s.card_id, "comparable_as": s.comparable_as or "level not recorded"}
+        for cell in (foundation.pair_evidence if foundation else [])
+        for s in cell.related_studies
+        if s.card_id in keys
+    ]
+
+
 def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[str]]:
     """With literature cards, one structured call plans how the Discussion compares the
     findings with the cards' studies; code checks each comparison, and one it rejects is left
@@ -1732,6 +1744,7 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
             }
             for (card, h), sid in locked.items()
         ],
+        "indirect_studies": indirect_studies(frame.evidence.pkg, keys),
         "hypotheses": [
             {
                 "hypothesis_id": h.hypothesis_id,

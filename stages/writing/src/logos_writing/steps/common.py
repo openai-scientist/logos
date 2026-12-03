@@ -478,13 +478,28 @@ def _evidence(ctx: RunContext) -> EvidenceArtifact | None:
     except ValidationError:
         return None
     try:
-        held = {h.hypothesis_id for h in package_of(ctx).protocol.specification.hypotheses}
+        pkg = package_of(ctx)
     except StepError:
         return evidence
-    return evidence_for(evidence, held)
+    held = {h.hypothesis_id for h in pkg.protocol.specification.hypotheses}
+    return evidence_for(evidence, held, indirect_card_ids(pkg, held))
 
 
-def evidence_for(evidence: EvidenceArtifact, held: set[str]) -> EvidenceArtifact:
+def indirect_card_ids(pkg: ExperimentResultPackage, held: set[str]) -> set[str]:
+    """The cards of the indirect studies the record places beside a held hypothesis's pair: they
+    measure a neighbouring construct, and the paper may cite them as such."""
+    foundation = pkg.scientific_foundation
+    return {
+        s.card_id
+        for cell in (foundation.pair_evidence if foundation else [])
+        if not cell.hypothesis_ids or set(cell.hypothesis_ids) & held
+        for s in cell.related_studies
+    }
+
+
+def evidence_for(
+    evidence: EvidenceArtifact, held: set[str], indirect: set[str] = frozenset()
+) -> EvidenceArtifact:
     """The literature the paper of ``held`` (the hypotheses of the result package) writes from:
     the gaps of those hypotheses and the gaps that name none; the cards a held hypothesis or a
     kept gap cites, and the cards whose findings the hypothesis stage extracted; the findings of
@@ -495,6 +510,7 @@ def evidence_for(evidence: EvidenceArtifact, held: set[str]) -> EvidenceArtifact
         return evidence
     gaps = [g for g in evidence.gaps if not g.hypothesis_ids or set(g.hypothesis_ids) & held]
     read = {
+        *indirect,
         *(c.card_id for c in evidence.cards if set(c.hypothesis_ids) & held),
         *(cid for g in gaps for cid in g.card_ids),
         *(f.card_id for f in evidence.findings),

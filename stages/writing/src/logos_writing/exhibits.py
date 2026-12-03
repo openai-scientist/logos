@@ -303,7 +303,7 @@ def figure_caption(figure: FigureData, pkg: ExperimentResultPackage) -> str:
     metric = next(
         (m for m in pkg.protocol.specification.metrics if m.name.lower() in axis.lower()), None
     )
-    kept = [r for r in figure.rows if r.get(figure.y.field) is not None]
+    kept = [r for r in figure.rows if _number(r.get(figure.y.field)) is not None]
     if figure.chart == "interval":
         parts.append("Points are estimates and bars their intervals.")
         if any(r.get("margin") is not None for r in figure.rows):
@@ -444,6 +444,7 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
         ax.set_xlabel(_axis(figure.y.label, figure.y.unit))
     elif figure.chart == "table" and rows and y in rows[0]:
         # the rows left after each step, one block of steps for each program
+        rows = [r for r in rows if _number(r.get(y)) is not None]
         several = bool(group) and len({r.get(group) for r in rows}) > 1
         names = [f"{r.get(group)}: {r.get(x)}" if several else str(r.get(x)) for r in rows]
         counts = [float(r[y]) for r in rows]
@@ -457,12 +458,12 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
     elif figure.chart in ("bar", "line", "scatter", "box"):
         series: dict[str, list[tuple[object, float]]] = defaultdict(list)
         for r in rows:
-            if r.get(y) is None:
+            if _number(r.get(y)) is None:
                 continue
             series[str(r.get(group)) if group else ""].append((r.get(x), float(r[y])))  # type: ignore[arg-type]
         cats = list(dict.fromkeys(str(r.get(x)) for r in rows))
         index = {c: i for i, c in enumerate(cats)}
-        kept = [r for r in rows if r.get(y) is not None]
+        kept = [r for r in rows if _number(r.get(y)) is not None]
         spread = _spread(kept, y) if figure.chart == "bar" and not group else None
         if spread is not None:
             # a mean with its spread, and how many records each group holds
@@ -525,14 +526,27 @@ def _spread(rows: list[dict], y: str) -> list[tuple[float, float]] | None:
     interval when they carry one, else one standard deviation; None when a row has neither."""
     out: list[tuple[float, float]] = []
     for r in rows:
-        point = float(r[y])
-        if r.get("ci_low") is not None and r.get("ci_high") is not None:
-            out.append((point - float(r["ci_low"]), float(r["ci_high"]) - point))
-        elif r.get("sd") is not None:
-            out.append((float(r["sd"]), float(r["sd"])))
+        point = _number(r.get(y))
+        low, high, sd = (_number(r.get(k)) for k in ("ci_low", "ci_high", "sd"))
+        if point is None:
+            return None
+        if low is not None and high is not None:
+            out.append((point - low, high - point))
+        elif sd is not None:
+            out.append((sd, sd))
         else:
             return None
     return out or None
+
+
+def _number(value: object) -> float | None:
+    """A cell as a number, or None when it is not one (a label, a missing value)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _metadata(fmt: str) -> dict[str, None]:
