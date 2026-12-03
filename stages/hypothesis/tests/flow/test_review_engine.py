@@ -19,6 +19,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.decisions import in_force
 from logos_engine.harness import Budgets, CheckResult
 from logos_engine.harness.loop import TIME_LIMIT
+from logos_engine.provider import CallDeadline
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
 from logos_engine.testing.backoff import Backoff
@@ -1145,6 +1146,46 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
             assert len(handed.hypotheses) == 2
             (data,) = [entry for entry in handed.hypotheses if entry.origin == "data"]
             assert data.exploration is not None and data.exploration.rank == 1
+
+
+class TimedOutSecondScreen(ScriptedReview):
+    """The batch of the first screener that holds the fifth record always runs out of its
+    deadline; the others answer."""
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        if messages[0]["content"].startswith("You are the first screener") and (
+            TITLES[4] in messages[1]["content"]
+        ):
+            raise CallDeadline("the call outlasted its limit")
+        return super().complete(messages, tools, **kw)
+
+
+async def test_a_screening_batch_that_runs_out_of_time_leaves_the_other_batches_and_the_cards(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", H1)]])
+    model = TimedOutSecondScreen()
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    h = EngineHarness(
+        build_spec(kit),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        token_cap=1_000_000,
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "review_depth": "systematic",
+            "screening_batch": 2,
+            "screening_concurrency": 1,
+        },
+    )
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        screened = {s["record_id"] for s in workspace_object(h, "screening")}
+        # the batch that cannot finish stays unscreened and pending; every other batch is kept
+        assert len(screened) == 6
+        assert workspace_object(h, "cards")
 
 
 class CostlyFirstCard(ScriptedReview):
