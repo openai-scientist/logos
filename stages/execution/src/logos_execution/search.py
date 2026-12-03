@@ -408,6 +408,23 @@ def input_sha256(
     return input_digest(ask)
 
 
+#: The sources of a measure that the agent did not set: code's profile, the file's own label, the
+#: researcher (at this run or an earlier one). A measure the model set stays a proposal.
+_MEASURE_BY_OTHERS = ("code", "file", "researcher", "researcher_earlier_run")
+
+
+def measured_columns(snapshot: Any) -> list[str]:
+    """The numeric columns whose measure rests on a source the agent cannot set: the runner treats
+    only these as measurements, so a category code the agent relabelled is counted by level."""
+    return [
+        str(row["column"])
+        for row in snapshot.dictionary
+        if row.get("column")
+        and row.get("measure") in NUMERIC_MEASURES
+        and ((row.get("source_marks") or {}).get("measure") or "code") in _MEASURE_BY_OTHERS
+    ]
+
+
 def _request(
     ctx: RunContext,
     ws: Workspace,
@@ -450,11 +467,7 @@ def _request(
         outcome=outcome,
         exposure=exposure,
         min_cell=settings.min_cell,
-        measured=[
-            str(row["column"])
-            for row in snapshot.dictionary
-            if row.get("column") and row.get("measure") in NUMERIC_MEASURES
-        ],
+        measured=measured_columns(snapshot),
     )
     return JobRequest(
         kind="bundle",
