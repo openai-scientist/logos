@@ -998,6 +998,9 @@ def check_map(ws: Workspace) -> CheckResult:
     stored = ws.get("evidence_map")
     if stored is None:
         return CheckResult(False, "the evidence map is not built; call build_map")
+    # a map kept after a cut holds no side an agent gave: it stays open until one is
+    if problem := _side_problem(ws, BuildMapArgs()):
+        return CheckResult(False, problem)
     built = _from_workspace(ws)
     if isinstance(built, str):
         return CheckResult(False, built)

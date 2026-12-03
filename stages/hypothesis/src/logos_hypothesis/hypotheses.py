@@ -1781,6 +1781,22 @@ def _with_not_proposed(
     return [*entries, {"target": targets, "reason": _NOT_PROPOSED}] if targets else entries
 
 
+#: The workspace object that lists the sets put to the researcher, each as its ids and primary.
+SETS_ASKED = "sets_asked"
+
+
+def _was_asked(ws: Workspace, ids: Sequence[str], primary: str) -> bool:
+    """Whether this very set was already put to the researcher. A set that was not approved and
+    drew no words from them stays answered: code does not put it again."""
+    return {"ids": sorted(ids), "primary": primary} in (ws.get(SETS_ASKED) or [])
+
+
+def _note_asked(ws: Workspace, ids: Sequence[str], primary: str) -> None:
+    if not _was_asked(ws, ids, primary):
+        held = list(ws.get(SETS_ASKED) or [])
+        ws.put(SETS_ASKED, [*held, {"ids": sorted(ids), "primary": primary}], Actor.code)
+
+
 def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     """The selection code makes itself when the agent has no choice left: the pool is valid and
     holds no more hypotheses than the least a selection holds, so every one stays. The
@@ -1798,6 +1814,8 @@ def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     ids = [h["id"] for h in found]
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], ids)]
     primary = (student_ids(ws) or ids)[0]
+    if _was_asked(ws, ids, primary):
+        return None
     return SELECT_SET_TOOL, SelectArgs(
         ids=ids,
         primary=primary,
@@ -1814,7 +1832,7 @@ def selection_at_limit(ws: Workspace) -> tuple[str, SelectArgs] | None:
     if ws.get("selected_set") is not None or ws.researcher_words(SELECT_SET):
         return None
     held = handover_selection(ws)
-    if held is None:
+    if held is None or _was_asked(ws, held["ids"], held["primary"]):
         return None
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], held["ids"])]
     return SELECT_SET_TOOL, SelectArgs(
@@ -1912,7 +1930,10 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     problems = _set_problems(ws, ids, primary, dropped, entries)
     if problems:
         return "; ".join(problems)
-    return _outcome_refusal(current_workspace(), ids)
+    if refusal := _outcome_refusal(current_workspace(), ids):
+        return refusal
+    _note_asked(ws, ids, primary)
+    return None
 
 
 GUARDS = [select_guard]
@@ -1945,6 +1966,12 @@ add_templates(
     "vi",
     [(SET_HANDED_LINE, "Bộ giả thuyết chuyển đi, chưa duyệt: {ids}; chính: {primary}.")],
 )
+
+
+def handed_over(ws: Workspace) -> dict[str, Any] | None:
+    """The selection every hand-off publishes: the valid selection, or else the best set the stage
+    holds (see ``handover_selection``); ``None`` with no hypothesis."""
+    return ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
 
 
 def handed_set_lines(ws: Workspace) -> list[str]:

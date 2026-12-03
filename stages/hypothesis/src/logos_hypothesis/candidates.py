@@ -443,11 +443,11 @@ def check_kind(kind: str):
     return check
 
 
-def readiness_gaps(ws: Workspace) -> list[str]:
-    """The red rows as limits of the hand-off."""
+def readiness_gaps(ws: Workspace, selected: list[str] | None = None) -> list[str]:
+    """The red rows as limits of the hand-off, over the hypotheses it hands over."""
     return [
         f"no hypothesis of {r['kind']} origin: {r['reason']}"
-        for r in readiness(ws)
+        for r in readiness(ws, selected)
         if r["state"] == "red"
     ]
 

@@ -40,6 +40,9 @@ def test_a_scan_candidate_is_listed_without_a_size_and_its_data_row_turns_green_
     assert held["state"] == "red" and held["hypotheses"] == []
     kept = next(r for r in candidates.readiness(ws, [made["id"]]) if r["kind"] == "data")
     assert kept["state"] == "green"
+    # the limits of the hand-off read the same selection: leaving the hypothesis out adds one
+    left_out = candidates.readiness_gaps(ws, ["H0"])
+    assert len(left_out) == len(candidates.readiness_gaps(ws, [made["id"]])) + 1
     # the other candidate is left with a reason; a disposition that names no hypothesis is refused
     refused = _dispose(ws, candidate_id=ids[1], action="propose", hypothesis_id="H9", reason="x")
     assert refused["errors"] and refused["recorded"] == 0

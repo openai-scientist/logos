@@ -28,7 +28,7 @@ from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
-from logos_hypothesis.hypotheses import SET_BY_POLICY
+from logos_hypothesis.hypotheses import SELECT_SET, SET_BY_POLICY
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 
@@ -1381,12 +1381,14 @@ async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief
             assert not list(h.runs_root.rglob("hypotheses.v*.json"))
 
 
+@pytest.mark.parametrize("refused", [False, True])
 async def test_a_stated_claim_is_not_put_as_a_set_alone_before_the_hypotheses_are_weighed(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, refused
 ):
     """H1 is written by code from the researcher's words, and the literature review is settled
     with it standing: the set is still the agent's to propose, so the one question about the set
-    comes after the task of the hypotheses, offers H2 beside H1, and is asked once."""
+    comes after the task of the hypotheses, offers H2 beside H1, and is asked once. A set they
+    refuse with no words is answered: code puts its own set once, and no set twice."""
     monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
     # the claim is H1, so the task of the hypotheses proposes the second before it selects both
     monkeypatch.setitem(
@@ -1415,18 +1417,31 @@ async def test_a_stated_claim_is_not_put_as_a_set_alone_before_the_hypotheses_ar
             left = await h.answer(run, gate["gate_id"], action="answer", option_id="leave")
             assert left.status_code == 200, left.text
             gate = await next_gate(h, run, gate)
-        assert "H2" in gate["prompt"], gate["prompt"]
+        assert gate["action"] == SELECT_SET
         calls = by_code_calls(h)
         assert "record_case_claim" in calls and "select_set" not in calls
-        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
-        assert answered.status_code == 200, answered.text
-        await h.wait_phase(run, "published", timeout=60)
+        if refused:
+            # the agent's set is refused: code puts its own once, which is refused too, and the
+            # stage ends with the set it holds instead of asking a third time
+            for turn in range(2):
+                no = await h.answer(run, gate["gate_id"], action="answer", option_id="reject")
+                assert no.status_code == 200, no.text
+                if turn == 0:
+                    gate = await next_gate(h, run, gate)
+                    assert gate["action"] == SELECT_SET
+            await h.wait_phase(run, "published", timeout=60)
+        else:
+            answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+            assert answered.status_code == 200, answered.text
+            await h.wait_phase(run, "published", timeout=60)
+            # the set the researcher approved holds H2 beside the claim they stated
+            assert {"H1", "H2"} <= set(workspace_object(h, "selected_set")["ids"])
         asked = [
             e
-            for e in h.platform.of_type("hypothesis.ask_user")
-            if "Choose which hypotheses" in json.dumps(e.payload)
+            for e in h.platform.of_type("run.gate_opened")
+            if e.payload.get("action") == SELECT_SET
         ]
-        assert len(asked) == 1
+        assert len(asked) == (2 if refused else 1)
 
 
 class LookupLiterature(FixtureLiterature):
