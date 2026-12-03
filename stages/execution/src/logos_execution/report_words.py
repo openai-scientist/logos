@@ -1200,6 +1200,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Choose 0-2 findings to confirm on the sealed rows.",
         "Chọn 0-2 phát hiện để xác nhận trên các dòng được niêm phong.",
     ),
+    "choose_risks": (
+        "A reader of the exploration flagged, as a reading and not a computed result: {risks}.",
+        "Một người đọc phần khám phá lưu ý, đây là cách đọc chứ không phải kết quả tính: {risks}.",
+    ),
     "choose_counts": (
         "The search tried {tried} directions on the exploration rows; {tests} tests were "
         "corrected together (Benjamini-Hochberg).",

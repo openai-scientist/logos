@@ -647,6 +647,56 @@ def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_de
     assert ws.get(KEY)["chosen"]
 
 
+@pytest.mark.parametrize("reader", ["finds_a_risk", "budget_spent"])
+def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_never_blocks_it(
+    tmp_path, monkeypatch, reader
+):
+    """A risk the reader confirmed is in the question the researcher answers, ahead of the
+    options; a reader that dies (the run budget included) leaves a stated note and the question
+    still opens."""
+    from logos_contract.base import Severity
+    from logos_engine.budget import BudgetExhausted
+    from logos_engine.harness import HarnessFinding, Verification
+
+    from logos_execution import explore
+    from logos_execution.tools import choose
+    from logos_execution.workspace import put
+
+    risk = HarnessFinding(
+        category="thin_support",
+        severity=Severity.major,
+        anchor="exploration.nodes",
+        evidence="one node",
+        failure_scenario="the sign rests on one adjustment",
+        fix="",
+    )
+
+    class Reader:
+        async def review(self, ctx, obj):
+            if reader == "budget_spent":
+                raise BudgetExhausted("spent")
+            return [risk]
+
+        async def verify(self, ctx, finding):
+            return Verification.confirmed
+
+    monkeypatch.setattr(choose, "object_guard", lambda *a, **k: Reader())
+    ctx, ws = world.prepared(world.build(tmp_path))
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    for hid in ("H1", "H2"):
+        world.call(ctx, ws, "analyze", hypothesis_id=hid)
+    offered = [n["node_id"] for n in choose.kept_nodes(ws)]
+    ctx.reply = ("researcher", "proposal")
+    done = world.call(ctx, ws, "choose_findings", findings=offered[:1], reasons="a reason")
+    assert done["chosen"], done
+    assert len(ctx.asked) == 1
+    assert (risk.failure_scenario in ctx.asked[0]["question"]) is (reader == "finds_a_risk")
+    stored = ws.get("review")
+    assert bool(stored.get("failed")) is (reader == "budget_spent")
+    assert bool(stored["known_risks"]) is (reader == "finds_a_risk")
+
+
 @pytest.mark.parametrize(
     ("tried", "chosen", "status"),
     [(True, False, "partial"), (False, False, "blocked"), (True, True, None)],

@@ -19,7 +19,6 @@ from typing import Any
 from logos_contract.base import Severity
 from logos_engine import AskOption, Tool, observe
 from logos_engine.answering import OptionSets
-from logos_engine.budget import BudgetExhausted, StageCapReached
 from logos_engine.context import Answer, RunContext
 from logos_engine.harness import (
     Actor,
@@ -107,9 +106,7 @@ async def _review(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> list[dict
                 capped = raw.model_copy(update={"severity": severity})
                 verdict = await reviewer.verify(ctx, capped)
                 found.append(capped.model_copy(update={"verification": verdict}))
-    except (BudgetExhausted, StageCapReached):
-        raise
-    except Exception as exc:  # noqa: BLE001 - a reader that fails is a stated gap, never a stop
+    except Exception as exc:  # noqa: BLE001 - a reader that fails, a spent budget too, is a note
         failed = f"{type(exc).__name__}: {str(exc)[:200]}"
     confirmed = [f for f in found if f.verification is Verification.confirmed]
     dumped = [f.model_dump(mode="json") for f in confirmed]
@@ -210,7 +207,10 @@ def _text(
     shown = tree.research_tree(ws)
     counts = shown["counts"]
     tests = shown["multiplicity"]["tests"]
-    lines = [say("choose_decision", lang)]
+    lines = []
+    if shown_risks := [_cut(r["failure_scenario"] or r["evidence"]) for r in risks[:MAX_RISKS]]:
+        lines.append(say("choose_risks", lang, risks=" | ".join(shown_risks)))
+    lines.append(say("choose_decision", lang))
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
     lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
