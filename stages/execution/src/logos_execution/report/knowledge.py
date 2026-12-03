@@ -227,17 +227,21 @@ def _study(
     card: Mapping[str, Any],
     appraisal: Mapping[str, Any],
     reference: Mapping[str, Any],
-    pair: tuple[str, str],
+    pair: tuple[str, str] | None,
 ) -> dict[str, Any]:
     """A study with the effects its card states on ``pair`` only; its title and year come from the
     card, else from its reference. Names are compared as a claim key writes them.
     ``effects_filtered`` counts the effects on another pair, so a study with none on this pair is
-    not read as a study with no result."""
+    not read as a study with no result. With ``pair`` None (a related study, which sits on other
+    concepts) every effect is kept. ``comparable_as`` is carried only when the card states it."""
     on_pair = [
         e
         for e in card.get("effects") or []
         if isinstance(e, Mapping)
-        and (_key_side([str(e.get("exposure"))]), _key_side([str(e.get("outcome"))])) == pair
+        and (
+            pair is None
+            or (_key_side([str(e.get("exposure"))]), _key_side([str(e.get("outcome"))])) == pair
+        )
     ]
     return {
         "card_id": card["card_id"],
@@ -251,7 +255,20 @@ def _study(
         "appraisal_reason": _text(appraisal.get("reason")),
         "effects": [_effect(e) for e in on_pair],
         "effects_filtered": len(card.get("effects") or []) - len(on_pair),
+        "comparable_as": _text(card.get("comparable_as")),
     }
+
+
+def _search_record(cell: Mapping[str, Any], language: str) -> str:
+    """The search record the cell holds, as it states it: capped, unscreened, sources answered."""
+    parts = []
+    if cell.get("search_capped"):
+        parts.append(say("know_search_capped", language))
+    if cell.get("unscreened"):
+        parts.append(say("know_search_unscreened", language, n=cell["unscreened"]))
+    if cell.get("sources_answered") is not None:
+        parts.append(say("know_search_sources", language, n=cell["sources_answered"]))
+    return "; ".join(parts) or say("know_no_search_record", language)
 
 
 def _synthesis_of(h: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -422,7 +439,15 @@ def scientific_foundation(
             continue
         ids = [str(i) for i in cell.get("card_ids") or []]
         pair = (_key_side([str(cell.get("exposure"))]), _key_side([str(cell.get("outcome"))]))
+        related = [str(i) for i in cell.get("related_card_ids") or []]
         unread.extend(i for i in ids if i not in cards)
+        if not ids and not related:
+            gone[f"pair_studies:{cell.get('exposure')}|{cell.get('outcome')}"] = say(
+                "know_no_pair_studies",
+                language,
+                pair=f"{cell.get('exposure')} -> {cell.get('outcome')}",
+                record=_search_record(cell, language),
+            )
         evidence.append(
             {
                 "exposure": cell.get("exposure"),
@@ -439,6 +464,11 @@ def scientific_foundation(
                 "studies": [
                     _study(cards[i], appraisals.get(i) or {}, by_card.get(i) or {}, pair)
                     for i in ids
+                    if i in cards
+                ],
+                "related_studies": [
+                    _study(cards[i], appraisals.get(i) or {}, by_card.get(i) or {}, None)
+                    for i in related
                     if i in cards
                 ],
             }
@@ -463,6 +493,7 @@ def scientific_foundation(
                 *(i for h in hypotheses for r in h["rivals"] for i in r["card_ids"]),
                 *(i for g in gaps for i in g["card_ids"]),
                 *(s["card_id"] for e in evidence for s in e["studies"]),
+                *(s["card_id"] for e in evidence for s in e["related_studies"]),
             ]
         )
     )

@@ -290,7 +290,9 @@ class SupportArgs(BaseModel):
         "studies of another population or of very low certainty, say why that still holds.",
     )
     card_ids: list[str] = Field(
-        min_length=1, description="The cards the judgement rests on, each a stored card."
+        min_length=1,
+        description="The cards the judgement rests on, each a stored card; a related (indirect) "
+        "card of the cell may be cited when the cell holds no direct study.",
     )
 
 
@@ -405,6 +407,7 @@ def prior_support_facts(ws: Workspace, h: dict[str, Any]) -> PriorSupportFacts |
         directions=dict(cell.directions),
         directions_disagree=len(clear) > 1 or GapType.conflicting in cell.gaps,
         card_ids=list(cell.card_ids),
+        related_card_ids=list(cell.related_card_ids),
     )
 
 
@@ -1323,7 +1326,8 @@ def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
     if h is None:
         return {"error": f"{args.hypothesis_id} is not a hypothesis"}
     cell = _cell(ws, h["exposure"], h["outcome"])
-    if cell is None or not cell_for_columns(cell, h.get("variables")).study_count:
+    view = cell_for_columns(cell, h.get("variables")) if cell is not None else None
+    if view is None or not (view.study_count or view.related_card_ids):
         return {"error": f"{h['id']} has no earlier study on the map, so there is nothing to judge"}
     known = {c["card_id"] for c in ws.get("cards") or []}
     if missing := [c for c in args.card_ids if c not in known]:

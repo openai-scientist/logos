@@ -492,6 +492,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "the evidence map has no cell for the pairs this plan tests",
         "bản đồ bằng chứng không có ô nào cho các cặp biến mà kế hoạch này kiểm định",
     ),
+    "know_no_pair_studies": (
+        "no direct and no related study of {pair} reached the package; search record: {record}",
+        "không có nghiên cứu trực tiếp hay liên quan nào về {pair} đến được gói kết quả; "
+        "hồ sơ tìm kiếm: {record}",
+    ),
+    "know_search_capped": ("the search was capped", "lượt tìm kiếm bị giới hạn"),
+    "know_search_unscreened": (
+        "{n} records returned were never screened",
+        "{n} bản ghi tìm được chưa được sàng lọc",
+    ),
+    "know_search_sources": ("{n} sources answered", "{n} nguồn đã trả lời"),
+    "know_no_search_record": ("the cell holds no search record", "ô không có hồ sơ tìm kiếm"),
     "know_no_syntheses": (
         "the literature base holds no decision on pooling the effects of a cell",
         "cơ sở tài liệu không có quyết định gộp hiệu ứng nào của một ô",

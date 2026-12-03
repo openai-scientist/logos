@@ -1332,6 +1332,9 @@ class PairStudy(_Open):
     effects: list[StudyEffect] = Field(default_factory=list)
     #: How many effects of the card are on another pair and so are not listed.
     effects_filtered: int = Field(default=0, ge=0)
+    #: How far a reader may compare this study with the tested pair: ``magnitude``, ``direction``,
+    #: ``context`` or ``not_comparable``. None when no stage recorded it; code does not infer it.
+    comparable_as: str | None = None
 
 
 class PairEvidence(_Open):
@@ -1353,6 +1356,11 @@ class PairEvidence(_Open):
     strongest_design: str | None = None
     gaps: list[str] = Field(default_factory=list)
     studies: list[PairStudy] = Field(default_factory=list)
+    #: Indirect studies the hypothesis stage's concept check placed beside the cell: they measure
+    #: a neighbouring construct, count in no ``study_count`` and no direction, and are not
+    #: evidence on the pair itself. Every effect of the card is listed, since they sit on the
+    #: neighbouring concepts, not on this pair.
+    related_studies: list[PairStudy] = Field(default_factory=list)
 
 
 class FoundationRival(_Open):

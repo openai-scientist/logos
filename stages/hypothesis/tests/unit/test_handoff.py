@@ -535,6 +535,23 @@ def test_prior_support_is_set_only_by_a_judgement_that_cites_stored_cards():
     assert entry.prior_support.cited_card_ids == ["card-p-1"]
 
 
+def test_a_hypothesis_with_only_related_cards_can_cite_them_as_prior_support():
+    ws = _agreeing_mismatched()
+    held = ws.get("evidence_map")
+    for cell in held["cells"]:
+        if cell["card_ids"]:
+            cell.update(card_ids=[], study_count=0, related_card_ids=["card-p-1"], pairs=[])
+    ws.put("evidence_map", held, Actor.code)
+    with bound_workspace(ws):
+        said = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement="mixed", reason="a neighbouring construct only",
+            card_ids=["card-p-1"]))  # fmt: skip
+    assert "error" not in said
+    support = _entry(ws).prior_support
+    assert (support.facts.studies, support.facts.related_card_ids) == (0, ["card-p-1"])
+    assert support.cited_card_ids == ["card-p-1"]
+
+
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
     ws = workspace()
     assert "id" in record_hypothesis(ws, args(), Actor.user, answer=_ADDED)

@@ -395,6 +395,8 @@ class PriorSupportFacts(ContractModel):
     #: Whether the studies' directions disagree (more than one of positive, negative, null).
     directions_disagree: bool = False
     card_ids: list[str] = Field(default_factory=list)
+    #: Indirect cards the concept check placed beside the cell; counted in no ``studies``.
+    related_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class PriorSupport(ContractModel):

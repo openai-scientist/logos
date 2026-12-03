@@ -1008,31 +1008,50 @@ def test_each_analysis_says_how_it_was_made_apart_from_its_reporting_class(
 
 
 @pytest.mark.parametrize(
-    "estimate, computation",
+    "estimate, state, computation",
     [
         # positive control: an own-code analysis with an estimate was computed once
-        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, "computed once"),
-        (None, "not computed"),
-        ({"value": None}, "not computed"),
+        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, None, "computed once"),
+        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, "agreed", "agreed"),
+        (
+            {"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90},
+            "computations_differ",
+            "differs",
+        ),
+        (None, None, "not computed"),
+        ({"value": None}, None, "not computed"),
     ],
 )
-def test_an_own_code_analysis_without_an_estimate_is_not_computed(done, estimate, computation):
+def test_an_own_code_analysis_without_an_estimate_is_not_computed(
+    done, estimate, state, computation
+):
     _, ws = done
     plan, _, _, bundle, _ = parts(ws)
     code = {"analysis_id": "H-code", "approach": "code", "node_id": "n77", "method": {}}
     held = [{**h, "chosen_analyses": [code]} for h in plan.hypotheses]
     released = {"estimate": estimate, "reason": "the sandbox wrote no estimate"}
-    search = [{"node_id": "H-code", "chosen": True, "confirm": {"released": released}}]
+    search = [
+        {
+            "node_id": "H-code",
+            "chosen": True,
+            "confirm": {"released": released},
+            **({"computation": state} if state else {}),
+        }
+    ]
+    # the package keeps the search under the replication package, where the stage stores it
+    kept = {**bundle.replication_package, "search": search}
     body = built(
         ws,
         plan=plan.model_copy(update={"hypotheses": held}),
-        bundle=bundle.model_copy(update={"search": search}),
+        bundle=bundle.model_copy(update={"replication_package": kept}),
     ).model_dump(mode="json")
     rows = [
         a for a in body["protocol"]["specification"]["analyses"] if a["analysis_id"] == "H-code"
     ]
     assert rows
     assert {a["computation"] for a in rows} == {computation}
+    # the estimation method of the main program is not cited for an analysis it did not compute
+    assert not any(a.get("reference") for a in rows)
 
 
 def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1136,7 +1155,17 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    "case", ["full", "none", "missing_card", "by_columns", "other_columns", "no_synthesis"]
+    "case",
+    [
+        "full",
+        "none",
+        "missing_card",
+        "by_columns",
+        "other_columns",
+        "no_synthesis",
+        "related_only",
+        "no_studies",
+    ],
 )
 def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_not_get(done, case):
     _, ws = done
@@ -1148,6 +1177,10 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
     [cell_in] = [c for c in given["literature"]["evidence_map"]["cells"] if c["exposure"] != "x"]
     if case == "missing_card":
         cell_in["card_ids"] = ["c1", "c9"]
+    if case == "related_only":
+        cell_in.update(card_ids=[], study_count=0, related_card_ids=["c1"], search_capped=True)
+    if case == "no_studies":
+        cell_in.update(card_ids=[], study_count=0, unscreened=7, sources_answered=3)
     over: dict[str, Any] = {}
     if case in ("by_columns", "other_columns"):
         # the plan of a design stage lists the columns of each hypothesis; the test world does not
@@ -1190,6 +1223,19 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
     [cell] = found.pair_evidence
     assert cell.hypothesis_ids == [hid] and cell.certainty == "low"
     assert cell.matched_by == {hid: "columns" if case == "by_columns" else "claim_key"}
+    if case == "related_only":
+        # an indirect study is carried apart from the direct ones, with its reference
+        assert (cell.studies, cell.study_count) == ([], 0)
+        [related] = cell.related_studies
+        assert (related.card_id, related.comparable_as, len(related.effects)) == ("c1", None, 2)
+        assert [r.card_ids for r in found.references] == [["c1"]]
+        assert found.not_available == {}
+        return
+    if case == "no_studies":
+        # no study at all: the search record says why, as data of the cell
+        assert [k for k in found.not_available if k.startswith("pair_studies:")]
+        assert (cell.studies, cell.related_studies) == ([], [])
+        return
     if case == "no_synthesis":
         assert set(found.not_available) == {"syntheses", "research_ideas"}
         assert (found.syntheses, found.research_ideas) == ([], [])
