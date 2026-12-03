@@ -163,10 +163,6 @@ def _covariate_df(ws: Workspace, program: dict[str, Any]) -> tuple[int, str]:
     return total, note
 
 
-#: The test the slope power is computed for: the two-sided F test of one slope, the test the
-#: confirmatory verdict runs (the sign is read separately), so the curve states the power of that
-#: test and no other.
-TWO_SIDED = True
 #: What the power says while the share of the exposure its covariates explain is not known.
 UPPER_BOUND = (
     "the power shown is an upper bound (optimistic): the exposure's spread left after "
@@ -253,7 +249,9 @@ def power_curve(
             reason = "the spread of the outcome or of the exposure is not released yet"
     covariates, df_note = _covariate_df(ws, program)
     r2_x, r2_note = _exposure_r2(ws, hid) if not reason else (0.0, "")
-    two_sided = TWO_SIDED
+    # the confirmatory verdict runs the two-sided F test of the slope and reads the sign apart, so
+    # the power is that of this test, whatever sign the hypothesis predicts
+    two_sided = True
     curve: list[dict[str, Any]] = []
     mde = None
     if not reason:

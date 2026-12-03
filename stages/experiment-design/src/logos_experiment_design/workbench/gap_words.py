@@ -309,6 +309,55 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chỉ điều chỉnh theo các cột mà dòng thời gian hoặc câu trả lời của họ đã xếp "
         "trước nó",
     ),
+    "facts_head": (
+        "What code computed before you start:\n",
+        "Những gì code đã tính trước khi bạn bắt đầu:\n",
+    ),
+    "facts_estimates": (
+        "Estimates on the exploration rows, one for each adjustment tried",
+        "Ước lượng trên các dòng khám phá, mỗi cách điều chỉnh đã thử một ước lượng",
+    ),
+    "facts_support": (
+        "Support the dataset stage found against this comparison",
+        "Điều bước dữ liệu tìm thấy chống lại phép so sánh này",
+    ),
+    "facts_rivals": (
+        "Rivals, each with its own prediction",
+        "Các giả thuyết đối thủ, mỗi giả thuyết có dự đoán riêng",
+    ),
+    "facts_limits": ("Limits of the table:", "Giới hạn của bảng dữ liệu:"),
+    "facts_own": (
+        "adjusting for {covs} (the plan's own)",
+        "điều chỉnh theo {covs} (của chính kế hoạch)",
+    ),
+    "facts_tried": ("adjusting for {covs}", "điều chỉnh theo {covs}"),
+    "facts_nothing": ("nothing", "không cột nào"),
+    "facts_estimate": (
+        "{who}: {value} [{low}, {high}], {n} rows",
+        "{who}: {value} [{low}, {high}], {n} dòng",
+    ),
+    "facts_not_computed": ("not computed", "chưa tính"),
+    "facts_rival": (
+        "{statement} (it predicts: {said}; {tested})",
+        "{statement} (dự đoán: {said}; {tested})",
+    ),
+    "facts_no_prediction": ("no prediction stated", "chưa nêu dự đoán"),
+    "facts_tested": (
+        "a test or a reason is in the plan",
+        "kế hoạch có phép thử hoặc lý do",
+    ),
+    "facts_untested": ("no test and no reason yet", "chưa có phép thử và chưa có lý do"),
+    "facts_tail": (
+        "\nA jump between two estimates asks which adjustment makes it (try_adjustment fits any "
+        "set on these rows). A rival is told from the hypothesis by a fit whose result differs "
+        "from the plan's own, or by a reason none can (set_fork gives either). "
+        "run_diagnosis rehearses the design on the twin before the lock.\n\n",
+        "\nMột bước nhảy giữa hai ước lượng đặt câu hỏi cách điều chỉnh nào gây ra nó "
+        "(try_adjustment khớp bất kỳ bộ nào trên các dòng này). Một giả thuyết đối thủ được phân "
+        "biệt với giả thuyết bằng một mô hình cho kết quả khác với của kế hoạch, hoặc bằng lý do "
+        "không mô hình nào phân biệt được (set_fork cho cả hai). run_diagnosis chạy thử thiết kế "
+        "trên bản sao trước khi khóa.\n\n",
+    ),
 }
 
 

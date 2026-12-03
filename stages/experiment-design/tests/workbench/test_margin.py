@@ -110,3 +110,33 @@ def test_a_literature_point_names_the_card_and_standing_of_the_effect_that_gave_
             )
             is None
         )
+
+
+def test_the_power_curve_is_that_of_the_two_sided_test_even_for_a_signed_claim(tmp_path):
+    import pytest
+    from logos_engine.harness import Actor, bound_workspace
+    from logos_tables.power import slope_power
+
+    from logos_experiment_design import sesoi_points
+    from logos_experiment_design.workspace import put
+
+    ws, _ = _slope_on_work_experience(tmp_path)
+    signed = [{**h, "prediction": "> 0"} if h["id"] == "H1" else h for h in ws.get("hypotheses")]
+    put(ws, "hypotheses", signed, Actor.code)
+    with bound_workspace(ws):
+        curve = sesoi_points.power_curve(ws, "H1", [{"id": "small", "value": 0.05}])
+    assert curve and curve["sided"] == "two"
+    shown = curve["assumptions"]
+    expected = slope_power(
+        0.05,
+        curve["n"],
+        curve["alpha"],
+        curve["n_covariates"],
+        shown["sd_y"],
+        shown["sd_x"],
+        shown["r2_x_covariates"],
+        two_sided=True,
+    )
+    assert curve["points"][0]["power"] == pytest.approx(expected)
+    # without the release of the exposure's R squared the power is an upper bound, and says so
+    assert shown["r2_x_covariates"] == 0.0 and "upper bound" in shown["r2_x_note"]

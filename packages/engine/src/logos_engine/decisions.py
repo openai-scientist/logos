@@ -623,8 +623,8 @@ def address(records: Sequence[Decision], said: str | None) -> str | None:
     """The record a finding bears on, from what the reviewer named: the id of a record (an
     overruled one gives the record in force for its subject), or ``<kind>:<subject>`` of a
     premise (``PREMISE_KINDS``) or anchor (``ANCHOR_KINDS``), which gives the record in force or,
-    when there is none, the same ``<kind>:<subject>`` for a premise that is missing. None when it
-    names no known record."""
+    when there is none, the same ``<kind>:<subject>`` for a premise that is missing (an anchor only
+    of a subject some record names). None when it names no known record."""
     said = (said or "").strip().strip("[]` ")
     if not said:
         return None
@@ -638,7 +638,11 @@ def address(records: Sequence[Decision], said: str | None) -> str | None:
     if kind not in PREMISE_KINDS | ANCHOR_KINDS or not subject:
         return None
     current = in_force(records, kind, subject)
-    return current.id if current is not None else f"{kind}:{subject}"
+    if current is not None:
+        return current.id
+    if kind in ANCHOR_KINDS and not any(r.subject == subject for r in records):
+        return None  # an anchor names a hypothesis the plan holds, which has a record of some kind
+    return f"{kind}:{subject}"
 
 
 def attach_findings(

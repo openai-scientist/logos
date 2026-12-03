@@ -27,21 +27,32 @@ def open_findings(ws: Workspace) -> list[dict[str, Any]]:
 
     from logos_experiment_design.ledger import STAGE, records  # noqa: PLC0415
 
-    found = list(((reviewed_record(ws, PLAN_OBJECT)) or {}).get("known_risks") or [])
+    known = list(((reviewed_record(ws, PLAN_OBJECT)) or {}).get("known_risks") or [])
     pending = [(r, c) for r, c in decisions.open_challenges(records(ws)) if c.stage == STAGE]
-    shown = {r["failure_scenario"] for r in found}
-    found += [
-        {"anchor": r.id, "failure_scenario": c.issue} for r, c in pending if c.issue not in shown
-    ]
-    states = {
-        c.issue: "open, no record" if r.reason == decisions.MISSING else "open" for r, c in pending
-    }
+    # each challenge, by its id, is one finding; a blocking finding of the review that says the
+    # same takes it over once, with its own field as the anchor
+    matched: dict[int, tuple[str, str]] = {}
+    added: list[dict[str, Any]] = []
+    for r, c in pending:
+        state_ = "open, no record" if r.reason == decisions.MISSING else "open"
+        same = (i for i, f in enumerate(known) if f["failure_scenario"] == c.issue)
+        at = next((i for i in same if i not in matched), None)
+        if at is not None:
+            matched[at] = (c.id, state_)
+        else:
+            added.append(
+                {"anchor": r.id, "failure_scenario": f"{c.issue} [{state_}]", "challenge": c.id}
+            )
     return [
-        {**f, "failure_scenario": f"{f['failure_scenario']} [{states[f['failure_scenario']]}]"}
-        if f["failure_scenario"] in states
+        {
+            **f,
+            "failure_scenario": f"{f['failure_scenario']} [{matched[i][1]}]",
+            "challenge": matched[i][0],
+        }
+        if i in matched
         else f
-        for f in found
-    ]
+        for i, f in enumerate(known)
+    ] + added
 
 
 def risk_lines(ws: Workspace) -> list[str]:

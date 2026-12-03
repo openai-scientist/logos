@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_analysis.code_reading import read_code
 from logos_engine.harness import Workspace
 
 from logos_experiment_design.workspace import chosen_of, exploring, hypothesis_of
@@ -47,6 +48,9 @@ _WORDS = {
         "code": "- {nid} ({line}): its own analysis code (SHA-256 {sha}, imports {mods}) runs "
         "once on the confirmation rows ({aid}). With one computation its result is reported as "
         "computed once and cannot confirm the claim.",
+        "returns": " It returns: {expr}{formula}.",
+        "from": " from {formula}",
+        "returns_nothing": " The quantity it returns could not be read from the code.",
         "plan_too": "- The verdict of {hid} reads the plan's own analysis, computed twice: "
         "{family}, adjusting for {covs}. It is not the own code of a finding below, so its "
         "confirmation is not a confirmation of that code.",
@@ -67,6 +71,9 @@ _WORDS = {
         "code": "- {nid} ({line}): mã phân tích tự viết của nút (SHA-256 {sha}, dùng {mods}) chạy "
         "một lần trên các hàng xác nhận ({aid}). Chỉ có một lần tính nên kết quả được báo là "
         "chỉ tính một lần và không thể xác nhận nhận định.",
+        "returns": " Mã trả về: {expr}{formula}.",
+        "from": " từ {formula}",
+        "returns_nothing": " Không đọc được đại lượng mà mã trả về từ chính mã.",
         "plan_too": "- Kết luận của {hid} dựa trên phân tích của kế hoạch, được tính hai lần: "
         "{family}, hiệu chỉnh cho {covs}. Đó không phải mã tự viết của một phát hiện bên dưới, "
         "nên xác nhận của nó không phải là xác nhận mã đó.",
@@ -143,6 +150,16 @@ def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[s
     return out
 
 
+def _returns_words(w: dict[str, str], code: str | None) -> str:
+    """What the own code returns, read from its source by ``logos_analysis.code_reading``: the
+    expression and the formula it comes from, which the researcher locks without running it."""
+    read = read_code(code)
+    if not read or not read.get("expression"):
+        return w["returns_nothing"]
+    formula = w["from"].format(formula=read["formula"]) if read.get("formula") else ""
+    return w["returns"].format(expr=read["expression"], formula=formula)
+
+
 def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
     """What the lock question says of each chosen analysis of ``hid`` and its method, in the run
     language; empty when none was chosen for it."""
@@ -171,6 +188,7 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
                     mods=", ".join(method.get("imports") or []) or w["no_module"],
                     aid=a["analysis_id"],
                 )
+                + _returns_words(w, method.get("code"))
             )
             continue
         ran = method.get("program") or program

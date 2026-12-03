@@ -899,6 +899,7 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid))
     _family(ws, hid, program)
     _margin(ws, hid)
+    _anchors(ws, hid, program)
 
 
 def approved_set(ws: Workspace, hid: str) -> list[str] | None:
@@ -924,6 +925,33 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
     )
     known = variables_of(ws)
     return [str(c) for c in dict.fromkeys([*found.value, *extra]) if c in known]
+
+
+#: The fields of the estimand a finding about the estimated quantity bears on.
+_ESTIMAND_FIELDS = ("population", "exposure_contrast", "summary_measure", "effect_measure")
+
+
+def _anchors(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
+    """The records ``analysis:<hid>`` (the program and the contrast it computes) and
+    ``estimand:<hid>`` (the quantity it estimates), so a review finding about either has a record
+    to bear on and reads ``changed`` once the program or the estimand is replaced."""
+    from logos_contract.artifacts import IndexedExperiment  # noqa: PLC0415
+
+    from logos_experiment_design import programs  # noqa: PLC0415
+
+    sha = programs.sha(IndexedExperiment.model_validate(program))
+    _part(
+        ws,
+        "analysis",
+        hid,
+        {"program_sha256": sha[:12], "contrast": _form_words(program)},
+        "code",
+        "the program this hypothesis is tested with and the contrast it computes",
+    )
+    estimand = mapping(ws, "estimands").get(hid)
+    if estimand:
+        value = {k: estimand[k] for k in _ESTIMAND_FIELDS if estimand.get(k)}
+        _part(ws, "estimand", hid, value, "code", "the quantity the plan estimates")
 
 
 def approve_adjustments(ws: Workspace) -> None:

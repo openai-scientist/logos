@@ -14,6 +14,7 @@ from logos_engine.harness import Workspace
 
 from logos_experiment_design import rival_tests
 from logos_experiment_design.workbench import state
+from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import hypotheses_of, mapping
 
 #: The most limits of the table a head of facts names.
@@ -21,29 +22,37 @@ _LIMITS = 4
 
 
 def _number(value: Any) -> str:
-    return f"{value:.3g}" if isinstance(value, int | float) else "not computed"
+    return f"{value:.3g}" if isinstance(value, int | float) else say("facts_not_computed")
 
 
 def _estimate(entry: dict[str, Any], who: str) -> str:
-    return (
-        f"{who}: {_number(entry.get('estimate'))} "
-        f"[{_number(entry.get('ci_low'))}, {_number(entry.get('ci_high'))}], "
-        f"{entry.get('n_used', '?')} rows"
+    return say(
+        "facts_estimate",
+        who=who,
+        value=_number(entry.get("estimate")),
+        low=_number(entry.get("ci_low")),
+        high=_number(entry.get("ci_high")),
+        n=entry.get("n_used", "?"),
     )
 
 
 def _estimates(ws: Workspace, hid: str) -> list[str]:
-    """The estimate of each adjustment tried on the same exploration rows, the plan's own first."""
+    """The estimate of each adjustment tried on the same exploration rows, the plan's own first;
+    an adjustment that repeats one already shown is shown once."""
     first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
     program = mapping(ws, "programs").get(hid) or {}
+    nothing = say("facts_nothing")
     lines = []
+    shown: set[tuple[str, ...]] = set()
     if "estimate" in first:
-        main = ", ".join(program.get("covariates") or []) or "nothing"
-        lines.append(_estimate(first, f"adjusting for {main} (the plan's own)"))
+        main = program.get("covariates") or []
+        shown.add(tuple(sorted(main)))
+        lines.append(_estimate(first, say("facts_own", covs=", ".join(main) or nothing)))
     for tried in (ws.get(state.TRIED) or {}).get(hid) or []:
-        if tried.get("estimate") is not None:
-            held = ", ".join(tried.get("covariates") or []) or "nothing"
-            lines.append(_estimate(tried, f"adjusting for {held}"))
+        held = tuple(sorted(tried.get("covariates") or []))
+        if tried.get("estimate") is not None and held not in shown:
+            shown.add(held)
+            lines.append(_estimate(tried, say("facts_tried", covs=", ".join(held) or nothing)))
     return lines
 
 
@@ -67,13 +76,10 @@ def _rivals(ws: Workspace, hid: str, h: dict[str, Any]) -> list[str]:
     for rival in ((h.get("inquiry") or {}).get("rivals")) or []:
         if not rival.get("statement"):
             continue
-        said = rival.get("prediction") or "no prediction stated"
-        tested = (
-            "a test or a reason is in the plan"
-            if rival_tests.has_test(ws, hid, rival["statement"])
-            else "no test and no reason yet"
-        )
-        lines.append(f"{rival['statement']} (it predicts: {said}; {tested})")
+        said = rival.get("prediction") or say("facts_no_prediction")
+        has_test = rival_tests.has_test(ws, hid, rival["statement"])
+        tested = say("facts_tested" if has_test else "facts_untested")
+        lines.append(say("facts_rival", statement=rival["statement"], said=said, tested=tested))
     return lines
 
 
@@ -84,12 +90,9 @@ def head(ws: Workspace) -> str:
     for h in hypotheses_of(ws):
         hid = h["id"]
         parts = [
-            (
-                "Estimates on the exploration rows, one for each adjustment tried",
-                _estimates(ws, hid),
-            ),
-            ("Support the dataset stage found against this comparison", _support(ws, hid, h)),
-            ("Rivals, each with its own prediction", _rivals(ws, hid, h)),
+            (say("facts_estimates"), _estimates(ws, hid)),
+            (say("facts_support"), _support(ws, hid, h)),
+            (say("facts_rivals"), _rivals(ws, hid, h)),
         ]
         shown = [
             f"{title}:\n" + "\n".join(f"  - {x}" for x in lines) for title, lines in parts if lines
@@ -98,14 +101,7 @@ def head(ws: Workspace) -> str:
             blocks.append(f"{hid}\n" + "\n".join(shown))
     limits = [str(x) for x in (mapping(ws, "snapshot").get("table_limits") or [])][:_LIMITS]
     if limits:
-        blocks.append("Limits of the table:\n" + "\n".join(f"  - {x}" for x in limits))
+        blocks.append(say("facts_limits") + "\n" + "\n".join(f"  - {x}" for x in limits))
     if not blocks:
         return ""
-    return (
-        "What code computed before you start:\n"
-        + "\n\n".join(blocks)
-        + "\nA jump between two estimates asks which adjustment makes it (try_adjustment fits any "
-        "set on these rows). A rival is told from the hypothesis by a fit whose result differs "
-        "from the plan's own, or by a reason none can (set_fork gives either). "
-        "run_diagnosis rehearses the design on the twin before the lock.\n\n"
-    )
+    return say("facts_head") + "\n\n".join(blocks) + say("facts_tail")
