@@ -416,6 +416,14 @@ def _share_shown(dimension: dict[str, Any], rows: int, min_cell: int) -> dict[st
     return {"value": None, "reason": f"withheld: it would show a count under {min_cell}"}
 
 
+DUPLICATE_ROWS_MEANS = (
+    "duplicate_rows is how many rows repeat another row's pattern in the columns that are not "
+    "identifiers, beyond what a shuffle of each column on its own gives by chance. It is an index "
+    "of shared patterns, not a count of identical records or of one record entered twice: rows "
+    "with different identifiers can all be counted."
+)
+
+
 def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
     rows = quality.get("rows") or 0
     columns = {
@@ -427,6 +435,7 @@ def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
         **quality,
         "columns": columns,
         "duplicate_rows": None if names_small(duplicates, rows, min_cell) else duplicates,
+        "duplicate_rows_means": DUPLICATE_ROWS_MEANS,
         **(
             {"unit_candidates": _without_row_counts(quality["unit_candidates"])}
             if "unit_candidates" in quality
