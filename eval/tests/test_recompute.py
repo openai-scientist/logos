@@ -994,14 +994,11 @@ def test_the_script_and_the_pipeline_draw_the_copies_of_a_row_alike():
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
-    again["site"] = [f"c{i}" for i in range(45)]  # and under another unit
+    # an exact duplicate: the row id and the unit repeat too
     frame = pd.concat([base, again], ignore_index=True)
     fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
     sha = "cd" * 32
-    plain = frame.drop(columns="site")  # a copy under another unit is a copy only by its unit
-    for units, table in ((None, plain), (frame["site"], frame)):
-        mine = recompute.part_labels(len(frame), sha, fractions, units, table)
-        assert np.array_equal(mine, split_labels(len(frame), sha, fractions, units, table))
-        # Positive control: without the table the copies are drawn alone and the labels differ.
-        assert not np.array_equal(mine, recompute.part_labels(len(frame), sha, fractions, units))
+    mine = recompute.part_labels(len(frame), sha, fractions, None, frame)
+    assert np.array_equal(mine, split_labels(len(frame), sha, fractions, None, frame))
+    # Positive control: without the table the copies are drawn alone and the labels differ.
+    assert not np.array_equal(mine, recompute.part_labels(len(frame), sha, fractions))

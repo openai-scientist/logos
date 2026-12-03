@@ -243,26 +243,13 @@ def _unit_ids(units: pd.Series) -> tuple[np.ndarray, int]:
 CHANCE_SHUFFLES = 20
 CHANCE_SPREADS = 3.0
 CHANCE_SEED = 20240501
-ID_WORDS = ("id", "uuid", "key")
-
-
-def _is_id_name(name: str) -> bool:
-    """A column name that reads as an id, a uuid or a key: the word closes the name, alone or after
-    an underscore, or ``Id`` or ``ID`` closes a name after a lowercase letter."""
-    lowered = name.lower()
-    if any(lowered == w or lowered.endswith("_" + w) for w in ID_WORDS):
-        return True
-    return len(name) > 2 and name[-2:] in ("Id", "ID") and "a" <= name[-3] <= "z"
 
 
 def _pattern_codes(frame: pd.DataFrame, skip: set[str]) -> np.ndarray | None:
-    """The pattern of every row as integer codes, one column per compared column. A column that is
-    skipped, or that differs on every row, takes no part; None when no column is compared."""
-    names = [
-        c
-        for c in frame.columns
-        if c not in skip and not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
-    ]
+    """The pattern of every row as integer codes, one column per compared column. A skipped column
+    takes no part; None when no column is compared. A column that differs on every row is
+    compared: rows with distinct ids are distinct records, and only an exact duplicate is a copy."""
+    names = [c for c in frame.columns if c not in skip]
     if not names or len(frame) < 2:
         return None
     return np.column_stack([pd.factorize(frame[c])[0] for c in names])
@@ -295,16 +282,12 @@ def _shared_draws(
     ids: np.ndarray,
     count: int,
     frame: pd.DataFrame,
-    units: pd.Series | None,
     outcomes: Sequence[str],
 ) -> np.ndarray:
     """The draw of each row when rows that are copies of each other share one: the units (or rows)
     holding copies of one row are joined, and each joined set draws as its lowest number. The
     values of ``outcomes`` take no part in telling a copy."""
-    skip = {str(c) for c in frame.columns if _is_id_name(str(c))} | set(outcomes)
-    if units is not None and units.name is not None:
-        skip.add(str(units.name))
-    classes = _copy_classes(frame, skip)
+    classes = _copy_classes(frame, set(outcomes))
     if classes is None:
         return ids
     lowest = pd.Series(ids).groupby(classes).transform("min").to_numpy()
@@ -344,7 +327,7 @@ def part_labels(
         ids, draws = np.arange(n_rows), n_rows
     else:
         ids, draws = _unit_ids(units)
-    shared = ids if frame is None else _shared_draws(ids, draws, frame, units, outcomes)
+    shared = ids if frame is None else _shared_draws(ids, draws, frame, outcomes)
     labels = np.full(draws, CONFIRMATION, dtype=np.int8)
     is_exploration = np.zeros(draws, dtype=bool)
     if explore:
