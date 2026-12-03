@@ -150,10 +150,21 @@ def build_story(ws: Workspace) -> StageStory:
         left_appraisals = b.fact(
             "review.appraisals_pending", cut["appraisals_pending"], REVIEW_LIMIT, unit="cards"
         )
+        chosen = cut.get("priority") or {}
+        order = ""
+        if cut.get("order") == "agent":
+            read = b.fact(
+                "review.priority_read", chosen.get("read", 0), REVIEW_LIMIT, unit="records"
+            )
+            listed = b.fact(
+                "review.priority_listed", chosen.get("listed", 0), REVIEW_LIMIT, unit="records"
+            )
+            order = f" The records read first were chosen by the agent ({read} of {listed} listed)."
         b.limitation(
             Validity.external,
             f"The reading of the literature stopped early ({cut['reason']}): {left_cards} "
-            f"included records have no card and {left_appraisals} cards have no appraisal.",
+            f"included records have no card and {left_appraisals} cards have no appraisal."
+            f"{order}",
             REVIEW_LIMIT,
         )
     scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]

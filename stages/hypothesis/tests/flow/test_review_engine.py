@@ -1149,8 +1149,9 @@ class CostlyFirstCard(ScriptedReview):
 
 async def cards_read_before_a_cut(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, priority: list[str]
-) -> list[str]:
-    """The cards stored when the reserve cuts the reading after its first part of two."""
+) -> tuple[list[str], dict[str, Any]]:
+    """The cards stored when the reserve cuts the reading after its first part of two, and the
+    limit the cut recorded."""
     monkeypatch.setitem(
         SCRIPT,
         "search_log",
@@ -1177,17 +1178,21 @@ async def cards_read_before_a_cut(
         run = await h.create("auto", inputs=create_inputs(h))
         await h.wait_phase(run, "published", timeout=60)
         await h.wait_delivered(run)
-        assert workspace_object(h, "review_limit")["reason"]
-        return [c["card_id"] for c in workspace_object(h, "cards")]
+        limit = workspace_object(h, "review_limit")
+        assert limit["reason"]
+        return [c["card_id"] for c in workspace_object(h, "cards")], limit
 
 
 async def test_a_cut_keeps_the_records_the_agent_put_first(tmp_path, monkeypatch):
     wanted = card_id(TITLES[2])
-    first = await cards_read_before_a_cut(tmp_path / "plain", monkeypatch, [])
+    first, plain = await cards_read_before_a_cut(tmp_path / "plain", monkeypatch, [])
     # control: without a priority the first two records of the screening are read
     assert wanted[5:] not in [c[5:] for c in first] and len(first) == 2
-    second = await cards_read_before_a_cut(tmp_path / "chosen", monkeypatch, [wanted[5:]])
+    assert (plain["order"], plain["priority"]) == ("screening", None)
+    second, chosen = await cards_read_before_a_cut(tmp_path / "chosen", monkeypatch, [wanted[5:]])
     assert wanted in second and len(second) == 2
+    # the limit says whose order the reading followed, so the map can say it
+    assert (chosen["order"], chosen["priority"]) == ("agent", {"listed": 1, "read": 1})
 
 
 #: A review item that turns red only once the selection is stored, as the appraisals of dropped

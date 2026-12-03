@@ -50,6 +50,7 @@ _SCREENING_KEYS = (
     "stopped",
 )
 _SHOWN_FAILURES = 5
+_SHOWN_UNREAD = 40
 
 
 class ReviewRoundArgs(BaseModel):
@@ -118,11 +119,24 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
     if ws.get("appraisals") is None:
         # the map is built from the cards that were read, so the appraisals exist, empty if need be
         ws.put("appraisals", [], Actor.code)
+    # a later cut keeps the order of an earlier one: the cards that call read first are still there
+    chosen = done.get("priority") or (ws.get(REVIEW_LIMIT) or {}).get("priority")
     ws.put(
         REVIEW_LIMIT,
-        {"reason": why, "cards_pending": waiting_cards, "appraisals_pending": waiting_appraisals},
+        {
+            "reason": why,
+            "cards_pending": waiting_cards,
+            "appraisals_pending": waiting_appraisals,
+            # which records were read first: the agent's choice or the order of the screening
+            "order": "agent" if chosen else "screening",
+            "priority": chosen,
+        },
         Actor.code,
     )
+    titles = {r["record_id"]: r.get("title", "") for r in ws.get("records") or []}
+    unread = [
+        {"record_id": r, "title": titles.get(r, "")} for r in records_without_card(ws)
+    ][:_SHOWN_UNREAD]
     return {
         **done,
         "prisma": ws.get("prisma"),
@@ -130,8 +144,11 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
             "reason": why,
             "cards_pending": waiting_cards,
             "appraisals_pending": waiting_appraisals,
+            "unread_records": unread,
         },
-        "next": "call review_round with no queries to read more while the stage has room, or go "
+        "next": "call review_round with no queries to read more while the stage has room, "
+        "naming first (priority) the unread records that bear most on the researcher's "
+        "hypothesis, or go "
         "on with what is read: the unread cards and appraisals are recorded as a limit of the "
         "review, and the hypotheses and their set do not wait for them",
     }
@@ -203,6 +220,7 @@ def _review_round(
         failed_batches: list[Any] = []
         tried: set[str] = set()
         tried_cards: set[str] = set()
+        included = included_records(ws)
 
         async def appraise_waiting() -> tuple[str, dict[str, Any] | None]:
             """Appraise the cards without an appraisal, one batch at a time: the reason it stopped
@@ -252,9 +270,9 @@ def _review_round(
             if stop:
                 return stop
         if args.priority:
-            listed = [r for r in dict.fromkeys(args.priority) if r in included_records(ws)]
-            have = {c["record_id"] for c in ws.get("cards") or []}
-            done["priority"] = {"listed": len(listed), "read": sum(r in have for r in listed)}
+            listed = [r for r in dict.fromkeys(args.priority) if r in included]
+            made = {c.removeprefix("card-") for c in extracted}  # the cards of this call only
+            done["priority"] = {"listed": len(listed), "read": sum(r in made for r in listed)}
         if extracted or failed_cards:
             done["cards"] = {"extracted": len(extracted), "failed": _failed(failed_cards)}
         if appraised or failed_batches:
