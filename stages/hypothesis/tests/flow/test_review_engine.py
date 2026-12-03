@@ -1133,6 +1133,63 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         assert "hypothesis_set.json" in files
 
 
+class CostlyFirstCard(ScriptedReview):
+    """The first evidence card costs ``tokens``: the stage is at its reserve after one part."""
+
+    def __init__(self, tokens: int) -> None:
+        super().__init__()
+        self.tokens = tokens
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        reply = super().complete(messages, tools, **kw)
+        if messages[0]["content"].startswith("You fill one evidence card") and self.tokens:
+            reply, self.tokens = dataclasses.replace(reply, usage=Usage(self.tokens, 0)), 0
+        return reply
+
+
+async def cards_read_before_a_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, priority: list[str]
+) -> list[str]:
+    """The cards stored when the reserve cuts the reading after its first part of two."""
+    monkeypatch.setitem(
+        SCRIPT,
+        "search_log",
+        [[("review_round", {"reason": "the first round", "priority": priority})]],
+    )
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    model = CostlyFirstCard(70_000)
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    h = EngineHarness(
+        build_spec(kit),
+        tmp_path,
+        client_factory=lambda role, _config, _usage, _settings: model,
+        token_cap=100_000,
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "review_depth": "systematic",
+            "card_concurrency": 1,
+        },
+    )
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        assert workspace_object(h, "review_limit")["reason"]
+        return [c["card_id"] for c in workspace_object(h, "cards")]
+
+
+async def test_a_cut_keeps_the_records_the_agent_put_first(tmp_path, monkeypatch):
+    wanted = card_id(TITLES[2])
+    first = await cards_read_before_a_cut(tmp_path / "plain", monkeypatch, [])
+    # control: without a priority the first two records of the screening are read
+    assert wanted[5:] not in [c[5:] for c in first] and len(first) == 2
+    second = await cards_read_before_a_cut(tmp_path / "chosen", monkeypatch, [wanted[5:]])
+    assert wanted in second and len(second) == 2
+
+
 #: A review item that turns red only once the selection is stored, as the appraisals of dropped
 #: cards did in a live run: it opens a repair task of the review after the approval.
 LATE = "late_review"

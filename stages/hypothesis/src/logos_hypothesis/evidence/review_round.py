@@ -27,6 +27,7 @@ from logos_hypothesis.evidence.cards import (
     _extract,
     cards_pending,
     check_cards,
+    included_records,
     records_without_card,
 )
 from logos_hypothesis.evidence.evidence_map import BuildMapArgs, _build_map_tool, check_map
@@ -62,6 +63,14 @@ class ReviewRoundArgs(BaseModel):
         min_length=1,
         description="Why this round: what the last round or the evidence map showed, in a plain "
         "sentence with no number.",
+    )
+    priority: list[str] = Field(
+        default_factory=list,
+        description="Record ids to read first. You may put first the records that bear on the "
+        "researcher's hypothesis and those likely to report an effect, judged from their titles "
+        "and the reasons they were included. The others keep their order after them. When the "
+        "stage budget cuts the reading short, what you listed is what was read first; the "
+        "result says how many of them were read.",
     )
     backlog: bool = Field(
         False,
@@ -108,7 +117,7 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
     waiting_appraisals = len(cards_without_appraisal(ws))
     if ws.get("appraisals") is None:
         # the map is built from the cards that were read, so the appraisals exist, empty if need be
-        ws.put("appraisals", [], Actor.agent)
+        ws.put("appraisals", [], Actor.code)
     ws.put(
         REVIEW_LIMIT,
         {"reason": why, "cards_pending": waiting_cards, "appraisals_pending": waiting_appraisals},
@@ -218,6 +227,9 @@ def _review_round(
 
         while cards_pending(ws):
             part = [r for r in records_without_card(ws) if r not in tried]
+            # the agent's priority goes first; the rest keep the order of the screening
+            rank = {r: n for n, r in reversed(list(enumerate(args.priority)))}
+            part.sort(key=lambda r: rank.get(r, len(rank)))
             if part and (cut := _room(ctx, started, first=not ws.get("cards"))):
                 break
             part = part[: ctx.settings.card_concurrency * 2]
@@ -239,6 +251,10 @@ def _review_round(
             cut, stop = await appraise_waiting()
             if stop:
                 return stop
+        if args.priority:
+            listed = [r for r in dict.fromkeys(args.priority) if r in included_records(ws)]
+            have = {c["record_id"] for c in ws.get("cards") or []}
+            done["priority"] = {"listed": len(listed), "read": sum(r in have for r in listed)}
         if extracted or failed_cards:
             done["cards"] = {"extracted": len(extracted), "failed": _failed(failed_cards)}
         if appraised or failed_batches:
@@ -301,7 +317,8 @@ def review_tools(
         "never leaves a round half done without saying where it stopped. Once the evidence map "
         "has its outcome_sides, the round rebuilds the map, so the stopping rule reads current "
         "cells. You choose the queries of the next round, and when the review has enough or "
-        "cannot get more.",
+        "cannot get more. Give priority, record ids you choose, to have those records read first "
+        "when the stage budget may cut the reading short.",
         ReviewRoundArgs,
         _review_round(literature, stopping, limit),
         mutates=True,

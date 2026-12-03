@@ -556,6 +556,11 @@ async def _each(
     return ended, None
 
 
+def included_records(ws: Workspace) -> set[str]:
+    """The ids of the finally included records."""
+    return set(_included_ids(ws))
+
+
 def records_without_card(ws: Workspace) -> list[str]:
     """The finally included records that have no card yet, in the order of the screening."""
     have = {c["record_id"] for c in ws.get("cards") or []}
