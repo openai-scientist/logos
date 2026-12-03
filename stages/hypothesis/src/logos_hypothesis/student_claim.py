@@ -588,7 +588,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
             answer = await ctx.ask_async(
                 f"{before}\n{asked}" if before else asked,
                 options,
-                STATE,
+                options[0].id,
                 _WHY,
                 counted=False,
                 yours=True,
