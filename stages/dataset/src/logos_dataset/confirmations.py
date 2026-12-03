@@ -841,25 +841,32 @@ def _code_facts(items: list[dict[str, Any]]) -> str:
     return "\n".join(f"{i['column']} = {i['value']} | {i['n_rows']} rows" for i in items)
 
 
-def _codes_options(each: bool = True) -> list[AskOption]:
+def _codes_options(each: bool = False) -> list[AskOption]:
+    """The options of a codes card (a gate holds at most three): one value is read as missing,
+    kept or not known; several are read all as missing, all kept, or one by one, where each card
+    offers not known."""
     options = [
         AskOption(id=CODE_MISSING, label=_CODES_MISSING, description=_CODES_MISSING_WHY),
         AskOption(id=CODE_KEEP, label=_CODES_KEEP, description=_CODES_KEEP_WHY),
-        AskOption(id=CODE_UNKNOWN, label=_CODES_UNKNOWN, description=_CODES_UNKNOWN_WHY),
     ]
-    if each:
-        options.append(AskOption(id=ONE_BY_ONE, label=_CODES_EACH, description=_CODES_EACH_WHY))
-    return options
+    last = (
+        AskOption(id=ONE_BY_ONE, label=_CODES_EACH, description=_CODES_EACH_WHY)
+        if each
+        else AskOption(id=CODE_UNKNOWN, label=_CODES_UNKNOWN, description=_CODES_UNKNOWN_WHY)
+    )
+    return [*options, last]
 
 
 def _put_codes(
-    ctx: Any, question: str, words: dict[str, Any], each: bool = True, recommend: str = ""
+    ctx: Any, question: str, words: dict[str, Any], each: bool = False, recommend: str = ""
 ) -> Any:
     return ctx.ask(
         question,
         _codes_options(each),
         # the agent's reading; when it gave none, no reading is picked for the researcher
-        recommend if recommend in (CODE_MISSING, CODE_KEEP) else CODE_UNKNOWN,
+        recommend
+        if recommend in (CODE_MISSING, CODE_KEEP)
+        else (ONE_BY_ONE if each else CODE_UNKNOWN),
         _CODES_WHY,
         header=CODES_HEADER,
         action=CODES_ACTION,
@@ -907,7 +914,9 @@ def _ask_codes(
 ) -> None:
     facts = _code_facts(items)
     question = agent_question(said, facts) if said else f"{_CODES_ASK}\n\n{facts}"
-    answer = _put_codes(ctx, question, agent_words(ws, said, facts), recommend=recommend)
+    answer = _put_codes(
+        ctx, question, agent_words(ws, said, facts), each=len(items) > 1, recommend=recommend
+    )
     if answer is not None and answer.by == "researcher" and answer.option_id == ONE_BY_ONE:
         for item in items:
             one = f"{_CODES_ASK}\n\n{_code_facts([item])}"

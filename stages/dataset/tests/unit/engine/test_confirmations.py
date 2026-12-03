@@ -151,7 +151,8 @@ def test_a_named_code_held_by_few_rows_is_not_shown_with_its_count(tmp_path, val
         assert asker.cards == [] and str(held) not in str(found)
 
 
-def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_path):
+@pytest.mark.parametrize("values", [["7"], ["7", "6"]], ids=["one_value", "two_values"])
+def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_path, values):
     from logos_dataset.workspace import code_answers
     from tests.support import mapped
 
@@ -160,13 +161,17 @@ def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_pat
     taken: list[str] = []
 
     def take_default(question, options, recommended, why, *, header="", action="", **_):
+        # the engine opens a gate of two or three options only
+        assert 2 <= len(options) <= 3
         taken.append(recommended)
         label = next(o.label for o in options if o.id == recommended)
         return Answer(option_id=recommended, label=label, text="", by="researcher")
 
     ctx.ask = take_default
-    call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": "7"}])
-    assert taken == [confirmations.CODE_UNKNOWN]
+    call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": v} for v in values])
+    # several values go one by one, and each card defaults to not known
+    lead = [confirmations.ONE_BY_ONE] if len(values) > 1 else []
+    assert taken == [*lead, *[confirmations.CODE_UNKNOWN] * len(values)]
     assert code_answers(ws) == {} and confirmations.recorded(ws)["answers"] == []
     # nobody read the value, so the later stages analyse it both ways
     from logos_dataset.derived import sensitivity_requests
