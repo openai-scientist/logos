@@ -114,6 +114,19 @@ def test_the_leakage_check_does_read_the_outcome():
     assert found(frame.assign(y=rng.normal(size=200)), call, "leakage") == []
 
 
+def test_a_check_that_reads_an_outcome_is_not_applicable_when_none_is_named():
+    outcome_checks = {c.id for c in CHECKS if c.reads_outcome}
+    assert outcome_checks == {"leakage", "outcome_zero_missing", "order_unconfirmed"}
+    answer = screened_call(AIR, "screening", args())["screening"]
+    skipped = {s["check_id"]: s["reason"] for s in answer["not_applicable"]}
+    assert {k: skipped.get(k) for k in outcome_checks} == dict.fromkeys(
+        outcome_checks, "no_outcome_named"
+    )
+    named = screened_call(AIR, "screening", args(outcomes=["Ozone"]))["screening"]
+    ran = {s["check_id"] for s in named["not_applicable"] if s["reason"] == "no_outcome_named"}
+    assert ran == set()  # positive control: with an outcome the reason is not given
+
+
 def test_an_answer_passes_the_output_firewall_and_a_foreign_word_is_stopped(monkeypatch):
     call = args(outcomes=["Ozone"], leakage_association=0.5)
     answer = screened_call(AIR, "screening", call)
