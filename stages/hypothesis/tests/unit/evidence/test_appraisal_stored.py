@@ -24,6 +24,9 @@ from logos_hypothesis.evidence.models import (
 )
 from logos_hypothesis.evidence.review_round import ReviewRoundArgs, _review_round
 from logos_hypothesis.names import ENGINE_KEY
+from logos_hypothesis.settings import HypothesisSettings
+
+_READING = {k: v for k, v in vars(HypothesisSettings()).items() if k.startswith("reading_")}
 
 PROTOCOL = Protocol(
     version=1,
@@ -76,14 +79,11 @@ async def test_the_appraisals_of_a_finished_batch_stay_when_the_stage_cap_ends_t
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     ws.put(
         "cards",
-        [
-            Card(card_id=i, record_id=i[5:], effects=[_EFFECT]).model_dump(mode="json")
-            for i in ids
-        ],
+        [Card(card_id=i, record_id=i[5:], effects=[_EFFECT]).model_dump(mode="json") for i in ids],
         Actor.code,
     )
     ctx = ProbeCtx(ENGINE_KEY, [_answer(ids[:2])], budget=1_000)
-    ctx.settings = SimpleNamespace(screening_batch=2, **vars(ctx.settings))  # type: ignore[assignment]
+    ctx.settings = SimpleNamespace(screening_batch=2, **_READING, **vars(ctx.settings))  # type: ignore[assignment]
     with bound_workspace(ws), pytest.raises(StageCapReached):
         await _appraise(ctx, AppraiseArgs())
     stored = [a["card_id"] for a in ws.get("appraisals") or []]
@@ -113,7 +113,11 @@ async def test_a_round_with_no_room_makes_no_call_and_records_what_it_left():
     )
     ctx = ProbeCtx(ENGINE_KEY, [_answer([])], budget=1_000)
     ctx.settings = SimpleNamespace(  # type: ignore[assignment]
-        review_reserve_share=0.25, review_round_share=0.2, card_concurrency=2, **vars(ctx.settings)
+        review_reserve_share=0.25,
+        review_round_share=0.2,
+        card_concurrency=2,
+        **_READING,
+        **vars(ctx.settings),
     )
     ctx.budget.charge(800)  # 200 left, under the reserve of 250
     run = _review_round(lambda c: None, lambda w: None, lambda w: "")  # type: ignore[arg-type]
@@ -132,7 +136,7 @@ async def test_only_the_cards_that_carry_an_effect_are_appraised_and_the_check_i
     ]
     ws.put("cards", [c.model_dump(mode="json") for c in cards], Actor.code)
     ctx = ProbeCtx(ENGINE_KEY, [_answer(["card-r1"])], budget=100_000)
-    ctx.settings = SimpleNamespace(screening_batch=2, **vars(ctx.settings))  # type: ignore[assignment]
+    ctx.settings = SimpleNamespace(screening_batch=2, **_READING, **vars(ctx.settings))  # type: ignore[assignment]
     with bound_workspace(ws):
         got = await _appraise(ctx, AppraiseArgs())
         met = check_appraisal(ws)

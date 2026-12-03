@@ -44,6 +44,7 @@ from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.names import ENGINE_KEY
@@ -290,6 +291,7 @@ async def _decide(
         system=system,
         task=_task(protocol, records, nonce_for(ctx, name), earlier),
         finish=_finish(ids),
+        call_options=reading_options(ctx),
     )
     if result.output is None:
         return f"the {screener} screener gave no valid answer: {'; '.join(result.problems)}"

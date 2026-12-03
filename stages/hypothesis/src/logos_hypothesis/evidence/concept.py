@@ -23,6 +23,7 @@ from logos_engine.agent import Trace
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 
 from . import construct
@@ -139,7 +140,13 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
 
     try:
         result = await run_call(
-            ctx, name, role="review", system=SYSTEM, task=task, finish=Finish(_Answer, check)
+            ctx,
+            name,
+            role="review",
+            system=SYSTEM,
+            task=task,
+            finish=Finish(_Answer, check),
+            call_options=reading_options(ctx),
         )
     except _STOPS:
         raise

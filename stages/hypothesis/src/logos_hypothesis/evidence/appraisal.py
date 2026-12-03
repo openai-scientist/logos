@@ -16,6 +16,7 @@ from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame_quotes, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
@@ -130,6 +131,7 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             system=SYSTEM,
             task=task,
             finish=Finish(AppraisalBatch, check),
+            call_options=reading_options(ctx),
         )
         if result.output is None:
             failed.append({"card_ids": ids, "reason": result.reason})

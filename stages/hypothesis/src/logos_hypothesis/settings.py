@@ -107,6 +107,14 @@ class HypothesisSettings(BaseModel):
     #: What to leave after review for forming and comparing hypotheses.
     claims_reserve_seconds: float = Field(300, ge=0)
     claims_reserve_tokens: int = Field(300_000, ge=0)
+    #: The bounds of one model call that reads the literature (screening, a card, an appraisal, the
+    #: concept and quote checks): the reply limit with its reasoning, the reasoning effort, the
+    #: provider attempts and the seconds it may take. The deadline stays below the provider
+    #: gateway's own limit, so a call that cannot finish ends as a failed part the round records.
+    reading_output_tokens: int = Field(16_000, ge=1)
+    reading_effort: Literal["minimal", "low", "medium", "high"] = "low"
+    reading_attempts: int = Field(2, ge=1)
+    reading_deadline_sec: float = Field(100, gt=0)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in
