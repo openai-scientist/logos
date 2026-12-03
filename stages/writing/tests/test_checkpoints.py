@@ -21,6 +21,9 @@ class Ctx:
         self.events: list[str] = []
 
     def ask(self, question, options, recommended, why, action="", counted=True):
+        # The engine's own bound on a question's options (``RunContext.ask_async``).
+        if not 2 <= len(options) <= 3:
+            raise ValueError(f"options must hold 2 or 3 entries, not {len(options)}")
         self.asked.append((question, [o.id for o in options], recommended))
         if not self.answers:
             raise AskLimitReached("no more")
@@ -301,6 +304,18 @@ def test_a_rebuild_that_breaks_the_same_rule_is_not_recommended_again_and_none_i
         )
     assert raised.value.code == "CHECKPOINT_UNAPPROVED"
     assert "again" not in stuck.asked[-1][1]
+    # Leaving it unapproved, the one other choice then, stops the stage the same way.
+    left = Ctx(answers=[("again", ""), ("again", ""), ("unapproved", "")])
+    with pytest.raises(StepError) as raised:
+        run_checkpoint(
+            left,
+            Feedback(tmp_path / "left"),
+            "P4",
+            "Take it?",
+            lambda note: ([(_option("built", key="P4", hard=1), "plan")], {}),
+        )
+    assert raised.value.code == "CHECKPOINT_UNAPPROVED"
+    assert left.asked[-1][1] == ["built", "unapproved"]
 
 
 def test_built_again_for_a_hard_rule_it_is_told_what_fails_and_mends_only_that(tmp_path):

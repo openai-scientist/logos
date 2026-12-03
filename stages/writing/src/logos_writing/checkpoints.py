@@ -448,6 +448,12 @@ def _checkpoint_answer(
     retry = broken and again_state == "same"
     if broken and again_state == "last":
         choices = choices[:3]
+        if len(choices) < 2:
+            # One way and no rebuild left: the researcher keeps it with its rules as limits or
+            # leaves it unapproved, which stops the stage at this gate and says why.
+            choices.append(
+                AskOption(id="unapproved", label="Leave it unapproved: no rebuild is left")
+            )
     elif broken:
         choices = [*choices[:2], again]
     elif len(choices) < 2:
@@ -510,7 +516,8 @@ def _checkpoint_answer(
         return Decision(
             checkpoint=key, option_id="note", approved=False, by=answer.by, note=answer.text
         )
-    if answer.option_id == "again":
+    if answer.option_id in ("again", "unapproved"):
+        # With no rebuild left, the caller reads "again" as no way kept.
         return Decision(checkpoint=key, option_id="again", approved=False, by=answer.by)
     chosen = next(o for o in shown if o.option_id == answer.option_id)
     return _decide(ctx, feedback, key, chosen, answer.by, earlier=earlier)
