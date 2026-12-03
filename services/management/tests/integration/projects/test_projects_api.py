@@ -262,7 +262,9 @@ async def test_members_can_leave_a_project(harness: Harness) -> None:
         researcher = await login(
             harness, researcher_client, uid="researcher", email="researcher@example.com"
         )
-        reviewer = await login(harness, reviewer_client, uid="reviewer", email="reviewer@example.com")
+        reviewer = await login(
+            harness, reviewer_client, uid="reviewer", email="reviewer@example.com"
+        )
         second = await login(harness, second_client, uid="second", email="second@example.com")
         project = await create_project(manager_client, manager)
         url = f"{PROJECTS}/{project['id']}"

@@ -1,4 +1,3 @@
-
 import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin
@@ -8,7 +7,9 @@ from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
 
 @pytest.mark.asyncio
-async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(harness: Harness) -> None:
+async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(
+    harness: Harness,
+) -> None:
     async with (
         harness.client() as manager_client,
         harness.client() as researcher_client,
@@ -93,8 +94,6 @@ async def test_reviewer_cannot_read_the_feed(harness: Harness) -> None:
         manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
         await login(harness, reviewer_client, uid="reviewer", email="reviewer@example.com")
         project = await create_project(manager_client, manager)
-        await add_member(
-            manager_client, manager, project["id"], "reviewer@example.com", "reviewer"
-        )
+        await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
         url = f"{PROJECTS}/{project['id']}/activity"
         assert code(await reviewer_client.get(url)) == (403, "ROLE_REQUIRED")
