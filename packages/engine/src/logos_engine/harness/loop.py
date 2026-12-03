@@ -2089,9 +2089,11 @@ def _start(
         turns = outcome.turns or min(
             spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns
         )
-    if outcome is not None and outcome.reserve is not None:
-        _, reserve = outcome.reserve(ctx)
-        budget = min(budget, ctx.budget.remaining - reserve)
+    if (keeps := _reserve_of(outcome, scope[0])) is not None:
+        _, reserve = keeps(ctx)
+        left = ctx.budget.remaining - reserve
+        # an item that finds less than its reserve left still works, with the half of it
+        budget = min(budget, left if outcome is not None else max(left, ctx.budget.remaining // 2))
     if _setting(ctx, "continue_tasks", False):
         task += _continuation(
             spec,
@@ -2114,8 +2116,18 @@ def _start(
     }
 
 
+def _reserve_of(
+    outcome: ContractOutcome | None, item: ContractItem
+) -> Callable[[Any], tuple[float, int]] | None:
+    """What a task leaves for the work that follows: its outcome's reserve, or the item's own."""
+    return outcome.reserve if outcome is not None else item.reserve
+
+
 def _task_time(
-    ctx: RunContext, budgets: Any, clock: StageClock, outcome: ContractOutcome | None
+    ctx: RunContext,
+    budgets: Any,
+    clock: StageClock,
+    outcome: ContractOutcome | None,
 ) -> float | None:
     """The task time, cut at its outcome deadline when one is configured."""
     if budgets is None:
@@ -2147,7 +2159,8 @@ def _batch_limit(
 ) -> Callable[[bool], str]:
     started = clock.active_s()
     token_end = pending["used_before"] + pending["max_tokens"]
-    reserved = outcome.reserve(ctx)[1] if outcome and outcome.reserve else None
+    keeps = outcome.reserve if outcome is not None else None
+    reserved = keeps(ctx)[1] if keeps else None
 
     def reason(within_share: bool) -> str:
         if time_limit is not None and clock.active_s() - started >= time_limit:

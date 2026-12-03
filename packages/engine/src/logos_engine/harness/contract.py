@@ -323,6 +323,10 @@ class ContractItem:
     #: so when its repair ends unmet it is left as a stated limit and the items that need it go on.
     #: An item with a boundary must be met, and goes to the researcher when it cannot be.
     boundary: str = ""
+    #: Active seconds and tokens this item leaves for the work that follows, as an outcome's
+    #: ``reserve`` does, so an item that runs between two outcomes cannot spend what the later one
+    #: was kept.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
 
     @property
     def plain_label(self) -> str:

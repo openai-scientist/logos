@@ -49,6 +49,8 @@ LITERATURE = "literature"
 KINDS = (LITERATURE, DATA)
 #: The most modifier columns the pool lists.
 _MODIFIERS = 12
+#: The most effects the pool shows for one card of a cell.
+_CARD_EFFECTS = 3
 
 Action = Literal["propose", "merge", "leave", "need_data"]
 
@@ -101,15 +103,42 @@ def _rival_candidates(ws: Workspace) -> list[dict[str, Any]]:
     return found
 
 
+def _card_line(card: dict[str, Any], appraisal: dict[str, Any], indirect: bool) -> dict[str, Any]:
+    """One card of a cell in a few words: who was studied, how, and which way each effect went. The
+    quotes stay in the object ``cards``."""
+
+    def said(field: str) -> str:
+        return (card.get(field) or {}).get("value") or ""
+
+    return {
+        "card_id": card["card_id"],
+        "indirect": indirect,
+        "population": said("population"),
+        "setting": said("setting"),
+        "design": said("design"),
+        "population_match": appraisal.get("population_match"),
+        "effects": [
+            {
+                k: e.get(k)
+                for k in ("exposure_column", "outcome", "direction", "measure", "result_population")
+            }
+            for e in (card.get("effects") or [])[:_CARD_EFFECTS]
+        ],
+    }
+
+
 def _literature_candidates(ws: Workspace) -> list[dict[str, Any]]:
     protocol = ws.get("protocol") or {}
+    cards = {c["card_id"]: c for c in ws.get("cards") or []}
+    appraised = {a["card_id"]: a for a in ws.get("appraisals") or []}
     label = {
         c["key"]: c.get("label", c["key"])
         for c in [*protocol.get("exposures", []), *protocol.get("outcomes", [])]
     }
     found = []
     for cell in (ws.get("evidence_map") or {}).get("cells") or []:
-        indirect = len(cell.get("indirect_card_ids") or [])
+        indirect_ids = set(cell.get("indirect_card_ids") or [])
+        indirect = len(indirect_ids)
         related = len(cell.get("related_card_ids") or [])
         if not (cell["study_count"] or related):
             continue
@@ -127,6 +156,13 @@ def _literature_candidates(ws: Workspace) -> list[dict[str, Any]]:
                 "certainty": cell.get("certainty"),
                 "testable": cell.get("testable"),
                 "gaps": cell.get("gaps") or [],
+                "cards": [
+                    _card_line(cards[i], appraised.get(i) or {}, i in indirect_ids)
+                    for i in dict.fromkeys(
+                        [*(cell.get("card_ids") or []), *(cell.get("related_card_ids") or [])]
+                    )
+                    if i in cards
+                ],
             }
         )
     return found
