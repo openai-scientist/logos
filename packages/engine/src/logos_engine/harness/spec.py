@@ -682,17 +682,37 @@ def _write_records(ctx: RunContext, state: HarnessState, ws: Workspace, stage: s
         ctx.write("stage_review.json", state.stage_review.model_dump(mode="json"))
 
 
+def _changed_by_answer(h: HarnessSpec, ws: Workspace) -> Callable[[str, str], bool]:
+    """Whether the stage's agent answered the challenge a review finding made by changing the
+    record: the finding is then no longer open."""
+    if h.review_records is None:
+        return lambda anchor, evidence: False
+    # the decisions module imports the harness, hence here
+    from ..decisions import challenge_id, of_workspace
+
+    done = {
+        c.id
+        for r in of_workspace(ws, h.review_records(ws))
+        for c in r.challenges
+        if c.state == "changed"
+    }
+    return lambda anchor, evidence: challenge_id(h.engine_key, anchor, evidence) in done
+
+
 async def _publish_findings(
-    ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue
+    ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue, ws: Workspace
 ) -> None:
     """Publish the stage's review as one ``ReviewFindings``, so the Platform counts its findings,
     carries the blocking ones as obligations and tells the PI. A review with no findings that a
-    limit cut short says nothing, so it publishes nothing."""
+    limit cut short says nothing, so it publishes nothing. A finding whose challenge the stage's
+    agent answered by changing the record is published closed."""
     review = state.review
     if review is None or (review.get("stopped") and not review.get("findings")):
         return
     findings = wire_findings(
-        review, can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled
+        review,
+        can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled,
+        changed=_changed_by_answer(h, ws),
     )
     await ctx.publish_review(
         max(int(review.get("rounds") or 1), 1),
@@ -747,7 +767,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     ctx.write(out_name, _body(built))
                 else:
                     absent.add(out_name)
-            await _publish_findings(ctx, h, state, handoff)
+            await _publish_findings(ctx, h, state, handoff, ws)
         missing = _missing_handoff(h, state, absent, ws)
         if h.handoff_items:
             _mark_handoff(ws, h.engine_key, missing)

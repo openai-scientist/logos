@@ -344,13 +344,20 @@ def reviewed_record(ws: Workspace, obj_name: str) -> dict[str, Any] | None:
     return record if record and _same_version(ws, obj_name, record) else None
 
 
-def wire_findings(review: dict[str, Any], *, can_fix: bool) -> list[Finding]:
+def wire_findings(
+    review: dict[str, Any],
+    *,
+    can_fix: bool,
+    changed: Callable[[str, str], bool] = lambda anchor, evidence: False,
+) -> list[Finding]:
     """The findings of a stage review as the wire carries them. Every known risk is blocking and
     open; no other finding is blocking, so the Platform's blocking findings are the stage's known
     risks, each once. A blocking finding that was repaired is not listed. A blocking finding that
     no reviewer confirmed keeps the reviewer's words but is listed as major. A rejected finding
     is not listed. ``can_fix`` is False when the stage has no repair for a finding: the finding
-    then needs evidence or a tool, not a revision."""
+    then needs evidence or a tool, not a revision. ``changed(anchor, evidence)`` says that the
+    stage's agent answered the challenge the finding made by changing the record: that finding is
+    listed as closed, one it kept or left unanswered stays open."""
     known = [HarnessFinding.model_validate(r) for r in review.get("known_risks", [])]
     risk_keys = {(f.anchor, f.evidence) for f in known}
     others = []
@@ -385,6 +392,7 @@ def wire_findings(review: dict[str, Any], *, can_fix: bool) -> list[Finding]:
                 issue=f"{f.failure_scenario or f.evidence} (evidence: {f.evidence})",
                 suggestion=f.fix or None,
                 author="reviewer",
+                open=not changed(f.anchor, f.evidence),
             )
         )
     return wire
