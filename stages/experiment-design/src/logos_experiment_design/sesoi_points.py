@@ -26,6 +26,7 @@ from logos_experiment_design.tools.decision import (
     literature_value,
 )
 from logos_experiment_design.workspace import (
+    hypothesis_of,
     limits_of,
     mapping,
     part_rows,
@@ -163,6 +164,31 @@ def _covariate_df(ws: Workspace, program: dict[str, Any]) -> tuple[int, str]:
     return total, note
 
 
+def _exposure_r2(ws: Workspace, hid: str) -> tuple[float, str]:
+    """The share of the exposure the covariates of the main program explain, as the data host
+    released it (0 with the reason when no release holds it): the standard error of the slope
+    rests on the exposure left once they are taken out, not on its marginal spread."""
+    from logos_experiment_design.plan import main_program  # noqa: PLC0415
+
+    program = main_program(ws, hid)
+    if program is None:
+        return 0.0, "the main program is not built yet"
+    args = releases.relations_args(ws, program.model_dump(mode="json"))
+    if "exposure_fit" not in args:
+        return 0.0, "the program adjusts for no column that can be fitted to the exposure"
+    entry = releases.find_release(ws, args)
+    fit = (releases.answer_of(ws, entry["id"]).get("exposure_r2") or {}) if entry else {}
+    if fit.get("r2") is None:
+        return 0.0, "the diagnosis has not released how much of the exposure its covariates explain"
+    return float(fit["r2"]), "released by the data host over the rows every release reads"
+
+
+def _directional(ws: Workspace, hid: str) -> bool:
+    """Whether the rule of ``hid`` predicts a sign (one-sided test), not either sign or none."""
+    h = hypothesis_of(ws, hid) or {}
+    return h.get("prediction") in ("> 0", "< 0")
+
+
 def _program_rows(ws: Workspace, hid: str) -> tuple[int | None, str]:
     """The confirmation rows the program of ``hid`` will use: the complete rows of the part, kept
     in the share its levels filter keeps of the rows the releases read when that is counted."""
@@ -219,6 +245,8 @@ def power_curve(
         if not sd_y or not sd_x:
             reason = "the spread of the outcome or of the exposure is not released yet"
     covariates, df_note = _covariate_df(ws, program)
+    r2_x, r2_note = _exposure_r2(ws, hid) if not reason else (0.0, "")
+    two_sided = not _directional(ws, hid)
     curve: list[dict[str, Any]] = []
     mde = None
     if not reason:
@@ -233,7 +261,16 @@ def power_curve(
             assert sd_y and sd_x
             try:
                 entry["power"] = float(
-                    slope_power(point["value"], int(rows), limits.alpha, covariates, sd_y, sd_x)
+                    slope_power(
+                        point["value"],
+                        int(rows),
+                        limits.alpha,
+                        covariates,
+                        sd_y,
+                        sd_x,
+                        r2_x,
+                        two_sided=two_sided,
+                    )
                 )
             except ValueError as error:
                 entry["not_computed"] = str(error)
@@ -241,7 +278,16 @@ def power_curve(
     if not reason:
         assert sd_y and sd_x
         try:
-            mde = slope_mde(int(rows), limits.alpha, limits.min_power, covariates, sd_y, sd_x)
+            mde = slope_mde(
+                int(rows),
+                limits.alpha,
+                limits.min_power,
+                covariates,
+                sd_y,
+                sd_x,
+                r2_x,
+                two_sided=two_sided,
+            )
         except ValueError:
             mde = None
     return {
@@ -249,8 +295,8 @@ def power_curve(
         "n": int(rows) if rows else None,
         "alpha": limits.alpha,
         "n_covariates": covariates,
-        "test": "F test of one slope",
-        "sided": "two",
+        "test": "F test of one slope" if two_sided else "one-sided t test of one slope",
+        "sided": "two" if two_sided else "one",
         **({"df_den": int(rows) - covariates - 2} if rows else {}),
         "covariate_df_note": df_note,
         "rows_note": rows_note,
@@ -258,10 +304,12 @@ def power_curve(
             "sd_y": sd_y,
             "sd_x": sd_x,
             "r2_y_covariates": 0.0,
-            "r2_x_covariates": 0.0,
-            "note": "the covariates are taken to explain none of the spread of the outcome and "
-            "none of the exposure, which is conservative for the first and generous for the "
-            "second",
+            "r2_x_covariates": r2_x,
+            "r2_x_note": r2_note,
+            "note": "the covariates are taken to explain none of the spread of the outcome, which "
+            "is conservative; the share of the exposure they explain is the one in "
+            "r2_x_covariates (0 when it is not released yet), so the power rests on the "
+            "exposure's spread left after the covariates",
         },
         "points": curve,
         **(
