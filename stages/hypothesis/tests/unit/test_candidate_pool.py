@@ -5,12 +5,13 @@ hypotheses."""
 
 import json
 
+import pytest
 from logos_contract.actions import ActionType
 from logos_engine.harness.contract import current_unit
 from logos_engine.harness.loop import bound_workspace
 
 from logos_hypothesis import candidates
-from logos_hypothesis.hypotheses import EXPLORATION_SCANS, PROPOSE, record_hypothesis
+from logos_hypothesis.hypotheses import EXPLORATION_SCANS, PROPOSE, SELECT_SET, record_hypothesis
 from tests.unit.test_data_hypotheses import _test, candidate_args, scanned
 
 
@@ -49,15 +50,24 @@ def test_a_data_row_with_every_candidate_left_is_red_with_the_reason_and_asks_fo
     assert candidates.check_kind(candidates.DATA)(ws).not_applicable
 
 
-def test_the_review_task_refuses_a_proposal_and_the_task_that_follows_does_not():
-    action = ActionType(name=PROPOSE.name, group=PROPOSE.group)
-    token = current_unit.set("repair-evidence_review-1")
-    try:
-        assert candidates.review_guard(action, {})
-    finally:
-        current_unit.reset(token)
-    token = current_unit.set("repair-hypothesis_set-1")
-    try:
-        assert candidates.review_guard(action, {}) is None
-    finally:
-        current_unit.reset(token)
+@pytest.mark.parametrize(
+    ("unit", "refused"),
+    [
+        ("repair-hypothesis_set-1", False),
+        ("question:set", False),
+        ("by_code:selected_set", False),
+        (None, False),
+        ("repair-evidence_review-1", True),
+        ("repair-protocol-2", True),
+        ("empty-hypotheses", True),
+    ],
+)
+def test_only_the_claims_task_a_question_or_code_may_propose_or_select(unit, refused):
+    guard = candidates.claims_only("hypothesis_set")
+    for name in (PROPOSE.name, SELECT_SET):
+        token = current_unit.set(unit)
+        try:
+            said = guard(ActionType(name=name, group=PROPOSE.group), {})
+        finally:
+            current_unit.reset(token)
+        assert bool(said) is refused

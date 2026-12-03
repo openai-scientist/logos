@@ -1830,7 +1830,7 @@ async def _repairs_once(
                         max_turns=pending.get("max_turns", spec.repair_turns),
                         max_tokens=pending["max_tokens"],
                     ),
-                    time_limit_s=budgets.task_s if budgets is not None else None,
+                    time_limit_s=_task_time(budgets, clock, outcome),
                     clock=clock.active_s,
                     parallel_reads=concurrency > 1,
                     compaction=(
@@ -1907,6 +1907,8 @@ async def _repairs_once(
                 cause = _stuck_cause(
                     bool(reasons), now, spent_so_far, limit, pending["attempt"], max_attempts
                 )
+                if not cause and _past_share(budgets, clock, outcome):
+                    cause = "The stage time kept for the outcomes that follow began."
                 if not cause and goal and not m.boundary and result.output is not None:
                     # the agent finished the goal task with this row open: its stated limit
                     cause = "The agent finished its task with it still open."
@@ -2104,6 +2106,25 @@ def _start(
         "max_turns": turns,
         "used_before": ctx.budget.used,
     }
+
+
+def _task_time(budgets: Any, clock: StageClock, outcome: ContractOutcome | None) -> float | None:
+    """The time one task may take: ``task_s``, cut so that a task of an outcome with ``ends_at``
+    ends when the stage has used that share of its time limit."""
+    if budgets is None:
+        return None
+    limit = budgets.task_s
+    if outcome is not None and outcome.ends_at is not None and budgets.stage_s is not None:
+        left = max(1.0, outcome.ends_at * budgets.stage_s - clock.active_s())
+        limit = left if limit is None else min(limit, left)
+    return limit
+
+
+def _past_share(budgets: Any, clock: StageClock, outcome: ContractOutcome | None) -> bool:
+    """Whether the stage has used the share of its time limit an outcome may work until."""
+    if budgets is None or outcome is None or outcome.ends_at is None or budgets.stage_s is None:
+        return False
+    return clock.over(outcome.ends_at * budgets.stage_s)
 
 
 def _item_allowance(ctx: RunContext, allowance: int, item: ContractItem) -> int:

@@ -1249,7 +1249,7 @@ async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the
     monkeypatch.setitem(
         SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
     )
-    h = budget_harness(tmp_path, CostlyFirstScreen(60_000))
+    h = budget_harness(tmp_path, CostlyFirstScreen(52_000))
     async with h:
         run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
         gate = await selection_gate(h, run, ["G1"])
@@ -1368,6 +1368,54 @@ async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief
             assert h1["student_words"]["claim"] == STUDENT_WORDS
         else:
             assert not list(h.runs_root.rglob("hypotheses.v*.json"))
+
+
+async def test_a_stated_claim_is_not_put_as_a_set_alone_before_the_hypotheses_are_weighed(
+    tmp_path, monkeypatch
+):
+    """H1 is written by code from the researcher's words, and the literature review is settled
+    with it standing: the set is still the agent's to propose, so the one question about the set
+    comes after the task of the hypotheses, offers H2 beside H1, and is asked once."""
+    monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
+    # the claim is H1, so the task of the hypotheses proposes the second before it selects both
+    monkeypatch.setitem(
+        SCRIPT,
+        "literature_hypotheses",
+        [[("propose_hypothesis", H2)], [("propose_hypothesis", {**H1, "basis": "question"})]],
+    )
+    monkeypatch.setitem(
+        SCRIPT,
+        "selected_set",
+        [
+            [("write_rivals", {})],
+            [("confirm_covariate_roles", {})],
+            [("select_set", {"ids": ["H1", "H2", "H3"], "primary": "H3"})],
+        ],
+    )
+    h, _ = await start(tmp_path, {"brief_search_rounds": 1, "min_studies_per_cell": 2})
+    async with h:
+        case = {
+            "intent": {"kind": "test", "text": "Check what I believe about remote work"},
+            "problem": {"text": STUDENT_WORDS},
+        }
+        run = await h.create("light", inputs=entry_inputs(h, **case), permission_policy=POLICY)
+        gate = await selection_gate(h, run)
+        if [o["option_id"] for o in gate["options"]][:2] == ["leave", "confirm"]:
+            left = await h.answer(run, gate["gate_id"], action="answer", option_id="leave")
+            assert left.status_code == 200, left.text
+            gate = await next_gate(h, run, gate)
+        assert "H2" in gate["prompt"], gate["prompt"]
+        calls = by_code_calls(h)
+        assert "record_case_claim" in calls and "select_set" not in calls
+        answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+        assert answered.status_code == 200, answered.text
+        await h.wait_phase(run, "published", timeout=60)
+        asked = [
+            e
+            for e in h.platform.of_type("hypothesis.ask_user")
+            if "Choose which hypotheses" in json.dumps(e.payload)
+        ]
+        assert len(asked) == 1
 
 
 class LookupLiterature(FixtureLiterature):

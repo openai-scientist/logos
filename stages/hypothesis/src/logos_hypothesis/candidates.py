@@ -285,13 +285,13 @@ def tools() -> list[HarnessTool]:
 # -- the end of the review ------------------------------------------------------------------------
 
 
-def claims_only(claims_key: str):
+def claims_only(*claims_keys: str):
     """A guard that lets the hypotheses and the set be written only where they belong: in the task
-    of the outcome ``claims_key``, in a question put to the researcher, and in a call made by code.
-    Any other task, the literature review and the single-item repairs included, sees the whole
-    contract and ends at its own items, so the hypotheses wait for the task that follows with its
-    own budget."""
-    allowed = (f"repair-{claims_key}-", "question:", "by_code:")
+    of the outcome (or, without outcome tasks, of an item) in ``claims_keys``, in a question put
+    to the researcher, and in a call made by code. Any other task, the literature review and the
+    single-item repairs included, ends at its own items, so the hypotheses wait for the task that
+    follows with its own budget."""
+    allowed = (*(f"repair-{key}-" for key in claims_keys), "question:", "by_code:")
 
     def guard(action: Any, args: dict[str, Any]) -> str | None:
         if action.name not in (PROPOSE.name, SELECT_SET):
@@ -402,17 +402,6 @@ def check_kind(kind: str):
         )
 
     return check
-
-
-def considered(ws: Workspace) -> bool:
-    """Whether every candidate of both origins has a disposition or a hypothesis, or there is none
-    to consider. Code selects the set only then, so the one question the researcher meets about
-    the set comes after the candidates, not before."""
-    for kind in KINDS:
-        result = check_kind(kind)(ws)
-        if not (result.ok or result.not_applicable):
-            return False
-    return True
 
 
 def readiness_gaps(ws: Workspace) -> list[str]:

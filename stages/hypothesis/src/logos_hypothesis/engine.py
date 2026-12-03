@@ -413,11 +413,12 @@ def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
     return claim_call(ws) or entry.case_claim_call(ws)
 
 
-def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call code makes once the agent has proposed and the literature review is settled: the
-    choice of the set, when no judgment is left. The researcher is asked about the set only on the
-    evidence it will be handed over with."""
-    if not _review_settled(ws) or not candidates.considered(ws):
+def _set_at_task_end(ws: Workspace) -> tuple[str, BaseModel] | None:
+    """The call code makes when the task of the hypotheses has ended with the set still unchosen
+    and the literature review is settled: the choice of the set the agent proposed. The
+    researcher meets one question about the set, after the task has weighed every candidate, and
+    never one about the claim alone before it."""
+    if not _review_settled(ws):
         return None
     ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
     return selection_call(ws)
@@ -438,6 +439,10 @@ def _hypotheses_check(ws: Workspace) -> CheckResult:
 #: another item's object (a new search term for a thin cell) is reachable. The gaps stay alone:
 #: they are the researcher's or code's choice.
 REVIEW = "evidence_review"
+#: The most of the stage's tokens and the share of its time limit the review may use. The hypotheses
+#: and the set keep the rest, so a review that reads widely never leaves them without a task.
+REVIEW_TOKENS = 0.6
+REVIEW_TIME = 0.6
 #: The hypotheses and the set: one task proposes, hears the review of the set, revises its own
 #: claims and selects, so a finding of the review reaches the author of the claim.
 CLAIMS = "hypothesis_set"
@@ -492,6 +497,8 @@ OUTCOMES = (
         REVIEW,
         "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
         "the evidence map and, in a brief, what the field says of each pair",
+        budget_share=REVIEW_TOKENS,
+        ends_at=REVIEW_TIME,
     ),
     ContractOutcome(
         CLAIMS,
@@ -593,7 +600,7 @@ CONTRACT = [
         "selected_set",
         "selected_set",
         check_selected_set,
-        by_code=_set_by_code,
+        at_task_end=_set_at_task_end,
         at_time_limit=selection_at_limit,
         label="the choice of hypotheses",
         outcome=CLAIMS,
@@ -713,7 +720,10 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=_before_item,
         before_handoff=_before_handoff,
-        guards=[*GUARDS, frozen_after_selection, candidates.claims_only(CLAIMS)],
+        guards=[*GUARDS, frozen_after_selection, candidates.claims_only(
+                CLAIMS, *(item.key for item in CONTRACT if item.outcome == CLAIMS)
+            ),
+        ],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         statements=ledger.statement_frame,
