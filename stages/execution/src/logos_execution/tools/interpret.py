@@ -483,8 +483,10 @@ def difference_from(main: dict[str, Any] | None, program: dict[str, Any] | None)
         )
     for key in _PROGRAM_PARTS:
         if main.get(key) != program.get(key):
-            parts.append(f"{key} is {json.dumps(program.get(key))} where the main has "
-                         f"{json.dumps(main.get(key))}")
+            parts.append(
+                f"{key} is {json.dumps(program.get(key))} where the main has "
+                f"{json.dumps(main.get(key))}"
+            )
     return "; ".join(parts) or "the same covariates and parts as the main program"
 
 
@@ -633,11 +635,15 @@ def records_of(
             }
     for entry in listing(ws, rivals.KEY):
         if entry["hypothesis_id"] in found:
+            # the author is the record's own ``by``; a rival the record gives no author was named
+            # by the agent of the hypothesis stage, and the researcher did not put it forward
+            by = entry["rival"].get("by")
+            author = f"the {by}" if by else "the agent of the hypothesis stage, not the researcher"
             found[entry["hypothesis_id"]][entry["id"]] = {
                 "kind": RIVAL,
-                "text": f"the rival {name_of(entry['rival'])}, put forward by "
-                f"{entry['rival'].get('by') or 'the hypothesis stage'}; its test: {finding(entry)}",
-                "by": str(entry["rival"].get("by") or "agent"),
+                "text": f"the rival {name_of(entry['rival'])}, put forward by {author}; "
+                f"its test: {finding(entry)}",
+                "by": str(by or "agent"),
             }
     for hid, cards in (studies or {}).items():
         if hid in found:

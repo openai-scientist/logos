@@ -178,3 +178,27 @@ def test_a_reason_that_is_published_holds_no_mark(done):
     reasons = [d["reason"] for r in out["readings"] for d in r["not_published"]]
     assert reasons, out["readings"]
     assert not any("{{" in reason for reason in reasons)
+
+
+@pytest.mark.parametrize(("recorded", "author"), [(None, "agent"), ("researcher", "researcher")])
+def test_a_rival_is_made_by_the_actor_its_own_record_names(done, monkeypatch, recorded, author):
+    """The actor of a rival the model may cite is the plan's record of it; a rival the record
+    gives no author is the agent's, never the researcher's."""
+    from logos_execution import rivals
+    from logos_execution.tools import interpret
+
+    _, ws = done
+    hid = mains(ws)[0][0]["id"]
+    rival = {"kind": "confounder", "statement": "plant differences", "columns": ["plant"]}
+    entry = {
+        "id": f"{hid}.rival1",
+        "hypothesis_id": hid,
+        "rival": {**rival, **({"by": recorded} if recorded else {})},
+        "test": rivals.GAP,
+        "reason": "none",
+    }
+    held = interpret.listing
+    monkeypatch.setattr(
+        interpret, "listing", lambda w, name: [entry] if name == rivals.KEY else held(w, name)
+    )
+    assert records_of(ws)[hid][entry["id"]]["by"] == author
