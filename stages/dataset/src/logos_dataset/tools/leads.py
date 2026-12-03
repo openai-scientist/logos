@@ -128,7 +128,9 @@ def check_research_leads(ws: Workspace) -> CheckResult:
     so a run that never reached ``record_leads`` shows a red row. It has no boundary: unmet, it is
     left as a stated limit and never stops the stage."""
     if not is_exploring(ws) or _enabled(ws) is not None:
-        return CheckResult(True, "leads are an open case's work; this run does not record them", not_applicable=True)
+        return CheckResult(
+            True, "leads belong to an open case; this run records none", not_applicable=True
+        )
     if ws.get(LEADS) is not None:
         return CheckResult(True)
     return CheckResult(
