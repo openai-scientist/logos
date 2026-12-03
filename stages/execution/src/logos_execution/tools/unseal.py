@@ -181,7 +181,8 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
             except EnvelopeRefused as again:
                 return refuse(f"the Platform refused the unseal ({again.code}): {again.message}")
         judging.store_results(ws, released)
-        posted = {e for e in request.entry_ids if not search.is_search_entry(e)}
+        # every entry the request releases, the search's too, so the count is the receipt's
+        posted = set(request.entry_ids)
         sealed_count = sum(
             s.envelope_kind == programs.CONFIRMATORY and s.entry_id in posted
             for s in programs.slots(plan_of(ws))
