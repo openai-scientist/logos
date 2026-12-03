@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from logos_contract.disclosure import zero_count_shown
 from logos_engine import Finish, RunContext
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, Workspace
@@ -22,14 +23,21 @@ from logos_engine.harness.loop import SETTLE_NOTE_MS
 from logos_engine.harness.tool_rules import ToolRule, violations
 from pydantic import BaseModel, Field, ValidationError
 
-from logos_dataset import confirmations, derived, kinds, screen
+from logos_dataset import confirmations, derived, kinds, screen, zero_counts
 from logos_dataset.ask import REPAIRS, SUBMIT, drop_empty, prompt_json, repair_problems
 from logos_dataset.card import listed_levels
 from logos_dataset.case import earlier_outcome_of
 from logos_dataset.items import MAP_DRAFT, dictionary_call
 from logos_dataset.prompts import load, render
 from logos_dataset.tools.question import MapArgs, Requirement, _map_refusal
-from logos_dataset.workspace import dictionary_of, is_exploring, put, question_rows
+from logos_dataset.workspace import (
+    dictionary_of,
+    is_exploring,
+    limits_of,
+    put,
+    question_rows,
+    zero_counts_of,
+)
 
 
 class MapAnswer(BaseModel):
@@ -56,8 +64,19 @@ def due(ctx: RunContext, ws: Workspace) -> bool:
     )
 
 
+def _zeros(ws: Workspace, column: str, min_cell: int) -> dict[str, Any] | None:
+    """The 0s of a numeric column as the card shows them: counted in the exploration rows, with the
+    filled cells of those rows, or nothing when the count would name few rows."""
+    counted = zero_counts_of(ws).get(column) or {}
+    shown = zero_count_shown(counted.get("n_zero"), counted.get("n_of"), min_cell)
+    if shown is None:
+        return None
+    return {"cells_equal_to_0": shown, "of_filled_cells": counted["n_of"], "in": "exploration rows"}
+
+
 def _columns(ws: Workspace) -> list[dict[str, Any]]:
     listed = {v["name"]: listed_levels(v) for v in derived.cleaned_card(ws).get("variables", [])}
+    min_cell = limits_of(ws).min_cell
     return [
         drop_empty(
             {
@@ -66,6 +85,7 @@ def _columns(ws: Workspace) -> list[dict[str, Any]]:
                 "meaning": r.get("meaning"),
                 "type": r.get("type"),
                 "levels": listed.get(r["column"]),
+                "zeros": _zeros(ws, r["column"], min_cell),
             }
         )
         for r in dictionary_of(ws)
@@ -172,6 +192,7 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
     if not due(ctx, ws):
         return
     question = objective_of(ws) or ""
+    zero_counts.refresh(ctx, ws)
     template = load("map")
     nonce = nonce_for(ctx, "draft-map")
     task = render(

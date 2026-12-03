@@ -10,10 +10,12 @@ is JSON-able aggregates; no row of a table is ever in one."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from typing import Any
 
+from logos_contract.disclosure import zero_count_shown
 from logos_contract.handoff_dataset import Finding
 from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS, citable_ids, with_background
 from logos_engine.harness import Actor, Workspace
@@ -211,13 +213,12 @@ def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
     summary = variable["summary"]
     counts = row_counts_shown(summary.get("n_valid"), summary.get("n_missing"), min_cell)
     extremes = {"min": None, "max": None} if variable.get("kind") == "identifier" else {}
-    zeros = summary.get("n_zero")
-    valid = summary.get("n_valid")
-    few = zeros is not None and names_small(zeros, valid if valid is not None else zeros, min_cell)
-    shown = {
-        **variable,
-        "summary": {**summary, **counts, **extremes, **({"n_zero": None} if few else {})},
-    }
+    # a zero count is shown with the rows it is counted over, or not at all: the file's own count
+    # of the profile is code's, and two scopes of one count would give a small difference back
+    zeros = zero_count_shown(summary.get("n_zero"), summary.get("n_zero_of"), min_cell)
+    held = {k: v for k, v in summary.items() if k not in ("n_zero", "n_zero_of")}
+    scope = {} if zeros is None else {"n_zero": zeros, "n_zero_of": summary["n_zero_of"]}
+    shown = {**variable, "summary": {**held, **counts, **extremes, **scope}}
     known = [v for v in variable.get("values") or [] if v.get("count") is not None]
     if known and counts["n_valid"] is None and summary.get("n_valid") is not None:
         largest = max(known, key=lambda v: v["count"])
@@ -228,7 +229,49 @@ def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
 def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
     """A data card as a model or a reader of the published card sees it."""
     min_cell = limits_of(ws).min_cell
-    return {**stored, "variables": [variable_shown(v, min_cell) for v in stored["variables"]]}
+    zeros = zero_counts_of(ws)
+    return {
+        **stored,
+        "variables": [
+            variable_shown(_with_zeros(v, zeros.get(v["name"])), min_cell)
+            for v in stored["variables"]
+        ],
+    }
+
+
+ZERO_COUNTS = "zero_counts"
+
+
+def zero_key(ws: Workspace) -> str | None:
+    """What the zero counts depend on: the split they are counted in and the recipe that cleans the
+    table; None while no split is stored."""
+    split = ws.get("split")
+    if not split or not split.get("fractions"):
+        return None
+    drawn = [split["fractions"], split.get("unit_column"), split.get("outcomes")]
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    return hashlib.sha256(
+        json.dumps([drawn, steps], sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def zero_counts_of(ws: Workspace) -> dict[str, dict[str, Any]]:
+    """The cells equal to 0 of the numeric columns, and the filled cells, in the exploration rows of
+    the stored split on the table the recipe leaves, by column; nothing when they were counted for
+    another split or recipe. Code alone holds them: a view shows them through ``card_shown``."""
+    held, key = ws.get(ZERO_COUNTS), zero_key(ws)
+    return (
+        (held or {}).get("columns", {})
+        if key is not None and (held or {}).get("key") == key
+        else {}
+    )
+
+
+def _with_zeros(variable: dict[str, Any], counted: dict[str, Any] | None) -> dict[str, Any]:
+    summary = {**variable["summary"], "n_zero": None, "n_zero_of": None}
+    if counted:
+        summary |= {"n_zero": counted.get("n_zero"), "n_zero_of": counted.get("n_of")}
+    return {**variable, "summary": summary}
 
 
 #: A split whose counts would name few rows keeps its kind, fractions and reason.
@@ -489,7 +532,47 @@ def stated_limits(ws: Workspace) -> list[str]:
     ]
     gaps = (ws.get("data_card") or {}).get("gaps") or []
     limits += [g for c in question_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
-    return limits
+    return limits + [ZEROS_UNASSESSED.format(column=c) for c in zeros_unassessed(ws)]
+
+
+ZEROS_UNASSESSED = (
+    "{column}: the 0s of this column were not assessed: no reading of whether they are real values "
+    "or stand for a measure nobody took is recorded"
+)
+
+
+def zeros_unassessed(ws: Workspace) -> list[str]:
+    """The numeric columns of the question that hold a 0 and that nobody read: the agent named no 0
+    of the column to the researcher, no answer on its 0s is recorded and no statistical check of
+    the table is open on one. A record only; it asks and blocks nothing."""
+    held = ws.get("confirmations") or {}
+    answers = held.get("answers") or []
+    read = {a["column"] for a in answers if a["kind"] == "outcome_floor"}
+    read |= {
+        a["column"]
+        for a in answers
+        if a["kind"] == CODE_KIND and "0" in {str(v) for v in a["answer"].get("values") or {}}
+    }
+    read |= {
+        key.removeprefix(f"{CODE_KIND}:").rpartition(":")[0]
+        for key in held.get("asked") or []
+        if key.startswith(f"{CODE_KIND}:") and key.endswith(":0")
+    }
+    read |= {
+        c
+        for a in anomalies_of(ws)
+        if a["kind"] == CODE_KIND and str(a.get("value")) == "0"
+        for c in a["columns"]
+    }
+    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    return [
+        c
+        for c in question_columns(ws)
+        if (v := variables.get(c))
+        and v["type"] == "numeric"
+        and ((v.get("summary") or {}).get("n_zero") or 0) > 0
+        and c not in read
+    ]
 
 
 def complete_columns(ws: Workspace) -> list[str]:

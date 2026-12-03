@@ -112,7 +112,8 @@ _CODES_SUMMARY = (
     "kept with the file and a later run on the same file does not ask again; the values never "
     "change here. Without an answer the values stay, with their limit, and a later stage "
     "analyses the column both ways. The n_zero of a column's summary on the card counts its cells "
-    "equal to 0; whether those are real values is your reading and the researcher's to confirm: "
+    "equal to 0 among the n_zero_of filled cells of the exploration rows; whether those are real "
+    "values is your reading and the researcher's to confirm: "
     "name the value in `values` to ask."
 )
 _PROVENANCE_SUMMARY = (

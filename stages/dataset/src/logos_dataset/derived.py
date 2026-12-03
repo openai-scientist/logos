@@ -1133,6 +1133,9 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws), arm_name))
     if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
         run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
+    from logos_dataset import zero_counts  # it reads this module
+
+    zero_counts.refresh(ctx, ws)
     table_profile.refresh(
         ctx,
         ws,

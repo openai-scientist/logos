@@ -150,6 +150,28 @@ def test_a_variable_with_a_small_level_is_handed_over_without_its_values(dataset
     assert shown.profile.n_rows == result.profile.n_rows
 
 
+@pytest.mark.parametrize(
+    ("zeros", "kept"),
+    [(3, False), (-3, False), (50, True)],  # a negative count is that many short of the filled rows
+    ids=["few_zeros", "few_left", "many_zeros"],
+)
+def test_a_zero_count_that_names_few_rows_does_not_leave_the_runner(dataset, zeros, kept):
+    path, sha256, _ = dataset
+    request = ask_request(sha256)
+    result, _ = profile(request, path)
+    variables = list(result.profile.variables)
+    filled = variables[0].summary.n_valid
+    count = zeros if zeros > 0 else filled + zeros
+    summary = variables[0].summary.model_copy(update={"n_zero": count})
+    variables[0] = variables[0].model_copy(update={"summary": summary})
+    forged = result.model_copy(
+        update={"profile": result.profile.model_copy(update={"variables": variables})}
+    )
+    shown = check(forged, request).profile.variables[0].summary
+    assert shown.n_zero == (count if kept else None)
+    assert shown.n_valid == filled  # the other counts are handed over as they were
+
+
 def test_profile_splits_a_repeated_unit_whole(tmp_path):
     import numpy as np
     import pandas as pd
@@ -189,7 +211,7 @@ def test_profile_draws_the_copies_of_a_row_once(tmp_path):
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     path, sha256 = write_csv(pd.concat([base, again], ignore_index=True), tmp_path)
     result, _ = profile(ask_request(sha256), path)
     split = result.profile.split

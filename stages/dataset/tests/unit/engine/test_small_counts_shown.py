@@ -9,11 +9,21 @@ import pytest
 from logos_engine.harness import Actor
 from logos_engine.harness.loop import _builtins, _ReadArgs
 
-from logos_dataset import derived, describe, engine, review
+from logos_dataset import derived, describe, engine, handoff, mapping, review
 from logos_dataset.handoff import build_data_card, build_snapshot
-from logos_dataset.workspace import put, put_anomalies
+from logos_dataset.workspace import (
+    AGENT_VIEWS,
+    ZERO_COUNTS,
+    put,
+    put_anomalies,
+    question_columns,
+    zero_counts_of,
+    zero_key,
+    zeros_unassessed,
+)
 from tests.fakes import ScriptedLLM, host
-from tests.support import prepared
+from tests.fixtures import pair
+from tests.support import mapped, prepared
 
 
 @pytest.fixture
@@ -210,19 +220,66 @@ def test_describe_sends_no_level_count_that_adds_the_filled_rows_back(state):
 
 
 @pytest.mark.parametrize(
-    ("zeros", "valid", "shown"),
+    ("zeros", "of", "shown"),
     [(120, 900, 120), (3, 900, None), (897, 900, None), (0, 900, 0)],
     ids=["many", "few", "few_left", "none"],
 )
 def test_the_zero_count_of_a_column_reaches_the_agent_unless_it_names_few_rows(
-    state, monkeypatch, zeros, valid, shown
+    tmp_path, zeros, of, shown
 ):
-    ctx, ws = state
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
+    assert zero_key(ws) is not None
+    put(
+        ws,
+        ZERO_COUNTS,
+        {"key": zero_key(ws), "columns": {"Pay": {"n_zero": zeros, "n_of": of}}},
+        Actor.code,
+    )
     card = copy.deepcopy(ws.get("data_card"))
-    variable = next(v for v in card["variables"] if v["name"] == "Pay")
-    variable["summary"].update(n_valid=valid, n_missing=card["n_rows"] - valid, n_zero=zeros)
+    next(v for v in card["variables"] if v["name"] == "Pay")["summary"]["n_zero"] = 261  # the file
     put(ws, "data_card", card, Actor.code)
-    read = _read(monkeypatch, ctx, ws, "data_card")
-    seen = next(v for v in read["variables"] if v["name"] == "Pay")
-    assert seen["summary"]["n_zero"] == shown
-    assert seen["summary"]["n_valid"] == valid  # positive control: the filled rows stay shown
+    read = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))  # what read_object serves
+    seen = next(v for v in read["variables"] if v["name"] == "Pay")["summary"]
+    assert seen.get("n_zero") == shown  # never the file's 261: one scope, the exploration rows
+    assert seen.get("n_zero_of") == (of if shown is not None else None)
+    assert seen["n_valid"] is not None  # positive control: the filled rows stay shown
+
+
+def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
+    column = next(c for c in question_columns(ws) if _numeric(ws, c))
+    card = copy.deepcopy(ws.get("data_card"))
+    next(v for v in card["variables"] if v["name"] == column)["summary"]["n_zero"] = 40
+    put(ws, "data_card", card, Actor.code)
+    assert column in zeros_unassessed(ws)
+    assert any(f"{column}: the 0s" in x for x in handoff.build_snapshot(ws).table_limits)
+    held = ws.get("confirmations") or {}
+    put(
+        ws,
+        "confirmations",
+        {"answers": [], **held, "asked": [f"suspect_code:{column}:0"]},
+        Actor.code,
+    )
+    assert column not in zeros_unassessed(ws)  # positive control: a named 0 is a recorded reading
+    assert not any(f"{column}: the 0s" in x for x in handoff.build_snapshot(ws).table_limits)
+
+
+def _numeric(ws, column: str) -> bool:
+    return next(v for v in ws.get("data_card")["variables"] if v["name"] == column)["type"] == (
+        "numeric"
+    )
+
+
+def test_the_zeros_counted_for_the_agent_are_those_of_the_exploration_rows(tmp_path):
+    frame = pair.primary_frame()
+    frame.loc[frame.index % 10 == 9, "Bonus"] = "0"  # 60 of 600 rows
+    ctx, ws = prepared(tmp_path, away=True, primary=frame.to_csv(index=False).encode())
+    mapped(ctx, ws)
+    counted = zero_counts_of(ws)["Bonus"]
+    assert 5 <= counted["n_zero"] < 60 and counted["n_of"] < 600  # a part of the rows, not the file
+    seen = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))
+    shown = next(v for v in seen["variables"] if v["name"] == "Bonus")["summary"]
+    assert (shown["n_zero"], shown["n_zero_of"]) == (counted["n_zero"], counted["n_of"])
+    assert mapping._zeros(ws, "Bonus", 5)["cells_equal_to_0"] == counted["n_zero"]

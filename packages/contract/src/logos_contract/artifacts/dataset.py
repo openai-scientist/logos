@@ -77,9 +77,12 @@ class Summary(ContractModel):
     n_valid: int | None = Field(ge=0)
     n_missing: int | None = Field(ge=0)  # system-missing (empty) plus user-missing codes
     n_distinct: int | None = Field(default=None, ge=0)
-    # Cells equal to 0 in a numeric column, None for another column or when withheld as small.
-    # Whether a 0 is a value or stands for a measure nobody took is a reading, not a count.
+    # Cells equal to 0 in a numeric column, None for another column or when withheld as small
+    # (the count, or the rows left of ``n_zero_of``). Whether a 0 is a value or stands for a
+    # measure nobody took is a reading, not a count. On a published card it is counted over the
+    # exploration rows of the run's split, and ``n_zero_of`` is the filled cells of those rows.
     n_zero: int | None = Field(default=None, ge=0)
+    n_zero_of: int | None = Field(default=None, ge=0)
     mean: float | None = None
     sd: float | None = None
     min: float | None = None

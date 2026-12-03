@@ -32,7 +32,7 @@ DEFAULT_MIN_CELL = 5
 MAX_LEVELS = 20
 #: Keys whose integer value is a number of table rows.
 COUNT_KEYS = frozenset(
-    {"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "n_zero", "support"}
+    {"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "n_zero", "n_zero_of", "support"}
 )
 #: A key with one of these endings holds a frequency table: its values are counts of the levels
 #: it is keyed by. A bare ``counts`` is too generic (tallies of nodes or studies use it), so it is
@@ -67,6 +67,15 @@ def is_small(value: Any, min_cell: int) -> bool:
     """Whether ``value`` is a count between 1 and ``min_cell - 1``: the one test of a small cell,
     which every suppression of a count in the workspace asks."""
     return is_count(value) and 0 < value < min_cell
+
+
+def zero_count_shown(n_zero: Any, n_of: Any, min_cell: int) -> int | None:
+    """``n_zero`` zero cells among ``n_of`` rows as a reader may see it: None when the count, or
+    what is left of the rows it is counted among, is between 1 and ``min_cell - 1``, or when
+    either is no count; the one the rows left would give back is as small as the count itself."""
+    if not is_count(n_zero) or not is_count(n_of) or n_zero > n_of:
+        return None
+    return None if is_small(n_zero, min_cell) or is_small(n_of - n_zero, min_cell) else n_zero
 
 
 def _is_matrix(value: Any) -> bool:

@@ -247,9 +247,14 @@ def after_recipe(
     tidied = {s["column"] for s in steps if s["kind"] == "normalise_text"}
     columns = (counted or {}).get("columns") or {}
     changed = set(columns_recounted(steps, list(columns)))
+    # a step may recode a 0, and a step that drops rows changes every column: no count of the
+    # file's zeros is left for a column the recipe changes, whether or not it is recounted
+    unzeroed = set(columns_recounted(steps, [v["name"] for v in card.get("variables", [])]))
     variables = []
     for variable in card.get("variables", []):
         name = variable["name"]
+        if name in unzeroed:
+            variable = {**variable, "summary": {**variable["summary"], "n_zero": None}}  # noqa: PLW2901
         for word in kept.get(name, []):
             variable = _with_kept_word(variable, word)  # noqa: PLW2901
         if name in tidied:
@@ -257,9 +262,6 @@ def after_recipe(
         if counted and name in columns:
             variable = _with_counts(variable, counted, high_missing)  # noqa: PLW2901
             variable = _recounted_row(variable, counted, name in changed)  # noqa: PLW2901
-            if name in changed:
-                # a step may recode a 0, so no count of the file's zeros is left to show
-                variable = {**variable, "summary": {**variable["summary"], "n_zero": None}}  # noqa: PLW2901
         variables.append(variable)
     return {**card, "variables": variables}
 
