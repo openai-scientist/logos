@@ -191,7 +191,16 @@ def test_the_prior_effect_range_is_the_numbers_the_cited_cards_quote_in_one_meas
         "low": 0.12,
         "high": 0.30,
         "card_ids": ["c1", "c2"],
+        "smallest": {"value": 0.12, "card_id": "c1", "indirect": False},
     }
+    # the smallest effect keeps the id and the standing of its own card, not of the first card
+    swapped = [_numbered("c1", 0.30), _numbered("c2", 0.12)]
+    for indirect, own in (({"c2"}, True), ({"c1"}, False)):
+        flagged = prior_effect_range(
+            swapped, ["c1", "c2"], "remote", "satisfaction", indirect_ids=indirect
+        )
+        assert flagged is not None and flagged["indirect"] is False
+        assert flagged["smallest"] == {"value": 0.12, "card_id": "c2", "indirect": own}
 
 
 def _directed(card_id: str, direction: str, exposure: str = "remote") -> dict[str, Any]:

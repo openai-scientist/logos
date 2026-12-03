@@ -588,6 +588,14 @@ def prior_effect_range(
         "high": max(v for v, _ in found),
         "card_ids": used,
     }
+    # the effect nearest zero, with the card that quotes it and whether that card is indirect, so a
+    # size taken from the range names its own card and its own standing
+    value, card_id = min(found, key=lambda f: (abs(f[0]), f[1]))
+    out["smallest"] = {
+        "value": value,
+        "card_id": card_id,
+        "indirect": card_id in (indirect_ids or set()),
+    }
     if indirect_ids and (flagged := [c for c in used if c in indirect_ids]):
         out["indirect_card_ids"] = flagged
         out["indirect"] = len(flagged) == len(used)
