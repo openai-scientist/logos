@@ -332,6 +332,19 @@ class Lead(_Fact):
     #: The largest standardised mean difference of the column between the arms of the exposure,
     #: on the exploration rows: how unevenly this candidate confounder is spread across them.
     exposure_smd: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    #: The columns held fixed when the agent states the relation holds only given them, and the
+    #: relation of the column with ``target`` given those columns, read on the exploration rows by
+    #: ``given_call`` (the operation ``partial_association``): the share of the variance the given
+    #: columns leave that the column explains, its F-test p value and the rows used.
+    given: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    given_p_value: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    given_partial_r2: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    given_n: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    given_call: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Why the agent holds it bears on the researcher's question (a possible selection or effect
     #: modifier), and how far it stands; the numbers above are the computation's, never these words.
     why: str | None = Field(default=None, exclude_if=lambda value: value is None)

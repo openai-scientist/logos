@@ -155,6 +155,8 @@ def computed_lines(snapshot: DatasetSnapshot) -> list[str]:
         both.append(f"p={lead.p_value:.2g} with {lead.target}")
         if lead.other_end and lead.other_p_value is not None:
             both.append(f"p={lead.other_p_value:.2g} with {lead.other_end}")
+        if lead.given and lead.given_p_value is not None:
+            both.append(f"p={lead.given_p_value:.2g} given {', '.join(lead.given)}")
         lines.append(f"- Candidate confounder {lead.column}: " + "; ".join(both))
     return lines
 
