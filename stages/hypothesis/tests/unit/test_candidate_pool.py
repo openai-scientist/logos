@@ -35,6 +35,11 @@ def test_a_scan_candidate_is_listed_without_a_size_and_its_data_row_turns_green_
     assert "id" in made, made
     row = next(r for r in candidates.readiness(ws) if r["kind"] == "data")
     assert row["state"] == "green" and row["hypotheses"] == [made["id"]]
+    # a hypothesis left out of the set lends its origin no green row
+    held = next(r for r in candidates.readiness(ws, ["H0"]) if r["kind"] == "data")
+    assert held["state"] == "red" and held["hypotheses"] == []
+    kept = next(r for r in candidates.readiness(ws, [made["id"]]) if r["kind"] == "data")
+    assert kept["state"] == "green"
     # the other candidate is left with a reason; a disposition that names no hypothesis is refused
     refused = _dispose(ws, candidate_id=ids[1], action="propose", hypothesis_id="H9", reason="x")
     assert refused["errors"] and refused["recorded"] == 0

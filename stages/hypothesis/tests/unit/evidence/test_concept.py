@@ -120,6 +120,9 @@ async def test_a_wrong_answer_or_a_check_turned_off_is_a_gap_and_the_effects_sta
 
 async def test_an_indirect_prediction_keeps_its_evidence_without_lending_its_size():
     card = _card()
+    card = card.model_copy(
+        update={"effects": [e.model_copy(update={"measure": "cohen d"}) for e in card.effects]}
+    )
     reply = tool_reply(
         (
             "finish",
@@ -140,10 +143,11 @@ async def test_an_indirect_prediction_keeps_its_evidence_without_lending_its_siz
     assert found is not None and found.checked
     stored = [found.model_dump(mode="json")]
     assert len(evidence_map.placed_effects([card], None, stored)[0].effects) == 1
-    assert evidence_map.prior_effect_range(
-        [card.model_dump(mode="json")],
-        [card.card_id],
-        "experience",
-        "satisfaction",
-        excluded=evidence_map.refuted_effects(None, stored) | evidence_map.size_exclusions(stored),
-    ) is None
+    cards = [card.model_dump(mode="json")]
+    args = (cards, [card.card_id], "experience", "satisfaction")
+    # control: without the size exclusion the indirect effect would lend its number
+    refuted = evidence_map.refuted_effects(None, stored)
+    lent = evidence_map.prior_effect_range(*args, excluded=refuted)
+    assert lent is not None and lent["smallest"]["value"] == -0.21
+    excluded = refuted | evidence_map.size_exclusions(stored)
+    assert evidence_map.prior_effect_range(*args, excluded=excluded) is None
