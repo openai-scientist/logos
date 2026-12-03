@@ -17,6 +17,10 @@ LITERATURE_SOURCES = ("openalex", "crossref", "semantic_scholar", "arxiv")
 
 
 class HypothesisSettings(BaseModel):
+    #: A wide review can spend several million tokens before gap choice and claims take their
+    #: turns. The run's own budget can still be smaller.
+    stage_max_tokens: int = Field(8_000_000, gt=0)
+
     # -- literature
     literature_sources: list[Literal["openalex", "crossref", "semantic_scholar", "arxiv"]] = Field(
         default_factory=lambda: list(LITERATURE_SOURCES), min_length=1
@@ -107,10 +111,9 @@ class HypothesisSettings(BaseModel):
     #: What the hypotheses and the set keep for themselves, and what the choice of gaps keeps
     #: before them: the review leaves both, the choice of gaps leaves the first. One proposal turn
     #: of a reasoning model takes minutes, and every turn sends again all that was read, so a
-    #: part of seventeen turns of 20 to 40 thousand tokens spends about 500 thousand: with less,
-    #: a run reached the end of the stage with no hypothesis proposed.
+    #: part of seventeen turns of 20 to 40 thousand tokens can spend close to 700 thousand.
     claims_reserve_seconds: float = Field(420, ge=0)
-    claims_reserve_tokens: int = Field(350_000, ge=0)
+    claims_reserve_tokens: int = Field(750_000, ge=0)
     gaps_reserve_seconds: float = Field(240, ge=0)
     gaps_reserve_tokens: int = Field(250_000, ge=0)
     #: The bounds of one model call that reads the literature (screening, a card, an appraisal, the
@@ -196,10 +199,7 @@ class HypothesisSettings(BaseModel):
     #: protocol, runs the rounds (one tool call each), maps and writes the brief itself, one tool
     #: call a turn. A round is one turn, so the review fits a few turns over the harness default.
     outcome_max_turns: int = Field(40, ge=1)
-    #: The most of the stage's tokens one outcome may spend. The review's own calls (screening,
-    #: cards, appraisal) count toward the task that calls them: screening alone took about a fifth
-    #: of a two-million cap on a live run (see ``search_budget_share``), so the review outcome gets
-    #: more than the harness default.
+    #: The most of the stage's tokens an outcome may spend unless it declares its own share.
     outcome_budget_share: float = Field(0.7, gt=0, le=1)
     #: The task of the hypotheses and the set states the scientific objective (develop the question
     #: into hypotheses worth testing, the researcher's claim being one candidate) in place of the

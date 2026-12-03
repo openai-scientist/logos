@@ -1816,8 +1816,17 @@ async def _repairs_once(
             # continuation names only what it wrote, not an object derived or an answer beside it
             unit = f"repair-{key}-{pending['attempt']}"
             unit_token = current_unit.set(unit)
-            time_limit = _task_time(ctx, budgets, clock, outcome)
-            limit_token = repair_limit.set(_batch_limit(ctx, clock, time_limit, pending, outcome))
+            keeps = _reserve_of(outcome, members[0])
+            reserve = keeps(ctx) if keeps is not None else None
+            deadline = _task_deadline(budgets, outcome, reserve)
+            time_limit = _task_time(budgets, clock, deadline)
+            token_end = pending["used_before"] + pending["max_tokens"]
+            reserve_end = ctx.budget.limit - reserve[1] if outcome and reserve else None
+            if reserve_end is not None:
+                token_end = min(token_end, reserve_end)
+            limit_token = repair_limit.set(
+                _batch_limit(ctx, clock, time_limit, token_end, reserve_end)
+            )
             try:
                 result = await run_agent(
                     ctx,
@@ -1860,6 +1869,7 @@ async def _repairs_once(
                         max_tokens=pending["max_tokens"],
                     ),
                     time_limit_s=time_limit,
+                    stage_token_end=token_end if reserve is not None else None,
                     clock=clock.active_s,
                     parallel_reads=concurrency > 1,
                     compaction=(
@@ -1937,8 +1947,10 @@ async def _repairs_once(
                 cause = _stuck_cause(
                     bool(reasons), now, spent_so_far, limit, pending["attempt"], max_attempts
                 )
-                if not cause and clock.over(_outcome_deadline(ctx, budgets, outcome)):
-                    cause = "The time this outcome may use is over."
+                if not cause and reserve is not None and ctx.budget.used >= token_end:
+                    cause = "It spent its share of the run budget."
+                if not cause and clock.over(deadline):
+                    cause = "The time this task may use is over."
                 if not cause and goal and not m.boundary and result.output is not None:
                     # the agent finished the goal task with this row open: its stated limit
                     cause = "The agent finished its task with it still open."
@@ -2118,9 +2130,12 @@ def _start(
         )
     if (keeps := _reserve_of(outcome, scope[0])) is not None:
         _, reserve = keeps(ctx)
-        left = ctx.budget.remaining - reserve
+        remaining = ctx.budget.remaining
+        left = remaining - reserve
         # an item that finds less than its reserve left still works, with the half of it
-        budget = min(budget, left if outcome is not None else max(left, ctx.budget.remaining // 2))
+        if outcome is None and left <= 0:
+            left = remaining // 2
+        budget = min(budget, left)
     if _setting(ctx, "continue_tasks", False):
         task += _continuation(
             spec,
@@ -2151,50 +2166,45 @@ def _reserve_of(
 
 
 def _task_time(
-    ctx: RunContext,
     budgets: Any,
     clock: StageClock,
-    outcome: ContractOutcome | None,
+    deadline: float | None,
 ) -> float | None:
-    """The task time, cut at its outcome deadline when one is configured."""
+    """The task time, cut at its deadline when one is configured."""
     if budgets is None:
         return None
     limit = budgets.task_s
-    if (deadline := _outcome_deadline(ctx, budgets, outcome)) is not None:
+    if deadline is not None:
         left = max(0.0, deadline - clock.active_s())
         limit = left if limit is None else min(limit, left)
     return limit
 
 
-def _outcome_deadline(
-    ctx: RunContext, budgets: Any, outcome: ContractOutcome | None
+def _task_deadline(
+    budgets: Any, outcome: ContractOutcome | None, reserve: tuple[float, int] | None
 ) -> float | None:
-    if budgets is None or outcome is None or budgets.stage_s is None:
+    if budgets is None or budgets.stage_s is None:
         return None
-    if outcome.reserve is not None:
-        seconds, _ = outcome.reserve(ctx)
-        return max(0.0, budgets.stage_s - seconds)
-    return None if outcome.ends_at is None else outcome.ends_at * budgets.stage_s
+    if reserve is not None:
+        return max(0.0, budgets.stage_s - reserve[0])
+    return None if outcome is None or outcome.ends_at is None else outcome.ends_at * budgets.stage_s
 
 
 def _batch_limit(
     ctx: RunContext,
     clock: StageClock,
     time_limit: float | None,
-    pending: dict[str, Any],
-    outcome: ContractOutcome | None,
+    token_end: int,
+    reserve_end: int | None,
 ) -> Callable[[bool], str]:
     started = clock.active_s()
-    token_end = pending["used_before"] + pending["max_tokens"]
-    keeps = outcome.reserve if outcome is not None else None
-    reserved = keeps(ctx)[1] if keeps else None
 
     def reason(within_share: bool) -> str:
         if time_limit is not None and clock.active_s() - started >= time_limit:
             return "this task has used its active time"
-        if reserved is not None and ctx.budget.remaining <= reserved:
+        if reserve_end is not None and ctx.budget.used >= reserve_end:
             return "the stage keeps its remaining tokens for the next outcome"
-        if (within_share or reserved is None) and ctx.budget.used >= token_end:
+        if (within_share or reserve_end is None) and ctx.budget.used >= token_end:
             return "this task has used its token allowance"
         return ""
 
