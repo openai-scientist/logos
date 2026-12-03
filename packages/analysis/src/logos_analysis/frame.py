@@ -134,15 +134,16 @@ def _texts(series: pd.Series) -> pd.Series:
 
 def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
     """The bounds a numeric ``reverse`` recodes between: the lowest and highest code of a scale a
-    codebook or the researcher declared, the same for every part of the table. None when no scale
-    is declared (the extremes of the cells are the rows' own, and differ between parts); the
-    observed cells are then used and the transform learns its bounds from the rows."""
-    if variable.values_source not in ("codebook", "researcher"):
+    file's value labels, a codebook or the researcher declared, without its missing codes: the same
+    for every part of the table. None when no scale is declared (the extremes of the cells are the
+    rows' own, and differ between parts); the observed cells are then used and the transform
+    learns its bounds from the rows."""
+    if variable.values_source not in ("file", "codebook", "researcher"):
         return None
     codes: list[float] = []
-    for entry in variable.values:
+    for value in card_levels(variable):
         try:
-            codes.append(float(entry.value))
+            codes.append(float(value))
         except ValueError:
             return None
     return (min(codes), max(codes)) if codes else None
