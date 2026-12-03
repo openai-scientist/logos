@@ -790,7 +790,8 @@ class OutcomeAlt(BaseModel):
 
 class OutcomeArgs(BaseModel):
     question_id: str | None = Field(
-        None, description="The chosen question, when questions were proposed; otherwise none."
+        None,
+        description="Legacy argument. Leave empty; this tool does not choose the question.",
     )
     column: str = Field(description="The outcome column of the dictionary.")
     alternatives: list[OutcomeAlt] = Field(
@@ -809,8 +810,8 @@ _LEAKAGE_NOT_JUDGED = (
 
 
 _OUTCOME_SUMMARY = (
-    "Define the outcome column (and the chosen question when questions were proposed). The "
-    "researcher approves it. Code then flags columns that predict the outcome almost perfectly, "
+    "Define the working outcome column. The researcher approves it. Code flags columns that "
+    "predict the outcome almost perfectly, "
     "without any effect size."
 )
 _OUTCOME_EXAMPLE = 'define_outcome(question_id="q1", column="ConvertedCompYearly")'
@@ -821,11 +822,6 @@ class _Outcome:
     ws: Workspace
     column: Any
     question_id: Any
-
-    @property
-    def proposed(self) -> list[dict[str, Any]]:
-        return (self.ws.get("questions") or {}).get("questions", [])
-
 
 def _outcome_known(call: _Outcome) -> str | None:
     if unknown_columns(call.ws, [call.column]):
@@ -840,27 +836,16 @@ def _outcome_whole(call: _Outcome) -> str | None:
 
 
 def _question_chosen(call: _Outcome) -> str | None:
-    if is_exploring(call.ws):
-        proposed = {q["id"] for q in call.proposed}
-        if call.question_id not in proposed:
-            return f"choose a proposed question: {', '.join(sorted(proposed)) or 'none proposed'}"
-    elif call.question_id is not None:
+    if not is_exploring(call.ws) and call.question_id is not None:
         return "this run has its own question; leave question_id empty"
-    return None
-
-
-def _in_question(call: _Outcome) -> str | None:
-    if not is_exploring(call.ws):
-        return None
-    chosen = next((q for q in call.proposed if q["id"] == call.question_id), None)
-    if chosen is not None and call.column not in chosen["variables"]:
-        return f"{call.column} is not a variable of {call.question_id}; choose one of its variables"
     return None
 
 
 def _in_map(call: _Outcome) -> str | None:
     rows = question_rows(call.ws)
-    if rows and call.column not in {r["column"] for r in rows if r["kind"] == "outcome"}:
+    if not is_exploring(call.ws) and rows and call.column not in {
+        r["column"] for r in rows if r["kind"] == "outcome"
+    }:
         return f"{call.column} is not an outcome column of the question map; map the question first"
     return None
 
@@ -877,15 +862,9 @@ OUTCOME_RULES = (
         "take the cut back with write_recipe_step withdraw, or name another column",
     ),
     ToolRule(
-        "A run that proposed questions names one of them as question_id; a run with its own "
-        "question leaves question_id empty.",
+        "Leave question_id empty. In an open run, a legacy question_id has no effect.",
         _question_chosen,
-        "name a proposed question, or leave question_id empty",
-    ),
-    ToolRule(
-        "The column is a variable of the chosen question.",
-        _in_question,
-        "choose one of the variables of the question",
+        "leave question_id empty",
     ),
     ToolRule(
         "Once the question is mapped, the column is an outcome column of the question map.",
@@ -963,17 +942,11 @@ def _outcome_schema(ws: Workspace) -> dict[str, Any]:
     schema = copy.deepcopy(OutcomeArgs.model_json_schema())
     cut = cut_columns(ws)
     columns = [r["column"] for r in dictionary_of(ws) if r["column"] not in cut]
-    if mapped := {r["column"] for r in question_rows(ws) if r["kind"] == "outcome"}:
+    if not is_exploring(ws) and (
+        mapped := {r["column"] for r in question_rows(ws) if r["kind"] == "outcome"}
+    ):
         columns = [c for c in columns if c in mapped]
     enum_of(schema["properties"]["column"], columns)
-    if is_exploring(ws):
-        proposed = (ws.get("questions") or {}).get("questions", [])
-        if ids := [q["id"] for q in proposed]:
-            schema["properties"]["question_id"] = {
-                "type": "string",
-                "enum": ids,
-                "description": "The chosen question.",
-            }
     return schema
 
 
@@ -1011,7 +984,7 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
     put(
         ws,
         "outcome",
-        {"column": args.column, "question_id": args.question_id, "concerns": concerns},
+        {"column": args.column, "question_id": None, "concerns": concerns},
         Actor.agent,
     )
     dictionary = [
@@ -1021,7 +994,7 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         for r in dictionary_of(ws)
     ]
     put(ws, "dictionary", dictionary)
-    if answered_by() == "researcher":
+    if answered_by() == "researcher" and not is_exploring(ws):
         # approving this column as the outcome is the researcher's confirmation of the map's row
         # for it, so no later question asks the same thing again
         mapped = question_rows(ws)
@@ -1058,9 +1031,7 @@ def _describe_outcome(args: OutcomeArgs) -> str:
     if variable is None:
         return f"The column {args.column}."
     row = next((r for r in dictionary_of(ws) if r["column"] == args.column), {})
-    proposed = (ws.get("questions") or {}).get("questions", [])
-    asked = next((q["text"] for q in proposed if q["id"] == args.question_id), None)
-    parts = [f"For the question: {asked}"] if asked else []
+    parts = ["Working outcome for the exploration."] if is_exploring(ws) else []
     if earlier := earlier_outcome_of(ws):
         said = (
             f"You approved {earlier['column']} as the outcome of this same question on this "
@@ -1085,7 +1056,7 @@ def _describe_outcome(args: OutcomeArgs) -> str:
         else f"Filled in {filled} of {filled + empty} rows."
     )
     shown = " ".join(parts)
-    if exposure := _exposure_shown(ws):
+    if not is_exploring(ws) and (exposure := _exposure_shown(ws)):
         # The exposure is a line of its own: a long prompt is cut at a line, so the outcome is
         # never lost with it, and the exposure the approval fixes is shown whole or not at all.
         shown += (

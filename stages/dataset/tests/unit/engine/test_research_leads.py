@@ -5,10 +5,51 @@ from __future__ import annotations
 
 import pytest
 
-from logos_dataset import handoff
-from tests.support import call, mapped, prepared
+from logos_dataset import handoff, items, screen
+from logos_dataset.workspace import put
+from tests.support import as_researcher, call, mapped, prepared
 
 NOTE = {"why": "it may select who is in the group", "uncertainty": "exploration rows only"}
+
+
+def test_an_open_case_can_scan_on_its_split_and_hands_over_unchosen_questions(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", settings={"outcome_tasks": True})
+    candidate = {"id": "Q1", "text": "What relates to satisfaction?", "variables": ["JobSat"]}
+    put(ws, "questions", {"questions": [candidate]})
+    with as_researcher():
+        declared = call(ctx, ws, "define_outcome", column="JobSat", question_id="Q1")
+    assert declared["outcome"] == "JobSat", declared
+    assert not ws.get("question_map")
+    assert items.check_split(ws).ok and not items.check_split(ws).not_applicable
+    read = call(
+        ctx, ws, "record_leads", target="JobSat", leads=[{"column": "YearsCode", **NOTE}]
+    )
+    assert "error" not in read, read
+    (lead,) = handoff.build_snapshot(ws).leads
+    assert lead.id == "lead:JobSat:YearsCode"
+    assert lead.call["args"]["rows"] == screen.exploration_rows(ws)
+    brief = handoff.build_brief(ws)
+    assert brief is not None and brief.get("chosen") is None
+    assert [q["id"] for q in brief["questions"]] == ["Q1"]
+
+
+def test_an_open_case_with_no_outcome_yet_has_its_split_and_can_scan(tmp_path):
+    """In ``auto`` mode with the researcher away the outcome waits in the inbox: the split of the
+    rows and the exploration rows stand all the same, and a scan reads them."""
+    ctx, ws = prepared(
+        tmp_path, kind="explore_dataset", settings={"outcome_tasks": True}, away=True
+    )
+    assert not (ws.get("outcome") or {}).get("column")
+    split = items.check_split(ws)
+    assert split.ok and not split.not_applicable, split
+    rows = screen.exploration_rows(ws)
+    assert rows is not None and rows["parts"] == ["exploration"]
+    read = call(ctx, ws, "scan_relations", target="JobSat", columns=["YearsCode"])
+    assert "error" not in read, read
+    assert read["rows"] == "exploration"
+    # fitness is judged against a question; an open case has none, so it waits for no map
+    fit = items.check_fitness(ws)
+    assert fit.ok and fit.not_applicable, fit
 
 
 @pytest.mark.parametrize(

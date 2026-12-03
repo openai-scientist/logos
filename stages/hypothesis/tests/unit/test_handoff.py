@@ -16,7 +16,7 @@ from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
-from logos_hypothesis import gaps, ledger
+from logos_hypothesis import gaps, ledger, question_pin
 from logos_hypothesis.evidence.evidence_map import build_map
 from logos_hypothesis.evidence.models import (
     Appraisal,
@@ -40,7 +40,16 @@ from logos_hypothesis.handoff import (
     build_hypothesis_set,
     build_literature_base,
 )
-from logos_hypothesis.hypotheses import ProposeArgs, SupportArgs, _judge_support, record_hypothesis
+from logos_hypothesis.hypotheses import (
+    ProposeArgs,
+    SelectArgs,
+    SupportArgs,
+    _judge_support,
+    _select_set,
+    approve_handed_set,
+    check_selected_set,
+    record_hypothesis,
+)
 
 _ADDED = Answer(option_id="add", label="add", text="", by="researcher", gate_id="added")
 _SELECTION = Answer(
@@ -491,6 +500,65 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert refused is None
     reached = build_hypothesis_set(ws).hypotheses[0].confounders
     assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]
+
+
+def test_a_changed_question_reopens_the_existing_selection():
+    ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H2")
+    leads = [
+        {
+            "id": "lead:JobSat:Age",
+            "target": "JobSat",
+            "column": "Age",
+            "p_value": 0.01,
+            "noise_bar": 0.02,
+            "n": 80,
+            "candidates": 6,
+        },
+        {
+            "id": "lead:JobSat:Tenure",
+            "target": "JobSat",
+            "column": "Tenure",
+            "p_value": 0.02,
+            "noise_bar": 0.02,
+            "n": 80,
+            "candidates": 6,
+        },
+    ]
+    ws.put("snapshot", {**SNAPSHOT, "leads": leads}, Actor.code)
+    ws.put(
+        question_pin.OBJECT,
+        {"text": "How does working remotely relate to satisfaction?", "proposed_by": "agent"},
+        Actor.agent,
+    )
+    approve_handed_set(ws, "first")
+    assert check_selected_set(ws).ok
+    changed = question_pin.PinQuestionArgs(
+        question="How does age relate to job satisfaction?",
+        refs=["lead:JobSat:Age", "lead:JobSat:Tenure"],
+    )
+    with bound_workspace(ws):
+        assert "error" in question_pin._pin(
+            None, changed.model_copy(update={"question": " Why is BMI? "})
+        )
+        assert check_selected_set(ws).ok
+        # a call put to the researcher under the first question, answered after the pin changed
+        waiting = SelectArgs(ids=["H1", "H2"], primary="H2")
+        reply = question_pin._pin(None, changed)
+        assert "error" in _select_set(None, waiting)
+    assert reply["ok"]
+    assert not check_selected_set(ws).ok
+    with bound_workspace(ws):
+        assert "error" not in _select_set(None, SelectArgs(ids=["H1", "H2"], primary="H2"))
+    ws.put("selected_set", None, Actor.code)
+    approve_handed_set(ws, "second")
+    assert check_selected_set(ws).ok
+    with bound_workspace(ws):  # the same sources in another order are the same question
+        question_pin._pin(None, changed.model_copy(update={"refs": list(reversed(changed.refs))}))
+    assert check_selected_set(ws).ok
+    result = build_hypothesis_set(ws)
+    assert result is not None and result.question is not None
+    assert result.question.text == changed.question
+    assert result.question.refs == changed.refs
 
 
 def _agreeing_mismatched() -> Workspace:

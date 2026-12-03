@@ -39,6 +39,7 @@ from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.i18n import add_templates
 from logos_engine.quotes import MIN_QUOTE_WORDS, normalise_quote
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from logos_hypothesis import (
     column_logic,
@@ -47,6 +48,7 @@ from logos_hypothesis import (
     exposure_listing,
     gaps,
     ledger,
+    question_pin,
     snapshot_view,
     time_order,
 )
@@ -316,9 +318,19 @@ EXPLANATION_MAX = 400
 EXPLANATION_REFUSED_OVER = 2 * EXPLANATION_MAX
 
 
+def _question_now() -> str:
+    try:
+        return question_pin.held_question(current_workspace())
+    except RuntimeError:  # built outside a run
+        return ""
+
+
 class SelectArgs(BaseModel):
     ids: list[str]
     primary: str
+    #: The question the run held when the call was made, set by code and kept in the call that waits
+    #: for the researcher: an answer approves the set under that question only.
+    asked_under: SkipJsonSchema[str] = Field(default_factory=_question_now)
     explanation: str = Field(
         default="",
         description="What you propose and why, in your own words and in the researcher's "
@@ -1686,6 +1698,8 @@ def describe_selection(args: SelectArgs) -> str:
     seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
     carried = earlier.carried_lines(ws)
     said = " ".join(args.explanation.split())
+    pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
+    asked = [f"Question (the agent's proposal): {pinned}"] if pinned else []
     # the agent's words carry the reading; code lists the facts under static labels
     chosen = [
         _chosen_line(by_id[i], i == args.primary) if i in by_id else f"- {i}: not a hypothesis"
@@ -1709,6 +1723,8 @@ def describe_selection(args: SelectArgs) -> str:
             studied.append(f"- and {more} more not studied, not shown here")
         text = "\n".join(
             [
+                *asked,
+                *([show_marks(said)] if pinned and said else []),
                 f"Selected ({len(ids)}), primary {args.primary}:",
                 *note,
                 *chosen,
@@ -1728,7 +1744,7 @@ def describe_selection(args: SelectArgs) -> str:
             shown_studied -= 1
         else:
             shown -= 1
-    return f"{show_marks(said)}\n\n{text}" if said else text
+    return f"{show_marks(said)}\n\n{text}" if said and not pinned else text
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
@@ -1914,6 +1930,11 @@ GUARDS = [select_guard]
 
 def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if args.asked_under != question_pin.held_question(ws):
+        return {
+            "error": "the question changed after this set was put to the researcher, so their "
+            "answer is not about the question the run holds now; select the set again"
+        }
     ids, dropped, advice = with_pairs(
         ws,
         with_student(ws, list(args.ids)),
@@ -1950,7 +1971,11 @@ def handed_set_lines(ws: Workspace) -> list[str]:
     chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
     if chosen is None:
         return []
-    return [SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"])]
+    pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
+    return [
+        *([f"Question (the agent's proposal): {pinned}"] if pinned else []),
+        SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"]),
+    ]
 
 
 def set_awaits_approval(ws: Workspace) -> bool:

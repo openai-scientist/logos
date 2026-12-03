@@ -79,6 +79,9 @@ from management.research.case import (
     add_snapshot_reference,
     connection_provenance,
     explores_dataset,
+    load,
+    pin_problem,
+    pinned_question,
     problem_from_brief,
     public_provenance,
     restate_problem,
@@ -397,9 +400,10 @@ async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
         .limit(1)
     )
     if accepted is not None:
-        problem = (
-            await problem_from_brief(db, app_state, accepted) if explores_dataset(run) else None
-        )
+        own = load(run).problem
+        problem = await problem_from_brief(db, app_state, accepted) if explores_dataset(run) and (
+            own is None or own.source == "dataset_proposed"
+        ) else None
         settle(run, problem=problem)
 
 
@@ -1427,6 +1431,10 @@ async def _with_run_seal(db, app_state, run, stage, inputs: Inputs) -> Inputs:
     return with_seal(inputs, to_contract(seal))
 
 
+#: The stage that forms and pins the question of a run that began without one.
+HYPOTHESIS_STAGE_KEY = "hypothesis"
+
+
 async def accept_stage(
     db,
     app_state,
@@ -1482,23 +1490,27 @@ async def accept_stage(
         # a plan that gave up its confirmation part is refused before anything changes when a
         # confirmation row was read
         await seal_confirmatory(db, app_state, run, stage_run)
-    # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
-    # chosen question is the problem: read it before anything changes, so a missing one leaves the
-    # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
-    # case settled changes the problem only through a disclosed amendment.
+    # A legacy brief can supply a case problem. An open case takes the question of its accepted
+    # hypothesis set. Read both artifacts before changing the run.
     first_stage = (
         run.dataset_version_id is not None and stage_run.stage_key == pipeline[0].stage_key
     )
-    from_brief = first_stage and explores_dataset(run)
+    exploring = explores_dataset(run)
+    own = load(run).problem
+    from_brief = first_stage and exploring and (own is None or own.source == "dataset_proposed")
+    from_set = exploring and stage_run.stage_key == HYPOTHESIS_STAGE_KEY
     settling = first_stage and run.research_case["status"] == "draft"
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
+    question, ignored = (
+        await pinned_question(db, app_state, stage_run) if from_set else (None, None)
+    )
     card = await data_card(db, stage_run) if first_stage else None
     transition(stage_run, "accept")
     await close_on_accept(db, run, stage_run, reason)
     if settling:
         settle(run, problem=problem)
-    elif redone and (amendment := restate_problem(run, problem)) is not None:
+    elif redone and problem is not None and (amendment := restate_problem(run, problem)):
         append_run_event(
             db,
             run,
@@ -1507,6 +1519,31 @@ async def accept_stage(
             {"version": amendment.version, "fields": amendment.fields, "reason": amendment.reason},
             actor="system",
         )
+    if from_set:
+        amendment = pin_problem(run, question)
+        if question is not None and amendment is not None:
+            append_run_event(
+                db,
+                run,
+                stage_run,
+                "case.problem_pinned",
+                {
+                    "proposed_by": question.proposed_by,
+                    "refs": question.refs,
+                    "version": amendment.version,
+                    "decided_by": str(user_id) if user_id else actor,
+                },
+                actor="system",
+            )
+        elif load(run).problem is None:  # nothing was pinned: the run answers the goal as stated
+            append_run_event(
+                db,
+                run,
+                stage_run,
+                "case.problem_open",
+                {"goal": load(run).intent.text, **({"ignored": ignored} if ignored else {})},
+                actor="system",
+            )
     if card is not None:
         version = await db.get(DatasetVersion, run.dataset_version_id)
         set_dataset(

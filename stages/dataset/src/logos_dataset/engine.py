@@ -18,8 +18,8 @@ on the workspace (``items.py``), and the run ends when none is red or the budget
 is still open is published as a gap. ``handoff.py`` builds the published files: the data card
 (primary: the runner and the later stages read it), its Markdown and the dataset snapshot with
 its findings, timeline, pair fitness and sensitivity requests; ``story.py`` builds the story of
-the run; and, when the run explores the dataset and a question is chosen, ``handoff.py`` builds
-the brief with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
+the run; and, when the run explores the dataset, ``handoff.py`` builds the brief of candidate
+questions with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
 the candidates or the data suggestions.
 """
 
@@ -140,6 +140,9 @@ real value or stands for a measure nobody took is your reading of the column, an
 researcher's to confirm; name it with confirm_codes when it matters.
 When another column could reasonably be the outcome, pass up to two as `alternatives` of
 define_outcome with what each would mean; the student chooses once and code keeps valid columns.
+A run that explores the dataset hands over its leads and the questions the data can answer; you
+choose no question (leave question_id empty): the hypothesis stage forms the question. The outcome
+of define_outcome is the working column the split and the leakage flags need.
 
 Boundaries that code enforces, and that you work with, not around:
 - Numbers, checks, counts, the split and the fitness verdict come from code, never from your

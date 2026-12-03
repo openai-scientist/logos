@@ -1034,12 +1034,16 @@ def _question(
     theirs (``given_by`` is None for a caller that does not say, kept as theirs). A question the
     dataset stage proposed, and one in the snapshot's question map, are the model's: the map's
     question is the later of the two and holds the columns the researcher confirmed, so it stands
-    before a proposed one. The hypothesis statement only when none is held."""
+    before a proposed one. A question the hypothesis stage pinned is the model's too, and it is the
+    one the run answers, so it stands before the map. The hypothesis statement only when none is
+    held."""
     mapped = next(
         (q.get("question") for q in _list(snapshot.get("question_map")) if q.get("question")), None
     )
     if given and given_by in (None, "researcher"):
         return str(given), "researcher"
+    if given and given_by == "hypothesis_proposed":
+        return str(given), "model"
     if mapped or given:
         return str(mapped or given), "model"
     return str(hypothesis.get("statement") or ""), "model"

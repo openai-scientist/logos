@@ -13,7 +13,6 @@ from typing import Any
 
 from logos_contract.artifacts import (
     AccessRecord,
-    Chosen,
     DataCard,
     DatasetBrief,
     Question,
@@ -683,19 +682,15 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
 
 
 def _brief(ws: Workspace) -> DatasetBrief | None:
-    """The brief of an explore_dataset run whose question is chosen; no other run has one."""
-    outcome, doc = ws.get("outcome"), ws.get("questions")
-    if not is_exploring(ws) or not outcome or not doc:
-        return None
-    chosen = next((q for q in doc["questions"] if q["id"] == outcome.get("question_id")), None)
-    if chosen is None:
+    """The candidate questions of an open case, for the hypothesis stage to consider."""
+    doc = ws.get("questions")
+    if not is_exploring(ws) or not doc:
         return None
     # the card goes up as the disclosure rule leaves it, and the brief names those bytes
     published = disclose(encode(build_data_card(ws)), "application/json", limits_of(ws).min_cell)
     return DatasetBrief(
         data_card_sha256=sha256(published.data),
         questions=[Question.model_validate(q) for q in doc["questions"]],
-        chosen=Chosen(question_id=chosen["id"], text=chosen["text"], source="proposed"),
         domains=list((ws.get("intent") or {}).get("domains", [])),
     )
 

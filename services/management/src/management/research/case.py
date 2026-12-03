@@ -5,6 +5,7 @@ Every function here replaces the stored dict instead of editing it in place, so 
 the change.
 """
 
+import json
 import re
 from datetime import UTC, datetime
 from uuid import UUID
@@ -22,9 +23,9 @@ from logos_contract import (
     ResearchCase,
     Seal,
 )
-from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
-from logos_contract.case import MAX_REFERENCES, TEXT_MIN
-from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DatasetBrief
+from logos_contract.case import MAX_REFERENCES, TEXT_MAX, TEXT_MIN
+from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet, ResearchQuestion
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -334,14 +335,19 @@ REDONE_REASON = (
 )
 
 
-def restate_problem(run, problem: Problem) -> Amendment | None:
-    """A settled case whose dataset stage was redone takes the new brief's problem as a
-    disclosed amendment; None when the problem did not change."""
+#: Why the Platform amended a settled case itself: the hypothesis stage pinned its question.
+PINNED_REASON = "The hypothesis stage pinned the question of a run that began without one."
+OPEN_REASON = "The accepted hypothesis set leaves the question open."
+
+
+def restate_problem(run, problem: Problem | None, reason: str = REDONE_REASON) -> Amendment | None:
+    """A settled case takes a new problem as a disclosed amendment (the dataset stage redone, or
+    the hypothesis stage's pinned question); None when the problem did not change."""
     case = load(run)
-    if case.problem == problem:
+    if case.problem == problem or (case.problem and case.problem.source == "researcher"):
         return None
     amendment = Amendment(
-        version=case.version + 1, fields=["problem"], reason=REDONE_REASON, at=datetime.now(UTC)
+        version=case.version + 1, fields=["problem"], reason=reason, at=datetime.now(UTC)
     )
     update = {
         "problem": problem,
@@ -419,32 +425,89 @@ def explores_dataset(run) -> bool:
     return load(run).intent.kind == IntentKind.explore_dataset
 
 
-async def problem_from_brief(db, app_state, stage_run) -> Problem:
-    """The problem the accepted dataset stage settled on, read from its newest brief.
+async def problem_from_brief(db, app_state, stage_run) -> Problem | None:
+    """The problem the accepted dataset stage settled on, read from its newest brief; None when
+    the stage chose no question, so the run stays open and the hypothesis stage forms one.
 
-    Raises 409 CASE_PROBLEM_MISSING when the brief is absent, unreadable or holds no chosen
-    question; the stage then stays completed and the researcher redoes it."""
+    Raises 409 CASE_PROBLEM_MISSING when the stage left neither a readable brief nor a data card,
+    or a brief that cannot be read; the stage then stays completed and the researcher redoes it."""
     artifact = await db.scalar(
         select(RunArtifact)
         .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == DATASET_BRIEF)
         .order_by(RunArtifact.version.desc())
         .limit(1)
     )
+    if artifact is None:
+        card = await db.scalar(
+            select(RunArtifact.id)
+            .where(
+                RunArtifact.stage_run_id == stage_run.id,
+                RunArtifact.schema_id == DATASET_DATA_CARD,
+            )
+            .limit(1)
+        )
+        if card is not None:
+            return None  # a valid snapshot with no chosen question: the open case
+        raise APIError(
+            409,
+            "CASE_PROBLEM_MISSING",
+            "The dataset stage left neither a chosen question nor a data card, so there is "
+            "nothing to build the research on. Redo the dataset stage, then accept it.",
+        )
     try:
-        if artifact is None:
-            raise ValueError("no brief")
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
         chosen = DatasetBrief.model_validate_json(body).chosen
         if chosen is None:
-            raise ValueError("no chosen question")
+            return None
         return Problem(text=chosen.text, source=_PROBLEM_SOURCE[chosen.source])
     except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
         raise APIError(
             409,
             "CASE_PROBLEM_MISSING",
-            "The dataset stage left no chosen question, so the research problem is unknown. "
-            "Pick a question at the dataset gate, or redo the dataset stage, then accept it.",
+            "The dataset stage left a brief that cannot be read, so the research problem is "
+            "unknown. Redo the dataset stage, then accept it.",
         ) from None
+
+
+async def pinned_question(db, app_state, stage_run) -> tuple[ResearchQuestion | None, str | None]:
+    """The question the stage pinned in its newest hypothesis set, and why a question the set
+    carries is left out. No question and no reason when the stage has no set or pinned none."""
+    artifact = await db.scalar(
+        select(RunArtifact)
+        .where(
+            RunArtifact.stage_run_id == stage_run.id,
+            RunArtifact.schema_id == HANDOFF_SCHEMAS[HypothesisSet],
+        )
+        .order_by(RunArtifact.version.desc())
+        .limit(1)
+    )
+    if artifact is None:
+        return None, None
+    try:
+        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+        found = json.loads(body).get("question")
+        if found is None:
+            return None, None
+        question = ResearchQuestion.model_validate(found)
+        text = " ".join(question.text.split())
+        if not TEXT_MIN <= len(text) <= TEXT_MAX:
+            return None, (
+                f"the question has {len(text)} characters; the case holds {TEXT_MIN} to {TEXT_MAX}"
+            )
+        return question.model_copy(update={"text": text}), None
+    except (OSError, ValueError, AttributeError) as error:
+        return None, f"the question of the set could not be read: {type(error).__name__}"
+
+
+def pin_problem(run, question: ResearchQuestion | None) -> Amendment | None:
+    """Apply the accepted set's question, clearing a prior pin when the new set leaves it open."""
+    if question is None:
+        previous = load(run).problem
+        if previous is None or previous.source != "hypothesis_proposed":
+            return None
+        return restate_problem(run, None, OPEN_REASON)
+    problem = Problem(text=question.text, source="hypothesis_proposed")
+    return restate_problem(run, problem, PINNED_REASON)
 
 
 def _invalid(message: str) -> APIError:

@@ -90,8 +90,6 @@ def read_job(ctx: RunContext) -> Job:
         case = ResearchCase.from_params(params)
     except ValueError as exc:
         raise _invalid(str(exc)) from None
-    if case.problem is None:  # a settled case always has one; the type says it may not
-        raise _invalid("inputs.params.case has no problem")
     dataset = read_dataset(ctx)
     # The problem of the case is the topic, with or without a dataset; the card supplies the
     # variables, and the brief (when there is one) the chosen question.
@@ -111,5 +109,6 @@ def read_job(ctx: RunContext) -> Job:
         for f in ctx.request.inputs.feedback
         if f.note and f.note.strip()
     ]
-    topic = case.problem.text.strip()
+    # An open case has no question yet: the goal is the topic, and the stage forms the question.
+    topic = (case.problem.text if case.problem is not None else case.intent.text).strip()
     return Job(topic, tuple(domains), tuple(notes), dataset)

@@ -30,13 +30,14 @@ from logos_contract.handoff import (
     Origin,
     PopulationScope,
     ResearchIdea,
+    ResearchQuestion,
     content_hash,
 )
 from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ideas, ledger, study_intent
+from logos_hypothesis import exposure_listing, gaps, ideas, ledger, question_pin, study_intent
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
@@ -819,6 +820,9 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         id=HYPOTHESIS_SET_ID,
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
+        question=ResearchQuestion.model_validate(ws.get(question_pin.OBJECT))
+        if ws.get(question_pin.OBJECT)
+        else None,
         hypotheses=entries,
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
