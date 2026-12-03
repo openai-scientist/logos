@@ -435,12 +435,13 @@ def _first_page(
             lines += ["", "## Missing answers by variable of the question", ""]
             lines += record.missing_lines(missing)
         lines += ["", "## Cleaning", "", *record.recipe_lines(snapshot.cleaning_recipe)]
-    if fitness is not None and fitness[1]:
+    limits = snapshot.table_limits if snapshot is not None else fitness[1] if fitness else []
+    if fitness is not None and limits:
         lines += [
             "",
             "## Limits of the table",
             "",
-            *[f"- {record.plain(_cell(r))}" for r in fitness[1]],
+            *[f"- {record.plain(_cell(r))}" for r in limits],
         ]
     return lines
 

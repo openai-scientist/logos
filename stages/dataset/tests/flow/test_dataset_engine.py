@@ -416,7 +416,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
     reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
-    assert snapshot.table_limits == reasons and len(reasons) == 5
+    assert snapshot.table_limits == reasons and len(reasons) == 6
     # the scripted researcher approves the outcome gate, which confirms the outcome and the exposure
     # together, so no "the assistant read this; you have not confirmed it" limit is left
     assert reasons == [
@@ -436,6 +436,9 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "self-selected sample",
         # the scripted researcher confirms the provenance question code asks in the first pass,
         # which confirms the stated source: no "not confirmed" limit
+        # WorkExp holds 0 in the fixture and nobody read those 0s: a record, asked of no one
+        "WorkExp: the 0s of this column were not assessed: no reading of whether they are real "
+        "values or stand for a measure nobody took is recorded",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "three_way" and len(snapshot.split["mask_digest"]) == 64
