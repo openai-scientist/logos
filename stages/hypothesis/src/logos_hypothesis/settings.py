@@ -104,8 +104,10 @@ class HypothesisSettings(BaseModel):
     #: once the stage has this share or less left; the cards and appraisals still pending are then
     #: a stated limit of the review.
     review_reserve_share: float = Field(0.4, ge=0, lt=1)
-    #: What to leave after review for forming and comparing hypotheses.
-    claims_reserve_seconds: float = Field(300, ge=0)
+    #: What to leave after review for forming and comparing hypotheses. Choosing the gaps, one
+    #: proposal turn of a reasoning model (minutes) and the checks of the set do not fit in less:
+    #: with five minutes a run reached the end of the stage with no hypothesis proposed.
+    claims_reserve_seconds: float = Field(420, ge=0)
     claims_reserve_tokens: int = Field(300_000, ge=0)
     #: The bounds of one model call that reads the literature (screening, a card, an appraisal, the
     #: concept and quote checks): the reply limit with its reasoning, the reasoning effort, the
