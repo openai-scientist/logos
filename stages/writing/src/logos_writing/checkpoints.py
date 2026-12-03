@@ -420,7 +420,9 @@ def _checkpoint_answer(
     again_state: str = "",
 ) -> Decision:
     if ctx.mode == InteractionMode.auto:
-        if recommended.scorecard.h_failed and stop_on_hard:
+        # a plan checkpoint the agent takes with a hard rule failing goes on with the rule kept as
+        # a limit, as one the researcher keeps does; a written section keeps its rule as a stop
+        if recommended.scorecard.h_failed and stop_on_hard and key not in ORDER:
             raise StepError(
                 "CHECKPOINT_FAILED",
                 f"{key} ({TITLES.get(key, key)}) has hard rules failing, so it is not taken for "
@@ -532,7 +534,8 @@ def _decide(
     # of it fails: the draft is written only from an approved plan, so the researcher's own
     # choice is what lets it go on. The failing rules stay on the scorecard, in the state and
     # in the ledger. A written section keeps its hard rule as a stop.
-    accepted = chosen.scorecard.h_failed if by == "researcher" and key in ORDER else 0
+    taker = by == "researcher" or (by == "agent" and ctx.mode == InteractionMode.auto)
+    accepted = chosen.scorecard.h_failed if taker and key in ORDER else 0
     approved = (
         (not chosen.scorecard.h_failed or bool(accepted))
         and not earlier

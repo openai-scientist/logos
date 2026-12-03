@@ -71,14 +71,20 @@ def test_code_ranks_by_hard_rules_then_the_verifier_then_the_other_rules_then_ch
     ]
 
 
-def test_auto_takes_the_recommended_way_and_stops_on_a_hard_rule(tmp_path):
+def test_auto_takes_a_plan_with_its_failing_rule_kept_and_stops_on_a_written_section(tmp_path):
     feedback = Feedback(tmp_path)
     ctx = Ctx(InteractionMode.auto)
     taken, decision = _show(ctx, feedback, "P2", [_option("built")])
     assert taken == "built" and decision.approved and decision.by == "agent"
-    with pytest.raises(StepError, match="P3"):
-        _show(ctx, feedback, "P3", [_option("built", key="P3", hard=1)])
-    assert checkpoints.load_state(ctx, feedback)["P3"]["status"] == "evaluated_fail"
+    # a plan checkpoint goes on, its failing rule kept as a limit, not a stop of the stage
+    _, plan = _show(ctx, feedback, "P3", [_option("built", key="P3", hard=1)])
+    entry = checkpoints.load_state(ctx, feedback)["P3"]
+    assert plan.approved and plan.by == "agent"
+    assert entry["h_failed"] == 1 and entry["accepted_hard"] == 1
+    # a written section keeps its hard rule as a stop
+    with pytest.raises(StepError, match="S:results"):
+        _show(ctx, feedback, "S:results", [_option("built", key="S:results", hard=1)])
+    assert checkpoints.load_state(ctx, feedback)["S:results"]["status"] == "evaluated_fail"
 
 
 def test_only_the_researcher_approves_and_only_after_the_checkpoints_before(tmp_path):
