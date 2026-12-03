@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment
@@ -32,7 +33,7 @@ from logos_engine.decisions import of_workspace
 from logos_engine.harness import Workspace
 from logos_engine.jobs import NO_RUNNER
 
-from logos_execution import handoff, rivals, search, tree
+from logos_execution import handoff, quantity, rivals, search, tree
 from logos_execution.data.results import FORK, program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.names import ENGINE_KEY, TREE
@@ -77,6 +78,9 @@ SAME_FAILURE = "same_failure_twice"
 NO_RUNNER_REASON = "no_runner"
 NO_RUNNER_ERROR = "no runner online to run own code"
 NO_RUNNER_LIMIT = "own-code approaches not tried: no runner online"
+STOPPED = "the Engineer stopped the investigation"
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
+_EMPTY_PARENS = re.compile(r"\s*\(\s*[,;\s]*\)")  # what a removed reference leaves behind
 _MAX_MEANING = 80
 
 # -- running a node --------------------------------------------------------------------------------
@@ -128,6 +132,8 @@ def _record_estimate(node: dict[str, Any], estimate: dict[str, Any], p_value: fl
     if p_raw is None or not all(isinstance(kept[k], int | float) for k in kept):
         _fail(node, "no usable estimate")
         return
+    if isinstance(estimate.get("metric"), str):
+        kept["metric"] = estimate["metric"]  # what the family's number is; code returns none
     node.update(ok=True, error=None, reason=None, cause=None, estimate=kept, p_raw=float(p_raw))
 
 
@@ -160,7 +166,16 @@ def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
         for d in result.get("diagnostics") or []
         if isinstance(d, dict) and d.get("bad")
     ]
-    node["diagnostics"] = {"flagged": len(bad)}
+    node["diagnostics"] = {
+        "flagged": len(bad),
+        "checks": [
+            {k: d.get(k) for k in ("check", "value", "bad", "measures")}
+            for d in result.get("diagnostics") or []
+            if isinstance(d, dict)
+        ],
+    }
+    node["se_method"] = result.get("se_method")
+    node["family_used"] = result.get("fallback")
     # a fit that did not converge or separated gives no estimate to read; other flagged checks
     # only qualify one
     if unusable := next((c for c in bad if c in UNUSABLE_CHECKS), None):
@@ -241,7 +256,9 @@ def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool
     if _job_failed(node, ran):
         return
     _state_empty_rows(ws, node["hypothesis_id"], ran)
-    _record_estimate(node, ran["estimate"], None)
+    _record_estimate(node, ran["estimate"], ran["estimate"].get("p_value"))
+    if ran["estimate"].get("p_value") is not None:
+        node["p_from_code"] = True
 
 
 def _public(ws: Workspace, node_id: str) -> dict[str, Any]:
@@ -287,6 +304,11 @@ def _execute(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
         _fail(node, f"{type(error).__name__} in the tree step")
     node["ran"] = True
     node["at"] = now()
+    if node["ok"]:
+        try:
+            node["quantity"] = _quantity(ws, node)
+        except Exception:  # noqa: BLE001  # a node that computed keeps its estimate without it
+            node["quantity"] = None
     if node["kind"] == DEBUG and not node["ok"] and node["reason"] is None:
         parent = tree.node_of(tree.state(ws), node["parent_id"]) if node["parent_id"] else None
         if parent is not None and parent["error"] and parent["error"] == node["error"]:
@@ -295,6 +317,15 @@ def _execute(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     if node["reason"] == NO_RUNNER_REASON:
         _state_no_runner(ws)
     _announce(ctx, ws, node["node_id"])
+
+
+def _quantity(ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
+    """What the node's estimate is (see ``quantity``): read from the program it ran, the code it
+    ran and the rows it read."""
+    hypothesis = _hypothesis(ws, node["hypothesis_id"])
+    program = dict(node["program"] or hypothesis["program"])
+    dictionary = (ws.get("snapshot") or {}).get("dictionary") or []
+    return quantity.of_node(node, program, tree.state(ws)["rows"], dictionary)
 
 
 def _no_runner(found: dict[str, Any]) -> bool:
@@ -365,6 +396,7 @@ def analyze_node(
     parent_id: str | None = None,
     extra_columns: tuple[str, ...] = (),
     fork: str | None = None,
+    estimand: str = "",
 ) -> dict[str, Any]:
     """One analysis of the Engineer on the exploration rows as a node of the tree, run at once:
     the plan's program through the registry when ``code`` is None, else its own code. With
@@ -455,6 +487,7 @@ def analyze_node(
             code=code,
             code_sha256=digest,
             note=note,
+            estimand=estimand,
             extra_columns=list(dict.fromkeys(extra_columns)),
             input_version=INPUT_VERSION,
         )
@@ -470,6 +503,18 @@ def end_tree(ws: Workspace, reason: str = "") -> None:
         found["limits"].append(f"the tree ended: {reason}")
     found["ended"] = now()
     tree.save(ws, found)
+
+
+def state_stop(ws: Workspace, note: str) -> None:
+    """The Engineer's own account of why it stopped, as a limit the package states; a stop with no
+    account says so, so a reader never takes the silence for a check."""
+    found = tree.state(ws)
+    said = " ".join(_EMPTY_PARENS.sub("", _REF.sub("", note)).split())
+    said = said or "no reason for stopping was given"
+    limit = f"the Engineer stopped the investigation: {said}"
+    if not any(x.startswith(STOPPED) for x in found["limits"]):  # a resumed run states it once
+        found["limits"].append(limit)
+        tree.save(ws, found)
 
 
 def start_tree(ctx: RunContext, ws: Workspace) -> None:

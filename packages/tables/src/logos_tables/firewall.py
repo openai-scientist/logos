@@ -58,6 +58,7 @@ _LEVEL_OPS = (
     "balance",
     "positivity",
     "missing_by",
+    "spread",
 )
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
@@ -728,6 +729,14 @@ def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[st
     ``args`` or ``DEFAULT_MIN_CELL``, whichever is larger. An answer that breaks a rule is
     replaced by an error answer that names no cell; a clean answer comes back unchanged."""
     return _screened(frame, op, args, (_UNLISTED.get(op) or OPS[op])(frame, args))
+
+
+def screen_answer(
+    frame: pd.DataFrame, op: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
+    """``answer`` of ``op``, which a caller computed over ``frame`` itself, under the rules of
+    ``screened_call``: the answer, or ``WITHHELD`` when it names a cell or level the rules keep."""
+    return _screened(frame, op, args, answer)
 
 
 def _screened(

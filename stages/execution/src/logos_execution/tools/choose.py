@@ -14,11 +14,13 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
+from collections import Counter
 from typing import Any
 
 from logos_contract.base import Severity
 from logos_engine import AskOption, Tool, observe
 from logos_engine.answering import OptionSets
+from logos_engine.ask_text import with_background
 from logos_engine.context import Answer, RunContext
 from logos_engine.harness import (
     Actor,
@@ -43,6 +45,8 @@ TOOL = "choose_findings"
 MAX_CHOSEN, MAX_LISTED = 2, 6
 NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
+#: The most characters of the Engineer's reasons on the card; the rest is in the background.
+_CARD_REASONS = 170
 _REASONS_MAX = 400
 
 
@@ -50,25 +54,53 @@ _REASONS_MAX = 400
 OBJECT, REVIEW_CHARS = "exploration", 60_000
 #: The most risks the question names.
 MAX_RISKS = 3
+#: The most characters of one node's code the reader is given.
+CODE_CHARS = 2_500
 REVIEW_DUTY = (
     "Read the exploration round before the researcher chooses findings: the nodes of the tree with "
     "their estimates, the contrasts (the range of estimates of each hypothesis, the nodes whose "
     "sign is not the planned one, and the covariates each node keeps, drops or adds), and the "
-    "Engineer's proposal with its reasons. Look for: an estimate that changes sign or size between "
+    "Engineer's proposal with its reasons. Each node carries its quantity: the metric or the "
+    "expression its code returns and its formula, the reference group, the rows and the basis of "
+    "its p value; the code of each offered node follows. Look "
+    "for: a proposal or a reason that names a different quantity than the node returns (a "
+    "difference between groups where the code returns the slope of one group, or a population the "
+    "node did not read); an estimate that changes sign or size between "
     "nodes while the reasons treat the direction as settled or call it unstable without saying "
     "which covariate moves it; a covariate that moves the estimate and was never examined on "
     "its own; reasons that claim more than the nodes support; a finding offered that rests on "
     "one node or one adjustment. Say what the researcher should weigh; do not say what to choose."
 )
-_REVIEW_TAXONOMY = {"unexplained_change", "unexamined_covariate", "overclaim", "thin_support"}
+_REVIEW_TAXONOMY = {
+    "unexplained_change",
+    "unexamined_covariate",
+    "overclaim",
+    "thin_support",
+    "quantity_mismatch",
+}
 
 
 def _exploration(args: ChooseArgs) -> Any:
     def render(ws: Workspace) -> dict[str, Any] | None:
         shown = tree.research_tree(ws)
+        stored = {n["node_id"]: n for n in tree.state(ws)["nodes"]}
         return {
+            # the code of each offered node, bounded: the quantity it returns is read from it
+            "code_of_offered": {
+                n["node_id"]: stored[n["node_id"]]["code"][:CODE_CHARS]
+                for n in kept_nodes(ws)
+                if (stored.get(n["node_id"]) or {}).get("code")
+            },
             "nodes": [
-                {"node_id": n["node_id"], "status": n["status"], "line": n.get("line")}
+                {
+                    "node_id": n["node_id"],
+                    "hypothesis_id": n.get("hypothesis_id"),
+                    "status": n["status"],
+                    "line": n.get("line"),
+                    "estimate": n.get("estimate"),
+                    "p_bh": n.get("p_bh"),
+                    "quantity": n.get("quantity"),
+                }
                 for n in shown["nodes"]
             ],
             "contrasts": shown.get("contrasts") or [],
@@ -150,11 +182,28 @@ def _cut(text: str) -> str:
     return kept
 
 
-def node_line(i: int, node: dict[str, Any], lang: str) -> str:
+def _card_reasons(reasons: str) -> str:
+    """The reasons on the card: the whole text when it fits, else the words that fit."""
+    text = " ".join(str(reasons).split())
+    if len(text) <= _CARD_REASONS:
+        return text
+    return text[: _CARD_REASONS - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
+def card_line(ws: Workspace, node: dict[str, Any], lang: str) -> str:
+    """The node's line for the card the researcher reads: the quantity in a few words and no test
+    of the p-value; both are whole in the background."""
+    stored = tree.node_of(tree.state(ws), node["node_id"])
+    if stored is None:
+        return node.get("line") or node["node_id"]
+    return tree.line_of(node, stored, lang, full=False)
+
+
+def node_line(i: int, node: dict[str, Any], lang: str, line: str | None = None) -> str:
     """One option of the question: the node's line, which already carries its estimate, interval,
     rows and the p adjusted over the whole tree as the tree computed them (``tree.line_of``). A
     line with an estimate is not cut, so no number is lost; one without is."""
-    line = node.get("line") or node["node_id"]
+    line = line or node.get("line") or node["node_id"]
     return say("choose_node_bare", lang, i=i, line=line if node.get("estimate") else _cut(line))
 
 
@@ -195,6 +244,37 @@ def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
     )
 
 
+def _background(
+    ws: Workspace,
+    nodes: list[dict[str, Any]],
+    risks: list[dict[str, Any]],
+    proposed: list[int],
+    reasons: str,
+) -> str:
+    """What stays with the record beside the card: the reader's risks and the proposal's reasons in
+    full, each offered node's whole line (its quantity, the test of its p-value and the Engineer's
+    note) and the computed nodes that are not offered."""
+    lang = ws.ctx.language
+    lines = []
+    if shown_risks := [_cut(r["failure_scenario"] or r["evidence"]) for r in risks[:MAX_RISKS]]:
+        lines.append(say("choose_risks", lang, risks=" | ".join(shown_risks)))
+    lines += [say("choose_node_bare", lang, i=i, line=n["line"]) for i, n in enumerate(nodes, 1)]
+    if _card_reasons(reasons) != " ".join(str(reasons).split()):
+        lines.append(
+            say(
+                "choose_proposal" if proposed else "choose_proposal_none",
+                lang,
+                picks=", ".join(str(i) for i in proposed),
+                reasons=reasons,
+            )
+        )
+    if also := tree.explanatory(ws, [n["node_id"] for n in nodes]):
+        lines.append(say("choose_also", lang))
+        lines += [say("choose_also_node", lang, line=n["line"]) for n in also]
+    lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
+    return "\n".join(lines)
+
+
 def _text(
     ws: Workspace,
     nodes: list[dict[str, Any]],
@@ -208,23 +288,30 @@ def _text(
     counts = shown["counts"]
     tests = shown["multiplicity"]["tests"]
     lines = []
-    if shown_risks := [_cut(r["failure_scenario"] or r["evidence"]) for r in risks[:MAX_RISKS]]:
-        lines.append(say("choose_risks", lang, risks=" | ".join(shown_risks)))
+    if risks:
+        kinds = Counter(r["category"] for r in risks[:MAX_RISKS])
+        lines.append(
+            say(
+                "choose_risks_card",
+                lang,
+                n=sum(kinds.values()),
+                categories=", ".join(f"{k} {v}" if v > 1 else k for k, v in kinds.items()),
+            )
+        )
     lines.append(say("choose_decision", lang))
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
-    lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
-    lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
+    lines += [node_line(i, n, lang, card_line(ws, n, lang)) for i, n in enumerate(nodes, start=1)]
     lines.append(
         say(
             "choose_proposal" if proposed else "choose_proposal_none",
             lang,
             picks=", ".join(str(i) for i in proposed),
-            reasons=_cut(reasons),
+            reasons=_card_reasons(reasons),
         )
     )
     lines.append(say("choose_retry" if retry else "choose_type_hint", lang))
-    return "\n".join(lines)
+    return with_background("\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
 
 
 def _ask(

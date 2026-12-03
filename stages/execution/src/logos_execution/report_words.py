@@ -1222,6 +1222,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "A reader of the exploration flagged, as a reading and not a computed result: {risks}.",
         "Một người đọc phần khám phá lưu ý, đây là cách đọc chứ không phải kết quả tính: {risks}.",
     ),
+    "choose_risks_card": (
+        "A reader flagged {n} risks, a reading and not a result ({categories}); in full beside "
+        "this question.",
+        "Một người đọc lưu ý {n} rủi ro, đây là cách đọc chứ không phải kết quả ({categories}); "
+        "đủ nội dung kèm theo câu hỏi này.",
+    ),
     "choose_counts": (
         "The search tried {tried} directions on the exploration rows; {tests} tests were "
         "corrected together (Benjamini-Hochberg).",
@@ -1241,6 +1247,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "khác và không phải phép tính lại độc lập.",
     ),
     "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
+    "choose_also": (
+        "Also computed on the exploration rows, not offered to confirm; they check or explain the "
+        "findings above:",
+        "Cũng đã tính trên các dòng khám phá, không đưa ra để xác nhận; chúng kiểm tra hoặc giải "
+        "thích các phát hiện ở trên:",
+    ),
+    "choose_also_node": ("- {line}", "- {line}"),
     "choose_best_held_out_fit": (
         "Best node of {hid}: {node}, the one with the lowest held-out loss among the nodes whose "
         "held-out fit was computed.",

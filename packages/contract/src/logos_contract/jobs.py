@@ -481,8 +481,9 @@ BundleErrorType = Literal[
 
 
 class BundleEstimate(ContractModel):
-    """The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no
-    p-value, so an answer on the exploration rows cannot be read as a test."""
+    """The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals and, when its
+    analyze returned one, the p-value of the bundle's own test. An answer on the exploration rows
+    is exploratory whatever its p-value."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -492,6 +493,7 @@ class BundleEstimate(ContractModel):
     ci90_low: float
     ci90_high: float
     n_used: int = Field(ge=0)
+    p_value: float | None = Field(default=None, ge=0, le=1, exclude_if=lambda value: value is None)
 
 
 #: The hooks a search bundle must define; a bundle that lacks one names it in its failure.

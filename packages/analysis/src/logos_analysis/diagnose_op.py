@@ -163,15 +163,19 @@ def _analysis(
     return analysis, a, n_rows
 
 
+def _answer(key: str, analysis: Analysis, a: DiagnoseArgs, n_rows: int, body: Any) -> Any:
+    try:
+        return {key: {**body(analysis, a), "n_rows": n_rows}}
+    except NotComputedError as error:
+        return {key: {"reason": error.reason, "n_rows": n_rows}}
+
+
 def _run(key: str, frame: pd.DataFrame, args: dict[str, Any], blind: bool, body: Any) -> Any:
     found = _analysis(key, frame, args, blind)
     if isinstance(found, dict):
         return found
     analysis, a, n_rows = found
-    try:
-        return {key: {**body(analysis, a), "n_rows": n_rows}}
-    except NotComputedError as error:
-        return {key: {"reason": error.reason, "n_rows": n_rows}}
+    return _answer(key, analysis, a, n_rows, body)
 
 
 # -- leverage ----------------------------------------------------------------------------------
@@ -324,3 +328,28 @@ def _form(analysis: Analysis, a: DiagnoseArgs) -> dict[str, Any]:
 
 def form(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str, Any]:
     return _run("form", frame, args, False, _form)
+
+
+# -- on an analysis already prepared -------------------------------------------------------------
+
+KINDS = ("leverage", "residuals", "influence", "spread", "form")
+
+
+def on_analysis(kind: str, analysis: Analysis, min_cell: int = DEFAULT_MIN_CELL) -> dict[str, Any]:
+    """The answer of ``kind`` for an analysis the caller prepared on rows it may read, in the form
+    of the table operation. The caller owns which rows those are: the operations above answer on
+    the exploration part only because the table gives them the split. The answer holds no row,
+    but the caller still passes it through the firewall's key check (``screen_answer``)."""
+    bodies = {
+        "leverage": _leverage,
+        "residuals": _residuals,
+        "influence": _influence,
+        "spread": _spread,
+        "form": _form,
+    }
+    if kind not in bodies:
+        raise ValueError(f"unknown diagnostic {kind!r}; the kinds are {', '.join(KINDS)}")
+    if analysis.row.family not in (LINEAR, LOGISTIC):
+        return {kind: {"reason": UNSUPPORTED, "n_rows": len(analysis.frame)}}
+    args = DiagnoseArgs(program={}, card={}, min_cell=min_cell)
+    return _answer(kind, analysis, args, len(analysis.frame), bodies[kind])

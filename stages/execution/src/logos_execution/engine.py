@@ -54,7 +54,16 @@ from logos_engine.harness.journal import Journal
 from logos_engine.harness.spec import HarnessSettings
 from pydantic import BaseModel, Field
 
-from logos_execution import assembly, explore, judging, names, programs, search, tree
+from logos_execution import (
+    assembly,
+    explore,
+    investigation,
+    judging,
+    names,
+    programs,
+    search,
+    tree,
+)
 from logos_execution.assembly import SessionEnd
 from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
@@ -118,18 +127,24 @@ planned forks are a starting point. The tree's "contrasts" give the range of eac
 estimates, the nodes whose sign is not the planned one, and the covariates each node keeps, drops
 or adds. When the sign or the size moves between nodes, ask which covariate does it and why, and
 test that reading: analyze with your own code stratifies by a categorical column or refits with
-one covariate at a time, and describe shows the estimate per level of a column or the shape of a
-distribution on the exploration rows. An estimate that moves with one covariate is a finding for
-the researcher in its own right; say what moves it and how sure that reading is. Lock checks and
-confirmation receipts belong to the confirm round. Use analyze with the fork name to run a
-planned comparison when it can distinguish explanations. Read the tree between calls and end with
-choose_findings, once,
-with your proposal of 0 to 2 findings and your reasons. Their reply is the choice, never your
-proposal. Before you choose, look at what the choice rests on. When it rests on a fact only the
-researcher knows (the plan's decisions show which records come from a source or the researcher and
-which are only proposed), such as when a column was recorded that moves the estimate, put that
-question with ask_researcher first and weigh the answer; do not propose stopping for a question
-you never put.
+one covariate at a time, and describe shows the estimate per level of a column, the difference
+between levels with its interval, or the shape of a distribution on the exploration rows; diagnose
+reads the leverage, residuals, influence, spread and functional form of a hypothesis's program.
+Every result names the quantity it returns: for your own code say in estimand what your analyze
+returns (the term or contrast, its reference group, its population), and code records the
+expression it returns beside your words. The object "investigation" lists, for each hypothesis, the
+results so far with their quantities, the checks computed, the plan's comparisons and rivals with
+what each predicts and whether a node ran it, and the limits of the table. An estimate that moves
+with one covariate is a finding for the researcher in its own right; say what moves it and how sure
+that reading is. Lock checks and confirmation receipts belong to the confirm round. Use analyze
+with the fork name to run a planned comparison when it can distinguish explanations. Read the tree
+between calls and end with choose_findings, once, with your proposal of 0 to 2 findings and your
+reasons. Their reply is the choice, never your proposal. Before you choose, look at what the
+choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
+which records come from a source or the researcher and which are only proposed), such as when a
+column was recorded that moves the estimate, put that question with ask_researcher first and weigh
+the answer; do not propose stopping for a question you never put. In note of finish, say what you
+checked and why you stop.
 
 Write every sentence for the researcher in the run language, with a number only as a {{ref:...}}
 mark. When a tool refuses with a reason, act on that reason. Finish with reason "done" when the
@@ -147,8 +162,9 @@ class Ended(BaseModel):
     note: str = Field(
         "",
         max_length=800,
-        description="What is left open or why you cannot go on, in the language of the run; a "
-        "number only as a {{ref:...}} mark. Required unless the reason is done.",
+        description="What you checked and why you stop (done), what is left open (open) or why "
+        "you cannot go on (cannot), in the language of the run; a number only as a {{ref:...}} "
+        "mark. Required unless the reason is done.",
     )
 
 
@@ -205,12 +221,19 @@ def _task(ctx: RunContext, ws: Workspace) -> str:
         'This is an explore round. Read "plan" with key "hypotheses" and with key "robustness" '
         "for the planned comparisons, then investigate on the exploration rows. The question to "
         "answer is why the estimate changes across analyses; the planned comparisons are where "
-        "to start, and what you find beyond them is the point."
+        "to start, and what you find beyond them is the point. Read the object investigation: "
+        "it holds the results so far and the limits of the table beside each hypothesis."
         if tree.explore_round(ws)
         else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )
     ids = ", ".join(h["id"] for h in plan_of(ws).hypotheses)
-    return f"The language of the run is {language}. The plan names {ids}. {instructions}"
+    head = ""
+    if tree.explore_round(ws):
+        try:
+            head = "\n\n" + investigation.task_head(ws)
+        except Exception:  # noqa: BLE001 - facts that cannot be read leave the task without them
+            head = ""
+    return f"The language of the run is {language}. The plan names {ids}. {instructions}{head}"
 
 
 async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:
@@ -270,6 +293,8 @@ async def run_session(ctx: RunContext) -> StepResult:
     await asyncio.to_thread(judging.finish_derivation, ctx, ws)
     if explore_open(ws):
         explore.end_tree(ws, f"the session ended: {end.reason}")
+    elif tree.explore_round(ws) and end.reason == assembly.DONE:
+        explore.state_stop(ws, end.note)
     trace = trace_of(ctx, AGENT)
     if trace is not None:
         ctx.write(names.TRACE_FILE, trace.model_dump(mode="json"))
