@@ -43,6 +43,10 @@ AGENT_QUESTIONS = "agent_questions"
 DONT_KNOW = "dont_know"
 _DONT_KNOW_LABEL = "I don't know"
 _DONT_KNOW_DOES = "The study goes on without this answer and states the gap."
+#: The answer code adds to a question the agent leaves open, beside "I do not know".
+LEAVE_TO_AGENT = "leave_to_agent"
+_LEAVE_LABEL = "Leave it to the agent to decide with its tools"
+_LEAVE_DOES = "The agent decides with its tools and says in its finish note what it chose."
 #: The actions whose decision is the researcher's commitment: code asks them, never the agent.
 COMMITMENTS = frozenset({ActionGroup.pinned, ActionGroup.acceptance, ActionGroup.unseal})
 _SPACE = re.compile(r"\s+")
@@ -152,6 +156,10 @@ def _shape(p: _Put) -> str | None:
     if n == 1 or n > 3:
         return f"{n} options: give two or three, or none for an open question"
     ids = [o.id for o in p.args.options]
+    if len(set(ids)) != len(ids) or {"other", DONT_KNOW, LEAVE_TO_AGENT} & set(ids):
+        return "the ids of the options are distinct and none is 'other', 'dont_know' or " + (
+            "'leave_to_agent' (code adds those)"
+        )
     if p.args.recommended and p.args.recommended not in ids:
         return "the recommended id is not one of the options"
     return None
@@ -230,6 +238,12 @@ def _ask_of(args: AskResearcherArgs) -> Ask:
         label=args.dont_know_label.strip() or _DONT_KNOW_LABEL,
         description=_DONT_KNOW_DOES,
     )
+    open_question = not own
+    if open_question:
+        # an open question still needs two answers; the researcher types theirs under 'other'
+        own = [
+            AskOption(id=LEAVE_TO_AGENT, label=_LEAVE_LABEL, description=_LEAVE_DOES),
+        ]
     if args.recommended:
         own.sort(key=lambda o: o.id != args.recommended)
     options = tuple(own if len(own) == 3 else [*own, unknown])
@@ -240,7 +254,7 @@ def _ask_of(args: AskResearcherArgs) -> Ask:
         recommended=args.recommended or options[0].id,
         why=args.why_researcher.strip(),
         sealed=not args.recommended,
-        open=not own,
+        open=open_question,
         as_written=True,
     )
 
