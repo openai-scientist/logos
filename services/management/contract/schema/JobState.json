@@ -1050,6 +1050,22 @@
     "Split": {
       "description": "Rows split once, before anyone looks at relations between variables. A split by unit draws\nonce per unit of ``unit_column``, so no unit has rows in two parts.",
       "properties": {
+        "copy_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "identity",
+                "pattern"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Copy Rule"
+        },
         "exploration_fraction": {
           "exclusiveMaximum": 1,
           "minimum": 0,

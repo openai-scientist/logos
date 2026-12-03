@@ -163,6 +163,9 @@ class Split(ContractModel):
 
     method: Literal["random_rows", "by_unit"] = "random_rows"
     unit_column: str | None = None  # the column of the units; set when the method is by_unit
+    # the rule that drew rows of a copy together: "identity" (exact duplicates only); a split that
+    # names none was drawn with "pattern" (a shared pattern of covariates) and is rebuilt that way
+    copy_rule: Literal["identity", "pattern"] | None = None
     seed: int
     exploration_fraction: float = Field(ge=0, lt=1)  # 0 when the run keeps no exploration rows
     n_exploration: int = Field(ge=0)

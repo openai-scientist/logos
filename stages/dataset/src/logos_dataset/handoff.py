@@ -27,7 +27,7 @@ from logos_engine import StepError, research_ledger
 from logos_engine.harness import Workspace
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
-from logos_tables.split import split_seed
+from logos_tables.split import split_copy_rule, split_seed
 
 from logos_dataset import (
     card_lines,
@@ -163,6 +163,7 @@ def _run_split(ws: Workspace) -> Split | None:
     return Split(
         method=stored["method"],
         unit_column=stored.get("unit_column"),
+        copy_rule=split_copy_rule(stored),
         seed=split_seed(sha),
         exploration_fraction=stored["fractions"].get("exploration", 0.0),
         n_exploration=published["parts"].get("exploration", 0),

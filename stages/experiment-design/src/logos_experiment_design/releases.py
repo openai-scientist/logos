@@ -36,6 +36,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from logos_tables.split import split_copy_rule
 from logos_tables.tiers import tier_of
 
 from logos_experiment_design import programs
@@ -138,6 +139,7 @@ def rows_arg(ws: Workspace) -> dict[str, Any] | None:
         "seed_sha256": _primary_source(ws).get("sha256"),
         "fractions": dict(split["fractions"]),
         "parts": released_parts(ws),
+        "copy_rule": split_copy_rule(split),
         **({"unit_column": unit} if unit else {}),
         **({"outcomes": list(split["outcomes"])} if split.get("outcomes") else {}),
     }

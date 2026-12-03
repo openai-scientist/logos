@@ -230,6 +230,7 @@ class BundleSplit(ContractModel):
     fractions: dict[str, float]
     unit_column: str | None = None
     outcomes: list[str] = []
+    copy_rule: str | None = None  # the rule that drew the split; absent: the legacy rule
 
 
 class BundleControl(ContractModel):

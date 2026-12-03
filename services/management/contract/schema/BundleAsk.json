@@ -108,6 +108,18 @@
     "BundleSplit": {
       "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
       "properties": {
+        "copy_rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Copy Rule"
+        },
         "fractions": {
           "additionalProperties": {
             "type": "number"

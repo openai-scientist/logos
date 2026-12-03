@@ -37,7 +37,7 @@ from logos_tables.ops import (
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, TOO_FEW_VALUES, UNKNOWN_COLUMN, Rows, _part_rows
 from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
-from logos_tables.split import split_digests, split_labels
+from logos_tables.split import LEGACY_COPY_RULE, split_digests, split_labels
 from logos_tables.tiers import (
     COUNTS_EVERY_ROW,
     OUTCOME_BEFORE_UNSEAL,
@@ -465,6 +465,7 @@ def split_mismatches(frame: pd.DataFrame, ask: TableAsk) -> list[bool]:
                     None if unit is None else frame[unit],
                     frame,
                     list(spec.get("outcomes") or []),
+                    str(spec.get("copy_rule") or LEGACY_COPY_RULE),
                 )
             except (KeyError, TypeError, ValueError, ZeroDivisionError):
                 drawn[key] = True

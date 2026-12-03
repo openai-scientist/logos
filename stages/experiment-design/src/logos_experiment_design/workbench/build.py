@@ -1021,7 +1021,7 @@ def _exploration_estimate(
         "card": card.model_dump(mode="json"),
         "split": {
             k: split[k]
-            for k in ("seed_sha256", "fractions", "unit_column", "outcomes")
+            for k in ("seed_sha256", "fractions", "unit_column", "outcomes", "copy_rule")
             if k in split
         },
         "seed": ctx.settings.golden_seed,

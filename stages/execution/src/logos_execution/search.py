@@ -43,6 +43,7 @@ from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace, requests
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
+from logos_tables.split import split_copy_rule
 
 from logos_execution.data import tables
 from logos_execution.names import ENGINE_KEY
@@ -461,6 +462,7 @@ def _request(
             fractions=fractions,
             unit_column=tables.split_unit(snapshot),
             outcomes=list(snapshot.split.get("outcomes") or []),
+            copy_rule=split_copy_rule(snapshot.split),
         ),
         purpose=purpose,  # type: ignore[arg-type]  # one of the three purposes
         folds=settings.search_folds,

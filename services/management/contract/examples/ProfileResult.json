@@ -31,6 +31,7 @@
     "warnings": []
   },
   "split": {
+    "copy_rule": null,
     "exploration_fraction": 0.3,
     "mask_sha256": null,
     "method": "random_rows",

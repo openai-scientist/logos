@@ -141,6 +141,27 @@ def test_a_shared_pattern_under_distinct_ids_is_not_a_copy():
     assert (drawn[n:] == drawn[:300]).all()
 
 
+def test_a_split_stored_without_a_copy_rule_rebuilds_to_its_digest_and_a_new_one_names_it(options):
+    rng = np.random.default_rng(3)
+    n = 4000
+    latent = rng.integers(0, 8, n)
+    frame = pd.DataFrame(
+        {f"c{j}": np.where(rng.random(n) < 0.6, latent, rng.integers(0, 8, n)) for j in range(5)}
+    )
+    frame.insert(0, "machine_tag", np.arange(n))
+    frame["y"] = rng.normal(size=n)
+    sha = "ab" * 32
+    stored = {"fractions": THREE_WAY, "outcomes": ["y"], "method": "random_rows"}
+    # the digest a split of this table was stored with before the identity rule: pattern copies
+    legacy = split_labels(n, sha, THREE_WAY, None, frame, ["y"], "pattern")
+    identity = split_labels(n, sha, THREE_WAY, None, frame, ["y"])
+    assert mask_digest(legacy) != mask_digest(identity)  # positive control: the rules differ here
+    assert mask_digest(snapshot_labels(frame, stored, sha)) == mask_digest(legacy)
+    named = {**stored, "copy_rule": "identity"}
+    assert mask_digest(snapshot_labels(frame, named, sha)) == mask_digest(identity)
+    assert make_split(sha, n, options, None, frame).copy_rule == "identity"
+
+
 def _copies_with_outcome(changed: bool) -> pd.DataFrame:
     """A table with copies; an outcome that is the same in a copy, or that differs in every copy."""
     frame = _with_copies()
@@ -187,12 +208,13 @@ def test_the_same_file_and_seed_give_the_same_part_in_every_run_and_row_order():
 def test_a_snapshot_split_labels_the_rows_as_the_stages_do():
     frame = _people()
     sha = "ab" * 32
-    by_unit = {"method": "by_unit", "unit_column": "subject", "fractions": THREE_WAY}
+    new = {"copy_rule": "identity", "fractions": THREE_WAY}  # a split of today names its rule
+    by_unit = {"method": "by_unit", "unit_column": "subject", **new}
     assert np.array_equal(
         snapshot_labels(frame, by_unit, sha),
         split_labels(len(frame), sha, THREE_WAY, frame["subject"], frame),
     )
-    rows = {"method": "random_rows", "unit_column": "subject", "fractions": THREE_WAY}
+    rows = {"method": "random_rows", "unit_column": "subject", **new}
     assert np.array_equal(
         snapshot_labels(frame, rows, sha), split_labels(len(frame), sha, THREE_WAY, None, frame)
     )

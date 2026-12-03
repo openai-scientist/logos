@@ -40,6 +40,7 @@ from logos_tables.recipe import RecipeError, kept_words
 from logos_tables.split import (
     CONFIRMATION,
     EXPLORATION,
+    LEGACY_COPY_RULE,
     split_digests,
     split_labels,
     split_seed,
@@ -131,6 +132,7 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
             None if unit is None else frame[unit],
             frame,
             ask.split.outcomes,
+            ask.split.copy_rule or LEGACY_COPY_RULE,
         )
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return _not_computed("split_mismatch", "split_differs")

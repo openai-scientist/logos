@@ -307,6 +307,7 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         | {
             "required_n": split.get("required_n"),
             "unit_column": split.get("unit_column"),
+            "copy_rule": split.get("copy_rule"),
             "analysis_unit": split.get("analysis_unit"),
             "outcomes": split.get("outcomes") or [],
         },

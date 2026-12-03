@@ -26,6 +26,7 @@ from logos_engine.harness.spec import WORK
 from logos_tables.firewall import WITHHELD, answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.recipe import kept_words
+from logos_tables.split import split_copy_rule
 from logos_tables.tiers import (
     MAX_BEFORE_UNSEAL,
     REFUSED_BEFORE_UNSEAL,
@@ -183,6 +184,7 @@ def run_split(ws: Workspace) -> dict[str, Any] | None:
         "fractions": split["fractions"],
         "unit_column": split.get("unit_column"),
         "outcomes": list(split.get("outcomes") or []),
+        "copy_rule": split_copy_rule(split),
     }
 
 

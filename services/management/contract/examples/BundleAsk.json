@@ -17,6 +17,7 @@
   "outcome": null,
   "purpose": "explore",
   "split": {
+    "copy_rule": null,
     "fractions": {
       "exploration": 0.3
     },

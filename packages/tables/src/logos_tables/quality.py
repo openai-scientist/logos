@@ -95,14 +95,16 @@ def copy_classes(
     frame: pd.DataFrame,
     leave_out: Sequence[str] = (),
     min_filled_share: float = DEFAULT_MIN_FILLED_SHARE,
+    keep_unique: bool = True,
 ) -> np.ndarray | None:
     """The class of every row among the rows identical in every column but ``leave_out`` (the
     outcomes), numbered in order of first appearance; None when the table repeats no rows above
     chance. Row identifiers and unique columns are compared like any other: rows that differ in a
     row id or a unit key are distinct records whatever else they share, and only an exact
     duplicate is a copy. A table whose rows repeat only by chance (a survey of short items) has no
-    copies to keep together."""
-    codes = _pattern_codes(frame, leave_out, keep_unique=True)
+    copies to keep together. ``keep_unique`` false drops the columns that differ on every row, as
+    splits stored before the identity rule were drawn."""
+    codes = _pattern_codes(frame, leave_out, keep_unique=keep_unique)
     if codes is None or _repeats_above_chance(_mostly_filled(codes, min_filled_share)) == 0:
         return None
     return pd.DataFrame(codes).groupby(list(range(codes.shape[1])), sort=False).ngroup().to_numpy()
