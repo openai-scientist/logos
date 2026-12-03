@@ -191,3 +191,11 @@ def test_two_paths_with_one_coefficient_differ_when_one_counts_measurements_and_
         _estimate(120), _estimate(120), 1e-6, {"n_rows": 120}, {"n_rows": 120}
     )
     assert plain["status"] == EQUAL and "unit" not in {f["field"] for f in plain["fields"]}
+
+
+def test_two_codes_with_one_estimate_and_interval_agree_whatever_test_gave_each_p():
+    # a t test against a normal test: the same value, intervals and rows, a different p
+    t_test = {**_estimate(120), "p_value": 0.0412}
+    normal_test = {**_estimate(120), "p_value": 0.0391}
+    facts = {"n_rows": 120}
+    assert compare_estimates(t_test, normal_test, 1e-3, facts, facts)["status"] == EQUAL
