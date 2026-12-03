@@ -80,6 +80,7 @@ NO_RUNNER_ERROR = "no runner online to run own code"
 NO_RUNNER_LIMIT = "own-code approaches not tried: no runner online"
 STOPPED = "the Engineer stopped the investigation"
 _REF = re.compile(r"\{\{ref:[^}]*\}\}")
+_EMPTY_PARENS = re.compile(r"\s*\(\s*[,;\s]*\)")  # what a removed reference leaves behind
 _MAX_MEANING = 80
 
 # -- running a node --------------------------------------------------------------------------------
@@ -508,7 +509,8 @@ def state_stop(ws: Workspace, note: str) -> None:
     """The Engineer's own account of why it stopped, as a limit the package states; a stop with no
     account says so, so a reader never takes the silence for a check."""
     found = tree.state(ws)
-    said = " ".join(_REF.sub("", note).split()) or "no reason for stopping was given"
+    said = " ".join(_EMPTY_PARENS.sub("", _REF.sub("", note)).split())
+    said = said or "no reason for stopping was given"
     limit = f"the Engineer stopped the investigation: {said}"
     if not any(x.startswith(STOPPED) for x in found["limits"]):  # a resumed run states it once
         found["limits"].append(limit)

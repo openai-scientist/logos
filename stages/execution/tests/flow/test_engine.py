@@ -647,7 +647,23 @@ def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_de
     assert ws.get(KEY)["chosen"]
 
 
-@pytest.mark.parametrize("reader", ["finds_a_risk", "budget_spent"])
+_LIVE_RISKS = (
+    "The proposal offers the n04 result even though it is a single own-code adjustment, so the "
+    "claimed review-flag-adjusted finding could reflect that one specification rather than a "
+    "result reproduced across independent or systematically varied nodes.",
+    "The proposal offers the n05 result even though it is a single own-code adjustment; its large "
+    "estimate could be specification-dependent, especially given the much smaller unadjusted "
+    "estimate in n01.",
+)
+_LIVE_REASONS = (
+    "The estimate changes dramatically with adjustment: the planned estimate is positive, but "
+    "dropping age and plant nearly removes it ({{ref:n01.estimate}}); adding the review flag and "
+    "tenure yields a much larger slope ({{ref:n02.estimate}}), and review flag alone also gives a "
+    "large slope ({{ref:n05.estimate}})."
+)
+
+
+@pytest.mark.parametrize("reader", ["finds_a_risk", "budget_spent", "two_long_risks"])
 def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_never_blocks_it(
     tmp_path, monkeypatch, reader
 ):
@@ -655,10 +671,11 @@ def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_neve
     options; a reader that dies (the run budget included) leaves a stated note and the question
     still opens."""
     from logos_contract.base import Severity
+    from logos_engine.ask_text import split_background
     from logos_engine.budget import BudgetExhausted
     from logos_engine.harness import HarnessFinding, Verification
 
-    from logos_execution import explore
+    from logos_execution import explore, quantity, tree
     from logos_execution.tools import choose
     from logos_execution.workspace import put
 
@@ -670,12 +687,18 @@ def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_neve
         failure_scenario="the sign rests on one adjustment",
         fix="",
     )
+    risks = [risk]
+    if reader == "two_long_risks":
+        risks = [
+            risk.model_copy(update={"failure_scenario": text, "category": "thin_support"})
+            for text in _LIVE_RISKS
+        ]
 
     class Reader:
         async def review(self, ctx, obj):
             if reader == "budget_spent":
                 raise BudgetExhausted("spent")
-            return [risk]
+            return risks
 
         async def verify(self, ctx, finding):
             return Verification.confirmed
@@ -688,13 +711,32 @@ def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_neve
         world.call(ctx, ws, "analyze", hypothesis_id=hid)
     offered = [n["node_id"] for n in choose.kept_nodes(ws)]
     ctx.reply = ("researcher", "proposal")
-    done = world.call(ctx, ws, "choose_findings", findings=offered[:1], reasons="a reason")
+    long = reader == "two_long_risks"
+    done = world.call(
+        ctx,
+        ws,
+        "choose_findings",
+        findings=offered[: 2 if long else 1],
+        reasons=_LIVE_REASONS if long else "a reason",
+    )
     assert done["chosen"], done
     assert len(ctx.asked) == 1
-    assert (risk.failure_scenario in ctx.asked[0]["question"]) is (reader == "finds_a_risk")
+    question = ctx.asked[0]["question"]
+    assert (risks[0].failure_scenario in question) is (reader != "budget_spent")
+    if long:
+        # the card is what the gate shows: it keeps the proposal and each node's quantity, and
+        # every risk stays whole beside it
+        shown, background = split_background(question)
+        assert len(shown) <= 800, shown
+        assert "Proposal: confirm" in shown
+        offered_nodes = [n for n in tree.resolved(ws) if n["node_id"] in offered[:2]]
+        assert len(offered_nodes) == 2 and all(
+            quantity.brief(n["quantity"]) in shown for n in offered_nodes
+        )
+        assert all(text in background for text in _LIVE_RISKS)
     stored = ws.get("review")
     assert bool(stored.get("failed")) is (reader == "budget_spent")
-    assert bool(stored["known_risks"]) is (reader == "finds_a_risk")
+    assert bool(stored["known_risks"]) is (reader != "budget_spent")
 
 
 @pytest.mark.parametrize(

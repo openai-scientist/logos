@@ -51,6 +51,13 @@ def test_the_returned_quantity_and_its_formula_are_read_from_the_source(
         "def other(df):\n    return {'value': 1}\n",  # no analyze
         "def analyze(df):\n    raise ValueError\n",  # analyze returns nothing
         "def analyze(df):\n    return\n",
+        # the dict the code returns is changed after it was built: its first value is not the one
+        "def analyze(df):\n"
+        "    out = {'value': m.params['x']}\n"
+        "    out['value'] = m.params['x:C(g)[T.yes]']\n"
+        "    return out\n",
+        "def analyze(df):\n    r = {}\n    r['value'] = m.params['x']\n    return r\n",
+        "def analyze(df):\n    est = m.params['x']\n    est += 1\n    return {'value': est}\n",
     ],
 )
 def test_code_that_returns_no_value_has_no_reading(code):

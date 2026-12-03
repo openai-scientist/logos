@@ -58,6 +58,7 @@ _LEVEL_OPS = (
     "balance",
     "positivity",
     "missing_by",
+    "spread",
 )
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"

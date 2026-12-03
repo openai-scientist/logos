@@ -515,9 +515,9 @@ def line_of(
         hi=_number(estimate.get("ci_high")),
         n=estimate.get("n_used"),
     )
-    if public["p_bh"] is not None:
+    if full and public["p_bh"] is not None:
         text += f", {w['p'].format(p=_number(public['p_bh']))}"
-        if full and (basis := quantity.p_basis_words(public.get("quantity"), language)):
+        if basis := quantity.p_basis_words(public.get("quantity"), language):
             text += f" ({w['p_from'].format(basis=basis)})"
     reason = public["reason_code"] or ""
     if reason.startswith("outranked:"):
@@ -532,12 +532,13 @@ def line_of(
         text += "; " + w["outside_bounds"].format(
             measure=measure, value=_number(value), limit=_number((bounds or {}).get(measure))
         )
-    # a card keeps a few words of the quantity; the full clause is in the tree and the background
+    # a card keeps the estimate and a few words of the quantity; the test of the p-value, the
+    # Engineer's note and the full clause are in the tree and the background
     what = (quantity.short if full else quantity.brief)(public.get("quantity"), language)
     if what:
         text += f"; {w['quantity'].format(what=what)}"
     note = (node.get("note") or "").strip()
-    if note and not any(c.isdigit() for c in note):
+    if full and note and not any(c.isdigit() for c in note):
         text += f" ({note[:120]})"
     return f"{head}: {text}"
 
@@ -656,6 +657,8 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
                 "quantity": quantity.short(node.get("quantity"), language),
                 "p_basis": (node.get("quantity") or {}).get("p_basis"),
             }
+            if formula := (node.get("quantity") or {}).get("formula"):
+                row["formula"] = formula  # the same expression over another model is another number
             if node["approach"] == REGISTRY:
                 own = list((node["program"] or main).get("covariates") or [])
                 row["covariates_kept"] = [c for c in own if c in base]
@@ -664,8 +667,8 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
             else:
                 row["reads_beyond_program"] = list(node.get("extra_columns") or [])
             rows.append(row)
-        for metric in dict.fromkeys(r["metric"] for r in rows):
-            group = [r for r in rows if r["metric"] == metric]
+        for metric, formula in dict.fromkeys((r["metric"], r.get("formula")) for r in rows):
+            group = [r for r in rows if (r["metric"], r.get("formula")) == (metric, formula)]
             same = [r for r in group if r["n_used"] == group[0]["n_used"]]
             apart = [r for r in group if r not in same]
             comparable = metric == rows[0]["metric"]
@@ -679,6 +682,7 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
                 {
                     "hypothesis_id": hid,
                     "metric": metric,
+                    **({"formula": formula} if formula else {}),
                     "null_value": null if comparable else None,
                     "planned_direction": (planned or None) if comparable else None,
                     "main_covariates": base,

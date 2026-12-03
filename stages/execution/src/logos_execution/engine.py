@@ -227,7 +227,12 @@ def _task(ctx: RunContext, ws: Workspace) -> str:
         else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )
     ids = ", ".join(h["id"] for h in plan_of(ws).hypotheses)
-    head = "\n\n" + investigation.task_head(ws) if tree.explore_round(ws) else ""
+    head = ""
+    if tree.explore_round(ws):
+        try:
+            head = "\n\n" + investigation.task_head(ws)
+        except Exception:  # noqa: BLE001 - facts that cannot be read leave the task without them
+            head = ""
     return f"The language of the run is {language}. The plan names {ids}. {instructions}{head}"
 
 

@@ -149,6 +149,13 @@ def _clip(text: Any, size: int = 220) -> str:
     return said if len(said) <= size else said[: size - 3].rsplit(" ", 1)[0] + "..."
 
 
+def _predicts(told: Any) -> str:
+    """What the hypothesis and the rival each predict, as the plan wrote them."""
+    if isinstance(told, dict):
+        return "; ".join(f"{who}: {told[who]}" for who in ("hypothesis", "rival") if told.get(who))
+    return str(told)
+
+
 def task_head(ws: Workspace) -> str:
     """The facts at the top of the task of an explore round, in the run language: for each
     hypothesis the results so far with their quantity, the comparisons and rivals not run yet with
@@ -170,7 +177,8 @@ def task_head(ws: Workspace) -> str:
             lines.append(f"  planned comparisons not run: {', '.join(open_forks)}")
         for r in h["rivals"]:
             if r["run_as"] is None and r.get("predicts"):
-                lines.append(f"  rival {r['id']} predicts: {_clip(r['predicts'])} (not run)")
+                said = _clip(_predicts(r["predicts"]), 320)
+                lines.append(f"  rival {r['id']} predicts: {said} (not run)")
             elif r.get("cannot_be_told_apart"):
                 lines.append(f"  rival {r['id']}: {_clip(r['cannot_be_told_apart'])}")
     limits = [*found["table_limits"], *(r["text"] for r in found["limit_records"])]

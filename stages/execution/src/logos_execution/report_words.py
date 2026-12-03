@@ -1222,6 +1222,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "A reader of the exploration flagged, as a reading and not a computed result: {risks}.",
         "Một người đọc phần khám phá lưu ý, đây là cách đọc chứ không phải kết quả tính: {risks}.",
     ),
+    "choose_risks_card": (
+        "A reader flagged {n} risks, a reading and not a result ({categories}); in full beside "
+        "this question.",
+        "Một người đọc lưu ý {n} rủi ro, đây là cách đọc chứ không phải kết quả ({categories}); "
+        "đủ nội dung kèm theo câu hỏi này.",
+    ),
     "choose_counts": (
         "The search tried {tried} directions on the exploration rows; {tests} tests were "
         "corrected together (Benjamini-Hochberg).",

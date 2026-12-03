@@ -12,6 +12,7 @@ the tree's adjusted p does not count it, and the tree states that once."""
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Literal
 
 from logos_analysis.diagnose_op import on_analysis
@@ -259,9 +260,11 @@ def _strata(
         for level, found in read.items()
     }
     computed = [level for level in levels if "estimate" in read[level]]
-    reference = computed[0] if computed else None
+    # the level with the most rows is the reference; the bucket of merged rare levels never is
+    singles = [level for level in computed if not _MERGED_LEVELS.match(level)]
+    reference = max(singles or computed, key=lambda level: read[level]["rows"], default=None)
     differences = {}
-    for level in computed[1:]:
+    for level in (level for level in computed if level != reference):
         found = difference(read[reference]["estimate"], read[level]["estimate"])
         differences[level] = found if found is not None else {"not_read": "no standard error"}
     _state_level_limit(ws)
@@ -278,6 +281,7 @@ def _strata(
 
 
 _STRATUM_KEYS = ("value", "ci_low", "ci_high", "n_used")
+_MERGED_LEVELS = re.compile(r"^<\d+ levels below min_cell>$")
 
 
 def describe_tool(ws: Workspace) -> Tool[Any]:

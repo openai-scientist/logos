@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
+from collections import Counter
 from typing import Any
 
 from logos_contract.base import Severity
@@ -44,6 +45,8 @@ TOOL = "choose_findings"
 MAX_CHOSEN, MAX_LISTED = 2, 6
 NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
+#: The most characters of the Engineer's reasons on the card; the rest is in the background.
+_CARD_REASONS = 170
 _REASONS_MAX = 400
 
 
@@ -179,6 +182,14 @@ def _cut(text: str) -> str:
     return kept
 
 
+def _card_reasons(reasons: str) -> str:
+    """The reasons on the card: the whole text when it fits, else the words that fit."""
+    text = " ".join(str(reasons).split())
+    if len(text) <= _CARD_REASONS:
+        return text
+    return text[: _CARD_REASONS - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
 def card_line(ws: Workspace, node: dict[str, Any], lang: str) -> str:
     """The node's line for the card the researcher reads: the quantity in a few words and no test
     of the p-value; both are whole in the background."""
@@ -233,11 +244,30 @@ def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
     )
 
 
-def _background(ws: Workspace, nodes: list[dict[str, Any]]) -> str:
-    """What stays with the record beside the card: each offered node's whole line (its quantity
-    and the test of its p-value) and the computed nodes that are not offered."""
+def _background(
+    ws: Workspace,
+    nodes: list[dict[str, Any]],
+    risks: list[dict[str, Any]],
+    proposed: list[int],
+    reasons: str,
+) -> str:
+    """What stays with the record beside the card: the reader's risks and the proposal's reasons in
+    full, each offered node's whole line (its quantity, the test of its p-value and the Engineer's
+    note) and the computed nodes that are not offered."""
     lang = ws.ctx.language
-    lines = [say("choose_node_bare", lang, i=i, line=n["line"]) for i, n in enumerate(nodes, 1)]
+    lines = []
+    if shown_risks := [_cut(r["failure_scenario"] or r["evidence"]) for r in risks[:MAX_RISKS]]:
+        lines.append(say("choose_risks", lang, risks=" | ".join(shown_risks)))
+    lines += [say("choose_node_bare", lang, i=i, line=n["line"]) for i, n in enumerate(nodes, 1)]
+    if _card_reasons(reasons) != " ".join(str(reasons).split()):
+        lines.append(
+            say(
+                "choose_proposal" if proposed else "choose_proposal_none",
+                lang,
+                picks=", ".join(str(i) for i in proposed),
+                reasons=reasons,
+            )
+        )
     if also := tree.explanatory(ws, [n["node_id"] for n in nodes]):
         lines.append(say("choose_also", lang))
         lines += [say("choose_also_node", lang, line=n["line"]) for n in also]
@@ -258,8 +288,16 @@ def _text(
     counts = shown["counts"]
     tests = shown["multiplicity"]["tests"]
     lines = []
-    if shown_risks := [_cut(r["failure_scenario"] or r["evidence"]) for r in risks[:MAX_RISKS]]:
-        lines.append(say("choose_risks", lang, risks=" | ".join(shown_risks)))
+    if risks:
+        kinds = Counter(r["category"] for r in risks[:MAX_RISKS])
+        lines.append(
+            say(
+                "choose_risks_card",
+                lang,
+                n=sum(kinds.values()),
+                categories=", ".join(f"{k} {v}" if v > 1 else k for k, v in kinds.items()),
+            )
+        )
     lines.append(say("choose_decision", lang))
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
@@ -269,11 +307,11 @@ def _text(
             "choose_proposal" if proposed else "choose_proposal_none",
             lang,
             picks=", ".join(str(i) for i in proposed),
-            reasons=_cut(reasons),
+            reasons=_card_reasons(reasons),
         )
     )
     lines.append(say("choose_retry" if retry else "choose_type_hint", lang))
-    return with_background("\n".join(lines), _background(ws, nodes))
+    return with_background("\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
 
 
 def _ask(
