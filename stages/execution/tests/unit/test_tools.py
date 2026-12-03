@@ -70,6 +70,28 @@ def test_request_unseal_sends_nothing_without_the_researchers_approval(sealed, r
     assert ctx.platform.unsealed is None
 
 
+@pytest.mark.parametrize(
+    ("options", "asked"),
+    [
+        ([], True),  # an open question still holds two answers
+        ([{"id": "dont_know", "label": "x", "does": "does something here"}], False),
+    ],
+)
+def test_ask_researcher_puts_an_open_question_and_refuses_a_duplicate_id(sealed, options, asked):
+    ctx, ws = sealed
+    ctx.reply = ("researcher", "leave_to_agent")
+    result = world.call(
+        ctx,
+        ws,
+        "ask_researcher",
+        question="Which of the two outcomes is the one you care about?",
+        header="Outcome",
+        options=options,
+        why_researcher="only you know which outcome the study is for",
+    )
+    assert bool(ctx.asked) is asked and ("error" in result) is (not asked)
+
+
 def test_request_unseal_writes_the_unseal_the_results_and_everything_judged(unsealed):
     ctx, ws = unsealed
     assert ws.get("unseal")["approved_by"] == "user"

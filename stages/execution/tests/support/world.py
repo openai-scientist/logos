@@ -750,6 +750,12 @@ class StubCtx:
 
     def ask(self, question: str, options: list[Any], recommended: str, why: str, **more: Any):
         """The researcher's answer to a question: ``self.reply`` is ``(who, option id)``."""
+        # The engine's own bound on a question's options (``RunContext.ask_async``).
+        ids = [o.id for o in options]
+        if not 2 <= len(ids) <= 3 or len(set(ids)) != len(ids) or "other" in ids:
+            raise ValueError(f"options out of the engine's bound: {ids}")
+        if recommended not in ids:
+            raise ValueError("recommended must be the id of one of the options")
         self.asked.append({"question": question, "options": options, **more})
         who, option_id = self.reply
         label = next(o.label for o in options if o.id == option_id)

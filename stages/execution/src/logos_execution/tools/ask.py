@@ -60,8 +60,11 @@ class AskArgs(BaseModel):
 def _problems(ws: Workspace, args: AskArgs) -> list[str]:
     ids = [o.id for o in args.options]
     found = []
-    if "other" in ids or len(set(ids)) != len(ids):
-        found.append("the ids of the options are distinct and none is 'other'")
+    if {"other", DONT_KNOW, "leave_to_agent"} & set(ids) or len(set(ids)) != len(ids):
+        found.append(
+            "the ids of the options are distinct and none is 'other', 'dont_know' or "
+            "'leave_to_agent' (code adds those)"
+        )
     if unreadable := [n for n in args.evidence if ws.get(n) is None]:
         found.append(f"these records are not objects of the workspace: {', '.join(unreadable)}")
     held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in args.evidence]
@@ -89,6 +92,15 @@ def ask_researcher_tool(ws: Workspace) -> Tool[Any]:
             label=args.dont_know_label.strip() or "I don't know",
             description="The study goes on without this answer and states the gap.",
         )
+        if not own:
+            # an open question still needs two answers; the researcher types theirs under 'other'
+            own = [
+                AskOption(
+                    id="leave_to_agent",
+                    label="Leave it to the agent to decide with its tools",
+                    description="The agent decides with its tools and says in finish what it did.",
+                )
+            ]
         options = own if len(own) == 3 else [*own, unknown]
         try:
             answer = ctx.ask(
