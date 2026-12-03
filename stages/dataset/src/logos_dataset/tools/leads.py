@@ -363,6 +363,12 @@ def _exposure_smd(
     return {n: e["smd"] for n, e in held.items() if e.get("smd") is not None}
 
 
+def _of_other_targets(ws: Workspace, target: str) -> list[dict[str, Any]]:
+    """The leads held for every target but ``target``: a call replaces the leads of its own target
+    and keeps the rest."""
+    return [lead for lead in ws.get(LEADS) or [] if lead.get("target") != target]
+
+
 def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, RecordLeadsArgs) else RecordLeadsArgs.model_validate(raw)
     ws = current_workspace()
@@ -378,7 +384,7 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     ):
         return refuse("; ".join(found))
     if not args.leads:
-        put(ws, LEADS, [])
+        put(ws, LEADS, _of_other_targets(ws, args.target))
         return accepted(recorded=0)
     columns = [n.column for n in args.leads]
     limits = limits_of(ws)
@@ -439,7 +445,7 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 **({"exposure_smd": smd[note.column]} if note.column in smd else {}),
             }
         )
-    put(ws, LEADS, stored)
+    put(ws, LEADS, [*_of_other_targets(ws, args.target), *stored])
     return accepted(
         recorded=len(stored),
         beyond_noise=[s["column"] for s in stored if s["p_value"] < s["noise_bar"]],

@@ -92,3 +92,23 @@ def test_a_value_read_as_missing_in_a_scan_changes_that_scan_and_not_the_recipe(
     wrong = call(ctx, ws, "scan_relations", **scan, treat_as_missing={"YearsCode": ["5"]})
     assert wrong["marginals"]["YearsCode"]["missing"] > base["missing"]
     assert ws.get("cleaning_recipe") == recipe
+
+
+@pytest.mark.parametrize("second", [["Education"], []], ids=["another_lead", "no_lead"])
+def test_recording_leads_for_one_target_keeps_the_leads_of_the_other_targets(tmp_path, second):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    note = {"column": "YearsCode", **NOTE}
+    call(ctx, ws, "record_leads", target="JobSat", leads=[note])
+    call(
+        ctx, ws, "record_leads", target="RemoteWork", leads=[{"column": c, **NOTE} for c in second]
+    )
+    held = handoff.build_snapshot(ws).model_dump(mode="json").get("leads", [])
+    assert [(lead["target"], lead["column"]) for lead in held] == [
+        ("JobSat", "YearsCode"),
+        *(("RemoteWork", c) for c in second),
+    ]
+    # the same target again replaces its own leads
+    call(ctx, ws, "record_leads", target="JobSat", leads=[])
+    held = handoff.build_snapshot(ws).model_dump(mode="json").get("leads", [])
+    assert {lead["target"] for lead in held} == ({"RemoteWork"} if second else set())
