@@ -1118,6 +1118,11 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "mask_digest": mask,
             "overlap": split.get("overlap"),
             "outcomes": outcomes,
+            # the sampling unit the draw kept whole (a row, with exact duplicates drawn together,
+            # when no column is a unit), and how many rows repeat a covariate pattern: a fact for
+            # the agent to weigh, since distinct ids make a shared pattern no proof of a copy
+            "draw_unit": decision.unit_column or "row",
+            "pattern_repeats": ((ws.get("profile") or {}).get(PRIMARY) or {}).get("duplicate_rows"),
             "analysis_unit": analysis_unit(ws),
             "inputs": split_inputs(ws),
         },

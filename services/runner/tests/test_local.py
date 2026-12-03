@@ -217,6 +217,9 @@ def test_profile_draws_the_copies_of_a_row_once(tmp_path):
     split = result.profile.split
     table = read_dataset(path, FILENAME).frame
     assert result.profile.n_rows == 5045
-    assert mask_sha256(exploration_mask(5045, split, None, table)) == split.mask_sha256
+    assert split.unit_column == "row_id"  # the repeated id is the unit; its rows draw once
+    units = table[split.unit_column]
+    assert mask_sha256(exploration_mask(5045, split, units, table)) == split.mask_sha256
     # Positive control: drawn row by row, the table gives another digest.
-    assert mask_sha256(exploration_mask(5045, split)) != split.mask_sha256
+    by_row = split.model_copy(update={"method": "random_rows"})
+    assert mask_sha256(exploration_mask(5045, by_row)) != split.mask_sha256

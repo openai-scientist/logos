@@ -110,7 +110,7 @@ def _with_copies() -> pd.DataFrame:
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     return pd.concat([base, again], ignore_index=True)
 
 
@@ -121,6 +121,24 @@ def test_copies_share_one_draw_and_never_cross_the_parts():
     together = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame)
     assert parts_shared(together, None, frame) == {"units": 0, "copies": 0}
     assert (together[5000:5045] == together[:45]).all()
+
+
+def test_a_shared_pattern_under_distinct_ids_is_not_a_copy():
+    rng = np.random.default_rng(3)
+    n = 4000
+    latent = rng.integers(0, 8, n)  # the covariates share it, so patterns repeat above chance
+    frame = pd.DataFrame(
+        {f"c{j}": np.where(rng.random(n) < 0.6, latent, rng.integers(0, 8, n)) for j in range(5)}
+    )
+    frame.insert(0, "machine_tag", np.arange(n))  # every row is its own machine
+    frame["y"] = rng.normal(size=n)
+    pattern = frame.drop(columns=["machine_tag", "y"]).duplicated().sum()
+    assert pattern > n // 4  # positive control: many rows repeat a pattern of covariates
+    labels = split_labels(len(frame), "ab" * 32, THREE_WAY, None, frame, ["y"])
+    assert np.array_equal(labels, split_labels(len(frame), "ab" * 32, THREE_WAY))
+    twin = pd.concat([frame, frame.iloc[:300]], ignore_index=True)  # exact duplicates are copies
+    drawn = split_labels(len(twin), "ab" * 32, THREE_WAY, None, twin, ["y"])
+    assert (drawn[n:] == drawn[:300]).all()
 
 
 def _copies_with_outcome(changed: bool) -> pd.DataFrame:

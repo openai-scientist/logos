@@ -631,7 +631,7 @@ def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     table = pd.concat([base, again], ignore_index=True)
     made = make_split("ab" * 32, len(table), ProfileOptions(), None, table)
     recorded = card.model_copy(update={"n_rows": len(table), "split": made})

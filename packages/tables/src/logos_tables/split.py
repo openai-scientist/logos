@@ -14,7 +14,6 @@ from logos_contract.artifacts import Split
 
 from logos_tables.masks import number_text
 from logos_tables.options import ProfileOptions
-from logos_tables.profiling import is_id_name
 from logos_tables.quality import copy_classes
 
 EXPLORATION, CONFIRMATION, RESERVE = 0, 1, 2
@@ -67,30 +66,19 @@ def unit_numbers(units: pd.Series) -> tuple[np.ndarray, int]:
     return numbers, count
 
 
-def copy_skip(
-    frame: pd.DataFrame, units: pd.Series | None, outcomes: Sequence[str] = ()
-) -> list[str]:
-    """The columns that take no part in telling a copy from another row: row identifiers, the
-    unit column (a copy entered under a fresh unit is still a copy) and the outcomes (the split
-    must not depend on an outcome's values)."""
-    skip = [str(c) for c in frame.columns if is_id_name(str(c))]
-    if units is not None and units.name is not None:
-        skip.append(str(units.name))
-    return [*skip, *outcomes]
-
-
 _last_classes: tuple[weakref.ref[pd.DataFrame], tuple[str, ...], np.ndarray | None] | None = None
 
 
-def _classes_of(frame: pd.DataFrame, skip: list[str]) -> np.ndarray | None:
-    """``copy_classes`` of ``frame``, kept for the last table asked, so that the several split
-    calls on one table check its copies once. A table is not changed between split calls."""
+def _classes_of(frame: pd.DataFrame, outcomes: Sequence[str]) -> np.ndarray | None:
+    """``copy_classes`` of ``frame`` (the split must not depend on an outcome's values, so the
+    outcomes are left out), kept for the last table asked, so that the several split calls on one
+    table check its copies once. A table is not changed between split calls."""
     global _last_classes
-    key = tuple(skip)
+    key = tuple(outcomes)
     last = _last_classes
     if last is not None and last[0]() is frame and last[1] == key:
         return last[2]
-    classes = copy_classes(frame, skip)
+    classes = copy_classes(frame, key)
     _last_classes = (weakref.ref(frame), key, classes)
     return classes
 
@@ -103,8 +91,10 @@ def draw_numbers(
 ) -> tuple[np.ndarray, int]:
     """The draw of each row as a number and the count of numbers. A row is its own draw, and the
     rows of a unit share one (``unit_numbers``). With ``frame`` (the table, to tell copies) rows
-    that repeat each other above chance in every column but ``outcomes`` also share a draw, and so
-    do the units they sit in. A table with no unit and no copy numbers its rows in order."""
+    that are exact duplicates of each other in every column but ``outcomes`` (the row id and the
+    unit column included) also share a draw, and so do the units they sit in. A shared pattern of
+    covariates under distinct ids is not a copy. A table with no unit and no copy numbers its rows
+    in order."""
     if units is not None and len(units) != n_rows:
         raise ValueError("the unit column and the table differ in length")
     if frame is not None and len(frame) != n_rows:
@@ -112,7 +102,7 @@ def draw_numbers(
     numbers, count = unit_numbers(units) if units is not None else (np.arange(n_rows), n_rows)
     if frame is None:
         return numbers, count
-    classes = _classes_of(frame, copy_skip(frame, units, outcomes))
+    classes = _classes_of(frame, outcomes)
     if classes is None:
         return numbers, count
     lowest = pd.Series(numbers).groupby(classes).transform("min").to_numpy()
@@ -256,7 +246,7 @@ def parts_shared(
         numbers, _ = unit_numbers(units)
         crossing["units"] = int((parts.groupby(numbers).nunique() > 1).sum())
     if frame is not None:
-        classes = _classes_of(frame, copy_skip(frame, units, outcomes))
+        classes = _classes_of(frame, outcomes)
         if classes is not None:
             crossing["copies"] = int((parts.groupby(classes).nunique() > 1).sum())
     return crossing
