@@ -454,7 +454,7 @@ def question_map_draft(ws: Workspace) -> str:
 def check_split(ws: Workspace) -> CheckResult:
     """The split is current, has its mask digest and keeps every unit and every set of copied rows
     in one part. A runner that counts no overlap leaves it unchecked."""
-    if not question_rows(ws) and not (is_exploring(ws) and (ws.get("outcome") or {}).get("column")):
+    if not question_rows(ws) and not is_exploring(ws):
         return CheckResult(True, "waits for the question map", not_applicable=True)
     split = ws.get("split")
     stale = "the split is out of date: map_question or define_outcome decides it again"
@@ -593,6 +593,13 @@ def _attribute_problems(ws: Workspace) -> list[str]:
 
 
 def check_fitness(ws: Workspace) -> CheckResult:
+    if is_exploring(ws) and not question_rows(ws):
+        return CheckResult(
+            True,
+            "fit is judged against a question; an open case has none yet, so the question "
+            "stages judge it",
+            not_applicable=True,
+        )
     computed = verdict(ws)
     if computed is None:
         missing = [

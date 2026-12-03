@@ -1042,13 +1042,14 @@ def _population_levels(
 def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     """Count the filled cells and the levels of the cleaned table for the columns of the question
     map and of the recipe, decide the split again and store it with the digest of its mask; the
-    reason when the table could not answer. A working outcome can start an open case's split.
-    With no column to count, no counts of an earlier recipe stay."""
+    reason when the table could not answer. An open case's split stands from the table and its
+    unit alone; a working outcome, once declared, draws it again with that column left out of the
+    copies. With no column to count in a closed case, no counts of an earlier recipe stay."""
     working = _working_outcome(ws)
     columns = list(dict.fromkeys([*question_columns(ws), *working]))
     stepped = {s.column for s in recipe_steps(ws)} - set(columns)
     counted_columns = [*columns, *sorted(stepped)]
-    if not counted_columns:
+    if not counted_columns and not is_exploring(ws):
         if ws.get("pair_complete") is not None:
             put(ws, "pair_complete", None, Actor.code)
         return None
@@ -1097,7 +1098,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         },
         Actor.code,
     )
-    if not columns:
+    if not columns and not is_exploring(ws):
         return None
     arms = (
         None if working
