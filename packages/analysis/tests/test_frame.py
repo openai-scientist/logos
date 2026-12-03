@@ -704,8 +704,10 @@ def test_reverse_uses_the_declared_scale_the_same_for_every_part(card):
     assert card_bounds(declared) == (1.0, 5.0)
     # a declared missing code is no end of the scale
     with_missing = [*scale, ValueLabel(value="-99", missing=True)]
-    labelled = age.model_copy(update={"values": with_missing, "values_source": "file"})
+    labelled = age.model_copy(update={"values": with_missing, "values_source": "researcher"})
     assert card_bounds(labelled) == (1.0, 5.0)
+    # a file's labels list only the codes the rows hold: no declared scale
+    assert card_bounds(labelled.model_copy(update={"values_source": "file"})) is None
     reverse = Transform(kind="reverse", variables=["age"], into="flipped")
     observed = age.model_copy(update={"values_source": None})  # positive control: no declared scale
     assert card_bounds(observed) is None
