@@ -416,6 +416,14 @@ def _share_shown(dimension: dict[str, Any], rows: int, min_cell: int) -> dict[st
     return {"value": None, "reason": f"withheld: it would show a count under {min_cell}"}
 
 
+DUPLICATE_ROWS_MEANS = (
+    "duplicate_rows is how many rows repeat another row's pattern in the columns that are not "
+    "identifiers, beyond what a shuffle of each column on its own gives by chance. It is an index "
+    "of shared patterns, not a count of identical records or of one record entered twice: rows "
+    "with different identifiers can all be counted."
+)
+
+
 def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
     rows = quality.get("rows") or 0
     columns = {
@@ -427,6 +435,7 @@ def _quality_shown(quality: dict[str, Any], min_cell: int) -> dict[str, Any]:
         **quality,
         "columns": columns,
         "duplicate_rows": None if names_small(duplicates, rows, min_cell) else duplicates,
+        "duplicate_rows_means": DUPLICATE_ROWS_MEANS,
         **(
             {"unit_candidates": _without_row_counts(quality["unit_candidates"])}
             if "unit_candidates" in quality
@@ -623,18 +632,25 @@ def stated_limits(ws: Workspace) -> list[str]:
     ]
     gaps = (ws.get("data_card") or {}).get("gaps") or []
     limits += [g for c in question_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
-    return limits + [ZEROS_UNASSESSED.format(column=c) for c in zeros_unassessed(ws)]
+    return (
+        limits
+        + [ZEROS_RAISED.format(column=c) for c in zeros_raised(ws)]
+        + [ZEROS_UNASSESSED.format(column=c) for c in zeros_unassessed(ws)]
+    )
 
 
 ZEROS_UNASSESSED = (
     "{column}: the 0s of this column were not assessed: no reading of whether they are real values "
     "or stand for a measure nobody took is recorded"
 )
+ZEROS_RAISED = (
+    "{column}: whether the 0s of this column are real values or stand for a measure nobody took "
+    "was put to the researcher and is not answered; the 0s stay in the table, read both ways"
+)
 
 
-def zeros_unassessed(ws: Workspace) -> list[str]:
-    """Measured columns with disclosed exploration zeros and no reading of them. An open case
-    has no fixed pair, so carry this limit for any measured column in the table."""
+def _zeros_read(ws: Workspace) -> set[str]:
+    """The columns whose 0s a researcher's answer or the agent's reason for leaving them settles."""
     answers = (ws.get("confirmations") or {}).get("answers") or []
     read = {a["column"] for a in answers if a["kind"] == "outcome_floor"}
     read |= {
@@ -648,6 +664,39 @@ def zeros_unassessed(ws: Workspace) -> list[str]:
         for a in anomalies_of(ws)
         if a["kind"] == CODE_KIND and a["id"] in left and str(a["value"]) == "0"
     )
+    return read
+
+
+def _zeros_asked(ws: Workspace) -> set[str]:
+    """The columns whose 0 was put to the researcher as a suspect code."""
+    keys = (ws.get("confirmations") or {}).get("asked") or []
+    return {
+        column
+        for key in keys
+        if key.startswith(f"{CODE_KIND}:")
+        for column, _, value in [key.removeprefix(f"{CODE_KIND}:").rpartition(":")]
+        if value == "0"
+    }
+
+
+def zeros_raised(ws: Workspace) -> list[str]:
+    """Columns whose 0 was put to the researcher and has no answer yet: the question is open, not
+    missing."""
+    asked = _zeros_asked(ws)
+    return [c for c in zeros_unread(ws) if c in asked]
+
+
+def zeros_unassessed(ws: Workspace) -> list[str]:
+    """Measured columns with disclosed exploration zeros and no reading of them, and whose 0 was not
+    put to the researcher. An open case has no fixed pair, so carry this limit for any measured
+    column in the table."""
+    asked = _zeros_asked(ws)
+    return [c for c in zeros_unread(ws) if c not in asked]
+
+
+def zeros_unread(ws: Workspace) -> list[str]:
+    """Measured columns with disclosed exploration zeros that no answer or reason has read."""
+    read = _zeros_read(ws)
     min_cell = limits_of(ws).min_cell
     held = zero_counts_of(ws)
     variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}

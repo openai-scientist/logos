@@ -270,6 +270,20 @@ def _scan_calls(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -
     return [made[r]() for r in dict.fromkeys(args.reads)]
 
 
+_HAND_OVER = (
+    "A scan only informs you. What you saw reaches the stages after this one only when you record "
+    "it: record_leads(target, leads=[{column, why, uncertainty}]) names the columns that matter, "
+    "and code recomputes each relation with its noise bar. Recording none is a valid answer."
+)
+
+
+def _recordable(ws: Workspace, target: str) -> bool:
+    """Whether the agent can still record leads for ``target`` and has recorded none for it."""
+    return _enabled(ws) is None and not any(
+        lead.get("target") == target for lead in ws.get(LEADS) or []
+    )
+
+
 def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, ScanRelationsArgs) else ScanRelationsArgs.model_validate(raw)
     ws = current_workspace()
@@ -289,6 +303,7 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     return accepted(
         rows="exploration",
         **({"read_as": notes} if notes else {}),
+        **({"to_hand_over": _HAND_OVER} if _recordable(ws, args.target) else {}),
         **{
             c.op: a.get(c.op, {"error": a.get("error", "no answer")})
             for c, a in zip(calls, answers, strict=True)

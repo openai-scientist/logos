@@ -554,9 +554,9 @@ def _not_knowing(found: list[Decision], new: Decision) -> tuple[list[Decision], 
     for earlier in held:
         if (earlier.by, earlier.value, earlier.status) == (new.by, new.value, new.status):
             return found, earlier  # said already
-    if new.by == "researcher":
+    if new.by in ("researcher", "agent"):
         for earlier in held:
-            if earlier.by == "researcher" and earlier.value in TIME_TIERS:
+            if earlier.by == new.by and earlier.value in TIME_TIERS:
                 found = overrule(found, earlier.id, new.id)
     return [*found, new], new
 
