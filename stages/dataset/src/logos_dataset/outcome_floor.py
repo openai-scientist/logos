@@ -16,7 +16,7 @@ from typing import Any
 from logos_engine.harness import Workspace
 
 from logos_dataset.finding_text import zero_left_out
-from logos_dataset.workspace import findings_of, question_columns
+from logos_dataset.workspace import findings_of, scope_columns
 
 CHECK = "outcome_zero_missing"
 #: The kind of the recorded answer, and the two things the researcher can say.
@@ -32,7 +32,7 @@ def due(ws: Workspace) -> list[dict[str, Any]]:
     """One item per outcome of the question that the screening found 0 where an earlier column of
     its group is above 0: ``column``, the ``earlier`` columns, and ``n_zero`` of ``n_rows`` (None
     when the count is hidden under the minimum cell)."""
-    asked = set(question_columns(ws))
+    asked = set(scope_columns(ws))
     found: dict[str, dict[str, Any]] = {}
     for f in findings_of(ws):
         if f["check_id"] != CHECK or len(f["columns"]) != 2 or f["columns"][0] not in asked:

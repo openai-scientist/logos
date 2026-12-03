@@ -550,6 +550,19 @@ def question_columns(ws: Workspace) -> list[str]:
     return list(dict.fromkeys(r["column"] for r in question_rows(ws) if r.get("column")))
 
 
+def scope_columns(ws: Workspace) -> list[str]:
+    """The columns the validity checks and the stated limits cover: the question's columns, or,
+    while an open case has no question map, every column of the table that is not a key, which
+    holds the working outcome. It tells what to judge, never which rows are drawn: the split reads
+    ``question_columns`` and the working outcome alone."""
+    asked = question_columns(ws)
+    if asked or not is_exploring(ws):
+        return asked
+    roles = roles_of(ws)
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    return [v["name"] for v in variables if roles.get(v["name"]) != "key"]
+
+
 #: The gap told when a suspect code is held by too few rows to name it.
 SUSPECT_GAP = (
     "{column}: a value far from the rest of the column may be a code for a missing or invalid "
@@ -603,7 +616,7 @@ def undecided_on_question(ws: Workspace, answered: set[str]) -> list[dict[str, A
     """The doubts about values on a column of the question that no recipe step, plan requirement,
     failing check on the column or stated limit answers: the agent decides each before the
     validity outcome is met."""
-    asked = set(question_columns(ws))
+    asked = set(scope_columns(ws))
     found = anomalies_of(ws)
     kept = {i for i, status in code_answers(ws).items() if status == CODE_KEEP}
     decided = answered | left_as_is(ws) | kept
@@ -631,7 +644,7 @@ def stated_limits(ws: Workspace) -> list[str]:
         and w["cites"] in left
     ]
     gaps = (ws.get("data_card") or {}).get("gaps") or []
-    limits += [g for c in question_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
+    limits += [g for c in scope_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
     return (
         limits
         + [ZEROS_RAISED.format(column=c) for c in zeros_raised(ws)]

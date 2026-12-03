@@ -51,9 +51,9 @@ from logos_dataset.workspace import (
     is_exploring,
     limits_of,
     outcome_column,
-    question_columns,
     question_rows,
     roles_of,
+    scope_columns,
     short_list,
     source_ids,
     sources_of,
@@ -568,7 +568,7 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     # a rule the table suggested, which nobody stated, covers nothing: the agent writes a check
     stated = [e for e in entries if e.get("origin") != CODE_ORIGIN]
     covered = {c for e in stated if not _reads_no_row(ws, e) for c in e["columns"]}
-    uncovered = [c for c in question_columns(ws) if c not in covered]
+    uncovered = [c for c in scope_columns(ws) if c not in covered]
     problems.append(_named("no data check covers these question columns", uncovered))
     outcome = outcome_column(ws)
     if outcome and (ws.get("leakage") or {}).get("outcome") != outcome:
@@ -671,7 +671,7 @@ def check_harmonisation(ws: Workspace) -> CheckResult:
     problems = [
         _named(
             "no pair or recorded absence in the validation source for",
-            [c for c in question_columns(ws) if c not in answered],
+            [c for c in scope_columns(ws) if c not in answered],
         ),
         _named(
             f"the overlap of levels is below {floor} for",
