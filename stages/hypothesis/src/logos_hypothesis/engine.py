@@ -451,7 +451,13 @@ def _claims_task(ws: Workspace) -> str:
     if not (ws.get("limits") or {}).get("outcome_tasks"):
         return ""
     return (
-        "Develop the researcher's question into hypotheses worth testing. Start from what the "
+        "Develop the researcher's question into hypotheses worth testing: what this part owes is "
+        "propose_hypothesis calls and a select_set, and its tokens are a fixed allowance that "
+        "every turn spends again on all that was read so far. Read the object "
+        '"candidate_pool" first: each of its candidates carries its ids, its basis and, for a cell '
+        'of the map, its cards in a line each (who was studied, which way each effect went); the '
+        'object "cards" holds their quotes, and a card is read when a proposal turns on its words, '
+        "not as a survey. Start from what the "
         'run holds: the object "snapshot" (the dataset hand-off with its findings and limits, '
         "and research leads when it has them), the evidence cards and the map, the brief, "
         '"earlier_results" and "exploration_scans" when they exist, and the researcher\'s own '
@@ -494,13 +500,20 @@ def _claims_reserve(ctx: RunContext) -> tuple[float, int]:
     return ctx.settings.claims_reserve_seconds, tokens
 
 
+def _review_reserve(ctx: RunContext) -> tuple[float, int]:
+    """What the review leaves: the choice of gaps and then the hypotheses."""
+    seconds, tokens = _claims_reserve(ctx)
+    wanted = tokens + ctx.settings.gaps_reserve_tokens
+    return seconds + ctx.settings.gaps_reserve_seconds, min(wanted, ctx.budget.limit // 3)
+
+
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
         "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
         "the evidence map and, in a brief, what the field says of each pair",
         budget_share=REVIEW_TOKENS,
-        reserve=_claims_reserve,
+        reserve=_review_reserve,
     ),
     ContractOutcome(
         CLAIMS,
@@ -576,6 +589,7 @@ CONTRACT = [
         check_selected_gaps,
         draft=gap_draft,
         label="the choice of gaps to work on",
+        reserve=_claims_reserve,
     ),
     ContractItem(
         "hypotheses",
@@ -660,7 +674,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
 
 
 #: The stage and its tools leave unfinished review as a stated limit.
-BUDGETS = Budgets(stage_s=1200, call_s=120, task_s=900)
+BUDGETS = Budgets(stage_s=1500, call_s=120, task_s=900)
 
 
 def build_harness(kit: Kit | None = None) -> HarnessSpec:
