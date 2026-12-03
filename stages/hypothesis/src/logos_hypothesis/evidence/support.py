@@ -26,6 +26,7 @@ from logos_hypothesis.framing import RULE, frame, nonce_for
 
 from . import construct
 from .models import Card, EffectSupport, Protocol, QuoteSupport
+from .reading import reading_options
 
 #: The longest reason a judgment may give, in characters.
 MAX_REASON = 200
@@ -119,7 +120,13 @@ async def judge(
         return _problems(answer, ids)
 
     return await run_call(
-        ctx, name, role=role, system=SYSTEM, task=task, finish=Finish(_Answer, check)
+        ctx,
+        name,
+        role=role,
+        system=SYSTEM,
+        task=task,
+        finish=Finish(_Answer, check),
+        call_options=reading_options(ctx),
     )
 
 

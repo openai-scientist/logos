@@ -44,6 +44,7 @@ from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.names import ENGINE_KEY
@@ -290,6 +291,7 @@ async def _decide(
         system=system,
         task=_task(protocol, records, nonce_for(ctx, name), earlier),
         finish=_finish(ids),
+        call_options=reading_options(ctx),
     )
     if result.output is None:
         return f"the {screener} screener gave no valid answer: {'; '.join(result.problems)}"
@@ -696,7 +698,7 @@ async def _screen(
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
         nonlocal over_budget, running
         async with gate:
-            if failures or over_budget:
+            if over_budget:
                 return
             if remaining_repair_reason() or over_search_budget(ctx, share):
                 over_budget = True
@@ -729,7 +731,7 @@ async def _screen(
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
-    if failures:
+    if failures and not added:
         return ended(failures[0])
 
     stopped: list[str] = []
@@ -754,7 +756,13 @@ async def _screen(
             1 for r in left.values() if r is NotScreenedReason.round_cap
         ),
     }
-    if result["not_screened_beyond_round_cap"] and not stopped:
+    if failures:
+        # a batch that gave no answer stays unscreened and pending; the screened batches are kept
+        result["failed_batches"] = len(failures)
+        result["failed_reason"] = failures[0]
+        result["left"] = len(todo) - len(added)
+        result["next"] = "call review_round with no queries to screen the records that are left"
+    if result["not_screened_beyond_round_cap"] and not stopped and not failures:
         result["next"] = backlog_hint(result["not_screened_beyond_round_cap"], cap)
     if stopped:
         result["stopped"] = (

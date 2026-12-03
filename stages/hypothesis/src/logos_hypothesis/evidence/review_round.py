@@ -53,6 +53,9 @@ _SCREENING_KEYS = (
     "title_only",
     "kappa",
     "not_screened_beyond_round_cap",
+    "failed_batches",
+    "failed_reason",
+    "left",
     "next",
     "stopped",
 )

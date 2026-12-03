@@ -23,6 +23,7 @@ from logos_engine.narrate import narrate
 from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
@@ -465,6 +466,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
                 sections,
             ),
             finish=Finish(CardDraft, check),
+            call_options=reading_options(ctx),
         )
         if result.output is None:
             return result.reason
