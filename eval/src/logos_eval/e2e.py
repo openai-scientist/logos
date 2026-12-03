@@ -938,6 +938,9 @@ def drive(
                 try:
                     platform.accept(project_id, run_id, sid, chosen)
                 except PlatformError as exc:
+                    if exc.code == "STAGE_STATE_CONFLICT":
+                        # the PI accepted it in the same moment; the next poll reads it as accepted
+                        continue
                     if exc.code != NEXT_INPUT_MISSING:
                         raise
                     # the Platform could not check at the completion (its engine was down, say)
