@@ -417,7 +417,7 @@ def _set_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
     """The call code makes once the agent has proposed and the literature review is settled: the
     choice of the set, when no judgment is left. The researcher is asked about the set only on the
     evidence it will be handed over with."""
-    if not _review_settled(ws):
+    if not _review_settled(ws) or not candidates.considered(ws):
         return None
     ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
     return selection_call(ws)
@@ -713,7 +713,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=_before_item,
         before_handoff=_before_handoff,
-        guards=[*GUARDS, frozen_after_selection, candidates.review_guard],
+        guards=[*GUARDS, frozen_after_selection, candidates.claims_only(CLAIMS)],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         statements=ledger.statement_frame,

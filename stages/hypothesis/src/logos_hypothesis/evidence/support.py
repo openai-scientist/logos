@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
 
+from . import construct
 from .models import Card, EffectSupport, Protocol, QuoteSupport
 
 #: The longest reason a judgment may give, in characters.
@@ -122,13 +123,23 @@ async def judge(
     )
 
 
+def _side(protocol: Protocol, side: str, key: str) -> str:
+    """One side of the claim as the review defines it (``construct.definition``): the PECO line
+    and the concept, with its terms, never the column label alone."""
+    defined = construct.definition(protocol)[side]
+    concept = next((c for c in defined["concepts"] if c["key"] == key), None)
+    if concept is None:
+        return repr(key)
+    named = ", ".join([concept["label"], *concept["also"]])
+    return f"{defined['peco']!r} ({named})"
+
+
 def claim_text(effect_index: int, card: Card, protocol: Protocol) -> str:
     """What the card says about one effect, written by code from the stored fields."""
     effect = card.effects[effect_index]
-    labels = {c.key: c.label for c in [*protocol.exposures, *protocol.outcomes]}
     parts = [
-        f"exposure {labels.get(effect.exposure, effect.exposure)!r}, "
-        f"outcome {labels.get(effect.outcome, effect.outcome)!r}",
+        f"exposure {_side(protocol, 'exposure', effect.exposure)}, "
+        f"outcome {_side(protocol, 'outcome', effect.outcome)}",
         f"direction {effect.direction}",
         f"measure {effect.measure}",
     ]

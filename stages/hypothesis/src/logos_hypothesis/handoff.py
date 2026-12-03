@@ -826,7 +826,7 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         candidate_dispositions=list(ws.get(candidates.DISPOSITIONS) or []),
         origin_readiness=[
             *candidates.readiness(ws),
-            candidates.question_row(ws, ws.get("research_question")),
+            *([row] if (row := candidates.question_row(ws)) else []),
         ],
         decisions=records,
         ledger=research_ledger.carry(

@@ -32,6 +32,7 @@ from logos_hypothesis.hypotheses import (
     PROPOSE,
     SELECT_SET,
     _hypotheses,
+    researcher_claim,
     trace_problems,
 )
 
@@ -47,8 +48,6 @@ LITERATURE = "literature"
 KINDS = (LITERATURE, DATA)
 #: The most modifier columns the pool lists.
 _MODIFIERS = 12
-#: The unit prefix of the task that owns the literature review.
-_REVIEW_UNIT = "repair-evidence_review-"
 
 Action = Literal["propose", "merge", "leave", "need_data"]
 
@@ -286,18 +285,26 @@ def tools() -> list[HarnessTool]:
 # -- the end of the review ------------------------------------------------------------------------
 
 
-def review_guard(action: Any, args: dict[str, Any]) -> str | None:
-    """The task of the literature review ends at the brief: the hypotheses and the set are the
-    task that follows, with its own budget, so a hypothesis written while the review is open does
-    not stand in for it."""
-    if action.name not in (PROPOSE.name, SELECT_SET):
-        return None
-    if (current_unit.get() or "").startswith(_REVIEW_UNIT):
+def claims_only(claims_key: str):
+    """A guard that lets the hypotheses and the set be written only where they belong: in the task
+    of the outcome ``claims_key``, in a question put to the researcher, and in a call made by code.
+    Any other task, the literature review and the single-item repairs included, sees the whole
+    contract and ends at its own items, so the hypotheses wait for the task that follows with its
+    own budget."""
+    allowed = (f"repair-{claims_key}-", "question:", "by_code:")
+
+    def guard(action: Any, args: dict[str, Any]) -> str | None:
+        if action.name not in (PROPOSE.name, SELECT_SET):
+            return None
+        unit = current_unit.get()
+        if unit is None or unit.startswith(allowed):
+            return None
         return (
-            "this task is the literature review and ends at the brief; propose hypotheses and "
-            "select the set in the task that follows, which has its own budget"
+            "this task is not the task of the hypotheses; propose them and select the set in the "
+            "task that follows the literature review, which has its own budget"
         )
-    return None
+
+    return guard
 
 
 # -- readiness per origin -------------------------------------------------------------------------
@@ -306,7 +313,10 @@ def review_guard(action: Any, args: dict[str, Any]) -> str | None:
 def _origin(h: dict[str, Any]) -> str | None:
     if h.get("origin") == DATA:
         return DATA
-    return LITERATURE if h.get("origin") == "literature" else None
+    if h.get("origin") == LITERATURE:
+        return LITERATURE
+    # a claim of the researcher that rests on cards of the review stands on the literature too
+    return LITERATURE if researcher_claim(h) and h.get("card_ids") else None
 
 
 def _answered(ws: Workspace) -> bool:
@@ -394,6 +404,17 @@ def check_kind(kind: str):
     return check
 
 
+def considered(ws: Workspace) -> bool:
+    """Whether every candidate of both origins has a disposition or a hypothesis, or there is none
+    to consider. Code selects the set only then, so the one question the researcher meets about
+    the set comes after the candidates, not before."""
+    for kind in KINDS:
+        result = check_kind(kind)(ws)
+        if not (result.ok or result.not_applicable):
+            return False
+    return True
+
+
 def readiness_gaps(ws: Workspace) -> list[str]:
     """The red rows as limits of the hand-off."""
     return [
@@ -403,12 +424,19 @@ def readiness_gaps(ws: Workspace) -> list[str]:
     ]
 
 
-def question_row(ws: Workspace, pinned: Any) -> dict[str, Any]:
-    """The row for the research question: green when the set carries a pinned question, red with
-    the goal the run answers otherwise. It blocks nothing."""
-    if pinned:
+PINNED_QUESTION = "pinned_question"
+
+
+def question_row(ws: Workspace) -> dict[str, Any] | None:
+    """The row for the research question of an open case: green when a question is pinned, red
+    with the goal the run answers otherwise. A run whose researcher stated a problem or a claim
+    has no such row. It blocks nothing."""
+    entry = ws.get("entry") or {}
+    if entry.get("problem") or entry.get("kind") == "test":
+        return None
+    if ws.get(PINNED_QUESTION):
         return {"kind": "question", "state": "green", "hypotheses": [], "reason": ""}
-    goal = (ws.get("question") or {}).get("topic") or ""
+    goal = entry.get("intent") or (ws.get("question") or {}).get("topic") or ""
     return {
         "kind": "question",
         "state": "red",
