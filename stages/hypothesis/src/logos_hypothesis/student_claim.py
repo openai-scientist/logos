@@ -895,6 +895,8 @@ def _attach(ctx: RunContext, args: AttachArgs) -> dict[str, Any]:
     if cell is None:
         return {"error": f"the map has no cell {h['exposure']} x {h['outcome']}"}
     stored = {c["card_id"]: Card.model_validate(c) for c in ws.get("cards") or []}
+    if gone := [c.card_id for c in args.cards if c.card_id not in stored]:
+        return {"error": f"these cards are not stored: {gone}"}
     if outside := [c.card_id for c in args.cards if c.card_id not in cell.card_ids]:
         return {
             "error": f"these cards are not in the cell {h['exposure']} x {h['outcome']}: {outside}"

@@ -103,7 +103,7 @@ class HypothesisSettings(BaseModel):
     #: exploration evidence and builds the hypotheses with it. A round stops starting batches
     #: once the stage has this share or less left; the cards and appraisals still pending are then
     #: a stated limit of the review.
-    review_reserve_share: float = Field(0.25, ge=0, lt=1)
+    review_reserve_share: float = Field(0.4, ge=0, lt=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in

@@ -48,7 +48,12 @@ ROUND_1 = "Remote work Job satisfaction"
 ROUND_2 = "Remote work Pay"
 ROUND_3 = "telework Pay"
 TELEWORK = [
-    {"key": "remote", "label": "Remote work", "columns": ["RemoteWork"], "terms": ["telework"]}
+    {
+        "key": "remote",
+        "label": "Remote work",
+        "columns": ["RemoteWork"],
+        "terms": ["Remote work", "telework"],
+    }
 ]
 
 # -- the literature -------------------------------------------------------------------------------
@@ -168,10 +173,22 @@ PROTOCOL = {
         "comparator": "working on site",
         "outcome": "job satisfaction and pay",
     },
-    "exposures": [{"key": "remote", "label": "Remote work", "columns": ["RemoteWork"]}],
+    "exposures": [
+        {
+            "key": "remote",
+            "label": "Remote work",
+            "columns": ["RemoteWork"],
+            "terms": ["Remote work"],
+        }
+    ],
     "outcomes": [
-        {"key": "satisfaction", "label": "Job satisfaction", "columns": ["JobSat"]},
-        {"key": "pay", "label": "Pay", "columns": ["ConvertedCompYearly"]},
+        {
+            "key": "satisfaction",
+            "label": "Job satisfaction",
+            "columns": ["JobSat"],
+            "terms": ["Job satisfaction"],
+        },
+        {"key": "pay", "label": "Pay", "columns": ["ConvertedCompYearly"], "terms": ["Pay"]},
     ],
     "inclusion": ["empirical study of developers"],
     "exclusion": ["editorial", "not about developers"],
@@ -1100,6 +1117,12 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         cards = workspace_object(h, "cards")
         assert sorted(c["card_id"] for c in cards) == sorted(card_id(t) for t in TITLES[:2])
         assert [n["reason"] for n in workspace_object(h, "not_screened")] == ["budget"] * 6
+        # the reserve cut the reading short: the cards that were read are appraised, the map and
+        # the hypotheses stand on them, and the cut is stated as a limit of the review
+        assert workspace_object(h, "review_limit")["reason"]
+        assert len(workspace_object(h, "appraisals")) == 2
+        assert workspace_object(h, "evidence_map")["cells"]
+        assert workspace_object(h, "hypotheses")
         base = LiteratureBase.model_validate(files["literature_base.json"][1])
         prisma = Prisma.model_validate(base.prisma_flow)
         assert (prisma.screened, prisma.not_screened, prisma.included) == (2, 6, 2)

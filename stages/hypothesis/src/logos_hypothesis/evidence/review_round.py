@@ -73,13 +73,15 @@ def _failed(failures: list[Any]) -> list[Any]:
     return failures[:_SHOWN_FAILURES]
 
 
-def _room(ctx: RunContext, started: int) -> str:
+def _room(ctx: RunContext, started: int, first: bool = False) -> str:
     """Why no further batch may start now, or an empty string when one may. The sub-calls of a
     round draw on the stage cap, and the agent's task budget is read only when the tool returns,
-    so the round counts its own spend here."""
+    so the round counts its own spend here. ``first`` lets the first part of the cards through the
+    reserve (never the share): with no card at all the map and the hypotheses would rest on
+    nothing."""
     budget, settings = ctx.budget, ctx.settings
     limit = budget.limit
-    if budget.remaining <= int(settings.review_reserve_share * limit):
+    if not first and budget.remaining <= int(settings.review_reserve_share * limit):
         return "the stage keeps its remaining tokens for the hypotheses"
     if budget.used - started >= int(settings.review_round_share * limit):
         return "this call spent its share of the stage tokens"
@@ -104,6 +106,9 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
     stored stays, and the limit is recorded for the stage to state."""
     waiting_cards = len(records_without_card(ws))
     waiting_appraisals = len(cards_without_appraisal(ws))
+    if ws.get("appraisals") is None:
+        # the map is built from the cards that were read, so the appraisals exist, empty if need be
+        ws.put("appraisals", [], Actor.agent)
     ws.put(
         REVIEW_LIMIT,
         {"reason": why, "cards_pending": waiting_cards, "appraisals_pending": waiting_appraisals},
@@ -147,7 +152,13 @@ def _review_round(
                 "next": "call review_round with no queries to go on from this step",
             }
 
+        # Every step of the round draws on the stage cap, and the agent's task budget is read only
+        # when the tool returns, so the round counts its own spend from here. No step starts once
+        # the call has used its share of the cap or the stage is down to the reserve the
+        # hypotheses need. What is left stays pending and stated.
         if args.queries or not ws.get("search_log"):
+            if why := _room(ctx, ctx.budget.used):
+                return _cut_short(ws, done, why)
             found = await search(
                 ctx, RunSearchArgs(queries=args.queries or protocol["search_strings"])
             )
@@ -159,6 +170,8 @@ def _review_round(
         ):
             return {"error": "no round is unfinished: name the search strings of a new round"}
 
+        if (screening_pending(ws) or args.backlog) and (why := _room(ctx, ctx.budget.used)):
+            return _cut_short(ws, done, why)
         if screening_pending(ws):
             found = await _screen(ctx, ScreenArgs(), literature)
             if stop := halted("screening", found):
@@ -169,58 +182,78 @@ def _review_round(
             if stop := halted("screening the backlog", found):
                 return stop
             done["backlog"] = {k: found[k] for k in _SCREENING_KEYS if k in found}
-        # The cards and the appraisals go in parts the stored objects already hold, and a part
-        # starts only while the call is inside its share of the stage cap and the stage keeps the
-        # reserve the agent needs for the hypotheses. What is left stays pending and stated.
-        started = ctx.budget.used
+
+        # The cards go in parts, and the cards of each part are appraised before the next part
+        # starts, so a cut always leaves appraisals for the cards that were read and the map can
+        # be built from them.
         cut = ""
-        if cards_pending(ws):
-            extracted: list[str] = []
-            failed_cards: list[Any] = []
-            tried: set[str] = set()
-            while cards_pending(ws):
-                part = [r for r in records_without_card(ws) if r not in tried]
-                if part and (cut := _room(ctx, started)):
-                    break
-                part = part[: ctx.settings.card_concurrency * 2]
-                if not part and tried:
-                    break  # what is left failed in this call
-                tried.update(part)
-                # with no record to read, the call only settles the cards the review dropped
-                found = await _extract(ctx, ExtractArgs(record_ids=part))
-                if stop := halted("cards", found):
-                    return stop
-                extracted += found["extracted"]
-                failed_cards += found["failed"]
-                if not part:
-                    break
-            done["cards"] = {"extracted": len(extracted), "failed": _failed(failed_cards)}
-        if not cut and appraisal_pending(ws):
-            appraised: list[str] = []
-            failed_batches: list[Any] = []
-            tried_cards: set[str] = set()
-            while appraisal_pending(ws):
+        started = ctx.budget.used  # the share of this call is for the cards and appraisals
+        extracted: list[str] = []
+        failed_cards: list[Any] = []
+        appraised: list[str] = []
+        failed_batches: list[Any] = []
+        tried: set[str] = set()
+        tried_cards: set[str] = set()
+
+        async def appraise_waiting() -> tuple[str, dict[str, Any] | None]:
+            """Appraise the cards without an appraisal, one batch at a time: the reason it stopped
+            for room, or the stop of a failed step."""
+            while True:
                 part = [c for c in cards_without_appraisal(ws) if c not in tried_cards]
-                if part and (cut := _room(ctx, started)):
-                    break
+                if not part:
+                    if appraisal_pending(ws) and not cards_without_appraisal(ws):
+                        # no card to appraise: the call only settles an appraisal that lost its card
+                        found = await _appraise(ctx, AppraiseArgs())
+                        return "", halted("appraisal", found)
+                    return "", None
+                if why := _room(ctx, started, first=not ws.get("appraisals")):
+                    return why, None
                 part = part[: ctx.settings.screening_batch]
-                if not part and tried_cards:
-                    break
                 tried_cards.update(part)
                 found = await _appraise(ctx, AppraiseArgs(card_ids=part))
                 if stop := halted("appraisal", found):
-                    return stop
-                appraised += found["appraised"]
-                failed_batches += found["failed"]
-                if not part:
-                    break
+                    return "", stop
+                appraised.extend(found["appraised"])
+                failed_batches.extend(found["failed"])
+
+        while cards_pending(ws):
+            part = [r for r in records_without_card(ws) if r not in tried]
+            if part and (cut := _room(ctx, started, first=not ws.get("cards"))):
+                break
+            part = part[: ctx.settings.card_concurrency * 2]
+            if not part and tried:
+                break  # what is left failed in this call
+            tried.update(part)
+            # with no record to read, the call only settles the cards the review dropped
+            found = await _extract(ctx, ExtractArgs(record_ids=part))
+            if stop := halted("cards", found):
+                return stop
+            extracted += found["extracted"]
+            failed_cards += found["failed"]
+            cut, stop = await appraise_waiting()
+            if stop:
+                return stop
+            if cut or not part:
+                break
+        if not cut:
+            cut, stop = await appraise_waiting()
+            if stop:
+                return stop
+        if extracted or failed_cards:
+            done["cards"] = {"extracted": len(extracted), "failed": _failed(failed_cards)}
+        if appraised or failed_batches:
             done["appraisal"] = {
                 "saved": len(appraised),
                 "failed": _failed(failed_batches),
                 "failed_cards": sum(len(f["card_ids"]) for f in failed_batches),
             }
         if cut:
-            return _cut_short(ws, done, cut)
+            stopped = _cut_short(ws, done, cut)
+            # a cut never leaves the map unbuildable: with its sides given, it is built from the
+            # cards that were read
+            if ws.get("cards") and ws.get("outcome_sides") and not check_map(ws).ok:
+                _build_map_tool(ctx, BuildMapArgs())
+            return stopped
         if ws.get(REVIEW_LIMIT):
             ws.put(REVIEW_LIMIT, {}, Actor.code)
 

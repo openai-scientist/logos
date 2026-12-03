@@ -81,6 +81,8 @@ async def test_a_round_with_no_room_makes_no_call_and_records_what_it_left():
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     ws.put("search_log", [{"query": "q"}], Actor.code)
     ws.put("records", [], Actor.code)
+    # one card is read already, so the first part may not pass the reserve
+    ws.put("cards", [Card(card_id="card-r0", record_id="r0").model_dump(mode="json")], Actor.code)
     ws.put(
         "screening",
         [
@@ -91,7 +93,7 @@ async def test_a_round_with_no_room_makes_no_call_and_records_what_it_left():
                 ],
                 include=True,
             ).model_dump(mode="json")
-            for r in ("r1", "r2")
+            for r in ("r0", "r1", "r2")
         ],
         Actor.code,
     )
