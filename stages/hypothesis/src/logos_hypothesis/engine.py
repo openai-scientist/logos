@@ -30,6 +30,7 @@ brief.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -55,6 +56,7 @@ from pydantic import BaseModel
 from logos_hypothesis import (
     __version__,
     adjustment_evidence,
+    candidates,
     covariate_roles,
     earlier,
     entry,
@@ -171,6 +173,7 @@ READABLE = (
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "risks_sent_back", "research_ledger",
     "carried_answers", "covariate_roles_asked", "prior_support", "syntheses", "research_ideas",
+    candidates.DISPOSITIONS,
 )  # fmt: skip
 
 
@@ -237,8 +240,11 @@ What you must keep:
 - The researcher's own claim (the object "student_claim", or a first hypothesis with origin
   student) is theirs: you never write, change or drop it. Read their question and the documents
   for what it asks, as the tools say.
-- The gaps are your proposal with a reason, and the researcher may change it. The hypotheses
-  follow the chosen gaps; no count is asked for, and you never invent a hypothesis to make the set
+- The gaps are your proposal with a reason, and the researcher may change it. The review is one
+  task and ends at the brief; the hypotheses are the next task, with its own budget. Candidates
+  for them are not only the chosen gaps: the object "candidate_pool" lists the pairs of the
+  exploration scans, the rivals with their predictions, the cells of the map and the columns that
+  may modify an effect. No count is asked for, and you never invent a hypothesis to make the set
   larger. When the researcher refused a selection with words, those words rule.
 - Where two or more studies of a cell report an effect with an interval, decide with
   synthesise_effects whether they are alike enough to pool, and say why; code converts them to one
@@ -260,8 +266,8 @@ What you must keep:
   Rivals hold the causes no column measures, and the researcher says what a third column is.
 - The object "exploration_notes" holds what the researcher asked of the exploration rows, and
   "exploration_scans" the pairs that clear the false discovery rate, with their rank and direction
-  and never their size. A hypothesis built from either says so and stays exploratory. Propose none
-  when you judge none worth testing.
+  and never their size. A hypothesis built from either says so and stays exploratory. Each candidate
+  you consider gets one disposition with record_dispositions, and a reason when you leave it.
 - A rival the researcher asks for goes in with add_rival, with the request's id and their words
   exactly. A hypothesis they ask for ("add H2", "as a separate hypothesis", even an opposing one)
   is proposed with propose_hypothesis and the request's id, never added as a rival; only when
@@ -463,9 +469,18 @@ def _claims_task(ws: Workspace) -> str:
         "alternative explanation of a claim has its own mechanism, add it as a rival with the "
         "observable it predicts that the claim does not. Ground each candidate in cards or in a "
         "computed result of the run, never in your own figures, and say why it matters: what the "
-        "researcher would learn from it that the claim alone does not give. No count is asked "
-        "for; proposing none besides the researcher's claim is a valid answer when nothing else "
-        "is worth testing. The researcher chooses the set and the primary hypothesis: select "
+        "researcher would learn from it that the claim alone does not give. Read the object "
+        '"candidate_pool": the pairs of the exploration scans (propose one with its scan_rank), '
+        "the rivals with their predictions and the check on the exploration rows (a rival whose "
+        "prediction differs from the claim's may be a hypothesis of its own, on the same columns "
+        "with a difference), the cells of the map with their direct and indirect studies, and "
+        "the columns that may modify an effect. Give every candidate you consider one "
+        "disposition with record_dispositions: proposed under a hypothesis, merged with a "
+        "repeat, left with a reason, or the data it would need. No count is asked for; a "
+        "candidate you leave with a reason is a valid answer when it is not worth testing. A "
+        "hypothesis of each origin, literature and data, is what the rows literature_hypotheses "
+        "and data_hypotheses look for: when none stands, the row says what was looked at, and the "
+        "hand-off states it. The researcher chooses the set and the primary hypothesis: select "
         "what you recommend with your reasons. When a tool refuses a candidate for a reason that "
         "protects the integrity of the study, take the reason as given; when it refuses for "
         "another reason, say so in your finish note."
@@ -561,6 +576,20 @@ CONTRACT = [
         outcome=CLAIMS,
     ),
     ContractItem(
+        "literature_hypotheses",
+        "hypotheses",
+        candidates.check_kind(candidates.LITERATURE),
+        label="a hypothesis that comes from the literature",
+        outcome=CLAIMS,
+    ),
+    ContractItem(
+        "data_hypotheses",
+        "hypotheses",
+        candidates.check_kind(candidates.DATA),
+        label="a hypothesis that comes from the exploration of the table",
+        outcome=CLAIMS,
+    ),
+    ContractItem(
         "selected_set",
         "selected_set",
         check_selected_set,
@@ -594,6 +623,7 @@ ACTIONS = {
         ADD_RIVAL,
         refutation.TEST_IMPLICATION,
         WRITE_RIVALS,
+        candidates.RECORD_DISPOSITIONS,
     )
 }
 
@@ -613,6 +643,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *adjustment_evidence.gaps(ws),
         *rival_findings(ws),
         *covariate_roles.unconfirmed_gaps(ws),
+        *candidates.readiness_gaps(ws),
     ]
 
 
@@ -665,6 +696,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *inquiry.tools(),
             *hypothesis_tools(literature),
             *refutation.tools(),
+            *candidates.tools(),
         ],
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
@@ -679,9 +711,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         review_reads=(names.STORY_FILE,),
         budgets=BUDGETS,
         gaps=_stage_gaps,
-        before_item=inquiry.before_item,
+        before_item=_before_item,
         before_handoff=_before_handoff,
-        guards=[*GUARDS, frozen_after_selection],
+        guards=[*GUARDS, frozen_after_selection, candidates.review_guard],
         activity_types=[CARD_PROGRESS, SEARCH_PROGRESS, SCREEN_PROGRESS, APPRAISE_PROGRESS],
         reviewers=[SKEPTIC],
         statements=ledger.statement_frame,
@@ -709,6 +741,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
                 adjustment_evidence.pairs_shown,
             ),
             refutation.OBJECT: refutation.agent_view,
+            candidates.POOL: exploration.served(
+                candidates.POOL, candidates.pool_view, candidates.pool_pairs
+            ),
             OBJECT: hypotheses_view,
             SELECTED_GAPS: selected_gaps_view,
             earlier.EARLIER: earlier.agent_view,
@@ -751,6 +786,11 @@ def _closes_search(step: Step, kit: Kit, last: bool) -> Step:
         return result
 
     return replace(step, run=run)
+
+
+def _before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
+    candidates.open_pool(ctx, ws, list(keys))
+    inquiry.before_item(ctx, ws, keys)
 
 
 def _before_handoff(ctx: RunContext, ws: Workspace) -> None:

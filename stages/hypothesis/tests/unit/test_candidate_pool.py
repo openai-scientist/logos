@@ -1,0 +1,63 @@
+"""The candidate pool and the readiness rows as stored data: a scan candidate is listed with its
+rank and direction and no size, a disposition links to a hypothesis that carries its trace, the
+row of an origin is green only with a traceable hypothesis, and the review task refuses the
+hypotheses."""
+
+import json
+
+from logos_contract.actions import ActionType
+from logos_engine.harness.contract import current_unit
+from logos_engine.harness.loop import bound_workspace
+
+from logos_hypothesis import candidates
+from logos_hypothesis.hypotheses import EXPLORATION_SCANS, PROPOSE, record_hypothesis
+from tests.unit.test_data_hypotheses import _test, candidate_args, scanned
+
+
+def _dispose(ws, **fields):
+    args = candidates.DispositionsArgs(dispositions=[candidates.Disposition(**fields)])
+    with bound_workspace(ws):
+        return candidates._record(None, args)
+
+
+def test_a_scan_candidate_is_listed_without_a_size_and_its_data_row_turns_green_when_proposed():
+    ws = scanned(_test("OrgSize", "JobSat", 1, 0.01), _test("Age", "JobSat", 2, 0.02))
+    pool = candidates.build_pool(ws)
+    ids = [c["id"] for c in pool if c["kind"] == "data"]
+    assert ids == ["data:scan-1:1", "data:scan-1:2"]
+    for number in ("0.4321", "0.0123", "0.2468"):
+        assert number not in json.dumps(pool)
+    red = next(r for r in candidates.readiness(ws) if r["kind"] == "data")
+    assert red["state"] == "red" and red["candidates"] == 2 and red["with_disposition"] == 0
+    made = record_hypothesis(ws, candidate_args(ws.get(EXPLORATION_SCANS)[0]["tests"][0]))
+    assert "id" in made, made
+    row = next(r for r in candidates.readiness(ws) if r["kind"] == "data")
+    assert row["state"] == "green" and row["hypotheses"] == [made["id"]]
+    # the other candidate is left with a reason; a disposition that names no hypothesis is refused
+    refused = _dispose(ws, candidate_id=ids[1], action="propose", hypothesis_id="H9", reason="x")
+    assert refused["errors"] and refused["recorded"] == 0
+    done = _dispose(ws, candidate_id=ids[1], action="leave", reason="age is a column of the claim")
+    assert done["recorded"] == 1
+    assert not [i for i in done["candidates_without_disposition"] if i.startswith("data:")]
+
+
+def test_a_data_row_with_every_candidate_left_is_red_with_the_reason_and_asks_for_no_more():
+    ws = scanned(_test("OrgSize", "JobSat", 1, 0.01))
+    _dispose(ws, candidate_id="data:scan-1:1", action="need_data", reason="x", needs="a pre-period")
+    row = next(r for r in candidates.readiness(ws) if r["kind"] == "data")
+    assert row["state"] == "red" and "need_data" in row["reason"]
+    assert candidates.check_kind(candidates.DATA)(ws).not_applicable
+
+
+def test_the_review_task_refuses_a_proposal_and_the_task_that_follows_does_not():
+    action = ActionType(name=PROPOSE.name, group=PROPOSE.group)
+    token = current_unit.set("repair-evidence_review-1")
+    try:
+        assert candidates.review_guard(action, {})
+    finally:
+        current_unit.reset(token)
+    token = current_unit.set("repair-hypothesis_set-1")
+    try:
+        assert candidates.review_guard(action, {}) is None
+    finally:
+        current_unit.reset(token)

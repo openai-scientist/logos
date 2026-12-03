@@ -639,7 +639,9 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         states = last_states(h)
         # a systematic review writes no brief; every other item is green
         assert states.pop("brief") == "not_applicable"
-        assert set(states.values()) == {"green"} and len(states) == 10
+        # the run has no dataset, so no hypothesis can come from exploration rows
+        assert states.pop("data_hypotheses") == "not_applicable"
+        assert set(states.values()) == {"green"} and len(states) == 11
         assert_review(files)
         story = StageStory.model_validate(files["story.json"][1])
         assert story.decisions and {f.kind for f in story.figures} >= {
@@ -908,7 +910,8 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert last_states(h)["selected_set"] == "red"
         # a systematic review writes no brief
         assert last_states(h)["brief"] == "not_applicable"
-        other = ("selected_set", "brief")
+        other = ("selected_set", "brief", "data_hypotheses")
+        assert last_states(h)["data_hypotheses"] == "not_applicable"  # no dataset
         assert {k: v for k, v in last_states(h).items() if k not in other} == {
             k: "green" for k in last_states(h) if k not in other
         }

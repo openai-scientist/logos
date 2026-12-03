@@ -36,7 +36,7 @@ from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ideas, ledger, study_intent
+from logos_hypothesis import candidates, exposure_listing, gaps, ideas, ledger, study_intent
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
@@ -823,6 +823,11 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
         research_ideas=[ResearchIdea.model_validate(i) for i in ws.get(ideas.OBJECT) or []],
+        candidate_dispositions=list(ws.get(candidates.DISPOSITIONS) or []),
+        origin_readiness=[
+            *candidates.readiness(ws),
+            candidates.question_row(ws, ws.get("research_question")),
+        ],
         decisions=records,
         ledger=research_ledger.carry(
             ws,

@@ -567,6 +567,18 @@ class HypothesisSet(HandoffObject):
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the stage did with each candidate it considered (``candidate_id``, ``action`` of
+    #: propose, merge, leave or need_data, ``reason``, and ``hypothesis_id``, ``merged_with`` or
+    #: ``needs`` where the action has one). Left out when empty, for the same reason.
+    candidate_dispositions: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: One row for each origin of hypothesis (``kind`` literature or data): ``state`` green with
+    #: the ``hypotheses`` that stand on it, or red with ``reason``, what was looked at and why it
+    #: went no further. A red row is a limit of the set, not a failure. Left out when empty.
+    origin_readiness: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: The cards the set cites (``evidence_trail``, ``prior_effect_range``, ``sesoi_suggestion``
     #: and the ``card:`` refs of ``decisions``), copied from the literature base under the same
     #: ids: title, year, design, population and each effect as the card states it with its quote.
