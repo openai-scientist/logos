@@ -90,16 +90,21 @@ def rows_arg(snapshot: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def scan_args(ws: Workspace, settings: Any) -> dict[str, Any] | None:
-    """The arguments of the scan: every outcome column by every column that could be an exposure,
-    with no adjustment. ``None`` when the run has no exploration rows or no such pair."""
+    """Scan each outcome, or the leads' targets if none is named, against candidate exposures.
+    A target is an exploratory direction. The scan does not change its role in the dictionary.
+    ``None`` when the run has no exploration rows or no such pair."""
     snapshot = ws.get("snapshot") or {}
     rows = rows_arg(snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
     named = question_columns(ws)["outcome"]
     outcomes = [c for c, r in dictionary.items() if r.get("role") == "outcome" or c in named]
+    from_leads = not outcomes
+    if from_leads:
+        targets = {lead["target"] for lead in snapshot.get("leads") or []}
+        outcomes = [c for c in dictionary if c in targets]
     exposures = [
         e["column"]
-        for e in exposure_listing.build(snapshot, [], outcomes)
+        for e in exposure_listing.build(snapshot, [], outcomes, include_unassigned=from_leads)
         if e["state"] == exposure_listing.CANDIDATE and e["column"] not in outcomes
     ]
     if rows is None or not outcomes or not exposures:

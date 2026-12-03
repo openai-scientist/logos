@@ -1022,6 +1022,7 @@ class _Agent[T: BaseModel]:
         kind: Literal["agent", "call"] = "agent",
         frame_results: bool = False,
         time_limit_s: float | None = None,
+        stage_token_end: int | None = None,
         clock: Callable[[], float] | None = None,
         parallel_reads: bool = False,
         compaction: Compaction | None = None,
@@ -1029,6 +1030,7 @@ class _Agent[T: BaseModel]:
         self.host, self.name, self.role, self.kind = host, name, role, kind
         self.compaction = compaction
         self.time_limit_s = time_limit_s
+        self.stage_token_end = stage_token_end
         self.clock = clock or time.monotonic
         self.parallel_reads = parallel_reads
         #: Calls of the open turn that read, started at once: (turn, index) to their task.
@@ -1290,6 +1292,11 @@ class _Agent[T: BaseModel]:
             narrate(self.host, "agent.compact", f"{self.name}: earlier turns folded", turn=turn),
         )
 
+    def _tokens_left(self, budget: TokenBudget) -> int:
+        if self.stage_token_end is None:
+            return budget.remaining
+        return min(budget.remaining, self.stage_token_end - self.host.budget.used)
+
     async def _call_model(self, budget: TokenBudget) -> None:
         s = self.state
         turn = s.turn + 1
@@ -1302,7 +1309,7 @@ class _Agent[T: BaseModel]:
             used=0,
             messages=messages,
             reply_cap=self.reply_cap,
-            budget=budget.remaining,
+            budget=self._tokens_left(budget),
             turn=turn,
             max_turns=self.limits.max_turns,
             prompt=self._projected(messages),
@@ -1772,7 +1779,7 @@ class _Agent[T: BaseModel]:
                 self.stopped = "turns"
                 self.reason = f"{s.attempts} provider attempts used; the task allows {allowed}"
                 return None
-            if budget.exhausted:  # a resumed task that spent its cap makes no new call
+            if self._tokens_left(budget) <= 0:
                 if budget.parent is not None:
                     budget.parent.ensure_open()  # the stage or run budget: pause or end the stage
                 self.stopped = "tokens"
@@ -1890,6 +1897,7 @@ async def run_agent[T: BaseModel](
     restore: Callable[[Trace], None] | None = None,
     frame_results: bool = False,
     time_limit_s: float | None = None,
+    stage_token_end: int | None = None,
     clock: Callable[[], float] | None = None,
     parallel_reads: bool = False,
     compaction: Compaction | None = None,
@@ -1900,7 +1908,8 @@ async def run_agent[T: BaseModel](
 
     ``ctx`` is the host (``RunContext``, or ``host.StandaloneHost``). ``finish_name`` names the
     terminal tool. The agent's token budget is a child of ``ctx.budget`` capped at
-    ``limits.max_tokens`` that counts what the logged run already spent.
+    ``limits.max_tokens`` that counts what the logged run already spent. ``stage_token_end``
+    also ends the task at that total stage spend, including model calls made by tools.
     ``limits.max_turns`` counts every turn of the task, resumed turns included. After
     ``max_rejections`` rejected finish calls the loop stops with ``stopped="rejected"``; three
     identical rejections in a row, or three turns of only repeated calls, stop it with
@@ -1948,6 +1957,7 @@ async def run_agent[T: BaseModel](
         restore=restore,
         frame_results=frame_results,
         time_limit_s=time_limit_s,
+        stage_token_end=stage_token_end,
         clock=clock,
         parallel_reads=parallel_reads,
         compaction=compaction,

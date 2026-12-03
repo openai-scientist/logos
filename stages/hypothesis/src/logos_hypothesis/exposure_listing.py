@@ -46,10 +46,15 @@ def unconfirmed_order(
 
 
 def build(
-    snapshot: dict[str, Any], selected: list[dict[str, Any]], outcomes: Collection[str]
+    snapshot: dict[str, Any],
+    selected: list[dict[str, Any]],
+    outcomes: Collection[str],
+    *,
+    include_unassigned: bool = False,
 ) -> list[dict[str, str]]:
     """One ``{column, state, why}`` per listed column, in dictionary order. ``why`` is empty unless
-    the column is left out. ``outcomes`` are the columns the question names as outcomes."""
+    the column is left out. A scan for an open case can also consider columns with role ``other``.
+    ``outcomes`` are the columns treated as outcomes for this listing."""
     named = {c for h in selected for c in (*h["variables"]["exposure"], *h["variables"]["outcome"])}
     rows = snapshot.get("dictionary") or []
     outcome_columns = (
@@ -62,9 +67,10 @@ def build(
     judged = leakage_judged(snapshot)
     timeline = Timeline.of_snapshot(snapshot)
     unconfirmed = unconfirmed_order(snapshot, outcome_columns, timeline)
+    roles = (*LISTED_ROLES, "other") if include_unassigned else LISTED_ROLES
     found = []
     for row in rows:
-        if "column" not in row or row.get("role") not in LISTED_ROLES:
+        if "column" not in row or row.get("role") not in roles:
             continue
         column = str(row["column"])
         why = ""

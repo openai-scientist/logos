@@ -516,6 +516,7 @@ OUTCOMES = (
         "the evidence map and, in a brief, what the field says of each pair",
         budget_share=REVIEW_TOKENS,
         reserve=_review_reserve,
+        withheld=("propose_hypothesis", "select_set"),
     ),
     ContractOutcome(
         CLAIMS,
@@ -685,8 +686,8 @@ def _stage_gaps(ws: Workspace) -> list[str]:
     ]
 
 
-#: The stage and its tools leave unfinished review as a stated limit.
-BUDGETS = Budgets(stage_s=1500, call_s=120, task_s=900)
+#: Leave time for wide reviews and for the claims that use their evidence.
+BUDGETS = Budgets(stage_s=2700, call_s=120, task_s=2100)
 
 
 def build_harness(kit: Kit | None = None) -> HarnessSpec:
@@ -824,7 +825,9 @@ def _closes_search(step: Step, kit: Kit, last: bool) -> Step:
 
 
 def _before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
-    if any(item.outcome == CLAIMS and item.key in keys for item in CONTRACT):
+    if "selected_gaps" in keys or any(
+        item.outcome == CLAIMS and item.key in keys for item in CONTRACT
+    ):
         keep_partial_map(ws)
     candidates.open_pool(ctx, ws, list(keys))
     inquiry.before_item(ctx, ws, keys)
