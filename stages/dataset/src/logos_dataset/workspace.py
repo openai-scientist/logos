@@ -550,6 +550,19 @@ def question_columns(ws: Workspace) -> list[str]:
     return list(dict.fromkeys(r["column"] for r in question_rows(ws) if r.get("column")))
 
 
+def scope_columns(ws: Workspace) -> list[str]:
+    """The columns the validity checks and the stated limits cover: the question's columns, or,
+    while an open case has no question map, every column of the table that is not a key, which
+    holds the working outcome. It tells what to judge, never which rows are drawn: the split reads
+    ``question_columns`` and the working outcome alone."""
+    asked = question_columns(ws)
+    if asked or not is_exploring(ws):
+        return asked
+    roles = roles_of(ws)
+    variables = (ws.get("data_card") or {}).get("variables") or []
+    return [v["name"] for v in variables if roles.get(v["name"]) != "key"]
+
+
 #: The gap told when a suspect code is held by too few rows to name it.
 SUSPECT_GAP = (
     "{column}: a value far from the rest of the column may be a code for a missing or invalid "
@@ -603,7 +616,7 @@ def undecided_on_question(ws: Workspace, answered: set[str]) -> list[dict[str, A
     """The doubts about values on a column of the question that no recipe step, plan requirement,
     failing check on the column or stated limit answers: the agent decides each before the
     validity outcome is met."""
-    asked = set(question_columns(ws))
+    asked = set(scope_columns(ws))
     found = anomalies_of(ws)
     kept = {i for i, status in code_answers(ws).items() if status == CODE_KEEP}
     decided = answered | left_as_is(ws) | kept
@@ -631,7 +644,7 @@ def stated_limits(ws: Workspace) -> list[str]:
         and w["cites"] in left
     ]
     gaps = (ws.get("data_card") or {}).get("gaps") or []
-    limits += [g for c in question_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
+    limits += [g for c in scope_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
     return (
         limits
         + [ZEROS_RAISED.format(column=c) for c in zeros_raised(ws)]
@@ -750,13 +763,36 @@ def outcome_column(ws: Workspace) -> str | None:
     return (ws.get("outcome") or {}).get("column")
 
 
-def declared_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
+def declared_outcomes(
+    ws: Workspace, source_id: str = PRIMARY, *, working: bool = True
+) -> list[str]:
     """The outcome columns of the run that the table of ``source_id`` has: the outcome
-    requirements of the question map, then the outcome the researcher approved."""
+    requirements of the question map, then the outcome in force (the researcher's, or in an open
+    case the agent's working outcome). With ``working`` false, the map's requirements alone."""
     present = set(columns_of(ws, source_id))
     found = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]]
-    chosen = outcome_column(ws)
+    chosen = outcome_column(ws) if working else None
     return [c for c in dict.fromkeys([*found, chosen]) if c in present]
+
+
+def explored_columns(ws: Workspace) -> list[str]:
+    """The columns an open case has worked on: the working outcome and the targets and columns of
+    the leads the agent recorded. It is the question's columns when there is a map. What asks the
+    researcher or demands a record of the agent for each column uses this, not every column."""
+    asked = question_columns(ws)
+    if asked or not is_exploring(ws):
+        return asked
+    found = [outcome_column(ws)]
+    for lead in ws.get("research_leads") or []:
+        found += [lead.get("target"), lead.get("column")]
+    return [c for c in dict.fromkeys(found) if c]
+
+
+def question_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
+    """The outcome columns of the question: the map's, and in a closed case the one the researcher
+    approved. An open case has no question yet: its working outcome is the agent's, read on the
+    exploration rows, and no gate holds it back."""
+    return declared_outcomes(ws, source_id, working=not is_exploring(ws))
 
 
 def agent_question(said: str, block: str) -> str:

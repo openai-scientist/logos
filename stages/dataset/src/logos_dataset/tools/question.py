@@ -936,7 +936,44 @@ def _outcome_schema(ws: Workspace) -> dict[str, Any]:
     return schema
 
 
-def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
+#: Who stands behind the outcome now in force: the researcher approved it, the agent chose it and
+#: the researcher has not answered yet, or the agent chose it and nothing asked the researcher.
+OUTCOME_APPROVED = "approved"
+OUTCOME_AWAITING = "awaiting_researcher"
+OUTCOME_AGENT = "agent"
+OUTCOME_REJECTED = "rejected"
+
+
+def _record_working_outcome(ctx: RunContext, raw: Any) -> dict[str, Any] | None:
+    """The agent's part of ``define_outcome`` in an open case when the researcher is away: its
+    pick is recorded as the working outcome, awaiting the researcher, with the leakage flags code
+    computes from the exploration rows. What is the researcher's (their confirmation of the map's
+    row, of the exposure, the answer kept for the project) waits for their approval of the
+    question, which stays in the inbox."""
+    ws = current_workspace()
+    if not is_exploring(ws):
+        return None
+    done = _define_outcome(ctx, raw, awaiting=True)
+    if "error" in done:
+        return {"working_outcome_not_recorded": done["error"]}
+    return {
+        "working_outcome": done["outcome"],
+        "working_outcome_status": OUTCOME_AWAITING,
+        "leakage_flags": done.get("leakage_flags"),
+    }
+
+
+def _outcome_rejected(ctx: RunContext, raw: Any) -> None:
+    """The researcher did not approve the queued pick: the working outcome stays the agent's
+    reading, marked as one they refused."""
+    args = raw if isinstance(raw, OutcomeArgs) else OutcomeArgs.model_validate(raw)
+    ws = current_workspace()
+    held = ws.get("outcome") or {}
+    if held.get("column") == args.column and held.get("status") == OUTCOME_AWAITING:
+        put(ws, "outcome", {**held, "status": OUTCOME_REJECTED}, Actor.agent)
+
+
+def _define_outcome(ctx: RunContext, raw: Any, *, awaiting: bool = False) -> dict[str, Any]:
     args = raw if isinstance(raw, OutcomeArgs) else OutcomeArgs.model_validate(raw)
     ws = current_workspace()
     if found := violations(OUTCOME_RULES, _Outcome(ws, args.column, args.question_id)):
@@ -967,10 +1004,20 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         )
     if "error" in found:
         return refuse(f"the cleaned table cannot be built: {found['error']}")
+    approved = answered_by() == "researcher"
     put(
         ws,
         "outcome",
-        {"column": args.column, "question_id": None, "concerns": concerns},
+        {
+            "column": args.column,
+            "question_id": None,
+            "concerns": concerns,
+            "status": OUTCOME_APPROVED
+            if approved
+            else OUTCOME_AWAITING
+            if awaiting
+            else OUTCOME_AGENT,
+        },
         Actor.agent,
     )
     dictionary = [
@@ -1139,5 +1186,7 @@ def question_tools() -> list[HarnessTool]:
             defers=True,
             schema=_outcome_schema,
             precheck=_precheck_outcome,
+            when_queued=_record_working_outcome,
+            when_refused=_outcome_rejected,
         ),
     ]

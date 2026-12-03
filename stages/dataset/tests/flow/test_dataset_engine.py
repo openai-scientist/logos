@@ -435,6 +435,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
     assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
+    assert states.pop("research_leads") == "not_applicable"  # a closed case hands over none
     assert states.pop("confirmations") == "green"  # no question left unasked
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))

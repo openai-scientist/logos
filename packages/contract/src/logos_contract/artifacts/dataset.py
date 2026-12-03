@@ -17,6 +17,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel
 from logos_contract.disclosure import DEFAULT_MIN_CELL
+from logos_contract.handoff_dataset import WorkingOutcome
 
 DATASET_DATA_CARD = "dataset.data_card/v1"
 DATASET_BRIEF = "dataset.brief/v2"
@@ -302,6 +303,10 @@ class DatasetBrief(_Open):
     questions: list[Question] = Field(default_factory=list)
     chosen: Chosen | None = None
     domains: list[str] = Field(default_factory=list)
+    #: The outcome an open case explored while its question was still open, if it named one.
+    working_outcome: WorkingOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _chosen_question_exists(self) -> "DatasetBrief":

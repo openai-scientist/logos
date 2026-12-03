@@ -72,6 +72,7 @@ from logos_dataset.workspace import (
     put_anomalies,
     put_findings,
     question_columns,
+    question_outcomes,
     question_rows,
     sources_of,
     with_exploration_statistics,
@@ -927,8 +928,23 @@ def analysis_unit(ws: Workspace) -> str | None:
 
 
 def _working_outcome(ws: Workspace) -> list[str]:
+    """The working outcome the split of an open case is drawn with. Once a split stands, the
+    agent has read exploration rows on it: the outcome named afterwards never redraws it, so no
+    row the agent read can turn into a confirmation row."""
+    if not is_exploring(ws):
+        return []
+    stored = ws.get("split") or {}
+    if stored.get("mask_digest") and "working_outcome" in stored:
+        return list(stored["working_outcome"])
     outcome = outcome_column(ws)
-    return [outcome] if outcome and is_exploring(ws) else []
+    return [outcome] if outcome else []
+
+
+def _drawn_outcomes(ws: Workspace) -> list[str]:
+    """The outcomes whose values take no part in telling copies when the split is drawn: the
+    working outcome in force when it was drawn, else the question map's, and in a closed case the
+    outcome the researcher approved too."""
+    return _working_outcome(ws) or question_outcomes(ws)
 
 
 def split_inputs(ws: Workspace) -> dict[str, Any]:
@@ -941,7 +957,7 @@ def split_inputs(ws: Workspace) -> dict[str, Any]:
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
         "analysis_unit": analysis_unit(ws),
-        "outcomes": _working_outcome(ws) or sorted(declared_outcomes(ws)),
+        "outcomes": sorted(_drawn_outcomes(ws)),
     }
 
 
@@ -1106,7 +1122,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     )
     decision = decide(ws, n_rows, n_complete, arms)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
-    outcomes = working or declared_outcomes(ws)
+    outcomes = _drawn_outcomes(ws)
     split = tables.ask_one(
         ctx,
         ws,
@@ -1138,6 +1154,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "mask_digest": mask,
             "overlap": split.get("overlap"),
             "outcomes": outcomes,
+            "working_outcome": working,
             "copy_rule": COPY_RULE,
             # the sampling unit the draw kept whole (a row, with exact duplicates drawn together,
             # when no column is a unit), and how many rows repeat a covariate pattern: a fact for

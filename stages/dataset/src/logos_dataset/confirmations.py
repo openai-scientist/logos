@@ -45,9 +45,10 @@ from logos_dataset.workspace import (
     anomalies_of,
     code_answers,
     dictionary_of,
+    explored_columns,
     limits_of,
     put,
-    question_columns,
+    scope_columns,
     short_list,
     sources_of,
 )
@@ -476,7 +477,7 @@ def orders_due(ws: Workspace) -> list[dict[str, Any]]:
     proposals = proposed_orders(ws)
     settled = set(_order_answers(ws)) | set(confirmed_orders(ws))
     settled |= {k.partition(":")[2] for k in recorded(ws)["asked"] if k.startswith(ORDER_KIND)}
-    open_columns = [c for c in question_columns(ws) if c in proposals and c not in settled]
+    open_columns = [c for c in explored_columns(ws) if c in proposals and c not in settled]
     if not open_columns or not _moving(ws, open_columns, proposals):
         return []
     wait_for_derived((screen.DERIVED,))
@@ -810,7 +811,7 @@ def codes_due(ws: Workspace) -> list[dict[str, Any]]:
     rest of the column, held by enough rows to name, that no recipe step answers and no rule the
     researcher confirmed rules out. Each has its ``anomaly_id``, ``column``, ``value`` and the
     ``n_rows`` that hold it."""
-    asked = set(question_columns(ws))
+    asked = set(scope_columns(ws))
     cut = {step.cites for step in derived.recipe_steps(ws)}
     return [
         {

@@ -19,7 +19,7 @@ from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_dataset import confirmations, dating, derived, screen, tables, time_reading
+from logos_dataset import confirmations, dating, screen, tables, time_reading
 from logos_dataset.tools import provenance_words
 from logos_dataset.tools.common import refuse
 from logos_dataset.tools.leads import what_if
@@ -27,9 +27,8 @@ from logos_dataset.tools.provenance import PROVENANCE_ASKED, ask_provenance
 from logos_dataset.workspace import (
     PRIMARY,
     declared_outcomes,
-    is_exploring,
     limits_of,
-    question_columns,
+    scope_columns,
     short_list,
 )
 
@@ -248,10 +247,7 @@ def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> in
 def _named_codes(ctx: RunContext, ws: Workspace, args: CodesArgs) -> list[dict[str, Any]] | str:
     """The values the agent named as items of the card, with the rows that hold each, or why one
     cannot be asked."""
-    # an open case has no question column until its outcome is approved: any column may carry a code
-    allowed = set(question_columns(ws))
-    if is_exploring(ws):
-        allowed |= {v["name"] for v in derived.cleaned_card(ws).get("variables", [])}
+    allowed = set(scope_columns(ws))
     if screen.exploration_rows(ws) is None:
         return "the rows are not split yet, so no value can be counted; ask again after the split"
     if bad := [v.column for v in args.values if v.column not in allowed]:
