@@ -55,6 +55,7 @@ from logos_dataset.data.split import SplitDecision, decide_split
 from logos_dataset.finding_text import with_zero_answer
 from logos_dataset.workspace import (
     CODE_KEEP,
+    CODE_KIND,
     CODE_MISSING,
     CROSS_PREFIX,
     PRIMARY,
@@ -367,6 +368,34 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if anomaly["kind"] == UNCONFIRMED_RULE
         for column in anomaly["columns"]
         if column in asked
+    ]
+    # a value the agent named that no screening flagged and that nobody read (the researcher did
+    # not know, or was not asked to the end): it stays, and a later stage analyses it both ways
+    covered = {(r.column, r.value) for r in requests if r.value is not None}
+    read = {
+        (a["column"], str(value))
+        for a in (ws.get("confirmations") or {}).get("answers") or []
+        if a["kind"] == CODE_KIND
+        for value, status in (a["answer"].get("values") or {}).items()
+        if status in (CODE_MISSING, CODE_KEEP)
+    }
+    named = [
+        key.removeprefix(f"{CODE_KIND}:").rpartition(":")
+        for key in (ws.get("confirmations") or {}).get("asked") or []
+        if key.startswith(f"{CODE_KIND}:")
+    ]
+    requests += [
+        SensitivityRequest(
+            id=f"named:{column}:{value}",
+            column=column,
+            kind="suspect_code",
+            reason=f"{column} holds the value {value}, which may stand for a measure nobody took; "
+            "nobody confirmed a reading, so the values stay in the table and a later stage "
+            "analyses the column both ways",
+            value=value,
+        )
+        for column, _, value in named
+        if column in asked and (column, value) not in covered and (column, value) not in read
     ]
     requests += [
         SensitivityRequest(

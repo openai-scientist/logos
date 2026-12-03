@@ -168,3 +168,8 @@ def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_pat
     call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": "7"}])
     assert taken == [confirmations.CODE_UNKNOWN]
     assert code_answers(ws) == {} and confirmations.recorded(ws)["answers"] == []
+    # nobody read the value, so the later stages analyse it both ways
+    from logos_dataset.derived import sensitivity_requests
+
+    doubts = [(r.kind, r.column, r.value) for r in sensitivity_requests(ws)]
+    assert ("suspect_code", "JobSat", "7") in doubts
