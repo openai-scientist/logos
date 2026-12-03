@@ -69,7 +69,11 @@ class OwnQuestionArgs(BaseModel):
         min_length=20,
         description="Why only the researcher can answer it and no tool or object of the plan can.",
     )
-    options: list[OwnOption] = Field(description="Two or three answers; the run adds one to type.")
+    options: list[OwnOption] = Field(
+        min_length=2,
+        max_length=3,
+        description="Two or three answers; the run adds one to type.",
+    )
     recommended: str = Field(description="The id of the option you would pick; it is shown first.")
     released: list[str] = Field(
         default_factory=list,
