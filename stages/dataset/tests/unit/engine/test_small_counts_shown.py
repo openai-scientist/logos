@@ -26,6 +26,7 @@ from logos_dataset.workspace import (
     statistics_scope,
     zero_counts_of,
     zero_key,
+    zeros_raised,
     zeros_unassessed,
 )
 from tests.fakes import ScriptedLLM, host
@@ -314,11 +315,14 @@ def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path, ope
         {"answers": [], **held, "asked": [f"suspect_code:{column}:0"]},
         Actor.code,
     )
-    assert column in zeros_unassessed(ws)  # a question that was asked is no reading
+    assert column not in zeros_unassessed(ws)  # it was put to the researcher: raised, not unread
+    assert column in zeros_raised(ws)  # and it stays a limit until they answer
+    assert any(f"{column}: whether the 0s" in x for x in stated_limits(ws))
     answer = {"kind": "suspect_code", "column": column, "answer": {"values": {"0": "keep"}}}
     put(ws, "confirmations", {**held, "answers": [answer], "asked": []}, Actor.code)
     assert column not in zeros_unassessed(ws)  # positive control: a stored answer is a reading
-    assert not any(f"{column}: the 0s" in x for x in stated_limits(ws))
+    assert column not in zeros_raised(ws)
+    assert not any(x.startswith(f"{column}: ") for x in stated_limits(ws))
 
 
 def _numeric(ws, column: str) -> bool:
