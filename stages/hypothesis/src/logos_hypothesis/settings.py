@@ -104,6 +104,9 @@ class HypothesisSettings(BaseModel):
     #: once the stage has this share or less left; the cards and appraisals still pending are then
     #: a stated limit of the review.
     review_reserve_share: float = Field(0.4, ge=0, lt=1)
+    #: What to leave after review for forming and comparing hypotheses.
+    claims_reserve_seconds: float = Field(300, ge=0)
+    claims_reserve_tokens: int = Field(300_000, ge=0)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in

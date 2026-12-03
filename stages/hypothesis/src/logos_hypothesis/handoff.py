@@ -37,7 +37,15 @@ from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ideas, ledger, question_pin, study_intent
+from logos_hypothesis import (
+    candidates,
+    exposure_listing,
+    gaps,
+    ideas,
+    ledger,
+    question_pin,
+    study_intent,
+)
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
@@ -64,9 +72,8 @@ from logos_hypothesis.evidence.search import (
 from logos_hypothesis.hypotheses import (
     EXPLORATION_SCANS,
     EXPOSURE_LISTING,
-    check_selected_set,
     falling_is_good,
-    handover_selection,
+    handed_over,
     map_label,
     prior_support,
 )
@@ -80,15 +87,9 @@ _QUOTED = ("population", "setting", "design", "sample_size", "theory")
 _DATA_FIELDS = ("population", "setting", "sample_size")
 
 
-def _handed_over(ws: Workspace) -> dict[str, Any] | None:
-    """The selection every hand-off publishes: the valid selection, or else the best set the stage
-    holds (see ``handover_selection``); ``None`` with no hypothesis."""
-    return ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
-
-
 def _selected(ws: Workspace) -> list[dict[str, Any]]:
     """The hypotheses of the hand-off in the order of its selection."""
-    selection = _handed_over(ws)
+    selection = handed_over(ws)
     if selection is None:
         return []
     by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
@@ -803,9 +804,9 @@ def _cited_cards(
 
 
 def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
-    """The set of ``_handed_over``, its failed checks recorded as gaps; ``None`` with no
+    """The set of ``handed_over``, its failed checks recorded as gaps; ``None`` with no
     hypothesis."""
-    selection = _handed_over(ws)
+    selection = handed_over(ws)
     if selection is None:
         return None
     by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
@@ -827,6 +828,11 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
         research_ideas=[ResearchIdea.model_validate(i) for i in ws.get(ideas.OBJECT) or []],
+        candidate_dispositions=candidates.dispositions(ws),
+        origin_readiness=[
+            *candidates.readiness(ws, selection["ids"]),
+            *([row] if (row := candidates.question_row(ws)) else []),
+        ],
         decisions=records,
         ledger=research_ledger.carry(
             ws,

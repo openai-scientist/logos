@@ -559,6 +559,38 @@ class ResearchQuestion(ContractModel):
     refs: list[str] = Field(default_factory=list)
 
 
+class CandidateDisposition(ContractModel):
+    """What the stage did with one candidate of its pool: a pair of the exploration scan, a rival,
+    a cell of the evidence map or a column that may modify an effect."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    candidate_id: str = Field(min_length=1)
+    action: Literal["propose", "merge", "leave", "need_data"]
+    reason: str = Field(min_length=1)
+    #: The hypothesis that stands on the candidate, for ``propose``.
+    hypothesis_id: str = ""
+    #: The candidate or hypothesis it repeats, for ``merge``.
+    merged_with: str = ""
+    #: The data it would take, for ``need_data``.
+    needs: str = ""
+
+
+class OriginReadiness(ContractModel):
+    """Whether a hypothesis of one origin stands. ``kind`` is ``literature`` or ``data`` for the
+    origin of a hypothesis, or ``question`` for the pinned question of an open case."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    kind: Literal["literature", "data", "question"]
+    state: Literal["green", "red", "not_applicable"]
+    #: The hypotheses that stand on it, when green.
+    hypotheses: list[str] = Field(default_factory=list)
+    #: What was looked at and why it went no further, when red or not applicable.
+    reason: str = ""
+    #: How many candidates of the origin the pool held and how many got a disposition.
+    candidates: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    with_disposition: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
     #: The question the stage formed when the run began from a dataset and a goal, with who
@@ -582,6 +614,17 @@ class HypothesisSet(HandoffObject):
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the stage did with each candidate it considered. Left out when empty, so a set saved
+    #: without it keeps its hash.
+    candidate_dispositions: list[CandidateDisposition] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: One row for each origin of hypothesis the stage reports on (``literature`` and ``data``) and,
+    #: in an open case, one for the pinned question. A red row is a limit of the set, not a
+    #: failure. Left out when empty, for the same reason.
+    origin_readiness: list[OriginReadiness] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: The cards the set cites (``evidence_trail``, ``prior_effect_range``, ``sesoi_suggestion``
     #: and the ``card:`` refs of ``decisions``), copied from the literature base under the same
     #: ids: title, year, design, population and each effect as the card states it with its quote.

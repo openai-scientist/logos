@@ -12,6 +12,7 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness.clock import remaining_repair_reason
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence import brief
@@ -30,7 +31,13 @@ from logos_hypothesis.evidence.cards import (
     included_records,
     records_without_card,
 )
-from logos_hypothesis.evidence.evidence_map import BuildMapArgs, _build_map_tool, check_map
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
+from logos_hypothesis.evidence.evidence_map import (
+    BuildMapArgs,
+    _build_map_tool,
+    check_map,
+    keep_partial_map,
+)
 from logos_hypothesis.evidence.models import REVIEW_LIMIT
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
 from logos_hypothesis.evidence.search import RunSearchArgs, _run_search
@@ -86,10 +93,11 @@ def _failed(failures: list[Any]) -> list[Any]:
 def _room(ctx: RunContext, started: int, first: bool = False) -> str:
     """Why no further batch may start now, or an empty string when one may. The sub-calls of a
     round draw on the stage cap, and the agent's task budget is read only when the tool returns,
-    so the round counts its own spend here. ``first`` lets the first part of the cards through the
-    reserve (never the share): with no card at all the map and the hypotheses would rest on
-    nothing."""
+    so the round counts its own spend here. The first cards and their appraisals can use tokens
+    beyond the review share if the reserved claims budget and the active time still allow it."""
     budget, settings = ctx.budget, ctx.settings
+    if why := remaining_repair_reason(within_share=not first):
+        return why
     limit = budget.limit
     if not first and budget.remaining <= int(settings.review_reserve_share * limit):
         return "the stage keeps its remaining tokens for the hypotheses"
@@ -133,6 +141,7 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
         },
         Actor.code,
     )
+    keep_partial_map(ws)
     titles = {r["record_id"]: r.get("title", "") for r in ws.get("records") or []}
     unread = [{"record_id": r, "title": titles.get(r, "")} for r in records_without_card(ws)][
         :_SHOWN_UNREAD
@@ -151,6 +160,36 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
         "hypothesis, or go "
         "on with what is read: the unread cards and appraisals are recorded as a limit of the "
         "review, and the hypotheses and their set do not wait for them",
+    }
+
+
+_SHOWN_REASONS = 3
+
+
+def _map_mismatch(ws: Workspace) -> dict[str, Any] | None:
+    """The fact that no cell of the map holds a study while cards report effects the concept
+    check judged to be another construct: how many, and the judge's own reasons. It is given with
+    the result of the round, before the agent decides to read more records of the same search."""
+    cells = (ws.get("evidence_map") or {}).get("cells") or []
+    if not cells or any(c["study_count"] for c in cells):
+        return None
+    related = sorted({i for c in cells for i in c.get("related_card_ids") or []})
+    if not related:
+        return None
+    reasons = [
+        {"card_id": s["card_id"], "reason": e["reason"]}
+        for s in ws.get(CONCEPT_MATCH) or []
+        if s["card_id"] in related
+        for e in s.get("effects") or []
+        if e["verdict"] == "different"
+    ]
+    return {
+        "empty_cells": len(cells),
+        "related_cards": len(related),
+        "judged_different": reasons[:_SHOWN_REASONS],
+        "note": "no study is placed in any cell, and these cards report effects the concept check "
+        "judged to measure another construct; the concepts and their terms decide what a cell "
+        "holds",
     }
 
 
@@ -282,12 +321,7 @@ def _review_round(
                 "failed_cards": sum(len(f["card_ids"]) for f in failed_batches),
             }
         if cut:
-            stopped = _cut_short(ws, done, cut)
-            # a cut never leaves the map unbuildable: with its sides given, it is built from the
-            # cards that were read
-            if ws.get("cards") and ws.get("outcome_sides") and not check_map(ws).ok:
-                _build_map_tool(ctx, BuildMapArgs())
-            return stopped
+            return _cut_short(ws, done, cut)
         if ws.get(REVIEW_LIMIT):
             ws.put(REVIEW_LIMIT, {}, Actor.code)
 
@@ -296,7 +330,12 @@ def _review_round(
         if check_cards(ws).ok and check_appraisal(ws).ok and not check_map(ws).ok:
             _build_map_tool(ctx, BuildMapArgs())
         current = check_map(ws).ok
-        result: dict[str, Any] = {**done, "prisma": ws.get("prisma")}
+        mismatch = _map_mismatch(ws) if current else None
+        result: dict[str, Any] = {
+            **({"map_mismatch": mismatch} if mismatch else {}),
+            **done,
+            "prisma": ws.get("prisma"),
+        }
         if current:
             result["map"] = [
                 {"exposure": c["exposure"], "outcome": c["outcome"], "studies": c["study_count"]}

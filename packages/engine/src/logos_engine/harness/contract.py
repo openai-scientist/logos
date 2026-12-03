@@ -343,6 +343,12 @@ class ContractOutcome:
     budget_share: float | None = None
     #: The most turns of one task of this outcome. ``None``: the setting ``outcome_max_turns``.
     turns: int | None = None
+    #: The share of the stage's time limit after which the tasks of this outcome end, so the
+    #: outcomes that follow keep the rest of it. ``None``: only the limit of the stage and of one
+    #: task apply.
+    ends_at: float | None = None
+    #: Active seconds and tokens this outcome leaves for the work that follows.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
 
 
 class ItemStatus(BaseModel):

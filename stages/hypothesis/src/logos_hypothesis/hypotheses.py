@@ -69,6 +69,7 @@ from logos_hypothesis.evidence.evidence_map import (
     not_read,
     prediction_is_shared,
     prior_effect_range,
+    size_exclusions,
 )
 from logos_hypothesis.evidence.models import GapType, MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
@@ -1082,8 +1083,6 @@ def _draft(
     """The hypothesis as it would be stored, or ``{"error": ...}`` with the plain reason it is
     refused. ``verdicts`` are the judgments of the cited effects against the claim (a list), the
     reason there are none (a string), or None when no check ran."""
-    if ws.get("evidence_map") is None:
-        return {"error": "the evidence map is not built; call build_map first"}
     quote = ""
     if args.request_id:
         request = next((r for r in asked.open_of(ws) if r["id"] == args.request_id), None)
@@ -1123,6 +1122,7 @@ def _draft(
         # Every cited effect is answered no, so the cards do not back this claim: the cell's
         # label would describe other claims of the same concept.
         label = ContributionType.search_limited
+    concepts = ws.get(CONCEPT_MATCH)
     prior_range = prior_effect_range(
         cards,
         list(args.card_ids),
@@ -1130,7 +1130,8 @@ def _draft(
         args.outcome,
         supported_effects(support),
         list(args.variables.exposure),
-        indirect_card_ids(ws.get("appraisals"), ws.get(CONCEPT_MATCH)),
+        indirect_card_ids(ws.get("appraisals"), concepts),
+        excluded=size_exclusions(concepts),
     )
     # In a brief, the size the field reports for the pair stands when the cited cards give none:
     # its cards join the evidence trail, so the design reads the cards the margin comes from.
@@ -1671,7 +1672,7 @@ def describe_selection(args: SelectArgs) -> str:
     earlier answers code used, then the targets the review did not study and the columns code
     lists as candidates or leaves out. A selection that reads none of the outcome the researcher
     approved says so first. Long text is cut so the question stays short."""
-    from logos_hypothesis import exploration  # the scan reads this module, so it loads late
+    from logos_hypothesis import candidates, exploration  # these views also read the hypotheses
 
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
@@ -1709,6 +1710,10 @@ def describe_selection(args: SelectArgs) -> str:
     studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
     listed = exposure_listing.question_lines(listing_of(ws, ids), 0)
     scanned = exploration.question_lines(ws, ids)
+    readiness = [
+        f"- {row['kind']}: {', '.join(row['hypotheses']) or _clip(row['reason'], 150)}"
+        for row in candidates.readiness(ws, ids)
+    ]
     shown, shown_studied = len(left_out), len(studied_rows)
     while True:
         rows = [
@@ -1728,6 +1733,7 @@ def describe_selection(args: SelectArgs) -> str:
                 f"Selected ({len(ids)}), primary {args.primary}:",
                 *note,
                 *chosen,
+                *readiness,
                 *details,
                 *kept,
                 *seen,
@@ -1791,6 +1797,22 @@ def _with_not_proposed(
     return [*entries, {"target": targets, "reason": _NOT_PROPOSED}] if targets else entries
 
 
+#: The workspace object that lists the sets put to the researcher, each as its ids and primary.
+SETS_ASKED = "sets_asked"
+
+
+def _was_asked(ws: Workspace, ids: Sequence[str], primary: str) -> bool:
+    """Whether this very set was already put to the researcher. A set that was not approved and
+    drew no words from them stays answered: code does not put it again."""
+    return {"ids": sorted(ids), "primary": primary} in (ws.get(SETS_ASKED) or [])
+
+
+def _note_asked(ws: Workspace, ids: Sequence[str], primary: str) -> None:
+    if not _was_asked(ws, ids, primary):
+        held = list(ws.get(SETS_ASKED) or [])
+        ws.put(SETS_ASKED, [*held, {"ids": sorted(ids), "primary": primary}], Actor.code)
+
+
 def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     """The selection code makes itself when the agent has no choice left: the pool is valid and
     holds no more hypotheses than the least a selection holds, so every one stays. The
@@ -1808,6 +1830,8 @@ def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
     ids = [h["id"] for h in found]
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], ids)]
     primary = (student_ids(ws) or ids)[0]
+    if _was_asked(ws, ids, primary):
+        return None
     return SELECT_SET_TOOL, SelectArgs(
         ids=ids,
         primary=primary,
@@ -1824,7 +1848,7 @@ def selection_at_limit(ws: Workspace) -> tuple[str, SelectArgs] | None:
     if ws.get("selected_set") is not None or ws.researcher_words(SELECT_SET):
         return None
     held = handover_selection(ws)
-    if held is None:
+    if held is None or _was_asked(ws, held["ids"], held["primary"]):
         return None
     not_studied = [NotStudied(**entry) for entry in _with_not_proposed(ws, [], held["ids"])]
     return SELECT_SET_TOOL, SelectArgs(
@@ -1922,7 +1946,10 @@ def select_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     problems = _set_problems(ws, ids, primary, dropped, entries)
     if problems:
         return "; ".join(problems)
-    return _outcome_refusal(current_workspace(), ids)
+    if refusal := _outcome_refusal(current_workspace(), ids):
+        return refusal
+    _note_asked(ws, ids, primary)
+    return None
 
 
 GUARDS = [select_guard]
@@ -1960,6 +1987,12 @@ add_templates(
     "vi",
     [(SET_HANDED_LINE, "Bộ giả thuyết chuyển đi, chưa duyệt: {ids}; chính: {primary}.")],
 )
+
+
+def handed_over(ws: Workspace) -> dict[str, Any] | None:
+    """The selection every hand-off publishes: the valid selection, or else the best set the stage
+    holds (see ``handover_selection``); ``None`` with no hypothesis."""
+    return ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
 
 
 def handed_set_lines(ws: Workspace) -> list[str]:

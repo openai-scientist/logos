@@ -28,7 +28,7 @@ from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
-from logos_hypothesis.hypotheses import SET_BY_POLICY
+from logos_hypothesis.hypotheses import SELECT_SET, SET_BY_POLICY
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 
@@ -639,7 +639,9 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         states = last_states(h)
         # a systematic review writes no brief; every other item is green
         assert states.pop("brief") == "not_applicable"
-        assert set(states.values()) == {"green"} and len(states) == 10
+        # the run has no dataset, so no hypothesis can come from exploration rows
+        assert states.pop("data_hypotheses") == "not_applicable"
+        assert set(states.values()) == {"green"} and len(states) == 11
         assert_review(files)
         story = StageStory.model_validate(files["story.json"][1])
         assert story.decisions and {f.kind for f in story.figures} >= {
@@ -908,7 +910,8 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert last_states(h)["selected_set"] == "red"
         # a systematic review writes no brief
         assert last_states(h)["brief"] == "not_applicable"
-        other = ("selected_set", "brief")
+        other = ("selected_set", "brief", "data_hypotheses")
+        assert last_states(h)["data_hypotheses"] == "not_applicable"  # no dataset
         assert {k: v for k, v in last_states(h).items() if k not in other} == {
             k: "green" for k in last_states(h) if k not in other
         }
@@ -1085,12 +1088,17 @@ class CostlyFirstScreen(ScriptedReview):
         return reply
 
 
+@pytest.mark.parametrize("agent_selects", [True, False])
 async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_publishes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, agent_selects
 ):
-    monkeypatch.setitem(
-        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
-    )
+    if agent_selects:
+        proposals = [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    else:
+        scanned_snapshot(monkeypatch)
+        proposals = [[("propose_hypothesis", H3), ("propose_hypothesis", DATA_CANDIDATE)]]
+        monkeypatch.setitem(SCRIPT, "selected_set", [])
+    monkeypatch.setitem(SCRIPT, "hypotheses", proposals)
     model = CostlyFirstScreen(60_000)
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
@@ -1131,6 +1139,12 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert any(g.startswith("Not screened: 6 of the 8") for g in gaps)
         assert "hypothesis_set.json" in files
+        if not agent_selects:
+            assert by_code_calls(h).count("select_set") == 1
+            handed = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+            assert len(handed.hypotheses) == 2
+            (data,) = [entry for entry in handed.hypotheses if entry.origin == "data"]
+            assert data.exploration is not None and data.exploration.rank == 1
 
 
 class CostlyFirstCard(ScriptedReview):
@@ -1246,7 +1260,7 @@ async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the
     monkeypatch.setitem(
         SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
     )
-    h = budget_harness(tmp_path, CostlyFirstScreen(60_000))
+    h = budget_harness(tmp_path, CostlyFirstScreen(52_000))
     async with h:
         run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
         gate = await selection_gate(h, run, ["G1"])
@@ -1365,6 +1379,69 @@ async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief
             assert h1["student_words"]["claim"] == STUDENT_WORDS
         else:
             assert not list(h.runs_root.rglob("hypotheses.v*.json"))
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_stated_claim_is_not_put_as_a_set_alone_before_the_hypotheses_are_weighed(
+    tmp_path, monkeypatch, refused
+):
+    """H1 is written by code from the researcher's words, and the literature review is settled
+    with it standing: the set is still the agent's to propose, so the one question about the set
+    comes after the task of the hypotheses, offers H2 beside H1, and is asked once. A set they
+    refuse with no words is answered: code puts its own set once, and no set twice."""
+    monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
+    # the claim is H1, so the task of the hypotheses proposes the second before it selects both
+    monkeypatch.setitem(
+        SCRIPT,
+        "literature_hypotheses",
+        [[("propose_hypothesis", H2)], [("propose_hypothesis", {**H1, "basis": "question"})]],
+    )
+    monkeypatch.setitem(
+        SCRIPT,
+        "selected_set",
+        [
+            [("write_rivals", {})],
+            [("confirm_covariate_roles", {})],
+            [("select_set", {"ids": ["H1", "H2", "H3"], "primary": "H3"})],
+        ],
+    )
+    h, _ = await start(tmp_path, {"brief_search_rounds": 1, "min_studies_per_cell": 2})
+    async with h:
+        case = {
+            "intent": {"kind": "test", "text": "Check what I believe about remote work"},
+            "problem": {"text": STUDENT_WORDS},
+        }
+        run = await h.create("light", inputs=entry_inputs(h, **case), permission_policy=POLICY)
+        gate = await selection_gate(h, run)
+        if [o["option_id"] for o in gate["options"]][:2] == ["leave", "confirm"]:
+            left = await h.answer(run, gate["gate_id"], action="answer", option_id="leave")
+            assert left.status_code == 200, left.text
+            gate = await next_gate(h, run, gate)
+        assert gate["action"] == SELECT_SET
+        calls = by_code_calls(h)
+        assert "record_case_claim" in calls and "select_set" not in calls
+        if refused:
+            # the agent's set is refused: code puts its own once, which is refused too, and the
+            # stage ends with the set it holds instead of asking a third time
+            for turn in range(2):
+                no = await h.answer(run, gate["gate_id"], action="answer", option_id="reject")
+                assert no.status_code == 200, no.text
+                if turn == 0:
+                    gate = await next_gate(h, run, gate)
+                    assert gate["action"] == SELECT_SET
+            await h.wait_phase(run, "published", timeout=60)
+        else:
+            answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+            assert answered.status_code == 200, answered.text
+            await h.wait_phase(run, "published", timeout=60)
+            # the set the researcher approved holds H2 beside the claim they stated
+            assert {"H1", "H2"} <= set(workspace_object(h, "selected_set")["ids"])
+        asked = [
+            e
+            for e in h.platform.of_type("run.gate_opened")
+            if e.payload.get("action") == SELECT_SET
+        ]
+        assert len(asked) == (2 if refused else 1)
 
 
 class LookupLiterature(FixtureLiterature):

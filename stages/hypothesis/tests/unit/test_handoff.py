@@ -1,5 +1,6 @@
 """The published artifacts built from a small review workspace."""
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,7 +18,14 @@ from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
 from logos_hypothesis import gaps, ledger, question_pin
-from logos_hypothesis.evidence.evidence_map import build_map
+from logos_hypothesis.evidence.evidence_map import (
+    BuildMapArgs,
+    OutcomeSide,
+    _build_map_tool,
+    build_map,
+    check_map,
+    keep_partial_map,
+)
 from logos_hypothesis.evidence.models import (
     Appraisal,
     Card,
@@ -50,6 +58,7 @@ from logos_hypothesis.hypotheses import (
     check_selected_set,
     record_hypothesis,
 )
+from logos_hypothesis.settings import HypothesisSettings
 
 _ADDED = Answer(option_id="add", label="add", text="", by="researcher", gate_id="added")
 _SELECTION = Answer(
@@ -559,6 +568,21 @@ def test_a_changed_question_reopens_the_existing_selection():
     assert result is not None and result.question is not None
     assert result.question.text == changed.question
     assert result.question.refs == changed.refs
+
+
+def test_a_map_kept_after_a_cut_is_open_until_the_outcome_sides_are_given():
+    ws = workspace()
+    ws.put("evidence_map", None, Actor.code)
+    keep_partial_map(ws)
+    assert ws.get("evidence_map") is not None
+    assert not check_map(ws).ok
+    sides = [OutcomeSide(outcome="satisfaction", good="up"), OutcomeSide(outcome="pay", good="up")]
+    with bound_workspace(ws):  # the positive control: a build that carries the sides is met
+        built = _build_map_tool(
+            SimpleNamespace(settings=HypothesisSettings()), BuildMapArgs(outcome_sides=sides)
+        )
+    assert "error" not in built
+    assert check_map(ws).ok
 
 
 def _agreeing_mismatched() -> Workspace:

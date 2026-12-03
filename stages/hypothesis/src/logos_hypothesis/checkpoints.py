@@ -116,6 +116,15 @@ _EN: dict[str, Checkpoint] = {
         "its citations, its columns and its results.",
         risk="An explanation that fails a check is kept and shown as a known gap of the stage.",
     ),
+    "hypothesis.record_dispositions": Checkpoint(
+        decides="Record what was done with each candidate the run found: proposed as a "
+        "hypothesis, merged with a repeat, left with a reason, or needing data the table lacks.",
+        why="A candidate that is left unsaid is lost. A recorded word shows what was weighed and "
+        "why it went no further.",
+        if_approved="Each word is saved with its candidate and travels with the hypotheses. It "
+        "changes no hypothesis and no result.",
+        risk="A reason is the agent's judgement; the facts of the candidate stay beside it.",
+    ),
     "hypothesis.propose": Checkpoint(
         decides="Propose a hypothesis on one cell of the evidence map.",
         why="A hypothesis is a claim that your data can test. It must rest on the cards.",
@@ -312,6 +321,16 @@ _VI: dict[str, Checkpoint] = {
         risk="Một lời giải thích không qua kiểm tra vẫn được giữ và nêu như một khoảng trống đã "
         "biết của bước này.",
         done_by="lưu và giải thích các khoảng trống bạn đã chọn",
+    ),
+    "hypothesis.record_dispositions": Checkpoint(
+        decides="Ghi điều đã làm với từng ứng viên mà lượt chạy tìm thấy: đề xuất thành giả "
+        "thuyết, gộp với ứng viên trùng, để lại kèm lý do, hoặc cần dữ liệu mà bảng không có.",
+        why="Một ứng viên không được nói tới sẽ mất. Một lời ghi lại cho thấy điều đã được cân "
+        "nhắc và vì sao nó dừng ở đó.",
+        if_approved="Mỗi lời được lưu cùng ứng viên và đi cùng các giả thuyết. Nó không đổi giả "
+        "thuyết hay kết quả nào.",
+        risk="Lý do là phán đoán của agent; các dữ kiện của ứng viên vẫn nằm bên cạnh.",
+        done_by="ghi điều đã làm với từng ứng viên giả thuyết",
     ),
     "hypothesis.propose": Checkpoint(
         decides="Đề xuất một giả thuyết trên một ô của bản đồ bằng chứng.",

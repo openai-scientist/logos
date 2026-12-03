@@ -11,11 +11,12 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from logos_engine.testing.probe import ProbeCtx
 
-from logos_hypothesis.evidence.appraisal import AppraiseArgs, _appraise
+from logos_hypothesis.evidence.appraisal import AppraiseArgs, _appraise, check_appraisal
 from logos_hypothesis.evidence.models import (
     REVIEW_LIMIT,
     Card,
     Concept,
+    Effect,
     Peco,
     Protocol,
     Screening,
@@ -35,6 +36,16 @@ PROTOCOL = Protocol(
     sources=["openalex"],
     search_strings=["remote work satisfaction"],
     locked=True,
+)
+
+
+_EFFECT = Effect(
+    exposure="remote",
+    outcome="satisfaction",
+    measure="beta",
+    value=0.2,
+    direction="positive",
+    quote="remote work raised satisfaction (beta 0.2)",
 )
 
 
@@ -65,7 +76,10 @@ async def test_the_appraisals_of_a_finished_batch_stay_when_the_stage_cap_ends_t
     ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
     ws.put(
         "cards",
-        [Card(card_id=i, record_id=i[5:]).model_dump(mode="json") for i in ids],
+        [
+            Card(card_id=i, record_id=i[5:], effects=[_EFFECT]).model_dump(mode="json")
+            for i in ids
+        ],
         Actor.code,
     )
     ctx = ProbeCtx(ENGINE_KEY, [_answer(ids[:2])], budget=1_000)
@@ -107,3 +121,21 @@ async def test_a_round_with_no_room_makes_no_call_and_records_what_it_left():
         got = await run(ctx, ReviewRoundArgs(reason="the first round"))
     assert got["stopped"]["cards_pending"] == 2 and ctx.llm.sent == []
     assert ws.get(REVIEW_LIMIT)["cards_pending"] == 2
+
+
+async def test_only_the_cards_that_carry_an_effect_are_appraised_and_the_check_is_met():
+    ws = Workspace(_Host())  # type: ignore[arg-type]
+    ws.put("protocol", PROTOCOL.model_dump(mode="json"), Actor.code)
+    cards = [
+        Card(card_id="card-r1", record_id="r1", effects=[_EFFECT]),
+        Card(card_id="card-r2", record_id="r2"),  # a mechanism card with no effect
+    ]
+    ws.put("cards", [c.model_dump(mode="json") for c in cards], Actor.code)
+    ctx = ProbeCtx(ENGINE_KEY, [_answer(["card-r1"])], budget=100_000)
+    ctx.settings = SimpleNamespace(screening_batch=2, **vars(ctx.settings))  # type: ignore[assignment]
+    with bound_workspace(ws):
+        got = await _appraise(ctx, AppraiseArgs())
+        met = check_appraisal(ws)
+    assert got["appraised"] == ["card-r1"] and got["pending"] == 0
+    assert [a["card_id"] for a in ws.get("appraisals")] == ["card-r1"]
+    assert met.ok and ctx.llm.sent and len(ctx.llm.sent) == 1
