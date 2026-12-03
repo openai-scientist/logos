@@ -268,6 +268,11 @@ def statistics_scope(ws: Workspace) -> str:
     return EXPLORATION if held.get("columns") else NOT_READ_BACK
 
 
+def _file_missing(variable: dict[str, Any]) -> int:
+    """The empty cells of the whole file; the card's count, which may be withheld as a small one."""
+    return int((variable.get("summary") or {}).get("n_missing") or 0)
+
+
 def _exploration_view(
     variable: dict[str, Any],
     counted: dict[str, Any] | None,
@@ -283,7 +288,10 @@ def _exploration_view(
     summary |= {"n_zero": counted.get("n_zero"), "n_zero_of": counted.get("n_of")}
     # the filled cells of the exploration rows give back their empty cells against the rows the
     # split states, so few empty cells withhold the count and the largest level
-    few_empty = is_small(counted.get("missing"), min_cell)
+    # (an entry that does not say how many are empty is unknown, and withholds as well)
+    empty = counted.get("missing")
+    elsewhere = None if empty is None else _file_missing(variable) - empty
+    few_empty = empty is None or is_small(empty, min_cell) or is_small(elsewhere, min_cell)
     if few_empty:
         summary |= {"n_zero": None, "n_zero_of": None}
     if binary_ones_small(
@@ -302,7 +310,14 @@ def _exploration_view(
     shown = {**variable, "summary": summary}
     if "values" in variable:
         rows = {x["value"]: levels.get(x["value"]) if split else None for x in variable["values"]}
-        if few_empty and any(rows.values()):
+        # (when the card's own counts are withheld, ``variable_shown`` hides the largest level)
+        held_back = (
+            row_counts_shown(
+                variable["summary"].get("n_valid"), variable["summary"].get("n_missing"), min_cell
+            )["n_valid"]
+            is None
+        )
+        if few_empty and not held_back and any(rows.values()):
             rows[max((k for k in rows if rows[k] is not None), key=lambda k: rows[k])] = None
         shown["values"] = [{**x, "count": rows[x["value"]]} for x in variable["values"]]
     return shown

@@ -9,7 +9,7 @@ from typing import Any
 import logos_recompute.core as recompute_core
 import pytest
 from logos_contract import StageModelUse
-from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.artifacts import ExperimentResultPackage, ValueLabel, check_result_package
 from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
@@ -135,12 +135,15 @@ def test_a_reverse_is_preprocessing_only_when_the_card_shows_no_bounds(done, bou
     hypothesis = plan.hypotheses[0]
     card = cards_of(ctx, ws)[hypothesis["id"]]
     variable = next(v for v in card.variables if v.type == "numeric" and v.summary.min is not None)
-    if not bounds_shown:
-        hidden = variable.model_copy(
-            update={"summary": variable.summary.model_copy(update={"min": None})}
-        )
-        swapped = [hidden if v.name == variable.name else v for v in card.variables]
-        card = card.model_copy(update={"variables": swapped})
+    scale = [ValueLabel(value=str(code)) for code in range(1, 6)]
+    declared = variable.model_copy(
+        update={
+            "values": scale if bounds_shown else [],
+            "values_source": "codebook" if bounds_shown else None,
+        }
+    )
+    swapped = [declared if v.name == variable.name else v for v in card.variables]
+    card = card.model_copy(update={"variables": swapped})
     program = dict(hypothesis["program"])
     program["transforms"] = [
         *(program.get("transforms") or []),

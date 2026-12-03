@@ -86,8 +86,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "trung bình và độ lệch chuẩn",
     ),
     "learned_reverse": (
-        "observed minimum and maximum",
-        "giá trị nhỏ nhất và lớn nhất quan sát được",
+        "observed minimum and maximum of the analysed rows; the exploration and confirmation "
+        "parts may be coded differently",
+        "giá trị nhỏ nhất và lớn nhất quan sát được của các dòng phân tích; phần khám phá và "
+        "phần xác nhận có thể được mã hoá khác nhau",
     ),
     "preprocessing_step": (
         "{hid}: {kind} of {column} ({learned})",

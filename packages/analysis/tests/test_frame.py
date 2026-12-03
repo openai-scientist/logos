@@ -14,7 +14,7 @@ from logos_contract.artifacts import (
 )
 from logos_tables.split import exploration_mask, make_split, mask_sha256
 
-from logos_analysis.frame import SplitMismatch, build_analysis, rebuild_split
+from logos_analysis.frame import SplitMismatch, _apply, _Columns, build_analysis, rebuild_split
 from logos_analysis.program import estimate_program
 from logos_analysis.registry import NotComputedError
 from tests.helpers import N_ROWS, experiment, make_card, survey
@@ -693,14 +693,24 @@ def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
     assert build_analysis(frame, card, unknown, keep_all(), 1).frame.index.equals(alone.index)
 
 
-def test_a_card_that_reads_the_exploration_rows_gives_no_bounds_to_reverse(card):
+def test_reverse_uses_the_declared_scale_the_same_for_every_part(card):
+    from logos_contract.artifacts import ValueLabel
+
     from logos_analysis.frame import card_bounds
 
     age = next(v for v in card.variables if v.name == "age")
-    whole = age.model_copy(
-        update={"summary": age.summary.model_copy(update={"min": 20.0, "max": 30.0})}
-    )
-    assert card_bounds(whole) == (20.0, 30.0)  # positive control: a card of all rows gives its own
-    scope = {"statistics_scope": "exploration rows"}
-    explored = whole.model_copy(update={"summary": whole.summary.model_copy(update=scope)})
-    assert card_bounds(explored) is None  # a row outside the explored range would reverse out
+    scale = [ValueLabel(value=str(code)) for code in range(1, 6)]
+    declared = age.model_copy(update={"values": scale, "values_source": "codebook"})
+    assert card_bounds(declared) == (1.0, 5.0)
+    reverse = Transform(kind="reverse", variables=["age"], into="flipped")
+    observed = age.model_copy(update={"values_source": None})  # positive control: no declared scale
+    assert card_bounds(observed) is None
+    for part in ([2.0, 3.0, 3.0], [1.0, 5.0, 3.0]):  # the extremes of the cells differ
+        assert _reversed(part, reverse, declared) == [6.0 - x for x in part]
+    assert _reversed([2.0, 3.0, 3.0], reverse, observed) == [3.0, 2.0, 2.0]  # 2 + 3 - x
+
+
+def _reversed(values, step, variable):
+    columns = _Columns({"age": pd.Series(values)}, {})
+    _apply(step, columns, {"age": variable})
+    return list(columns.series["flipped"])

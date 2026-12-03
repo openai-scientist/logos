@@ -221,7 +221,7 @@ def test_a_small_count_in_the_card_is_marked_and_the_stage_goes_on(tmp_path, cou
     card["variables"][0]["values"] = [{"value": "x", "count": 99}]
     put(ws, "data_card", card)
     # the card shows the rows of a level as the exploration rows hold them
-    held = {card["variables"][0]["name"]: {"n_of": 99, "levels": {"x": count}}}
+    held = {card["variables"][0]["name"]: {"n_of": 99, "missing": 0, "levels": {"x": count}}}
     put(ws, "zero_counts", {"key": zero_key(ws), "columns": held})
     shown = items.check_disclosure(ws)
     assert shown.ok

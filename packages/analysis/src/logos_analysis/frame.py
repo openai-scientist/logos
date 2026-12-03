@@ -133,17 +133,19 @@ def _texts(series: pd.Series) -> pd.Series:
 
 
 def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
-    """The bounds a numeric ``reverse`` recodes between when the card shows them; None when it
-    does not (a top-coded or hidden extreme is not the column's own), and the observed cells are
-    used: the transform then learns its bounds from the rows."""
-    summary = variable.summary
-    # a card that reads the exploration rows holds the range of those rows: a row outside it would
-    # reverse out of range, so the bounds are then learnt from the rows of the analysis
-    if summary.statistics_scope is not None or summary.min is None:
+    """The bounds a numeric ``reverse`` recodes between: the lowest and highest code of a scale a
+    codebook or the researcher declared, the same for every part of the table. None when no scale
+    is declared (the extremes of the cells are the rows' own, and differ between parts); the
+    observed cells are then used and the transform learns its bounds from the rows."""
+    if variable.values_source not in ("codebook", "researcher"):
         return None
-    if "top_coded" in variable.flags:
-        return None
-    return summary.min, summary.max
+    codes: list[float] = []
+    for entry in variable.values:
+        try:
+            codes.append(float(entry.value))
+        except ValueError:
+            return None
+    return (min(codes), max(codes)) if codes else None
 
 
 def card_levels(variable: Variable) -> list[str]:

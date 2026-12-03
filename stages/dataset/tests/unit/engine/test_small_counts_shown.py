@@ -205,8 +205,8 @@ def test_a_level_count_does_not_rebuild_the_filled_rows_that_are_withheld(tmp_pa
     put(ws, "data_card", {"variables": variables}, Actor.code)
     _explored(
         ws,
-        x={"n_of": 997, "levels": {"a": 600, "b": 397}},
-        y={"n_of": 950, "levels": {"a": 500, "b": 450}},
+        x={"n_of": 997, "missing": 3, "levels": {"a": 600, "b": 397}},
+        y={"n_of": 950, "missing": 50, "levels": {"a": 500, "b": 450}},
     )
     few, many = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))["variables"]
     assert [v["count"] for v in few["values"]] == [None, 397]
@@ -275,7 +275,7 @@ def test_the_zero_count_of_a_column_reaches_the_agent_unless_it_names_few_rows(
     put(
         ws,
         ZERO_COUNTS,
-        {"key": zero_key(ws), "columns": {"Pay": {"n_zero": zeros, "n_of": of}}},
+        {"key": zero_key(ws), "columns": {"Pay": {"n_zero": zeros, "n_of": of, "missing": 0}}},
         Actor.code,
     )
     card = copy.deepcopy(ws.get("data_card"))
@@ -338,7 +338,9 @@ def test_the_zeros_counted_for_the_agent_are_those_of_the_exploration_rows(tmp_p
 
 
 @pytest.mark.parametrize(
-    ("missing", "shown"), [(3, None), (50, 950)], ids=["few_empty", "many_empty"]
+    ("missing", "shown"),
+    [(3, None), (50, 950), (98, None), (None, None)],
+    ids=["few_empty", "many_empty", "few_empty_elsewhere", "empty_unknown"],
 )
 def test_few_empty_cells_in_the_explored_rows_withhold_the_count_that_gives_them_back(
     tmp_path, missing, shown
@@ -357,10 +359,12 @@ def test_few_empty_cells_in_the_explored_rows_withhold_the_count_that_gives_them
     put(ws, "data_card", card, Actor.code)
     read = {
         "n_zero": 60,
-        "n_of": 1000 - missing,
+        "n_of": 1000 - (missing or 0),
         "missing": missing,
         "levels": {"a": 600, "b": 300},
     }
+    if missing is None:
+        del read["missing"]
     _explored(ws, x=read)
     view = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))["variables"][0]
     assert view["summary"].get("n_zero_of") == (None if shown is None else 1000 - missing)
@@ -387,7 +391,7 @@ def test_the_card_text_names_the_rows_its_statistics_were_read_in(tmp_path):
     pay["measure"] = "scale"
     put(ws, "data_card", card, Actor.code)
     stats = {**dict.fromkeys(STATISTICS, 5.0), "min": 1.0, "max": 9.0}
-    _explored(ws, Pay={"n_of": 321, "n_zero": None, "statistics": stats})
+    _explored(ws, Pay={"n_of": 321, "n_zero": None, "missing": 0, "statistics": stats})
     text = handoff.build_data_card_markdown(ws)
     row = next(x for x in text.splitlines() if x.startswith("| Pay |") and "321" in x)
     assert "Statistics are read in: exploration rows" in text
