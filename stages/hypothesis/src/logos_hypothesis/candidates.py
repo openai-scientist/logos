@@ -17,12 +17,13 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
+from logos_contract.handoff import CandidateDisposition
 from logos_contract.words import DIRECTION_WORDS
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.contract import current_unit
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from logos_hypothesis import exploration, snapshot_view
 from logos_hypothesis.evidence import rivals
@@ -159,7 +160,7 @@ def build_pool(ws: Workspace) -> list[dict[str, Any]]:
         *_literature_candidates(ws),
         *_modifier_candidates(ws),
     ]
-    given = {d["candidate_id"]: d for d in ws.get(DISPOSITIONS) or []}
+    given = {d.candidate_id: d.model_dump(mode="json") for d in dispositions(ws)}
     by_rank = {
         (h["exploration"]["scan_id"], h["exploration"]["rank"]): h["id"]
         for h in _hypotheses(ws)
@@ -234,19 +235,47 @@ def _link_problem(c: dict[str, Any], d: Disposition, held: dict[str, dict[str, A
             )
     if c["kind"] == "literature" and (h["exposure"], h["outcome"]) != (c["exposure"], c["outcome"]):
         return f"{h['id']} does not sit on the cell {c['exposure']} x {c['outcome']}"
+    if c["kind"] == "rival":
+        original = held[c["of"]]
+        if h["id"] == original["id"] or h["claim_key"] == original["claim_key"]:
+            return "link the rival to a distinct hypothesis with its own prediction"
+        difference = h.get("difference") or {}
+        changed_columns = {
+            col
+            for role, names in h["variables"].items()
+            for col in names
+            if col not in original["variables"].get(role, [])
+        }
+        if difference.get("from_id") != original["id"] and not changed_columns.intersection(
+            c["columns"]
+        ):
+            return "link a hypothesis that contrasts with the original or tests the rival's columns"
     return ""
+
+
+def dispositions(ws: Workspace) -> list[CandidateDisposition]:
+    """Read stored dispositions, leaving malformed earlier rows open for the agent to revisit."""
+    found = []
+    for row in ws.get(DISPOSITIONS) or []:
+        try:
+            found.append(CandidateDisposition.model_validate(row))
+        except ValidationError:
+            continue
+    return found
 
 
 def _record(ctx: RunContext, args: DispositionsArgs) -> dict[str, Any]:
     ws = current_workspace()
     pool = {c["id"]: c for c in build_pool(ws)}
     held = {h["id"]: h for h in _hypotheses(ws)}
-    stored = {d["candidate_id"]: d for d in ws.get(DISPOSITIONS) or []}
+    stored = {d.candidate_id: d.model_dump(mode="json") for d in dispositions(ws)}
     errors: list[str] = []
     for d in args.dispositions:
         c = pool.get(d.candidate_id)
         if c is None:
             errors.append(f"{d.candidate_id} is no candidate of the pool")
+        elif not (reason := d.reason.strip()):
+            errors.append(f"{d.candidate_id}: give a reason")
         elif d.action == "propose" and (why := _link_problem(c, d, held)):
             errors.append(f"{d.candidate_id}: {why}")
         elif d.action == "merge" and (
@@ -258,7 +287,8 @@ def _record(ctx: RunContext, args: DispositionsArgs) -> dict[str, Any]:
         elif d.action == "need_data" and not d.needs.strip():
             errors.append(f"{d.candidate_id}: say in needs what data it would take")
         else:
-            stored[d.candidate_id] = {**d.model_dump(), "reason": d.reason.strip()}
+            record = CandidateDisposition.model_validate({**d.model_dump(), "reason": reason})
+            stored[d.candidate_id] = record.model_dump(mode="json")
     ws.put(DISPOSITIONS, list(stored.values()), Actor.agent)
     open_ids = [c["id"] for c in build_pool(ws) if "disposition" not in c]
     return {
@@ -314,9 +344,18 @@ def _origin(h: dict[str, Any]) -> str | None:
     if h.get("origin") == DATA:
         return DATA
     if h.get("origin") == LITERATURE:
+        support = h.get("evidence_support") or {}
+        verdicts = support.get("verdicts") or []
+        if not verdicts or any(v["verdict"] == "supports" for v in verdicts):
+            return LITERATURE
+        return None
+    if researcher_claim(h) and any(
+        card.get("role") == "support" and card.get("points_the_claims_way") is True
+        for step in h.get("evidence_trail") or []
+        for card in step.get("cards") or []
+    ):
         return LITERATURE
-    # a claim of the researcher that rests on cards of the review stands on the literature too
-    return LITERATURE if researcher_claim(h) and h.get("card_ids") else None
+    return None
 
 
 def _answered(ws: Workspace) -> bool:
@@ -342,12 +381,12 @@ def _tried(ws: Workspace, kind: str, pool: list[dict[str, Any]]) -> str:
     )
 
 
-def readiness(ws: Workspace) -> list[dict[str, Any]]:
+def readiness(ws: Workspace, selected: list[str] | None = None) -> list[dict[str, Any]]:
     """One row per origin: green with the hypotheses that stand on it, or red with what was
     looked at and the agent's own reasons for each candidate it left. The data row of a run that
     answered no scan is not applicable: the scan's own gap says why."""
     pool = build_pool(ws)
-    held = _hypotheses(ws)
+    held = [h for h in _hypotheses(ws) if selected is None or h["id"] in selected]
     rows = []
     for kind in KINDS:
         ids = [h["id"] for h in held if _origin(h) == kind and not trace_problems(h, ws)]
@@ -421,7 +460,8 @@ def question_row(ws: Workspace) -> dict[str, Any] | None:
     with the goal the run answers otherwise. A run whose researcher stated a problem or a claim
     has no such row. It blocks nothing."""
     entry = ws.get("entry") or {}
-    if entry.get("problem") or entry.get("kind") == "test":
+    stated = entry.get("problem") and entry.get("problem_by", "researcher") == "researcher"
+    if entry.get("kind") != "explore_dataset" or stated:
         return None
     if ws.get(PINNED_QUESTION):
         return {"kind": "question", "state": "green", "hypotheses": [], "reason": ""}

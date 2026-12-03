@@ -10,8 +10,8 @@ from logos_engine.budget import TokenBudget
 from logos_engine.host import claim
 from logos_engine.testing import tool_reply
 
+from logos_hypothesis.evidence import evidence_map
 from logos_hypothesis.evidence.concept import check_card
-from logos_hypothesis.evidence.evidence_map import placed_effects
 from logos_hypothesis.evidence.models import Card, Concept, Effect, Peco, Protocol, Quoted
 from logos_hypothesis.settings import HypothesisSettings
 
@@ -114,4 +114,36 @@ async def test_a_wrong_answer_or_a_check_turned_off_is_a_gap_and_the_effects_sta
     skipped = await check_card(off, card, PROTOCOL)
     assert skipped is not None and "turned off" in skipped.gap and off.llm.calls == 0
     for gap in (wrong, skipped):
-        assert len(placed_effects([card], None, [gap.model_dump(mode="json")])[0].effects) == 2
+        stored = [gap.model_dump(mode="json")]
+        assert len(evidence_map.placed_effects([card], None, stored)[0].effects) == 2
+
+
+async def test_an_indirect_prediction_keeps_its_evidence_without_lending_its_size():
+    card = _card()
+    reply = tool_reply(
+        (
+            "finish",
+            {
+                "judgments": [
+                    {"id": "1", "verdict": "different", "reason": "It measures gender."},
+                    {
+                        "id": "2",
+                        "verdict": "indirect",
+                        "size_transferable": False,
+                        "reason": "Coding tenure informs experience on a different scale.",
+                    },
+                ]
+            },
+        )
+    )
+    found = await check_card(_Ctx(reply), card, PROTOCOL)
+    assert found is not None and found.checked
+    stored = [found.model_dump(mode="json")]
+    assert len(evidence_map.placed_effects([card], None, stored)[0].effects) == 1
+    assert evidence_map.prior_effect_range(
+        [card.model_dump(mode="json")],
+        [card.card_id],
+        "experience",
+        "satisfaction",
+        excluded=evidence_map.refuted_effects(None, stored) | evidence_map.size_exclusions(stored),
+    ) is None

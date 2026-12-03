@@ -67,6 +67,7 @@ from logos_hypothesis.evidence.evidence_map import (
     not_read,
     prediction_is_shared,
     prior_effect_range,
+    size_exclusions,
 )
 from logos_hypothesis.evidence.models import GapType, MapCell, Protocol
 from logos_hypothesis.evidence.protocol import cells_to_search
@@ -1070,8 +1071,6 @@ def _draft(
     """The hypothesis as it would be stored, or ``{"error": ...}`` with the plain reason it is
     refused. ``verdicts`` are the judgments of the cited effects against the claim (a list), the
     reason there are none (a string), or None when no check ran."""
-    if ws.get("evidence_map") is None:
-        return {"error": "the evidence map is not built; call build_map first"}
     quote = ""
     if args.request_id:
         request = next((r for r in asked.open_of(ws) if r["id"] == args.request_id), None)
@@ -1111,6 +1110,7 @@ def _draft(
         # Every cited effect is answered no, so the cards do not back this claim: the cell's
         # label would describe other claims of the same concept.
         label = ContributionType.search_limited
+    concepts = ws.get(CONCEPT_MATCH)
     prior_range = prior_effect_range(
         cards,
         list(args.card_ids),
@@ -1118,7 +1118,8 @@ def _draft(
         args.outcome,
         supported_effects(support),
         list(args.variables.exposure),
-        indirect_card_ids(ws.get("appraisals"), ws.get(CONCEPT_MATCH)),
+        indirect_card_ids(ws.get("appraisals"), concepts),
+        excluded=size_exclusions(concepts),
     )
     # In a brief, the size the field reports for the pair stands when the cited cards give none:
     # its cards join the evidence trail, so the design reads the cards the margin comes from.
@@ -1659,7 +1660,7 @@ def describe_selection(args: SelectArgs) -> str:
     earlier answers code used, then the targets the review did not study and the columns code
     lists as candidates or leaves out. A selection that reads none of the outcome the researcher
     approved says so first. Long text is cut so the question stays short."""
-    from logos_hypothesis import exploration  # the scan reads this module, so it loads late
+    from logos_hypothesis import candidates, exploration  # these views also read the hypotheses
 
     ws = current_workspace()
     by_id = {h["id"]: h for h in _hypotheses(ws)}
@@ -1695,6 +1696,10 @@ def describe_selection(args: SelectArgs) -> str:
     studied_rows, studied_head = coverage.question_rows(ws, entries, ids, 200)
     listed = exposure_listing.question_lines(listing_of(ws, ids), 0)
     scanned = exploration.question_lines(ws, ids)
+    readiness = [
+        f"- {row['kind']}: {', '.join(row['hypotheses']) or _clip(row['reason'], 150)}"
+        for row in candidates.readiness(ws, ids)
+    ]
     shown, shown_studied = len(left_out), len(studied_rows)
     while True:
         rows = [
@@ -1712,6 +1717,7 @@ def describe_selection(args: SelectArgs) -> str:
                 f"Selected ({len(ids)}), primary {args.primary}:",
                 *note,
                 *chosen,
+                *readiness,
                 *details,
                 *kept,
                 *seen,

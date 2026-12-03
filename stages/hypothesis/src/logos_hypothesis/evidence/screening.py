@@ -38,6 +38,7 @@ from logos_engine.harness import (
     Workspace,
     current_workspace,
 )
+from logos_engine.harness.clock import remaining_repair_reason
 from logos_engine.i18n import add_templates
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
@@ -697,7 +698,7 @@ async def _screen(
         async with gate:
             if failures or over_budget:
                 return
-            if over_search_budget(ctx, share):
+            if remaining_repair_reason() or over_search_budget(ctx, share):
                 over_budget = True
                 return
             running += 1

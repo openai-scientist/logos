@@ -347,6 +347,8 @@ class ContractOutcome:
     #: outcomes that follow keep the rest of it. ``None``: only the limit of the stage and of one
     #: task apply.
     ends_at: float | None = None
+    #: Active seconds and tokens this outcome leaves for the work that follows.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
 
 
 class ItemStatus(BaseModel):

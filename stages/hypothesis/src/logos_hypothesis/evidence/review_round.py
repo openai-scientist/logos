@@ -12,6 +12,7 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness.clock import remaining_repair_reason
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence import brief
@@ -31,7 +32,12 @@ from logos_hypothesis.evidence.cards import (
     records_without_card,
 )
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import BuildMapArgs, _build_map_tool, check_map
+from logos_hypothesis.evidence.evidence_map import (
+    BuildMapArgs,
+    _build_map_tool,
+    check_map,
+    keep_partial_map,
+)
 from logos_hypothesis.evidence.models import REVIEW_LIMIT
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
 from logos_hypothesis.evidence.search import RunSearchArgs, _run_search
@@ -87,10 +93,11 @@ def _failed(failures: list[Any]) -> list[Any]:
 def _room(ctx: RunContext, started: int, first: bool = False) -> str:
     """Why no further batch may start now, or an empty string when one may. The sub-calls of a
     round draw on the stage cap, and the agent's task budget is read only when the tool returns,
-    so the round counts its own spend here. ``first`` lets the first part of the cards through the
-    reserve (never the share): with no card at all the map and the hypotheses would rest on
-    nothing."""
+    so the round counts its own spend here. The first cards and their appraisals can use tokens
+    beyond the review share if the reserved claims budget and the active time still allow it."""
     budget, settings = ctx.budget, ctx.settings
+    if why := remaining_repair_reason(within_share=not first):
+        return why
     limit = budget.limit
     if not first and budget.remaining <= int(settings.review_reserve_share * limit):
         return "the stage keeps its remaining tokens for the hypotheses"
@@ -134,6 +141,7 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
         },
         Actor.code,
     )
+    keep_partial_map(ws)
     titles = {r["record_id"]: r.get("title", "") for r in ws.get("records") or []}
     unread = [{"record_id": r, "title": titles.get(r, "")} for r in records_without_card(ws)][
         :_SHOWN_UNREAD
@@ -313,12 +321,7 @@ def _review_round(
                 "failed_cards": sum(len(f["card_ids"]) for f in failed_batches),
             }
         if cut:
-            stopped = _cut_short(ws, done, cut)
-            # a cut never leaves the map unbuildable: with its sides given, it is built from the
-            # cards that were read
-            if ws.get("cards") and ws.get("outcome_sides") and not check_map(ws).ok:
-                _build_map_tool(ctx, BuildMapArgs())
-            return stopped
+            return _cut_short(ws, done, cut)
         if ws.get(REVIEW_LIMIT):
             ws.put(REVIEW_LIMIT, {}, Actor.code)
 

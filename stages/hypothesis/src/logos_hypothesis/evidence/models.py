@@ -437,6 +437,8 @@ class EffectConcept(_Record):
     effect: int = Field(ge=1)
     verdict: Literal["same", "narrower", "indirect", "different"]
     reason: str
+    #: An indirect effect whose magnitude can also apply to the review's question.
+    size_transferable: bool | None = None
 
 
 class ConceptMatch(_Record):

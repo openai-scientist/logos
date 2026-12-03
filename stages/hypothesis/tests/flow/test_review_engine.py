@@ -1088,12 +1088,17 @@ class CostlyFirstScreen(ScriptedReview):
         return reply
 
 
+@pytest.mark.parametrize("agent_selects", [True, False])
 async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_publishes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, agent_selects
 ):
-    monkeypatch.setitem(
-        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
-    )
+    if agent_selects:
+        proposals = [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    else:
+        scanned_snapshot(monkeypatch)
+        proposals = [[("propose_hypothesis", H3), ("propose_hypothesis", DATA_CANDIDATE)]]
+        monkeypatch.setitem(SCRIPT, "selected_set", [])
+    monkeypatch.setitem(SCRIPT, "hypotheses", proposals)
     model = CostlyFirstScreen(60_000)
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
@@ -1134,6 +1139,12 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
         gaps = files["hypotheses.json"][0].metadata["gaps"]
         assert any(g.startswith("Not screened: 6 of the 8") for g in gaps)
         assert "hypothesis_set.json" in files
+        if not agent_selects:
+            assert by_code_calls(h).count("select_set") == 1
+            handed = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
+            assert len(handed.hypotheses) == 2
+            (data,) = [entry for entry in handed.hypotheses if entry.origin == "data"]
+            assert data.exploration is not None and data.exploration.rank == 1
 
 
 class CostlyFirstCard(ScriptedReview):

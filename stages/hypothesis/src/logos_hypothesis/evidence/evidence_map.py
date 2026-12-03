@@ -566,6 +566,8 @@ def prior_effect_range(
     supported: set[tuple[str, int]] | None = None,
     exposure_columns: list[str] | None = None,
     indirect_ids: set[str] | None = None,
+    *,
+    excluded: set[tuple[str, int]] | None = None,
 ) -> dict[str, Any] | None:
     """The published effects of the cell in the cards a hypothesis cites, as one range, or None
     when no cited card reports a number for the pair in a measure that can be compared. Effects
@@ -576,14 +578,16 @@ def prior_effect_range(
     effects count. With ``exposure_columns``, an effect that names another column is left out; one
     that names no column may be about any of them, so it stays. With ``indirect_ids`` (the cards
     of another population or a narrower construct), the range says which of its cards are indirect
-    and is marked ``indirect`` when every one of them is."""
+    and is marked ``indirect`` when every one of them is. ``excluded`` holds effects unavailable
+    as magnitudes for the question."""
     values: dict[str, list[tuple[float, str]]] = {}
     for card in sorted(cards, key=lambda c: c["card_id"]):
         if card["card_id"] not in card_ids:
             continue
         for number, effect in enumerate(card.get("effects") or [], start=1):
             pair = (effect["exposure"], effect["outcome"]) == (exposure, outcome)
-            if supported is not None and (card["card_id"], number) not in supported:
+            source = (card["card_id"], number)
+            if source in (excluded or ()) or (supported is not None and source not in supported):
                 continue
             named = effect.get("exposure_column")
             if exposure_columns is not None and named is not None and named not in exposure_columns:
@@ -631,6 +635,16 @@ def indirect_card_ids(
         if any(e["verdict"] in ("narrower", "indirect") for e in s.get("effects") or [])
     )
     return ids
+
+
+def size_exclusions(concepts: list[dict[str, Any]] | None) -> set[tuple[str, int]]:
+    """An indirect effect can guide a prediction while its reported size stays at the source."""
+    return {
+        (row["card_id"], effect["effect"])
+        for row in concepts or []
+        for effect in row.get("effects") or []
+        if effect["verdict"] == "indirect" and effect.get("size_transferable") is False
+    }
 
 
 _WILSON_Z = 1.959964  # 95%
@@ -822,16 +836,16 @@ def indirect_cards(
     return {pair: sorted(ids) for pair, ids in found.items()}
 
 
-def _from_workspace(ws: Workspace) -> EvidenceMap | str:
+def _from_workspace(ws: Workspace, *, partial: bool = False) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
         name
         for name, value in (("protocol", protocol), ("cards", cards), ("appraisals", appraisals))
-        if value is None
+        if value is None and (not partial or name == "protocol")
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    all_cards = [Card.model_validate(c) for c in cards]
+    all_cards = [Card.model_validate(c) for c in cards or []]
     card_models = placed_effects(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     related = related_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     # A check sees no settings, so the build stores the share it used.
@@ -841,7 +855,7 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     return build_map(
         Protocol.model_validate(protocol),
         card_models,
-        [Appraisal.model_validate(a) for a in appraisals],
+        [Appraisal.model_validate(a) for a in appraisals or []],
         ws.get("snapshot"),
         share,
         ws.get("search_log"),
@@ -850,6 +864,15 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         related,
         indirect_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH)),
     )
+
+
+def keep_partial_map(ws: Workspace) -> None:
+    """Give later work the evidence stored so far, without guessing outcome directions."""
+    if check_map(ws).ok:
+        return
+    found = _from_workspace(ws, partial=True)
+    if not isinstance(found, str):
+        ws.put("evidence_map", found.model_dump(mode="json"), Actor.code)
 
 
 class OutcomeSide(BaseModel):

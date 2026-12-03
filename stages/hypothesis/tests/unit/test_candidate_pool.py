@@ -7,6 +7,7 @@ import json
 
 import pytest
 from logos_contract.actions import ActionType
+from logos_contract.handoff import CandidateDisposition
 from logos_engine.harness.contract import current_unit
 from logos_engine.harness.loop import bound_workspace
 
@@ -37,8 +38,12 @@ def test_a_scan_candidate_is_listed_without_a_size_and_its_data_row_turns_green_
     # the other candidate is left with a reason; a disposition that names no hypothesis is refused
     refused = _dispose(ws, candidate_id=ids[1], action="propose", hypothesis_id="H9", reason="x")
     assert refused["errors"] and refused["recorded"] == 0
+    blank = _dispose(ws, candidate_id=ids[1], action="leave", reason=" ")
+    assert blank["errors"] and blank["recorded"] == 0
     done = _dispose(ws, candidate_id=ids[1], action="leave", reason="age is a column of the claim")
     assert done["recorded"] == 1
+    stored = CandidateDisposition.model_validate(ws.get(candidates.DISPOSITIONS)[0])
+    assert stored.candidate_id == ids[1] and stored.action == "leave"
     assert not [i for i in done["candidates_without_disposition"] if i.startswith("data:")]
 
 

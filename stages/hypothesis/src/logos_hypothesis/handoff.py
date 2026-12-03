@@ -823,9 +823,9 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
         research_ideas=[ResearchIdea.model_validate(i) for i in ws.get(ideas.OBJECT) or []],
-        candidate_dispositions=list(ws.get(candidates.DISPOSITIONS) or []),
+        candidate_dispositions=candidates.dispositions(ws),
         origin_readiness=[
-            *candidates.readiness(ws),
+            *candidates.readiness(ws, selection["ids"]),
             *([row] if (row := candidates.question_row(ws)) else []),
         ],
         decisions=records,

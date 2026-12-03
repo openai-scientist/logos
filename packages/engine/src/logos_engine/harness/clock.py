@@ -13,7 +13,16 @@ so a resumed stage does not start its limits again.
 
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
+
+repair_limit: ContextVar[Callable[[bool], str] | None] = ContextVar("repair_limit", default=None)
+
+
+def remaining_repair_reason(*, within_share: bool = True) -> str:
+    """Why a nested batch should yield the current repair task, if its allowance is spent."""
+    check = repair_limit.get()
+    return check(within_share) if check is not None else ""
 
 
 def gate_wait(ctx: Any) -> float:

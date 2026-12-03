@@ -80,6 +80,7 @@ from logos_hypothesis.evidence.evidence_map import (
     BUILD_MAP,
     check_cell_support,
     check_map,
+    keep_partial_map,
     map_tools,
 )
 from logos_hypothesis.evidence.protocol import (
@@ -395,18 +396,6 @@ def _stopping_limit(ws: Workspace) -> str:
     )
 
 
-def _review_settled(ws: Workspace) -> bool:
-    """Whether every item of the literature review is met or out of reach of any repair. While
-    one is red its repair can search, screen and map again, which changes the cells and the cards
-    the hypotheses stand on."""
-    for item in CONTRACT:
-        if item.outcome == REVIEW:
-            result = item.check(ws)
-            if not (result.ok or result.not_applicable):
-                return False
-    return True
-
-
 def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
     """The claim the student stated in the question once the map exists, else the claim of the
     case, which needs no review."""
@@ -414,14 +403,11 @@ def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
 
 
 def _set_at_task_end(ws: Workspace) -> tuple[str, BaseModel] | None:
-    """The call code makes when the task of the hypotheses has ended with the set still unchosen
-    and the literature review is settled: the choice of the set the agent proposed. The
-    researcher meets one question about the set, after the task has weighed every candidate, and
-    never one about the claim alone before it."""
-    if not _review_settled(ws):
+    """Offer the set after repairs end, including when review stopped with a stated limit."""
+    if ws.get(candidates.POOL) is None:
         return None
     ledger.record_after_roles(ws)  # a column the researcher placed after the exposure
-    return selection_call(ws)
+    return selection_call(ws) or selection_at_limit(ws)
 
 
 def _hypotheses_check(ws: Workspace) -> CheckResult:
@@ -439,10 +425,8 @@ def _hypotheses_check(ws: Workspace) -> CheckResult:
 #: another item's object (a new search term for a thin cell) is reachable. The gaps stay alone:
 #: they are the researcher's or code's choice.
 REVIEW = "evidence_review"
-#: The most of the stage's tokens and the share of its time limit the review may use. The hypotheses
-#: and the set keep the rest, so a review that reads widely never leaves them without a task.
+#: Keep a proportional cap for runs with small token budgets.
 REVIEW_TOKENS = 0.6
-REVIEW_TIME = 0.6
 #: The hypotheses and the set: one task proposes, hears the review of the set, revises its own
 #: claims and selects, so a finding of the review reaches the author of the claim.
 CLAIMS = "hypothesis_set"
@@ -492,13 +476,18 @@ def _claims_task(ws: Workspace) -> str:
     )
 
 
+def _claims_reserve(ctx: RunContext) -> tuple[float, int]:
+    tokens = min(ctx.settings.claims_reserve_tokens, ctx.budget.limit // 3)
+    return ctx.settings.claims_reserve_seconds, tokens
+
+
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
         "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
         "the evidence map and, in a brief, what the field says of each pair",
         budget_share=REVIEW_TOKENS,
-        ends_at=REVIEW_TIME,
+        reserve=_claims_reserve,
     ),
     ContractOutcome(
         CLAIMS,
@@ -654,15 +643,8 @@ def _stage_gaps(ws: Workspace) -> list[str]:
     ]
 
 
-#: The time limits of the stage in seconds, held when the run's ``enforce_budgets`` setting is on.
-#: The 21 saved runs that completed, when code ran the review's calls, took 488 to 1742 s from the
-#: first task to the end (median 1090 s) and each model call took 60 to 125 s. The agent now writes
-#: the protocol, the map sides, the brief, the gaps and the rivals itself, which adds its own turns
-#: (one model call each) to those, so a stage may take 3000 s and one task 900 s: a review round
-#: (search, screening, cards, appraisal) runs inside one tool call and takes minutes, and the time
-#: limit is read between the agent's turns. A stage past its limit starts no task, and the items
-#: of the literature review it left red are gaps of the stage.
-BUDGETS = Budgets(stage_s=3000, call_s=120, task_s=900)
+#: The stage and its tools leave unfinished review as a stated limit.
+BUDGETS = Budgets(stage_s=1200, call_s=120, task_s=900)
 
 
 def build_harness(kit: Kit | None = None) -> HarnessSpec:
@@ -799,6 +781,8 @@ def _closes_search(step: Step, kit: Kit, last: bool) -> Step:
 
 
 def _before_item(ctx: RunContext, ws: Workspace, keys: Sequence[str]) -> None:
+    if any(item.outcome == CLAIMS and item.key in keys for item in CONTRACT):
+        keep_partial_map(ws)
     candidates.open_pool(ctx, ws, list(keys))
     inquiry.before_item(ctx, ws, keys)
 

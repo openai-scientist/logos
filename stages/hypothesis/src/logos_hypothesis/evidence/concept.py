@@ -54,13 +54,10 @@ Rules, all checked by code:
 - narrower: both are measured, but one side is a special case that lies inside its concept: every
   value the study measures is also a value of the concept (full-time remote work for work
   arrangement, years of Python for years of programming).
-- indirect: the result is about the same construct, but measured another way (a proxy or another
-  instrument), or it comes from an intervention study that changes the construct. The reason names
-  the bridge from the study's measure to the construct.
-- different: the exposure or the outcome the quote reports is another construct than its concept:
-  a group of people (gender, an occupation), another population, a mediator or a moderator,
-  another attribute of the same domain, a neighbouring variable that is related but not the same,
-  or a result neither the quote nor the study's words report.
+- indirect: a proxy, intervention, neighbouring measure or different population can inform the
+  question when the study gives a bridge to the construct or mechanism. Name the bridge. Set
+  size_transferable to true only when the bridge carries the magnitude as well as the prediction.
+- different: the study gives no such bridge, or the quote and study words do not show the result.
 - reason is one short sentence of at most {MAX_REASON} characters that names what decided the
   verdict.
 
@@ -75,6 +72,7 @@ class _Judgment(BaseModel):
     id: str
     verdict: Literal["same", "narrower", "indirect", "different"]
     reason: str = Field(min_length=1, max_length=MAX_REASON)
+    size_transferable: bool = False
 
 
 class _Answer(BaseModel):
@@ -119,6 +117,10 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
     task = {
         "constructs": construct.definition(protocol),
         "inclusion": protocol.inclusion,
+        "population": protocol.peco.population,
+        "study_population": frame(
+            card.population.quote or card.population.value or "not given", nonce
+        ),
         "items": [
             {
                 "id": str(n),
@@ -150,8 +152,15 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
         card_id=card.card_id,
         checked=True,
         effects=[
-            EffectConcept(effect=int(i), verdict=by_id[i].verdict, reason=by_id[i].reason)
-            for i in ids
+            EffectConcept(
+                effect=int(judged.id),
+                verdict=judged.verdict,
+                reason=judged.reason,
+                size_transferable=(
+                    judged.size_transferable if judged.verdict == "indirect" else None
+                ),
+            )
+            for judged in (by_id[i] for i in ids)
         ],
     )
 

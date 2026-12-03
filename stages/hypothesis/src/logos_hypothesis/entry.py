@@ -62,6 +62,7 @@ def prelude_entry(ctx: RunContext, ws: Workspace) -> None:
         {
             "kind": kind.value,
             "problem": case.problem.text.strip() if case.problem else "",
+            "problem_by": case.problem.source if case.problem else "",
             "intent": case.intent.text.strip(),
             "dois": list(dict.fromkeys(d for r in literature if (d := r.doi) is not None)),
             "citations": [r.citation for r in literature if r.doi is None],
