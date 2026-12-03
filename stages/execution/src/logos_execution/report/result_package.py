@@ -298,6 +298,11 @@ def _chosen_rows(
                 **main,
                 "analysis_id": a["analysis_id"],
                 "analysis_class": main["analysis_class"],
+                # the estimand, comparison and interval are the main program's: the own code
+                # states none of its own
+                "estimand": say("own_code_not_stated", lang),
+                "comparison": say("own_code_not_stated", lang),
+                "interval": say("own_code_not_stated", lang),
                 # its own record, not the main analysis's: this one is judged on its own estimate
                 "design_class": design(estimate),
                 "method": say(

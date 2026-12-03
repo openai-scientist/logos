@@ -329,6 +329,8 @@ def method_of(stored: dict[str, Any], plan_program: dict[str, Any] | None) -> di
         "columns": list(stored.get("extra_columns") or []),
         "input_version": stored.get("input_version"),
         "imports": imports_of(code),
+        # the frame the code ran in on the exploration rows: it is given the same one to confirm
+        "program": dict(plan_program or {}),
     }
 
 

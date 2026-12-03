@@ -775,10 +775,16 @@ def post_commit(
         ) from None
 
 
+def program_of(ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
+    """The program whose frame a node's code is handed: the one the node ran in when it was
+    chosen, else the hypothesis's main program."""
+    return node.get("program") or hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
+
+
 def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
     """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
     its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
-    program = hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
+    program = program_of(ws, node)
     bound = input_sha256(
         ctx, ws, program, tuple(node.get("extra_columns") or ()), node.get("input_version")
     )
@@ -803,11 +809,10 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     found = state(ws)
     commit = next(c for c in found["commits"] if c["node_id"] == node_id)
     node = node_of(ws, node_id)
-    hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
     commit["confirm"] = run_confirm(
         ctx,
         ws,
-        hypothesis["program"],
+        program_of(ws, node),
         node["code"],
         tuple(node.get("extra_columns") or ()),
         node.get("input_version"),
@@ -868,6 +873,7 @@ def chosen_code(plan: Any) -> list[dict[str, Any]]:
                     "extra_columns": list(method.get("columns") or []),
                     "input_version": method.get("input_version"),
                     "imports": list(method.get("imports") or []),
+                    "program": method.get("program") or None,
                 }
             )
     return out
@@ -882,7 +888,10 @@ def confirm_chosen(ctx: RunContext, ws: Workspace) -> None:
         if node_of(ws, planned["node_id"]) is None:
             found = state(ws)
             digest = sha256_of(planned["code"]) if planned["code"] else None
-            program = hypothesis_of(plan_of(ws), planned["hypothesis_id"])["program"]
+            program = (
+                planned.get("program")
+                or hypothesis_of(plan_of(ws), planned["hypothesis_id"])["program"]
+            )
             found["nodes"].append(
                 {
                     **planned,

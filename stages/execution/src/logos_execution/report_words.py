@@ -159,6 +159,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "pháp của phân tích {main} trong kế hoạch, là phân tích mà kết luận dựa vào.",
     ),
     "nothing": ("nothing", "không có gì"),
+    "own_code_not_stated": (
+        "not stated: the own code of the finding states no estimand of its own",
+        "chưa nêu: mã tự viết của phát hiện không nêu đại lượng ước lượng riêng",
+    ),
     "multiplicity": (
         "{correction} across {count} hypotheses",
         "{correction} trên {count} giả thuyết",
