@@ -124,6 +124,11 @@ class HarnessTool:
     take: Callable[[Any, str], Any | None] | None = None
     #: Whether the run offers the tool, from its workspace; ``None`` always offers it.
     when: Callable[[Workspace], bool] | None = None
+    #: Runs, with the context and the arguments, after a call of the tool was queued because the
+    #: researcher is away: the part of the call that is the agent's own, which needs no answer of
+    #: the researcher. What it returns joins the answer the agent reads; the call itself stays in
+    #: the inbox, to run in full when the researcher answers.
+    when_queued: Callable[[Any, Any], dict[str, Any] | None] | None = None
 
 
 def offered(spec: "HarnessSpec", ws: Workspace | None) -> list[HarnessTool]:
@@ -566,7 +571,13 @@ def _wrapped(
         reason = mine[-1].reason if mine else ""
         if outcome is Outcome.queued:
             # a second call would put a second question to the researcher for the same action
+            kept = (
+                await asyncio.to_thread(ht.when_queued, ctx, args)
+                if ht.when_queued is not None
+                else None
+            )
             return {
+                **(kept or {}),
                 "outcome": outcome.value,
                 "reason": reason or "waiting for the researcher",
                 "next": "the researcher answers this question later; do not call it again; "

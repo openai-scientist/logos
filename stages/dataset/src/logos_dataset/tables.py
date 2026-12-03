@@ -38,7 +38,7 @@ from logos_dataset import local, progress
 from logos_dataset.workspace import (
     PRIMARY,
     columns_of,
-    declared_outcomes,
+    question_outcomes,
     question_rows,
     sources_of,
 )
@@ -200,7 +200,7 @@ def roles_of_question(ws: Workspace) -> tuple[list[str], str | None]:
     exposures = [
         r["column"] for r in question_rows(ws) if r["kind"] == "exposure" and r["column"] in present
     ]
-    return declared_outcomes(ws), (exposures[0] if exposures else None)
+    return question_outcomes(ws), (exposures[0] if exposures else None)
 
 
 def reads_outcome(ws: Workspace, call: TableCall) -> bool:

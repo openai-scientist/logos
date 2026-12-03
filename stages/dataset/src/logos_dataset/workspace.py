@@ -750,13 +750,23 @@ def outcome_column(ws: Workspace) -> str | None:
     return (ws.get("outcome") or {}).get("column")
 
 
-def declared_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
+def declared_outcomes(
+    ws: Workspace, source_id: str = PRIMARY, *, working: bool = True
+) -> list[str]:
     """The outcome columns of the run that the table of ``source_id`` has: the outcome
-    requirements of the question map, then the outcome the researcher approved."""
+    requirements of the question map, then the outcome in force (the researcher's, or in an open
+    case the agent's working outcome). With ``working`` false, the map's requirements alone."""
     present = set(columns_of(ws, source_id))
     found = [r["column"] for r in question_rows(ws) if r["kind"] == "outcome" and r["column"]]
-    chosen = outcome_column(ws)
+    chosen = outcome_column(ws) if working else None
     return [c for c in dict.fromkeys([*found, chosen]) if c in present]
+
+
+def question_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
+    """The outcome columns of the question: the map's, and in a closed case the one the researcher
+    approved. An open case has no question yet: its working outcome is the agent's, read on the
+    exploration rows, and no gate holds it back."""
+    return declared_outcomes(ws, source_id, working=not is_exploring(ws))
 
 
 def agent_question(said: str, block: str) -> str:

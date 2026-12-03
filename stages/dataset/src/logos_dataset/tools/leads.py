@@ -208,7 +208,9 @@ def _scan_calls(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -
     limits = limits_of(ws)
     rows = screen.exploration_rows(ws)
     codes = derived.declared_codes(ws, {args.target, *args.columns})
-    outcomes = declared_outcomes(ws)
+    # a scan reads the exploration rows, where an outcome is free to read: no column is held back
+    # as an outcome, whatever the run has declared
+    outcomes: list[str] = []
 
     def column(name: str) -> dict[str, Any]:
         return {"name": name, "kind": kinds[name], "missing": codes.get(name, [])}

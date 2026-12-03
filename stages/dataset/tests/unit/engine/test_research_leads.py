@@ -3,9 +3,13 @@ exploration rows; with no lead the snapshot holds none; with the flag off nothin
 
 from __future__ import annotations
 
+import numpy as np
+import pandas as pd
 import pytest
+from logos_engine.harness import bound_workspace
 
 from logos_dataset import handoff, items, screen
+from logos_dataset.tools import dataset_tools
 from logos_dataset.workspace import put
 from tests.support import as_researcher, call, mapped, prepared
 
@@ -55,6 +59,49 @@ def test_an_open_case_with_no_outcome_yet_has_its_split_and_can_scan(tmp_path):
     # fitness is judged against a question; an open case has none, so it waits for no map
     fit = items.check_fitness(ws)
     assert fit.ok and fit.not_applicable, fit
+
+
+def _table_with_copies_that_differ_in_the_outcome() -> bytes:
+    """500 rows of ten columns and 200 rows that repeat the first 200 but for ``Score``: which rows
+    are copies of each other, and so drawn together, depends on whether ``Score`` is left out."""
+    rng = np.random.default_rng(3)
+    base = pd.DataFrame(rng.integers(0, 50, size=(500, 10)), columns=[f"x{i}" for i in range(10)])
+    base["Score"] = rng.integers(0, 10, size=500)
+    twin = base.iloc[:200].copy()
+    twin["Score"] = (twin["Score"] + 1) % 10
+    return pd.concat([base, twin]).to_csv(index=False).encode()
+
+
+def test_a_working_outcome_recorded_while_away_is_the_agents_and_leaves_the_split_as_it_was(
+    tmp_path,
+):
+    """The call queues for the researcher; the agent's part is recorded as the agent's, awaiting
+    the researcher, and no row the agent read can change part (S2): the mask stays."""
+    ctx, ws = prepared(
+        tmp_path,
+        kind="explore_dataset",
+        settings={"outcome_tasks": True},
+        away=True,
+        primary=_table_with_copies_that_differ_in_the_outcome(),
+        validation=False,
+    )
+    read = call(ctx, ws, "scan_relations", target="x1", columns=["x2"])
+    assert "error" not in read, read
+    before = ws.get("split")
+    held = next(t for t in dataset_tools() if t.tool.name == "define_outcome")
+    with bound_workspace(ws):
+        kept = held.when_queued(ctx, held.tool.args(column="Score"))
+    assert kept["working_outcome"] == "Score", kept
+    assert ws.get("outcome")["status"] == "awaiting_researcher"
+    after = ws.get("split")
+    assert after["mask_digest"] == before["mask_digest"]
+    assert after["parts"] == before["parts"]
+    assert items.check_split(ws).ok
+    # the exploration rows can still be scanned with the outcome as the target
+    reads = ["distribution", "missingness", "balance", "collinearity"]
+    more = call(ctx, ws, "scan_relations", target="Score", columns=["x2"], reads=reads)
+    assert "error" not in more, more
+    assert all("error" not in more[op] for op in ("marginals", "missing_by", "balance"))
 
 
 @pytest.mark.parametrize(
