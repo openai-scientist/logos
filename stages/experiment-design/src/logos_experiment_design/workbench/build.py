@@ -666,6 +666,25 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
 
 
+def _refresh_power(ws: Workspace, hid: str) -> None:
+    """The power curve of the rule of ``hid`` again, once the diagnosis' release holds how much of
+    the exposure the covariates explain: the rule was built before that release existed, so its
+    curve was computed without it."""
+    from logos_experiment_design import sesoi_points  # noqa: PLC0415
+
+    rule = mapping(ws, "decision_rules").get(hid)
+    if not rule or not rule.get("sesoi_range"):
+        return
+    curve = sesoi_points.power_curve(ws, hid, rule["sesoi_range"], rule.get("sesoi"))
+    if curve:
+        put(
+            ws,
+            "decision_rules",
+            {**mapping(ws, "decision_rules"), hid: {**rule, "power_curve": curve}},
+            Actor.code,
+        )
+
+
 def _margin_source(ws: Workspace, hid: str) -> str:
     """Where the margin comes from, in words: the researcher's value, and what code made of it
     when they stated it in another unit than the one the test reads (the share is of the rows
@@ -1471,6 +1490,7 @@ def build_hypothesis(
     ledger.sync(ws, hid)
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
+        _refresh_power(ws, hid)
         _first_answer(ctx, ws, hid, *made)
         _floor_line(ctx, ws, hid, row)
         _missing_codes_line(ctx, ws, hid, row)

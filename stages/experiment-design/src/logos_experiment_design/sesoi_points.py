@@ -26,7 +26,6 @@ from logos_experiment_design.tools.decision import (
     literature_value,
 )
 from logos_experiment_design.workspace import (
-    hypothesis_of,
     limits_of,
     mapping,
     part_rows,
@@ -164,6 +163,17 @@ def _covariate_df(ws: Workspace, program: dict[str, Any]) -> tuple[int, str]:
     return total, note
 
 
+#: The test the slope power is computed for: the two-sided F test of one slope, the test the
+#: confirmatory verdict runs (the sign is read separately), so the curve states the power of that
+#: test and no other.
+TWO_SIDED = True
+#: What the power says while the share of the exposure its covariates explain is not known.
+UPPER_BOUND = (
+    "the power shown is an upper bound (optimistic): the exposure's spread left after "
+    "the covariates is smaller than the one used"
+)
+
+
 def _exposure_r2(ws: Workspace, hid: str) -> tuple[float, str]:
     """The share of the exposure the covariates of the main program explain, as the data host
     released it (0 with the reason when no release holds it): the standard error of the slope
@@ -172,21 +182,18 @@ def _exposure_r2(ws: Workspace, hid: str) -> tuple[float, str]:
 
     program = main_program(ws, hid)
     if program is None:
-        return 0.0, "the main program is not built yet"
+        return 0.0, f"the main program is not built yet; {UPPER_BOUND}"
     args = releases.relations_args(ws, program.model_dump(mode="json"))
     if "exposure_fit" not in args:
-        return 0.0, "the program adjusts for no column that can be fitted to the exposure"
+        return 0.0, "the program adjusts for no column that takes part of the exposure's spread"
     entry = releases.find_release(ws, args)
     fit = (releases.answer_of(ws, entry["id"]).get("exposure_r2") or {}) if entry else {}
     if fit.get("r2") is None:
-        return 0.0, "the diagnosis has not released how much of the exposure its covariates explain"
+        return (
+            0.0,
+            f"how much of the exposure its covariates explain is not released yet; {UPPER_BOUND}",
+        )
     return float(fit["r2"]), "released by the data host over the rows every release reads"
-
-
-def _directional(ws: Workspace, hid: str) -> bool:
-    """Whether the rule of ``hid`` predicts a sign (one-sided test), not either sign or none."""
-    h = hypothesis_of(ws, hid) or {}
-    return h.get("prediction") in ("> 0", "< 0")
 
 
 def _program_rows(ws: Workspace, hid: str) -> tuple[int | None, str]:
@@ -246,7 +253,7 @@ def power_curve(
             reason = "the spread of the outcome or of the exposure is not released yet"
     covariates, df_note = _covariate_df(ws, program)
     r2_x, r2_note = _exposure_r2(ws, hid) if not reason else (0.0, "")
-    two_sided = not _directional(ws, hid)
+    two_sided = TWO_SIDED
     curve: list[dict[str, Any]] = []
     mde = None
     if not reason:
@@ -307,9 +314,8 @@ def power_curve(
             "r2_x_covariates": r2_x,
             "r2_x_note": r2_note,
             "note": "the covariates are taken to explain none of the spread of the outcome, which "
-            "is conservative; the share of the exposure they explain is the one in "
-            "r2_x_covariates (0 when it is not released yet), so the power rests on the "
-            "exposure's spread left after the covariates",
+            "is conservative; the power rests on the exposure's spread left after the "
+            "covariates, by the share in r2_x_covariates (see r2_x_note)",
         },
         "points": curve,
         **(
