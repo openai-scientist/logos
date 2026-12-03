@@ -98,6 +98,9 @@ _ROLE = record(
     [
         ("covariate_role:hours->score:need#1", Verification.confirmed),  # a record it holds
         ("adjustment_set:H1", Verification.confirmed),  # a premise that is missing
+        ("analysis:H1", Verification.confirmed),  # the analysis of a hypothesis
+        ("estimand:H1", Verification.confirmed),  # the quantity it estimates
+        ("analysis:", Verification.rejected),  # an anchor with no subject
         ("fitness:table#1", Verification.rejected),  # no such record
         ("H1", Verification.rejected),
         (None, Verification.rejected),

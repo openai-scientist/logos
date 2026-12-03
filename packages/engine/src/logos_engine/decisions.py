@@ -91,6 +91,7 @@ __all__ = [
     "GROUNDS",
     "MISSING",
     "OBJECT",
+    "ANCHOR_KINDS",
     "PREMISE_KINDS",
     "DecisionRefused",
     "ResearcherAnswerRefused",
@@ -131,6 +132,12 @@ OBJECT = "decisions"
 #: third column for the pair, the adjustment set of the main program and how the exposure was
 #: assigned.
 PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET, ASSIGNMENT})
+#: The two things a finding may bear on beside a stored record: the analysis a hypothesis is
+#: tested with (its program, its estimated quantity) and the estimand it states. A finding about
+#: either names ``analysis:<hypothesis>`` or ``estimand:<hypothesis>``. They are anchors, not
+#: premises: no claim rests on them, and an answer to a finding on one settles nothing about
+#: another kind of record.
+ANCHOR_KINDS = frozenset({"analysis", "estimand"})
 #: The evidence refs code can check, by prefix: a passage the dataset stage found in a file it
 #: read and that names the column (``passage:<document|codebook>:<locator>``), or the file's own
 #: statement (``passage:file:...``). A literature card speaks of other populations, and a row of
@@ -615,8 +622,9 @@ MISSING = "a reviewer names this premise as missing"
 def address(records: Sequence[Decision], said: str | None) -> str | None:
     """The record a finding bears on, from what the reviewer named: the id of a record (an
     overruled one gives the record in force for its subject), or ``<kind>:<subject>`` of a
-    premise (``PREMISE_KINDS``), which gives the record in force or, when there is none, the same
-    ``<kind>:<subject>`` for a premise that is missing. None when it names no known record."""
+    premise (``PREMISE_KINDS``) or anchor (``ANCHOR_KINDS``), which gives the record in force or,
+    when there is none, the same ``<kind>:<subject>`` for a premise that is missing. None when it
+    names no known record."""
     said = (said or "").strip().strip("[]` ")
     if not said:
         return None
@@ -627,7 +635,7 @@ def address(records: Sequence[Decision], said: str | None) -> str | None:
         return current.id if current is not None else None
     kind, _, subject = said.partition(":")
     subject = re.sub(r"#\d+$", "", subject.strip())
-    if kind not in PREMISE_KINDS or not subject:
+    if kind not in PREMISE_KINDS | ANCHOR_KINDS or not subject:
         return None
     current = in_force(records, kind, subject)
     return current.id if current is not None else f"{kind}:{subject}"

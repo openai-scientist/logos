@@ -47,6 +47,49 @@ def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(
     assert {("question_not_asked", key) for key in QUESTIONS} <= gaps
 
 
+@pytest.mark.parametrize(
+    ("named", "attached"),
+    [
+        # a finding about the quantity a hypothesis estimates bears on it, not on its adjustments
+        ("estimand:H1", True),
+        ("analysis:H1", True),
+        # control: a finding that names no record of the plan is attached to nothing
+        ("fitness:table#1", False),
+    ],
+)
+def test_a_finding_on_the_estimand_stays_open_with_no_record_in_the_lock_and_its_gaps(
+    tmp_path, named, attached
+):
+    from logos_engine import decisions
+
+    from logos_experiment_design.ledger import STAGE
+    from logos_experiment_design.workbench import risks
+
+    ctx, ws = _missing_parts(tmp_path)
+    finding = {
+        "verification": "confirmed",
+        "severity": "major",
+        "anchor": "plan.hypotheses[0].estimand",
+        "evidence": "the coefficient of the exposure",
+        "failure_scenario": "the plan reports the slope of one group as the difference of two",
+        "record_id": named,
+    }
+    with bound_workspace(ws):
+        assert not risks.open_findings(ws)  # positive control: nothing raised yet
+        kept = decisions.attach_review(ws, [finding], STAGE)
+        assert bool(kept) is attached
+        open_ = risks.open_findings(ws)
+        assert len(open_) == int(attached)
+    if attached:
+        assert open_[0]["anchor"] == f"{named}#1" and open_[0]["failure_scenario"].endswith(
+            "[open, no record]"
+        )
+    assert world.lock(ctx, ws).get("ok")
+    with bound_workspace(ws):
+        gaps = [g for g in assemble(ws).open_gaps if g["kind"] == "review_finding_open"]
+    assert [g["field"] for g in gaps] == ([f"{named}#1"] if attached else [])
+
+
 def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_after(tmp_path):
     from logos_experiment_design import ledger
 

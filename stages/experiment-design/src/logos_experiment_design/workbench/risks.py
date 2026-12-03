@@ -18,10 +18,30 @@ PLAN_OBJECT = "plan"
 
 
 def open_findings(ws: Workspace) -> list[dict[str, Any]]:
-    """The blocking findings of the review of the current version of the plan that stay open:
-    each with its anchor (the field) and the scenario that fails."""
-    record = reviewed_record(ws, PLAN_OBJECT)
-    return list((record or {}).get("known_risks") or [])
+    """The findings of the review of the current version of the plan that stay open: the
+    blocking ones (each with its anchor, the field, and the scenario that fails) and every
+    confirmed finding the agent has not answered, each with whether a record answers it:
+    ``open, no record`` when the record it bears on holds no value (a finding about a part
+    nobody recorded), else ``open``."""
+    from logos_engine import decisions  # noqa: PLC0415
+
+    from logos_experiment_design.ledger import STAGE, records  # noqa: PLC0415
+
+    found = list(((reviewed_record(ws, PLAN_OBJECT)) or {}).get("known_risks") or [])
+    pending = [(r, c) for r, c in decisions.open_challenges(records(ws)) if c.stage == STAGE]
+    shown = {r["failure_scenario"] for r in found}
+    found += [
+        {"anchor": r.id, "failure_scenario": c.issue} for r, c in pending if c.issue not in shown
+    ]
+    states = {
+        c.issue: "open, no record" if r.reason == decisions.MISSING else "open" for r, c in pending
+    }
+    return [
+        {**f, "failure_scenario": f"{f['failure_scenario']} [{states[f['failure_scenario']]}]"}
+        if f["failure_scenario"] in states
+        else f
+        for f in found
+    ]
 
 
 def risk_lines(ws: Workspace) -> list[str]:
