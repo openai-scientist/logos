@@ -129,6 +129,10 @@ class HarnessTool:
     #: the researcher. What it returns joins the answer the agent reads; the call itself stays in
     #: the inbox, to run in full when the researcher answers.
     when_queued: Callable[[Any, Any], dict[str, Any] | None] | None = None
+    #: Runs, with the context and the arguments, when the researcher answers a call that
+    #: ``when_queued`` kept without approving it, so code can say what it recorded no longer
+    #: stands on their answer.
+    when_refused: Callable[[Any, Any], None] | None = None
 
 
 def offered(spec: "HarnessSpec", ws: Workspace | None) -> list[HarnessTool]:
@@ -587,6 +591,8 @@ def _wrapped(
         # agent.tool event read a failed call, as for a refusal the tool returns itself
         reason = reason or "refused"
         chosen = mine[-1].chosen if mine else ""
+        if ht.when_refused is not None and mine and mine[-1].answered_by == "researcher":
+            await asyncio.to_thread(ht.when_refused, ctx, args)
         told: dict[str, Any] = {}
         if ht.on_option is not None and chosen in {o.id for o in offered} - {APPROVE}:
             # the researcher's pick settles something only code records; the words typed with
@@ -697,7 +703,7 @@ def later_question(
             if isinstance(result, dict) and "error" in result:
                 raise ToolRefused(str(result["error"]))
 
-        await pipeline.submit(
+        done = await pipeline.submit(
             action,
             plain,
             Actor.agent,
@@ -706,6 +712,8 @@ def later_question(
             text=ht.describe(args) if ht.describe is not None else None,
             answer=answer,
         )
+        if done is Outcome.refused and ht.when_refused is not None:
+            await asyncio.to_thread(ht.when_refused, ctx, args)
         # only now: a stop while the approved call runs leaves the question in the inbox, so a
         # rerun puts it again and the call runs, instead of handing its item back to the agent
         pipeline.resolve(item_id)

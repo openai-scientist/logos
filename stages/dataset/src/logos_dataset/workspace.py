@@ -775,6 +775,19 @@ def declared_outcomes(
     return [c for c in dict.fromkeys([*found, chosen]) if c in present]
 
 
+def explored_columns(ws: Workspace) -> list[str]:
+    """The columns an open case has worked on: the working outcome and the targets and columns of
+    the leads the agent recorded. It is the question's columns when there is a map. What asks the
+    researcher or demands a record of the agent for each column uses this, not every column."""
+    asked = question_columns(ws)
+    if asked or not is_exploring(ws):
+        return asked
+    found = [outcome_column(ws)]
+    for lead in ws.get("research_leads") or []:
+        found += [lead.get("target"), lead.get("column")]
+    return [c for c in dict.fromkeys(found) if c]
+
+
 def question_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
     """The outcome columns of the question: the map's, and in a closed case the one the researcher
     approved. An open case has no question yet: its working outcome is the agent's, read on the

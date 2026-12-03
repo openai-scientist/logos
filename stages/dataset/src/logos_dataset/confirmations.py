@@ -45,6 +45,7 @@ from logos_dataset.workspace import (
     anomalies_of,
     code_answers,
     dictionary_of,
+    explored_columns,
     limits_of,
     put,
     scope_columns,
@@ -476,7 +477,7 @@ def orders_due(ws: Workspace) -> list[dict[str, Any]]:
     proposals = proposed_orders(ws)
     settled = set(_order_answers(ws)) | set(confirmed_orders(ws))
     settled |= {k.partition(":")[2] for k in recorded(ws)["asked"] if k.startswith(ORDER_KIND)}
-    open_columns = [c for c in scope_columns(ws) if c in proposals and c not in settled]
+    open_columns = [c for c in explored_columns(ws) if c in proposals and c not in settled]
     if not open_columns or not _moving(ws, open_columns, proposals):
         return []
     wait_for_derived((screen.DERIVED,))

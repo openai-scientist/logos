@@ -941,6 +941,7 @@ def _outcome_schema(ws: Workspace) -> dict[str, Any]:
 OUTCOME_APPROVED = "approved"
 OUTCOME_AWAITING = "awaiting_researcher"
 OUTCOME_AGENT = "agent"
+OUTCOME_REJECTED = "rejected"
 
 
 def _record_working_outcome(ctx: RunContext, raw: Any) -> dict[str, Any] | None:
@@ -960,6 +961,16 @@ def _record_working_outcome(ctx: RunContext, raw: Any) -> dict[str, Any] | None:
         "working_outcome_status": OUTCOME_AWAITING,
         "leakage_flags": done.get("leakage_flags"),
     }
+
+
+def _outcome_rejected(ctx: RunContext, raw: Any) -> None:
+    """The researcher did not approve the queued pick: the working outcome stays the agent's
+    reading, marked as one they refused."""
+    args = raw if isinstance(raw, OutcomeArgs) else OutcomeArgs.model_validate(raw)
+    ws = current_workspace()
+    held = ws.get("outcome") or {}
+    if held.get("column") == args.column and held.get("status") == OUTCOME_AWAITING:
+        put(ws, "outcome", {**held, "status": OUTCOME_REJECTED}, Actor.agent)
 
 
 def _define_outcome(ctx: RunContext, raw: Any, *, awaiting: bool = False) -> dict[str, Any]:
@@ -1176,5 +1187,6 @@ def question_tools() -> list[HarnessTool]:
             schema=_outcome_schema,
             precheck=_precheck_outcome,
             when_queued=_record_working_outcome,
+            when_refused=_outcome_rejected,
         ),
     ]
