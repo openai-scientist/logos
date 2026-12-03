@@ -932,7 +932,7 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
 
 
 #: The fields of the estimand a finding about the estimated quantity bears on.
-_ESTIMAND_FIELDS = ("population", "exposure_contrast", "summary_measure", "effect_measure")
+_ESTIMAND_FIELDS = ("population", "exposure", "outcome", "summary_measure", "effect_measure")
 
 
 def _anchors(ws: Workspace, hid: str, program: dict[str, Any]) -> None:

@@ -121,7 +121,8 @@ def test_a_fix_marks_the_finding_on_that_part_changed(tmp_path, kind):
         if kind == "analysis":
             programs = mapping(ws, "programs")
             assert programs["H1"]["covariates"]
-            put(ws, "programs", {**programs, "H1": {**programs["H1"], "covariates": []}}, Actor.code)
+            unadjusted = {**programs, "H1": {**programs["H1"], "covariates": []}}
+            put(ws, "programs", unadjusted, Actor.code)
         else:
             estimands = mapping(ws, "estimands")
             stated = estimands["H1"]
@@ -163,7 +164,7 @@ def test_a_chosen_code_finding_has_its_own_record_and_can_stay_exploratory(tmp_p
                     "verification": "confirmed",
                     "severity": "major",
                     "anchor": "plan.hypotheses[0].chosen_analyses[0]",
-                        "evidence": evidence,
+                    "evidence": evidence,
                     "failure_scenario": f"wrong contrast {i}",
                     "record_id": rid,
                 }],
