@@ -303,6 +303,16 @@ def test_a_tier_its_second_reading_disputed_is_proposed_unknown(state, agrees, s
     assert "RemoteWork" not in tiers  # the exposure is the reference, not a column to date
 
 
+def test_a_later_unknown_of_the_agent_replaces_its_earlier_tier_in_the_snapshot(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
+    assert build_snapshot(ws).timeline.columns["WorkExp"].value == "before"  # control: it is read
+    ledger.left_open(ws, "WorkExp", "the documents do not say when it was fixed")
+    claim = build_snapshot(ws).timeline.columns["WorkExp"]
+    assert (claim.value, claim.status) == (None, "unknown")
+
+
 @pytest.mark.parametrize("same_file", [True, False])  # False: the control, another file asks again
 def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path, same_file):
     ctx, ws = state
