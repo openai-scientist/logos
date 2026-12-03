@@ -980,6 +980,31 @@ def test_the_script_and_the_pipeline_leave_an_outcome_out_of_the_copies_alike():
     assert not np.array_equal(mine, recompute.part_labels(len(frame), sha, fractions, None, frame))
 
 
+def test_the_script_and_the_pipeline_pick_the_copy_rule_a_split_was_stored_with():
+    from logos_tables.split import split_labels
+
+    rng = np.random.default_rng(3)
+    latent = rng.integers(0, 8, 4000)
+    frame = pd.DataFrame(
+        {
+            f"c{j}": np.where(rng.random(4000) < 0.6, latent, rng.integers(0, 8, 4000))
+            for j in range(5)
+        }
+    )
+    frame.insert(0, "machine_tag", np.arange(4000))
+    frame["y"] = rng.normal(size=4000)
+    fractions = {"exploration": 0.3, "confirmation": 0.5, "reserve": 0.2}
+    sha = "cd" * 32
+    for rule, theirs in ((None, "pattern"), ("identity", "identity")):
+        mine = recompute.part_labels(4000, sha, fractions, None, frame, ["y"], rule)
+        assert np.array_equal(mine, split_labels(4000, sha, fractions, None, frame, ["y"], theirs))
+    # Positive control: the two rules draw other rows on this table.
+    assert not np.array_equal(
+        recompute.part_labels(4000, sha, fractions, None, frame, ["y"], None),
+        recompute.part_labels(4000, sha, fractions, None, frame, ["y"], "identity"),
+    )
+
+
 def test_the_script_and_the_pipeline_draw_the_copies_of_a_row_alike():
     from logos_tables.split import split_labels
 
