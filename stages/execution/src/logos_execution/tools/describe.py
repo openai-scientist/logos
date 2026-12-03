@@ -20,7 +20,7 @@ from logos_contract.artifacts import IndexedExperiment, RowFilter
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Workspace
-from logos_tables.firewall import WITHHELD, screened_call
+from logos_tables.firewall import WITHHELD, screen_answer, screened_call
 from pydantic import BaseModel, Field
 from scipy import stats
 
@@ -353,10 +353,19 @@ def diagnose_tool(ws: Workspace) -> Tool[Any]:
         if isinstance(prepared, str):
             return refuse(prepared)
         analysis, _ = prepared
+        min_cell = limits_of(ws).min_cell
+        answer = screen_answer(
+            analysis.frame,
+            args.kind,
+            {"min_cell": min_cell},
+            on_analysis(args.kind, analysis, min_cell),
+        )
+        if answer == {"error": WITHHELD}:
+            return refuse(WITHHELD)
         return {
             "hypothesis_id": args.hypothesis_id,
             "program": program.experiment_id,
-            **on_analysis(args.kind, analysis, limits_of(ws).min_cell),
+            **answer,
             "next": "a reading of the fit on the exploration rows; it is no test the tree counts",
         }
 

@@ -19,6 +19,7 @@ from typing import Any
 from logos_contract.base import Severity
 from logos_engine import AskOption, Tool, observe
 from logos_engine.answering import OptionSets
+from logos_engine.ask_text import with_background
 from logos_engine.context import Answer, RunContext
 from logos_engine.harness import (
     Actor,
@@ -50,12 +51,15 @@ _REASONS_MAX = 400
 OBJECT, REVIEW_CHARS = "exploration", 60_000
 #: The most risks the question names.
 MAX_RISKS = 3
+#: The most characters of one node's code the reader is given.
+CODE_CHARS = 2_500
 REVIEW_DUTY = (
     "Read the exploration round before the researcher chooses findings: the nodes of the tree with "
     "their estimates, the contrasts (the range of estimates of each hypothesis, the nodes whose "
     "sign is not the planned one, and the covariates each node keeps, drops or adds), and the "
     "Engineer's proposal with its reasons. Each node carries its quantity: the metric or the "
-    "expression its code returns, the reference group, the rows and the basis of its p value. Look "
+    "expression its code returns and its formula, the reference group, the rows and the basis of "
+    "its p value; the code of each offered node follows. Look "
     "for: a proposal or a reason that names a different quantity than the node returns (a "
     "difference between groups where the code returns the slope of one group, or a population the "
     "node did not read); an estimate that changes sign or size between "
@@ -76,7 +80,14 @@ _REVIEW_TAXONOMY = {
 def _exploration(args: ChooseArgs) -> Any:
     def render(ws: Workspace) -> dict[str, Any] | None:
         shown = tree.research_tree(ws)
+        stored = {n["node_id"]: n for n in tree.state(ws)["nodes"]}
         return {
+            # the code of each offered node, bounded: the quantity it returns is read from it
+            "code_of_offered": {
+                n["node_id"]: stored[n["node_id"]]["code"][:CODE_CHARS]
+                for n in kept_nodes(ws)
+                if (stored.get(n["node_id"]) or {}).get("code")
+            },
             "nodes": [
                 {
                     "node_id": n["node_id"],
@@ -168,11 +179,20 @@ def _cut(text: str) -> str:
     return kept
 
 
-def node_line(i: int, node: dict[str, Any], lang: str) -> str:
+def card_line(ws: Workspace, node: dict[str, Any], lang: str) -> str:
+    """The node's line for the card the researcher reads: the quantity in a few words and no test
+    of the p-value; both are whole in the background."""
+    stored = tree.node_of(tree.state(ws), node["node_id"])
+    if stored is None:
+        return node.get("line") or node["node_id"]
+    return tree.line_of(node, stored, lang, full=False)
+
+
+def node_line(i: int, node: dict[str, Any], lang: str, line: str | None = None) -> str:
     """One option of the question: the node's line, which already carries its estimate, interval,
     rows and the p adjusted over the whole tree as the tree computed them (``tree.line_of``). A
     line with an estimate is not cut, so no number is lost; one without is."""
-    line = node.get("line") or node["node_id"]
+    line = line or node.get("line") or node["node_id"]
     return say("choose_node_bare", lang, i=i, line=line if node.get("estimate") else _cut(line))
 
 
@@ -213,6 +233,18 @@ def _fit_gap(ws: Workspace, hid: str, lang: str) -> str:
     )
 
 
+def _background(ws: Workspace, nodes: list[dict[str, Any]]) -> str:
+    """What stays with the record beside the card: each offered node's whole line (its quantity
+    and the test of its p-value) and the computed nodes that are not offered."""
+    lang = ws.ctx.language
+    lines = [say("choose_node_bare", lang, i=i, line=n["line"]) for i, n in enumerate(nodes, 1)]
+    if also := tree.explanatory(ws, [n["node_id"] for n in nodes]):
+        lines.append(say("choose_also", lang))
+        lines += [say("choose_also_node", lang, line=n["line"]) for n in also]
+    lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
+    return "\n".join(lines)
+
+
 def _text(
     ws: Workspace,
     nodes: list[dict[str, Any]],
@@ -231,11 +263,7 @@ def _text(
     lines.append(say("choose_decision", lang))
     if counts.get("tried") is not None and tests is not None:
         lines.append(say("choose_counts", lang, tried=counts["tried"], tests=tests))
-    lines += [node_line(i, n, lang) for i, n in enumerate(nodes, start=1)]
-    if also := tree.explanatory(ws, [n["node_id"] for n in nodes])[:MAX_LISTED]:
-        lines.append(say("choose_also", lang))
-        lines += [say("choose_also_node", lang, line=n["line"]) for n in also]
-    lines += [_fit_line(ws, b, lang) for b in tree.best_nodes(ws)]
+    lines += [node_line(i, n, lang, card_line(ws, n, lang)) for i, n in enumerate(nodes, start=1)]
     lines.append(
         say(
             "choose_proposal" if proposed else "choose_proposal_none",
@@ -245,7 +273,7 @@ def _text(
         )
     )
     lines.append(say("choose_retry" if retry else "choose_type_hint", lang))
-    return "\n".join(lines)
+    return with_background("\n".join(lines), _background(ws, nodes))
 
 
 def _ask(

@@ -338,7 +338,8 @@ KINDS = ("leverage", "residuals", "influence", "spread", "form")
 def on_analysis(kind: str, analysis: Analysis, min_cell: int = DEFAULT_MIN_CELL) -> dict[str, Any]:
     """The answer of ``kind`` for an analysis the caller prepared on rows it may read, in the form
     of the table operation. The caller owns which rows those are: the operations above answer on
-    the exploration part only because the table gives them the split."""
+    the exploration part only because the table gives them the split. The answer holds no row,
+    but the caller still passes it through the firewall's key check (``screen_answer``)."""
     bodies = {
         "leverage": _leverage,
         "residuals": _residuals,

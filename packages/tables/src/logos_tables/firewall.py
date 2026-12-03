@@ -730,6 +730,14 @@ def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[st
     return _screened(frame, op, args, (_UNLISTED.get(op) or OPS[op])(frame, args))
 
 
+def screen_answer(
+    frame: pd.DataFrame, op: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
+    """``answer`` of ``op``, which a caller computed over ``frame`` itself, under the rules of
+    ``screened_call``: the answer, or ``WITHHELD`` when it names a cell or level the rules keep."""
+    return _screened(frame, op, args, answer)
+
+
 def _screened(
     frame: pd.DataFrame, op: str, args: dict[str, Any], answer: dict[str, Any]
 ) -> dict[str, Any]:

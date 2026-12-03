@@ -138,3 +138,49 @@ def view(ws: Workspace, _stored: Any = None) -> dict[str, Any]:
         "when_columns_were_fixed": _timeline(ws),
         "tree_limits": tree.gaps(ws),
     }
+
+
+_HEAD_LIMITS = 6
+_HEAD_CHARS = 2_500
+
+
+def _clip(text: Any, size: int = 220) -> str:
+    said = " ".join(str(text).split())
+    return said if len(said) <= size else said[: size - 3].rsplit(" ", 1)[0] + "..."
+
+
+def task_head(ws: Workspace) -> str:
+    """The facts at the top of the task of an explore round, in the run language: for each
+    hypothesis the results so far with their quantity, the comparisons and rivals not run yet with
+    what each predicts, then what the dataset stage recorded as limits of the table and the columns
+    whose time is not confirmed. They are facts the Engineer reads, never a list to work through."""
+    found = view(ws)
+    lines = ["Facts of this round (read the object investigation for the whole view):"]
+    for h in found["hypotheses"]:
+        done = [
+            f"{r['node_id']}: {r['estimate']['value']:.3g} ({r.get('quantity') or 'not stated'})"
+            for r in h["results"]
+            if r.get("estimate")
+        ]
+        lines.append(
+            f"- {h['id']}: results so far: {_clip('; '.join(done), 600) if done else 'none'}"
+        )
+        open_forks = [c["name"] for c in h["comparisons"] if c["run_as"] is None]
+        if open_forks:
+            lines.append(f"  planned comparisons not run: {', '.join(open_forks)}")
+        for r in h["rivals"]:
+            if r["run_as"] is None and r.get("predicts"):
+                lines.append(f"  rival {r['id']} predicts: {_clip(r['predicts'])} (not run)")
+            elif r.get("cannot_be_told_apart"):
+                lines.append(f"  rival {r['id']}: {_clip(r['cannot_be_told_apart'])}")
+    limits = [*found["table_limits"], *(r["text"] for r in found["limit_records"])]
+    for text in list(dict.fromkeys(limits))[:_HEAD_LIMITS]:
+        lines.append(f"- limit of the table: {_clip(text)}")
+    unconfirmed = [
+        c["column"] for c in found["when_columns_were_fixed"] if c["status"] != "confirmed"
+    ]
+    if unconfirmed:
+        lines.append(
+            f"- when these columns were fixed is not confirmed: {', '.join(unconfirmed[:12])}"
+        )
+    return "\n".join(lines)[:_HEAD_CHARS]

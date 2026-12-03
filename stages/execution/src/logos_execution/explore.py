@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 from typing import Any
 
 from logos_contract.artifacts import IndexedExperiment
@@ -77,6 +78,8 @@ SAME_FAILURE = "same_failure_twice"
 NO_RUNNER_REASON = "no_runner"
 NO_RUNNER_ERROR = "no runner online to run own code"
 NO_RUNNER_LIMIT = "own-code approaches not tried: no runner online"
+STOPPED = "the Engineer stopped the investigation"
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
 _MAX_MEANING = 80
 
 # -- running a node --------------------------------------------------------------------------------
@@ -301,7 +304,10 @@ def _execute(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     node["ran"] = True
     node["at"] = now()
     if node["ok"]:
-        node["quantity"] = _quantity(ws, node)
+        try:
+            node["quantity"] = _quantity(ws, node)
+        except Exception:  # noqa: BLE001  # a node that computed keeps its estimate without it
+            node["quantity"] = None
     if node["kind"] == DEBUG and not node["ok"] and node["reason"] is None:
         parent = tree.node_of(tree.state(ws), node["parent_id"]) if node["parent_id"] else None
         if parent is not None and parent["error"] and parent["error"] == node["error"]:
@@ -502,9 +508,11 @@ def state_stop(ws: Workspace, note: str) -> None:
     """The Engineer's own account of why it stopped, as a limit the package states; a stop with no
     account says so, so a reader never takes the silence for a check."""
     found = tree.state(ws)
-    said = note.strip() or "no reason for stopping was given"
-    found["limits"].append(f"the Engineer stopped the investigation: {said}")
-    tree.save(ws, found)
+    said = " ".join(_REF.sub("", note).split()) or "no reason for stopping was given"
+    limit = f"the Engineer stopped the investigation: {said}"
+    if not any(x.startswith(STOPPED) for x in found["limits"]):  # a resumed run states it once
+        found["limits"].append(limit)
+        tree.save(ws, found)
 
 
 def start_tree(ctx: RunContext, ws: Workspace) -> None:

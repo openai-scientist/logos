@@ -54,7 +54,16 @@ from logos_engine.harness.journal import Journal
 from logos_engine.harness.spec import HarnessSettings
 from pydantic import BaseModel, Field
 
-from logos_execution import assembly, explore, judging, names, programs, search, tree
+from logos_execution import (
+    assembly,
+    explore,
+    investigation,
+    judging,
+    names,
+    programs,
+    search,
+    tree,
+)
 from logos_execution.assembly import SessionEnd
 from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
@@ -218,7 +227,8 @@ def _task(ctx: RunContext, ws: Workspace) -> str:
         else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )
     ids = ", ".join(h["id"] for h in plan_of(ws).hypotheses)
-    return f"The language of the run is {language}. The plan names {ids}. {instructions}"
+    head = "\n\n" + investigation.task_head(ws) if tree.explore_round(ws) else ""
+    return f"The language of the run is {language}. The plan names {ids}. {instructions}{head}"
 
 
 async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:

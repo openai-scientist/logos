@@ -494,6 +494,7 @@ def line_of(
     node: dict[str, Any],
     language: str,
     bounds: dict[str, float] | None = None,
+    full: bool = True,
 ) -> str:
     """The one plain sentence of a node: its hypothesis, how it computes and what it found. Every
     number in it is a computed value; the model's note joins it only when it holds no digit."""
@@ -516,7 +517,7 @@ def line_of(
     )
     if public["p_bh"] is not None:
         text += f", {w['p'].format(p=_number(public['p_bh']))}"
-        if basis := quantity.p_basis_words(public.get("quantity"), language):
+        if full and (basis := quantity.p_basis_words(public.get("quantity"), language)):
             text += f" ({w['p_from'].format(basis=basis)})"
     reason = public["reason_code"] or ""
     if reason.startswith("outranked:"):
@@ -531,7 +532,9 @@ def line_of(
         text += "; " + w["outside_bounds"].format(
             measure=measure, value=_number(value), limit=_number((bounds or {}).get(measure))
         )
-    if what := quantity.short(public.get("quantity"), language):
+    # a card keeps a few words of the quantity; the full clause is in the tree and the background
+    what = (quantity.short if full else quantity.brief)(public.get("quantity"), language)
+    if what:
         text += f"; {w['quantity'].format(what=what)}"
     note = (node.get("note") or "").strip()
     if note and not any(c.isdigit() for c in note):

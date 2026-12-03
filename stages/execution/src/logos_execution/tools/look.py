@@ -28,7 +28,11 @@ VIEWS = {
     "findings": lambda ws, value: value,
     "agent_questions": lambda ws, value: value,
     "session_end": lambda ws, value: value,
+    investigation.KEY: lambda ws, value: investigation.view(ws),
 }
+#: Views computed from the tree and the plan as they stand, which no object stores; an explore
+#: round reads them.
+COMPUTED = {investigation.KEY}
 _POWER_TARGET = 0.8
 
 
@@ -53,19 +57,19 @@ class PowerArgs(HypothesisArgs):
     )
 
 
+def _computed(ws: Workspace, name: str) -> bool:
+    return name in COMPUTED and tree.explore_round(ws)
+
+
 def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> dict[str, Any]:
-    computed = name == investigation.KEY and tree.explore_round(ws)
-    if computed:
-        # computed from the tree and the plan as they stand; it is no stored object
-        shown: Any = investigation.view(ws)
-    else:
-        value = ws.get(name) if name in VIEWS else None
-        if value is None:
-            listed = sorted(n for n in ws.names() if n in VIEWS)
-            if tree.explore_round(ws):
-                listed = sorted([*listed, investigation.KEY])
-            return {"error": f"no object named {name!r} is written", "objects": listed}
-        shown = VIEWS[name](ws, value)
+    computed = _computed(ws, name)
+    value = ws.get(name) if name in VIEWS else None
+    if value is None and not computed:
+        listed = sorted(n for n in ws.names() if n in VIEWS)
+        if tree.explore_round(ws):
+            listed = sorted({*listed, *COMPUTED})
+        return {"error": f"no object named {name!r} is written", "objects": listed}
+    shown = VIEWS[name](ws, value)
     if key is not None:
         if not isinstance(shown, dict) or key not in shown:
             keys = sorted(shown) if isinstance(shown, dict) else []
