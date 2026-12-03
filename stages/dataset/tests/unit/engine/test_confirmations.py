@@ -120,3 +120,32 @@ def test_an_answer_the_agent_picks_in_an_auto_run_confirms_nothing(first):
     ctx.ask = Asker(confirmations.KEEP_ALL, by="agent")
     confirmations.settle(ctx, ws)
     assert not _key_confirmed(ws) and confirmations.recorded(ws)["answers"] == []
+
+
+@pytest.mark.parametrize(
+    ("value", "above", "shown"),
+    [("7", 0, True), ("7", 1, False), ("99", 0, False)],
+    ids=["held_at_min_cell", "held_below_min_cell", "held_by_none"],
+)
+def test_a_named_code_held_by_few_rows_is_not_shown_with_its_count(tmp_path, value, above, shown):
+    from logos_dataset.tools import confirm
+    from logos_dataset.workspace import limits_of
+    from tests.support import mapped
+
+    (tmp_path / "count").mkdir()
+    (tmp_path / "ask").mkdir()
+    ctx, ws = prepared(tmp_path / "count", settings={"min_cell": 1})
+    mapped(ctx, ws)
+    held = confirm._rows_holding(ctx, ws, "JobSat", "7")
+    assert limits_of(ws).min_cell == 1 and held > 1
+    ctx, ws = prepared(tmp_path / "ask", settings={"min_cell": held + above})
+    mapped(ctx, ws)
+    asker = Asker(confirmations.CODE_KEEP)
+    ctx.ask = asker
+    found = call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": value}])
+    texts = " ".join(card["question"] for card in asker.cards)
+    # a refused value leaves no card; a shown one names the count that reaches the floor
+    assert ("error" not in found) is shown
+    assert (f"{held} rows" in texts) is shown
+    if not shown:
+        assert asker.cards == [] and str(held) not in str(found)

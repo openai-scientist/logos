@@ -212,10 +212,12 @@ def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
 
 
-def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> int:
+def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> int | None:
     """The exploration rows that hold ``value`` in ``column``: the empty cells a scan finds when
     that value is read as missing, less those it finds without. Code counts; the firewall guards
-    the answer like any scan."""
+    each answer like any scan. The difference is a count of its own, so it is named only when it
+    reaches the floor of a cell: a value held by none and by a few rows are both None, and the
+    count of a small cell never leaves."""
 
     def empty(read: dict[str, list[str]]) -> int:
         call = tables.call(
@@ -228,7 +230,8 @@ def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> in
         (answer,) = tables.ask(ctx, ws, PRIMARY, [call], what_if(ws, read))
         return int(((answer.get("marginals") or {}).get(column) or {}).get("missing") or 0)
 
-    return empty({column: [value]}) - empty({})
+    held = empty({column: [value]}) - empty({})
+    return held if held >= limits_of(ws).min_cell else None
 
 
 def _named_codes(ctx: RunContext, ws: Workspace, args: CodesArgs) -> list[dict[str, Any]] | str:
@@ -240,9 +243,9 @@ def _named_codes(ctx: RunContext, ws: Workspace, args: CodesArgs) -> list[dict[s
     if bad := [v.column for v in args.values if v.column not in allowed]:
         return f"not columns of the question: {', '.join(dict.fromkeys(bad))}"
     counted = {(v.column, v.value): _rows_holding(ctx, ws, v.column, v.value) for v in args.values}
-    if none := [f"{c} = {v}" for (c, v), n in counted.items() if not n]:
-        return f"no exploration row holds {', '.join(none)}"
-    return confirmations.named_code_items(ws, counted)
+    if none := [f"{c} = {v}" for (c, v), n in counted.items() if n is None]:
+        return f"not enough exploration rows hold {', '.join(none)} to name it"
+    return confirmations.named_code_items(ws, {k: n for k, n in counted.items() if n is not None})
 
 
 def _codes(ctx: RunContext, args: CodesArgs) -> dict[str, Any]:

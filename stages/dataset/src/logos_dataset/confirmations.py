@@ -888,7 +888,7 @@ def named_code_items(ws: Workspace, counted: dict[tuple[str, str], int]) -> list
     ``(column, value)`` with the rows that hold it (``counted``), not asked or answered before."""
     asked = set(recorded(ws)["asked"])
     said = {
-        (a["column"], str(v))
+        (a.column, str(v))
         for a in snapshot(ws)
         if a.kind == CODE_KIND
         for v in a.answer.get("values", {})
