@@ -240,6 +240,18 @@
     },
     "Problem": {
       "properties": {
+        "original_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Text"
+        },
         "source": {
           "default": "researcher",
           "enum": [

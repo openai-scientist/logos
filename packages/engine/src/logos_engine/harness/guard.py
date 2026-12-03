@@ -7,8 +7,10 @@ optionally the stored records the reviewer may read to check a claim of the obje
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal
 
@@ -19,6 +21,8 @@ from ..agent import AgentLimits, Finish, Tool, json_object, run_agent, run_call
 from ..context import RunContext
 from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
+from ..narrate import narrate
+from ..provider import CallDeadline, ProviderUnavailable
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace, revision_tools
 from .requests import open_of, unanswered
@@ -259,6 +263,9 @@ def object_guard(
     max_chars: int,
     records: Records | None = None,
     addresses: Addresses | None = None,
+    call_options: dict[str, Any] | None = None,
+    outage_as_gap: bool = False,
+    review_deadline_sec: float | None = None,
 ) -> Reviewer:
     """A reviewer of the object ``render(ws)`` returns (``None``: nothing to review). Findings are
     anchored at ``<object_name>.<path>``. With ``records``, one review is one agent run that may
@@ -267,7 +274,9 @@ def object_guard(
     nothing, it is one call as before. With ``addresses``, the reviewer is shown those decision
     records by id and each finding names the one it bears on (``record_id``); verification
     rejects a finding that names no known record or missing premise (``decisions.address``), as
-    it rejects one whose path is not shown."""
+    it rejects one whose path is not shown. A caller that sets ``outage_as_gap`` records an
+    incomplete review when the provider is unavailable. ``call_options`` bound each model call,
+    and ``review_deadline_sec`` also bounds the entire reviewer invocation."""
     from ..decisions import address, review_view  # the decisions module imports the harness
 
     reply_json = (
@@ -296,7 +305,7 @@ def object_guard(
     def held(ws: Workspace) -> list[Any]:
         return list(addresses(ws)) if addresses is not None else []
 
-    async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
+    async def judge(ctx: RunContext, options: dict[str, Any] | None) -> list[HarnessFinding]:
         ws = current_workspace()
         obj = render(ws)
         if obj is None:
@@ -325,6 +334,7 @@ def object_guard(
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
                 limits=AgentLimits(max_turns=turns + 2, max_tokens=tokens),
+                call_options=options,
             )
         else:
             result = await run_call(
@@ -335,10 +345,18 @@ def object_guard(
                 task=task,
                 finish=Finish(shape, lambda *_: [], from_text=json_object),
                 max_tokens=_REVIEW_TOKENS,
+                call_options=options,
             )
         if result.output is None:
             # a reviewer that gave no answer did not review: recorded, never a clean review
-            _record_failure(ws, name, _why(result))
+            if outage_as_gap and isinstance(result.error, CallDeadline):
+                raise result.error
+            reason = (
+                narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
+                if outage_as_gap
+                else _why(result)
+            )
+            _record_failure(ws, name, reason)
             return []
         return [
             HarnessFinding(
@@ -352,6 +370,29 @@ def object_guard(
             )
             for f in result.output.findings
         ]
+
+    async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
+        options = call_options
+        if review_deadline_sec is not None:
+            options = {
+                **(options or {}),
+                "deadline_at": time.monotonic() + review_deadline_sec,
+            }
+        try:
+            async with asyncio.timeout(review_deadline_sec) as deadline:
+                return await judge(ctx, options)
+        except (CallDeadline, ProviderUnavailable, TimeoutError) as error:
+            if not outage_as_gap:
+                raise
+            if isinstance(error, TimeoutError) and not deadline.expired():
+                raise
+            reason = (
+                narrate(ctx, "review.unavailable", "Provider unavailable.")
+                if isinstance(error, ProviderUnavailable)
+                else narrate(ctx, "review.timeout", "The review deadline expired.")
+            )
+            _record_failure(current_workspace(), name, reason)
+            return []
 
     async def check(ctx: RunContext, finding: HarnessFinding) -> Verification:
         ws = current_workspace()

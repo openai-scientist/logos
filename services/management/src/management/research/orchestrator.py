@@ -1502,13 +1502,30 @@ async def accept_stage(
     exploring = explores_dataset(run)
     own = load(run).problem
     from_brief = first_stage and exploring and (own is None or own.source == "dataset_proposed")
-    from_set = exploring and stage_run.stage_key == HYPOTHESIS_STAGE_KEY
+    from_set = stage_run.stage_key == HYPOTHESIS_STAGE_KEY and (
+        exploring or run.dataset_version_id is not None
+    )
     settling = first_stage and run.research_case["status"] == "draft"
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
     question, ignored = (
         await pinned_question(db, app_state, stage_run) if from_set else (None, None)
     )
+    approval = None
+    if question and question.refines and question.approval_gate_id:
+        approval = await db.scalar(
+            select(StageDecision).where(
+                StageDecision.stage_run_id == stage_run.id,
+                StageDecision.gate_id == question.approval_gate_id,
+                StageDecision.actor == "user",
+                StageDecision.decided_by_user_id.is_not(None),
+                StageDecision.status == "applied",
+            )
+        )
+        if approval and approval.action != "approve" and (
+            approval.action != "answer_gate" or approval.payload.get("option_id") != "approve"
+        ):
+            approval = None
     card = await data_card(db, stage_run) if first_stage else None
     transition(stage_run, "accept")
     await close_on_accept(db, run, stage_run, reason)
@@ -1524,7 +1541,7 @@ async def accept_stage(
             actor="system",
         )
     if from_set:
-        amendment = pin_problem(run, question)
+        amendment = pin_problem(run, question, approved_refinement=approval is not None)
         if question is not None and amendment is not None:
             append_run_event(
                 db,
@@ -1535,7 +1552,10 @@ async def accept_stage(
                     "proposed_by": question.proposed_by,
                     "refs": question.refs,
                     "version": amendment.version,
-                    "decided_by": str(user_id) if user_id else actor,
+                    "decided_by": str(approval.decided_by_user_id) if approval else (
+                        str(user_id) if user_id else actor
+                    ),
+                    **({"approval_gate_id": approval.gate_id} if approval else {}),
                 },
                 actor="system",
             )

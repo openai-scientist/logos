@@ -95,7 +95,9 @@ _DONE_KINDS = {
 }
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
-_REQUEST_OPTIONS = ("response_format", "temperature", "max_tokens")  # they change the request
+_REQUEST_OPTIONS = (
+    "response_format", "temperature", "max_tokens", "max_output_tokens", "reasoning_effort"
+)
 
 
 # -- the LLM protocol -------------------------------------------------------------------------
@@ -1087,7 +1089,7 @@ class _Agent[T: BaseModel]:
         self.key = claim(base) if callable(claim) else base
         logs = host.agent_logs() if callable(getattr(host, "agent_logs", None)) else None
         self.logs: AgentLogStore = logs if logs is not None else MemoryLogStore()
-        sent_cap = self.options.get("max_tokens")
+        sent_cap = self.options.get("max_output_tokens", self.options.get("max_tokens"))
         self.reply_cap = sent_cap if isinstance(sent_cap, int) else _cap(self.llm)
         self.can_choose = _accepts(self.llm.complete, "tool_choice")
         self.restore = restore

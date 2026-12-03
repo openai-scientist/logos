@@ -213,6 +213,11 @@ class Workspace:
         """A copy of the stage's decision log, oldest first; empty without a journal."""
         return list(self._journal.state.entries) if self._journal is not None else []
 
+    def review_stop_reason(self) -> str | None:
+        """Why the stage's independent review stopped, including before hand-off."""
+        review = self._journal.state.review if self._journal is not None else None
+        return (review or {}).get("stopped")
+
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
         if name in self._user_puts:

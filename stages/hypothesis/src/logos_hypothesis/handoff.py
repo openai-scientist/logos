@@ -22,6 +22,7 @@ from logos_contract.artifacts.hypothesis import (
     Quantity,
 )
 from logos_contract.handoff import (
+    DatasetReviewStatus,
     DatasetSnapshot,
     ExplorationTrace,
     HypothesisEntry,
@@ -817,13 +818,16 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         _entry(ws, by_id[i], selection["primary"], ws.get("cards") or [], appraisals, records)
         for i in selection["ids"]
     ]
+    question = ws.get(question_pin.OBJECT)
+    if question and question.get("refines") and selection.get("approved_by") == "researcher":
+        question = {**question, "approval_gate_id": selection.get("gate_id")}
+    audit = (ws.get("snapshot") or {}).get("dataset_review")
     return HypothesisSet(
         id=HYPOTHESIS_SET_ID,
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
-        question=ResearchQuestion.model_validate(ws.get(question_pin.OBJECT))
-        if ws.get(question_pin.OBJECT)
-        else None,
+        question=ResearchQuestion.model_validate(question) if question else None,
+        dataset_review=DatasetReviewStatus.model_validate(audit) if audit else None,
         hypotheses=entries,
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),

@@ -8,13 +8,13 @@ a number."""
 from __future__ import annotations
 
 import copy
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
+from logos_contract.handoff import QuestionReading
 from logos_engine import Tool
 from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
@@ -70,6 +70,7 @@ from logos_dataset.workspace import (
     population_counts,
     put,
     question_rows,
+    seeks_research_question,
     variable_shown,
 )
 
@@ -105,9 +106,9 @@ _PROPOSE_EXAMPLE = 'propose_questions(notes="the researcher cares about pay and 
 
 
 def _own_question(ws: Workspace) -> str | None:
-    if is_exploring(ws):
+    if seeks_research_question(ws):
         return None
-    return "this run has its own question; there is nothing to propose"
+    return "map the brief first so the stage knows whether it states a question or gives a goal"
 
 
 def _not_chosen(ws: Workspace) -> str | None:
@@ -119,7 +120,7 @@ def _not_chosen(ws: Workspace) -> str | None:
 
 PROPOSE_RULES = (
     ToolRule(
-        "Questions are proposed only when the run has no question of the researcher's own.",
+        "Propose candidates when the researcher gave a goal and left the question open.",
         _own_question,
         "map the question of the researcher with map_question",
     ),
@@ -195,7 +196,11 @@ class Requirement(BaseModel):
 
 
 class MapArgs(BaseModel):
-    question: str = Field(min_length=12)
+    question: str = Field(min_length=12, description="The working question mapped to this table.")
+    input_kind: Literal["goal", "question", "claim"] | None = Field(
+        default=None, description="What the researcher stated in their own words, if clear."
+    )
+    reason: str = Field(default="", description="Why this reading fits their words and the table.")
     requirements: list[Requirement] = Field(min_length=1)
 
 
@@ -232,22 +237,9 @@ def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> Non
         put(ws, "plan_requirements", stored, Actor.agent)
 
 
-def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
-
-
-def _question_refusal(ws: Any, question: str) -> str | None:
-    """The researcher's own question is mapped as the researcher wrote it: a question in other
-    words would map other columns, and the stage would answer a question nobody asked. Case,
-    spacing and punctuation do not count."""
-    own = (ws.get("intent") or {}).get("objective")
-    if is_exploring(ws) or not own or _words(question) == _words(own):
-        return None
-    return f"this run has its own question; map it as the researcher wrote it: {own}"
-
-
 _MAP_SUMMARY = (
-    "Map the question to its requirements (population, exposure, outcome, covariate) and the "
+    "Say whether the brief states a goal, question or claim. Map a working question to its "
+    "requirements (population, exposure, outcome, covariate) and the "
     "dictionary columns that cover each, with coverage exact, proxy, derived or gap. Columns get "
     "their role from the requirement. Code decides the split again."
 )
@@ -278,10 +270,6 @@ class _Map:
 
     def first(self, problem: Callable[[Requirement], str | None]) -> str | None:
         return next((p for r in self.args.requirements if (p := problem(r))), None)
-
-
-def _own_words(call: _Map) -> str | None:
-    return _question_refusal(call.ws, call.args.question)
 
 
 def _distinct(call: _Map) -> str | None:
@@ -465,12 +453,6 @@ def _over_requirements(problem: Callable[..., str | None]) -> Callable[[_Map], s
 
 
 MAP_RULES = (
-    ToolRule(
-        "A run with its own question maps it as the researcher wrote it (case, spacing and "
-        "punctuation do not count).",
-        _own_words,
-        "use the question of the researcher word for word",
-    ),
     ToolRule("Requirement labels are distinct.", _distinct, "give each requirement its own label"),
     ToolRule(
         "A column defines the population once.",
@@ -731,6 +713,10 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
             rows.append({**base, "column": column, **({"levels": r.levels} if r.levels else {})})
     rows += kept_covariates(ws, rows, args.question.strip())
     put(ws, "question_map", rows)
+    reading = QuestionReading(
+        question=args.question.strip(), input_kind=args.input_kind, reason=args.reason.strip()
+    )
+    put(ws, "question_reading", reading.model_dump(mode="json"), Actor.agent)
     set_population(ws)  # an answer given for these very columns replaces the model's row
     rows = question_rows(ws)
     _store_unplaced(
@@ -837,7 +823,7 @@ def _outcome_whole(call: _Outcome) -> str | None:
 
 def _question_chosen(call: _Outcome) -> str | None:
     if not is_exploring(call.ws) and call.question_id is not None:
-        return "this run has its own question; leave question_id empty"
+        return "leave question_id empty when defining an outcome column"
     return None
 
 
@@ -1011,11 +997,13 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
     derived.refresh_cross_rules(ctx, ws)  # the outcome is read only through its empty cells
     derived.refresh_split_and_findings(ctx, ws, defer=True)
+    reading = (ws.get("question_reading") or {}).get("question")
     objective = str((ws.get("intent") or {}).get("objective") or "").strip()
-    if objective and answered_by() == "researcher":
+    question = reading or objective
+    if question and answered_by() == "researcher":
         # the project keeps the outcome the researcher approved for their own question, so a
         # later run on this file proposes it as theirs instead of asking from nothing
-        keep_answer(ctx, OUTCOME_TOPIC, OUTCOME_TOPIC, args.column, objective)
+        keep_answer(ctx, OUTCOME_TOPIC, OUTCOME_TOPIC, args.column, question)
     answer = accepted(outcome=args.column, concerns=concerns)
     if judged:
         return {**answer, "leakage_flags": flags}

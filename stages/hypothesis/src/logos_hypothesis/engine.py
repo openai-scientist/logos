@@ -257,10 +257,9 @@ What you must keep:
   average. Once the hypotheses are written, record_research_ideas keeps what the run leaves for a
   later study: a gap the set did not take, a rival the table cannot tell apart, studies that
   disagree. Write none when nothing is worth doing.
-- When the object "entry" holds no problem by the researcher (problem_by is not researcher), they
-  gave a goal and a table and no question: before select_set, state the question the hypotheses
-  answer with pin_research_question, from the leads, gaps and cards. It is recorded as your
-  proposal, for the researcher to review with the set; a pinned question may be stated again.
+- Read the researcher's brief in "entry" and the working question in "snapshot". When they gave a
+  goal, propose a question for this set with pin_research_question. When they stated a question,
+  keep it or propose a refinement with a reason. The researcher sees your proposal with the set.
 - A hypothesis may be revised when a review finding, the earlier results or any evidence against it
   show the claim is wrong; the researcher's own claim is never replaced. A result of this file's
   own earlier runs outweighs a study on other people, and a study outweighs an abstract. The
@@ -293,11 +292,17 @@ items is green or not applicable. A red search_log or a failed source does not s
 
 def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
     job = read_job(ctx)
-    ws.put(
-        "question",
-        {"topic": job.topic, "domains": list(job.domains), "constraints": list(job.constraints)},
-        Actor.code,
-    )
+    question: dict[str, Any] = {
+        "topic": job.topic,
+        "domains": list(job.domains),
+        "constraints": list(job.constraints),
+    }
+    brief = job.dataset.brief if job.dataset is not None else None
+    if brief and brief.questions:
+        question["dataset_candidates"] = [
+            {"id": q.id, "text": q.text, "variables": q.variables} for q in brief.questions
+        ]
+    ws.put("question", question, Actor.code)
     # The stopping check reads the limit from the workspace: a check sees no settings.
     ws.put(
         "limits",
@@ -672,8 +677,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         outcomes=OUTCOMES,
         prelude=[
             _prelude_question,
-            entry.prelude_entry,
             _prelude_snapshot,
+            entry.prelude_entry,
             exploration_scan,
             adjustment_evidence.prelude,
             earlier.prelude_earlier,

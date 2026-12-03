@@ -62,6 +62,29 @@ def test_503_retries_then_succeeds_and_reports_each_attempt():
     assert reply.attempts[0]["status_code"] == 503
 
 
+@pytest.mark.parametrize(
+    "options, cap, effort",
+    [
+        ({}, 32768, "medium"),
+        ({"max_output_tokens": 8192, "reasoning_effort": "low"}, 8192, "low"),
+    ],
+)
+def test_reasoning_reply_caps_apply_to_retries_and_unknown_usage(options, cap, effort):
+    answers = iter([httpx.Response(502), httpx.Response(200, json=OK_BODY), httpx.Response(524)])
+
+    def handler(request):
+        body = json.loads(request.content)
+        assert body["max_completion_tokens"] == cap
+        assert body["reasoning_effort"] == effort
+        return next(answers)
+
+    c = client(handler, cfg_kw={"model": "cx/gpt-6-luna", "reasoning_effort": "medium"})
+    assert c.complete(MESSAGES, [TOOL], max_attempts=2, **options).content == "done"
+    with pytest.raises(ProviderUnavailable) as error:
+        c.complete(MESSAGES, [TOOL], max_attempts=1, **options)
+    assert error.value.attempts[0]["tokens"] == cap
+
+
 def test_outage_past_retry_budget_raises_provider_unavailable():
     calls = []
 

@@ -23,6 +23,7 @@ from logos_contract.artifacts.discovery import (
 from logos_contract.handoff import DatasetSnapshot
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.decisions import in_force
+from logos_engine.provider import ProviderUnavailable
 from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.confirmations import TIME_ACCEPT
@@ -374,6 +375,43 @@ async def flow(tmp_path: Path, fresh: bool = False) -> tuple[EngineHarness, Scri
     return own, copy.deepcopy(model), asked
 
 
+@pytest.mark.parametrize("review_enabled", [True, False])
+async def test_an_incomplete_audit_leaves_a_gap_and_publishes_the_snapshot(
+    tmp_path, review_enabled
+):
+    class UnavailableAuditor(ScriptedModel):
+        def complete(self, messages, tools, **kwargs):
+            if "an independent reviewer" in messages[0]["content"]:
+                if any(message["role"] == "tool" for message in messages):
+                    raise ProviderUnavailable("temporary outage")
+                return Reply(
+                    tool_calls=[ToolCall("r", "read_record", '{"name":"profile"}')],
+                    usage=Usage(10, 5),
+                )
+            return super().complete(messages, tools, **kwargs)
+
+    model = UnavailableAuditor()
+    harness = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=SETTINGS | {"review_enabled": review_enabled},
+    )
+    async with harness:
+        await run_to_end(harness)
+    files = uploaded(harness)
+    _, body = files["dataset_snapshot.json"]
+    snapshot = DatasetSnapshot.model_validate_json(body)
+    assert snapshot.split is not None
+    assert snapshot.dataset_review.review_complete is False
+    if review_enabled:
+        assert snapshot.dataset_review.gaps["the Data Auditor"]
+        assert harness.platform.of_type("dataset.review")[-1].payload["review_complete"] is False
+    else:
+        assert snapshot.dataset_review.gaps["Dataset"]
+    assert files["data_card.json"][0].metadata["review_complete"] is False
+
+
 async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path):
     h, model, asked = await flow(tmp_path)
     files = uploaded(h)
@@ -390,6 +428,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     meta, body = files["data_card.json"]
     assert meta.primary and meta.schema_id == "dataset.data_card/v1"
     assert meta.metadata["gaps"] == []
+    assert h.platform.of_type("dataset.review")[-1].payload["review_complete"] is True
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
     assert states.pop("method_notes") == "not_applicable"  # no documentation was read

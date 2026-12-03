@@ -527,6 +527,11 @@ def is_exploring(ws: Workspace) -> bool:
     return bool((ws.get("intent") or {}).get("exploring"))
 
 
+def seeks_research_question(ws: Workspace) -> bool:
+    """Whether the brief leaves room for candidate questions, separate from the split policy."""
+    return is_exploring(ws) or (ws.get("question_reading") or {}).get("input_kind") == "goal"
+
+
 def question_rows(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get("question_map") or [])
 
@@ -628,10 +633,8 @@ ZEROS_UNASSESSED = (
 
 
 def zeros_unassessed(ws: Workspace) -> list[str]:
-    """The measured columns of the question whose exploration rows hold 0s, as the card shows the
-    count, and that nobody read: no answer on the 0 of the column is stored (a question that was
-    asked, or a statistical check that is open, is no reading). A record only; it asks and blocks
-    nothing."""
+    """Measured columns with disclosed exploration zeros and no reading of them. An open case
+    has no fixed pair, so carry this limit for any measured column in the table."""
     answers = (ws.get("confirmations") or {}).get("answers") or []
     read = {a["column"] for a in answers if a["kind"] == "outcome_floor"}
     read |= {
@@ -639,9 +642,17 @@ def zeros_unassessed(ws: Workspace) -> list[str]:
         for a in answers
         if a["kind"] == CODE_KIND and "0" in {str(v) for v in a["answer"].get("values") or {}}
     }
+    left = left_as_is(ws)
+    read.update(
+        a["columns"][0]
+        for a in anomalies_of(ws)
+        if a["kind"] == CODE_KIND and a["id"] in left and str(a["value"]) == "0"
+    )
     min_cell = limits_of(ws).min_cell
     held = zero_counts_of(ws)
     variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
+    columns = variables if is_exploring(ws) else complete_columns(ws)
+    roles = roles_of(ws)
 
     def measured(column: str) -> bool:
         # a 0/1 flag or a nominal code holds 0 as one of its labels, not as a value to doubt
@@ -651,8 +662,8 @@ def zeros_unassessed(ws: Workspace) -> list[str]:
 
     return [
         c
-        for c in complete_columns(ws)
-        if c not in read
+        for c in columns
+        if roles.get(c) != "key" and c not in read
         and measured(c)
         and (
             zero_count_shown(

@@ -356,6 +356,50 @@ async def test_a_question_the_researcher_stated_is_never_replaced_by_a_pin(env):
     assert await _events(harness, run, "case.problem_pinned") == []
 
 
+@pytest.mark.parametrize("approved", [False, True])
+async def test_a_refined_question_needs_its_own_researcher_approval(env, approved):
+    harness, client, session, project, version, fakes = env
+    original = "I teach here and want to understand how our students are doing in the exams."
+    run = (
+        await _start(client, session, project, dataset_version_id=version["id"], problem=original)
+    ).json()["data"]
+    dataset = await _accept_dataset(harness, client, session, project, run, fakes)
+    assert dataset.status_code == 200, dataset.text
+    base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
+    assert (await client.get(base)).json()["data"]["case"]["problem"]["text"] == original
+    stage = await _stage_row(harness, "hypothesis")
+    gate = await fakes["hypothesis"].open_review_gate(stage.engine_run_id)
+    question = {
+        "text": "How does study time relate to exam scores at this school?",
+        "proposed_by": "agent",
+        "refines": original,
+        "reason": "The table relates study time to scores within this school.",
+        "approval_gate_id": gate.gate_id if approved else "unrelated-approval",
+    }
+    body = {"hypotheses": [{"id": "H1"}], "question": question}
+    fakes["hypothesis"].extra_artifacts = [("hypothesis.set/v1", json.dumps(body).encode())]
+    stage_url = f"{base}/stages/{stage.id}"
+    reviewed = await client.post(
+        f"{stage_url}/gates/{gate.gate_id}", json={"action": "approve"}, headers=_headers(session)
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    accepted = await client.post(
+        f"{stage_url}/accept", json={"selection": {"hypothesis_ids": ["H1"]}},
+        headers=_headers(session),
+    )
+    assert accepted.status_code == 200, accepted.text
+    case = (await client.get(base)).json()["data"]["case"]
+    if approved:
+        assert case["problem"]["text"] == question["text"]
+        assert case["problem"]["original_text"] == original
+        events = await _events(harness, run, "case.problem_pinned")
+        assert [event["decided_by"] for event in events] == [session["user"]["id"]]
+    else:
+        assert case["problem"]["text"] == original
+        assert await _events(harness, run, "case.problem_pinned") == []
+    assert fakes["experiment_design"].requests[-1].inputs.params["case"] == case
+
+
 async def test_exploring_a_dataset_starts_the_dataset_stage_on_a_draft_case(env):
     harness, client, session, project, version, fakes = env
     response = await _start(

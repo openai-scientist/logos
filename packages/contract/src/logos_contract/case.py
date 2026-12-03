@@ -52,6 +52,8 @@ class Problem(ContractModel):
     #: dataset_proposed: a question the dataset stage proposed and that was chosen;
     #: hypothesis_proposed: a question the hypothesis stage formed and pinned in its set.
     source: Literal["researcher", "dataset_proposed", "hypothesis_proposed"] = "researcher"
+    #: The researcher's submission before an approved refinement.
+    original_text: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Reference(ContractModel):

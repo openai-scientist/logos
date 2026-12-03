@@ -154,6 +154,21 @@ _RETIRED_SNAPSHOT_FIELDS = frozenset(
 )
 
 
+class QuestionReading(ContractModel):
+    """The Dataset agent's reading of the brief for profiling the table."""
+
+    question: str = ""
+    input_kind: Literal["goal", "question", "claim"] | None = None
+    reason: str = ""
+
+
+class DatasetReviewStatus(ContractModel):
+    """An incomplete independent review of the dataset and the reasons it could not finish."""
+
+    review_complete: Literal[False]
+    gaps: dict[str, str] = Field(min_length=1)
+
+
 class DatasetSnapshot(HandoffObject):
     # A snapshot saved before its retired fields went keeps them in its dump, so the hash its lock
     # pinned still holds; any other unknown field is refused.
@@ -162,6 +177,9 @@ class DatasetSnapshot(HandoffObject):
     dictionary: list[dict[str, Any]] = Field(default_factory=list)
     cleaning_recipe: dict[str, Any] = Field(default_factory=dict)
     question_map: list[dict[str, Any]] = Field(default_factory=list)
+    question_reading: QuestionReading | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     split: dict[str, Any] = Field(default_factory=dict)
     source_roles: dict[str, str] = Field(default_factory=dict)
     data_checks: list[dict[str, Any]] = Field(default_factory=list)
@@ -205,6 +223,10 @@ class DatasetSnapshot(HandoffObject):
     #: empty, for the same reason.
     fitness_verdict: dict[str, Any] = Field(
         default_factory=dict, exclude_if=lambda value: not value
+    )
+    #: Present when the independent Dataset review could not be completed.
+    dataset_review: DatasetReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     #: Marked columns whose mark nobody confirmed or denied: code's mark stands as an assumption.
     #: Left out when empty, for the same reason.
@@ -549,7 +571,7 @@ class ResearchIdea(ContractModel):
 
 
 class ResearchQuestion(ContractModel):
-    """The question a stage formed and pinned for a run that began without one."""
+    """The question the hypothesis stage proposes for its set."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
     text: str = Field(min_length=1)
@@ -557,6 +579,11 @@ class ResearchQuestion(ContractModel):
     proposed_by: Literal["agent", "researcher"]
     #: What it comes from: a stored lead ID, ``gap:<id>`` or ``card:<id>``.
     refs: list[str] = Field(default_factory=list)
+    #: The case problem shown alongside the proposal when it reframes existing words.
+    refines: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The engine inserts this from a researcher's approval of this version of the set.
+    approval_gate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CandidateDisposition(ContractModel):
@@ -593,9 +620,12 @@ class OriginReadiness(ContractModel):
 
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
-    #: The question the stage formed when the run began from a dataset and a goal, with who
-    #: proposed it and from what. Left out when the researcher stated the question, so a set saved
-    #: without it keeps its hash.
+    #: An incomplete independent review carried from the dataset snapshot.
+    dataset_review: DatasetReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: The question the stage formed or refined and the sources for it. Sets without a proposal
+    #: keep their hash.
     question: ResearchQuestion | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Studies worth doing next, written by the agent from the gaps the set did not take, the
     #: rivals the table cannot tell apart and the conflicts of the literature. Left out when

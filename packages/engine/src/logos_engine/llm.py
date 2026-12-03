@@ -236,15 +236,23 @@ def sampling(
     temperature: float | None,
     max_tokens: int,
     reasoning_effort: str | None = None,
+    *,
+    max_output_tokens: int | None = None,
 ) -> dict[str, Any]:
     """The temperature, token-limit and reasoning-effort fields the model accepts (a
     ``provider/`` prefix ignored). ``temperature`` None sends none: the provider's own default
-    applies. ``reasoning_effort`` is sent to a reasoning model only; None sends none."""
+    applies. ``reasoning_effort`` is sent to a reasoning model only; None sends none.
+    ``max_output_tokens`` is an explicit reply limit, including reasoning, with no floor."""
+    if max_output_tokens is not None and max_output_tokens <= 0:
+        raise ValueError("max_output_tokens must be positive")
+    limit = (
+        request_max_tokens(model, max_tokens) if max_output_tokens is None else max_output_tokens
+    )
     name = model.rsplit("/", 1)[-1].lower()
     if not _is_reasoning(name):
-        fields: dict[str, Any] = {"max_tokens": max_tokens}
+        fields: dict[str, Any] = {"max_tokens": limit}
     else:
-        fields = {"max_completion_tokens": request_max_tokens(model, max_tokens)}
+        fields = {"max_completion_tokens": limit}
         if reasoning_effort is not None:
             fields["reasoning_effort"] = reasoning_effort
         if name.startswith(_NO_TEMPERATURE_MODELS):
@@ -472,6 +480,8 @@ class OpenAIClient:
         record: bool = True,
         response_format: dict | None = None,
         max_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None,
         temperature: float | None = None,
         max_attempts: int | None = None,
         deadline_sec: float | None = None,
@@ -483,7 +493,9 @@ class OpenAIClient:
         attempt (the agent loop does, from ``Reply.attempts`` or the error's ``attempts``).
         The attempts belong to this call, so one client serves concurrent calls.
         ``response_format``, ``max_tokens``, ``temperature`` and ``max_attempts`` override the
-        config for one call. Every error that leaves ``complete`` carries ``attempts``.
+        config for one call. ``max_output_tokens`` sets the exact reply limit, and
+        ``reasoning_effort`` overrides the model's configured effort for one call.
+        Every provider error that leaves ``complete`` carries ``attempts``.
 
         ``deadline_sec`` is the caller's own limit for this call, below the config's deadline, and
         ``deadline_at`` the same limit as a point of ``time.monotonic``, so a caller that waits on
@@ -507,14 +519,16 @@ class OpenAIClient:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        request_max = request_max_tokens(
-            self.cfg.model, self.cfg.max_tokens if max_tokens is None else max_tokens
-        )
         request |= sampling(
             self.cfg.model,
             self.cfg.temperature if temperature is None else temperature,
-            request_max,
-            self.cfg.reasoning_effort,
+            self.cfg.max_tokens if max_tokens is None else max_tokens,
+            self.cfg.reasoning_effort if reasoning_effort is None else reasoning_effort,
+            max_output_tokens=max_output_tokens,
+        )
+        request_max = (
+            request["max_completion_tokens"] if "max_completion_tokens" in request
+            else request["max_tokens"]
         )
         if response_format is not None:
             request["response_format"] = response_format
