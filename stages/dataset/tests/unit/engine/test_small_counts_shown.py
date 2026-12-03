@@ -13,6 +13,7 @@ from logos_dataset import derived, describe, engine, handoff, mapping, review
 from logos_dataset.handoff import build_data_card, build_snapshot
 from logos_dataset.workspace import (
     AGENT_VIEWS,
+    STATISTICS,
     ZERO_COUNTS,
     put,
     put_anomalies,
@@ -121,17 +122,38 @@ def test_read_object_withholds_a_share_that_multiplies_back_into_a_small_count(s
     assert ws.get("profile")["primary"]["duplicate_rows"] == 3
 
 
-def test_read_object_shows_no_extreme_value_of_an_identifier(state, monkeypatch):
-    ctx, ws = state
+def test_read_object_shows_no_extreme_value_of_an_identifier(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
     summary = {"n_valid": 100, "n_missing": 0, "min": 1001.0, "max": 9981.0, "median": 5000.0}
     variables = [
         {"name": "id", "kind": "identifier", "summary": summary},
         {"name": "age", "kind": "single", "summary": summary},
     ]
     put(ws, "data_card", {"variables": variables}, Actor.code)
-    identifier, measured = _read(monkeypatch, ctx, ws, "data_card")["variables"]
+    stats = {"min": 1002.0, "max": 9980.0, "median": 5000.0}  # the exploration rows
+    read = {"n_zero": None, "n_of": 90, "statistics": {**dict.fromkeys(STATISTICS), **stats}}
+    put(ws, ZERO_COUNTS, {"key": zero_key(ws), "columns": {"id": read, "age": read}}, Actor.code)
+    identifier, measured = AGENT_VIEWS["data_card"](ws, ws.get("data_card"))["variables"]
     assert identifier["summary"]["min"] is None and identifier["summary"]["max"] is None
-    assert measured["summary"] == summary  # positive control
+    assert measured["summary"]["min"] == 1002.0  # positive control: the exploration range shows
+
+
+def test_a_value_only_the_confirmation_rows_hold_never_reaches_the_model(tmp_path):
+    ctx, ws = prepared(tmp_path, away=True)
+    mapped(ctx, ws)
+    card = copy.deepcopy(ws.get("data_card"))
+    pay = next(v for v in card["variables"] if v["name"] == "Pay")
+    pay["summary"].update(max=94.8, median=50.0)  # the file's own: a confirmation row holds 94.8
+    put(ws, "data_card", card, Actor.code)
+    seen = {"n_zero": None, "n_of": 400, "statistics": {**dict.fromkeys(STATISTICS), "max": 92.8}}
+    put(ws, ZERO_COUNTS, {"key": zero_key(ws), "columns": {"Pay": seen}}, Actor.code)
+    stored = ws.get("data_card")
+    view = json.dumps(AGENT_VIEWS["data_card"](ws, stored))
+    prompt = json.dumps(describe.batch_request(ctx, None, stored, ["Pay"], "")["task"])
+    assert "94.8" not in view and "94.8" not in prompt
+    assert "92.8" in view  # positive control: the exploration value is read
+    assert ws.get("data_card") == stored and "94.8" in json.dumps(stored)  # code keeps the file's
 
 
 def test_the_published_card_shows_no_extreme_value_of_an_identifier(state):

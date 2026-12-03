@@ -51,7 +51,9 @@ MODEL_ROLES = ("input", "target", "none")
 MAX_DESCRIPTION, MAX_CONCEPT, MAX_LABEL = 300, 60, 200
 MAX_UNIT, MAX_DATASET_DESCRIPTION = 120, 500
 MAX_VARIABLE_UNIT = 40
-_SUMMARY_KEYS = ("n_valid", "n_missing", "n_distinct", "mean", "sd", "min", "median", "max")
+# the value statistics of a column are not read here: the description comes before the rows are
+# split, and the file's statistics hold the confirmation rows
+_SUMMARY_KEYS = ("n_valid", "n_missing", "n_distinct")
 _IDENTIFIER_KEYS = ("n_valid", "n_missing", "n_distinct")
 ACCESS = AccessRecord(
     actor="llm", what="variable descriptions from the data card", rows="none"

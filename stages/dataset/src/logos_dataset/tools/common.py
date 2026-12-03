@@ -21,6 +21,7 @@ from logos_dataset.workspace import (
     dictionary_of,
     limits_of,
     variable_shown,
+    with_exploration_statistics,
 )
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
@@ -235,7 +236,7 @@ def rule_refusal(
     min_cell = limits_of(ws).min_cell
     if source == "codebook":
         return _label_refusal(found, levels, min_cell)
-    if reason := _range_refusal(found, low, high):
+    if reason := _range_refusal(with_exploration_statistics(ws, found), low, high):
         return reason
     if not levels:
         return None

@@ -240,6 +240,36 @@ def card_shown(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
 
 
 ZERO_COUNTS = "zero_counts"
+#: The value statistics of a numeric column that a card shows.
+STATISTICS = ("mean", "sd", "min", "p25", "median", "p75", "max")
+
+
+def with_exploration_statistics(ws: Workspace, variable: dict[str, Any]) -> dict[str, Any]:
+    """``variable`` with the value statistics of its column read in the exploration rows, none
+    while the rows are not split: the file's own statistics hold the values of the confirmation
+    rows, which nothing before the Lock may read."""
+    stats = (zero_counts_of(ws).get(variable["name"]) or {}).get("statistics") or {}
+    return {**variable, "summary": {**variable["summary"], **{k: stats.get(k) for k in STATISTICS}}}
+
+
+def card_for_model(ws: Workspace, stored: dict[str, Any]) -> dict[str, Any]:
+    """The data card as a model reads it before the Lock: ``card_shown`` with the value statistics
+    and the zero count of each numeric column read in the exploration rows, and the scope said."""
+    shown = card_shown(
+        ws,
+        {**stored, "variables": [with_exploration_statistics(ws, v) for v in stored["variables"]]},
+    )
+    held = zero_counts_of(ws)
+    scope = "exploration rows" if held else "not read: the rows are not split yet"
+    return {
+        **shown,
+        "variables": [
+            {**v, "summary": {**v["summary"], "statistics_scope": scope}}
+            if v.get("type") == "numeric"
+            else v
+            for v in shown["variables"]
+        ],
+    }
 
 
 def zero_key(ws: Workspace) -> str | None:
@@ -423,7 +453,7 @@ AGENT_VIEWS = {
     **dict.fromkeys(_AS_STORED, _as_stored),
     "anomalies": _anomalies_shown,
     "data_checks": _checks_shown,
-    "data_card": card_shown,
+    "data_card": card_for_model,
     "split": _split_shown,
     "profile": _profile_shown,
     "repeated_units": _units_shown,

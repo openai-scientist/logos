@@ -29,7 +29,7 @@ from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, leve
 from logos_tables.power import normal_two_group_mde
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
-from logos_tables.split import PART_NAMES, coarsest_unit
+from logos_tables.split import COPY_RULE, PART_NAMES, coarsest_unit
 
 from logos_dataset import ledger, outcome_floor, screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
@@ -73,6 +73,7 @@ from logos_dataset.workspace import (
     question_columns,
     question_rows,
     sources_of,
+    with_exploration_statistics,
 )
 
 #: The anomaly kind of each kind of data check.
@@ -545,14 +546,21 @@ def bounds_from_data(ws: Workspace, check: dict[str, Any]) -> list[str]:
     found = next(
         (v for v in (ws.get("data_card") or {}).get("variables") or [] if v["name"] == column), {}
     )
-    summary = found.get("summary") or {}
     params = check.get("params") or {}
+    # the range of the file and the range of the rows the check read both rule out no row
+    seen = (
+        [found.get("summary") or {}, with_exploration_statistics(ws, found)["summary"]]
+        if found
+        else []
+    )
     return [
         bound
         for bound in ("min", "max")
         if params.get(bound) is not None
-        and summary.get(bound) is not None
-        and float(f"{float(params[bound]):.6g}") == summary[bound]
+        and any(
+            s.get(bound) is not None and float(f"{float(params[bound]):.6g}") == s[bound]
+            for s in seen
+        )
     ]
 
 
@@ -1100,6 +1108,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "fractions": decision.fractions,
             "unit_column": decision.unit_column,
             "outcomes": outcomes,
+            "copy_rule": COPY_RULE,
         },
     )
     if "error" in split:
@@ -1118,6 +1127,7 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "mask_digest": mask,
             "overlap": split.get("overlap"),
             "outcomes": outcomes,
+            "copy_rule": COPY_RULE,
             # the sampling unit the draw kept whole (a row, with exact duplicates drawn together,
             # when no column is a unit), and how many rows repeat a covariate pattern: a fact for
             # the agent to weigh, since distinct ids make a shared pattern no proof of a copy
