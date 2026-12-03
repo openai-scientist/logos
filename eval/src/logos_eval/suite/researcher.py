@@ -38,6 +38,7 @@ DESCRIBE_COLUMNS = "dataset.describe_columns"
 #: The action the Platform names on the question that asks to accept the final claim.
 ACCEPT_CLAIM = "execution.accept_claim"
 OUTCOME = "dataset.define_outcome"
+CODES = "dataset.confirm_codes"
 ORDER_BEFORE, ORDER_AFTER = "order_before", "order_after"
 ORIGIN_ACTIONS = frozenset({"dataset.set_source_attributes", "dataset.set_provenance"})
 #: Questions about what a column means or how its labels are ordered: the researcher knows the
@@ -266,6 +267,13 @@ class Researcher:
                 f"margin {self.knowledge.margin_sd} sd converted to the question's units",
                 "the margin question states its unit only in its text: the researcher assumed "
                 "outcome units per one unit of the exposure (two levels: between them)",
+            )
+        if action == CODES and NOT_KNOWN in options:
+            # no task plants a missing code, so the researcher has no reading of one to give
+            return (
+                {"action": "answer", "option_id": NOT_KNOWN},
+                "does not know whether a recorded value stands for a missing answer",
+                None,
             )
         if action == OUTCOME and APPROVE in options:
             if q["outcome"] in self.named(prompt) or OTHER not in options:

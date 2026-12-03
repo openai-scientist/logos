@@ -62,6 +62,9 @@ CODES_ACTION = "dataset.confirm_codes"
 TIME_ACTION = "dataset.confirm_timing"
 KEEP_ALL = "keep_all"
 ONE_BY_ONE = "one_by_one"
+#: The option of a codes question that confirms nothing: the doubt stays open, as when the
+#: researcher is away, and the analyses are run both ways.
+CODE_UNKNOWN = "unknown"
 #: The kind of the answer about the order of a column's labels, and the options of its question.
 ORDER_KIND = "column_order"
 ORDER_HEADER = "Order"
@@ -730,8 +733,13 @@ _CODES_ASK = "Do these values stand for a missing answer, or are they real value
 _CODES_ASK_VI = "Các giá trị này là câu trả lời bị thiếu, hay là giá trị thật?"
 _CODES_MISSING = "Missing: read them as missing values"
 _CODES_MISSING_WHY = (
-    "Every value listed is read as no measure; the values stay in the table and a later stage "
-    "analyses the column both ways."
+    "Every value listed is read as no measure; the values stay in the table and the analyses "
+    "leave those rows out."
+)
+_CODES_UNKNOWN = "Not known: keep the values and analyse both ways"
+_CODES_UNKNOWN_WHY = (
+    "Nothing is confirmed; the values stay as recorded, the doubt stays open and the analyses "
+    "are computed both ways, with the rows and without them."
 )
 _CODES_KEEP = "Keep: they are real values"
 _CODES_KEEP_WHY = "Every value listed counts as a real value and nothing more is asked about it."
@@ -748,8 +756,13 @@ add_words(
         _CODES_ASK: _CODES_ASK_VI,
         _CODES_MISSING: "Thiếu: đọc chúng là giá trị thiếu",
         _CODES_MISSING_WHY: (
-            "Mọi giá trị được nêu được đọc là chưa đo; giá trị vẫn nằm trong bảng và một giai "
-            "đoạn sau phân tích cột theo cả hai cách."
+            "Mọi giá trị được nêu được đọc là chưa đo; giá trị vẫn nằm trong bảng và các phân "
+            "tích bỏ những dòng đó ra."
+        ),
+        _CODES_UNKNOWN: "Chưa biết: giữ nguyên giá trị và phân tích theo cả hai cách",
+        _CODES_UNKNOWN_WHY: (
+            "Không xác nhận gì; giá trị giữ như đã ghi, nghi vấn vẫn mở và các phân tích được "
+            "tính theo cả hai cách, có và không có những dòng đó."
         ),
         _CODES_KEEP: "Giữ: đó là giá trị thật",
         _CODES_KEEP_WHY: "Mọi giá trị được nêu được tính là giá trị thật và không hỏi thêm.",
@@ -807,6 +820,7 @@ def _codes_options(each: bool = True) -> list[AskOption]:
     options = [
         AskOption(id=CODE_MISSING, label=_CODES_MISSING, description=_CODES_MISSING_WHY),
         AskOption(id=CODE_KEEP, label=_CODES_KEEP, description=_CODES_KEEP_WHY),
+        AskOption(id=CODE_UNKNOWN, label=_CODES_UNKNOWN, description=_CODES_UNKNOWN_WHY),
     ]
     if each:
         options.append(AskOption(id=ONE_BY_ONE, label=_CODES_EACH, description=_CODES_EACH_WHY))
@@ -819,9 +833,8 @@ def _put_codes(
     return ctx.ask(
         question,
         _codes_options(each),
-        # the agent's reading, else the reversible choice: Missing keeps the values in the table
-        # and a later stage analyses the column both ways, Keep ends the inquiry
-        recommend if recommend in (CODE_MISSING, CODE_KEEP) else CODE_MISSING,
+        # the agent's reading; when it gave none, no reading is picked for the researcher
+        recommend if recommend in (CODE_MISSING, CODE_KEEP) else CODE_UNKNOWN,
         _CODES_WHY,
         header=CODES_HEADER,
         action=CODES_ACTION,
@@ -879,7 +892,12 @@ def _ask_codes(
         return
     _finish_codes(ws, items, answer, now)
     if not _answered_codes(answer):
-        why = "no answer" if answer is None else "the answer was not the researcher's"
+        if answer is None:
+            why = "no answer"
+        elif answer.by == "researcher":
+            why = "the researcher does not know"
+        else:
+            why = "the answer was not the researcher's"
         ctx.assume(question, [o.label for o in _codes_options()], "keep the values", why)
 
 

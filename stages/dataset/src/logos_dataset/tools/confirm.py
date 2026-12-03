@@ -159,10 +159,11 @@ class CodesArgs(AskArgs):
     )
     recommend: Literal["missing", "keep"] | None = Field(
         default=None,
-        description="The reading you recommend to the researcher from what you found: 'missing' "
-        "when the values look like a measure nobody took, 'keep' when they look real. Say why in "
-        "your question. Empty: code recommends 'missing', which keeps the values in the table "
-        "and lets a later stage analyse the column both ways.",
+        description="Your reading of the values, from the facts you scanned (for example whether "
+        "0 is a plausible value of this measure): 'missing' when they look like a measure nobody "
+        "took, 'keep' when they look real. Say why in your question. When you cannot tell, leave "
+        "it empty: the researcher is offered 'not known', which keeps the values as recorded "
+        "and has the analyses run both ways.",
     )
 
 

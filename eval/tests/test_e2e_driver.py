@@ -1150,6 +1150,7 @@ def test_the_simulated_researcher_answers_the_gates_of_a_live_run_as_one_who_kno
         ("dataset.define_outcome", ["approve", "reject"], "Kết cục", "approve"),
         ("experiment_design.confirm_timing", ["answer", "reject"], "Thời điểm", "reject"),
         ("experiment_design.ask_margin", ["unknown", "other"], "Biên", "unknown"),
+        ("dataset.confirm_codes", ["missing", "keep", "unknown"], "Mã", "unknown"),
         ("dataset.set_provenance", ["approve", "other"], "Nguồn gốc", "other"),
         ("dataset.set_source_attributes", ["approve", "other"], "Nguồn", "other"),
     ],

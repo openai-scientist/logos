@@ -149,3 +149,22 @@ def test_a_named_code_held_by_few_rows_is_not_shown_with_its_count(tmp_path, val
     assert (f"{held} rows" in texts) is shown
     if not shown:
         assert asker.cards == [] and str(held) not in str(found)
+
+
+def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_path):
+    from logos_dataset.workspace import code_answers
+    from tests.support import mapped
+
+    ctx, ws = prepared(tmp_path, settings={"min_cell": 1})
+    mapped(ctx, ws)
+    taken: list[str] = []
+
+    def take_default(question, options, recommended, why, *, header="", action="", **_):
+        taken.append(recommended)
+        label = next(o.label for o in options if o.id == recommended)
+        return Answer(option_id=recommended, label=label, text="", by="researcher")
+
+    ctx.ask = take_default
+    call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": "7"}])
+    assert taken == [confirmations.CODE_UNKNOWN]
+    assert code_answers(ws) == {} and confirmations.recorded(ws)["answers"] == []
