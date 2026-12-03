@@ -280,7 +280,8 @@ def _chosen_rows(
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
     analysis of the class of the main one, run once in the sandbox, so its ``computation`` is
     computed once when it has an estimate and not computed when it has none, it has no decision
-    and its ``result`` is the released estimate or why there is none."""
+    and its ``result`` is the released estimate or why there is none. ``searched`` is the search
+    as the replication package holds it."""
     rows = []
     released = {r["node_id"]: r for r in searched if r.get("chosen")}
     for a in h.get("chosen_analyses") or []:
@@ -309,7 +310,13 @@ def _chosen_rows(
                 "multiplicity": None,
                 "decision": None,
                 "node_ids": [a["node_id"]],
-                "computation": "computed once" if computed else "not computed",
+                "computation": (
+                    {"agreed": "agreed", "computations_differ": "differs"}.get(
+                        (released.get(a["analysis_id"]) or {}).get("computation"), "computed once"
+                    )
+                    if computed
+                    else "not computed"
+                ),
                 "result": (
                     {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
                     if computed
@@ -1325,13 +1332,6 @@ def _other_estimates(
     return found
 
 
-def _trust(
-    plan: AnalysisPlan,
-    comparisons: Sequence[Mapping[str, Any]],
-    checks: Sequence[Mapping[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    """Beside the grade, per hypothesis, what a reader weighs it with: how many specifications
-    were computed, how many of them have the sign of the primary estimate and how many have an
 def _power_at_sesoi(hypothesis: Mapping[str, Any]) -> float | None:
     """The planned power at the stated smallest effect of interest; None when none is stated or
     the plan computed none (the candidate points stay in ``planned_power``)."""
@@ -1339,6 +1339,13 @@ def _power_at_sesoi(hypothesis: Mapping[str, Any]) -> float | None:
     return found["points"][0]["power"] if found and found["kind"] == "at_sesoi" else None
 
 
+def _trust(
+    plan: AnalysisPlan,
+    comparisons: Sequence[Mapping[str, Any]],
+    checks: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Beside the grade, per hypothesis, what a reader weighs it with: how many specifications
+    were computed, how many of them have the sign of the primary estimate and how many have an
     interval that excludes zero, the power of the confirmation part at the smallest effect of
     interest (None when the plan records none) and the checks that failed. Every value is read
     from a computed row; none of them changes a verdict or a grade."""
@@ -1711,7 +1718,7 @@ def result_package(
         missing,
         warnings,
         cards,
-        searched=bundle.search,
+        searched=bundle.search or bundle.replication_package.get("search") or [],
         records=bundle.decisions,
         requests=[
             e
@@ -2275,6 +2282,9 @@ def result_package(
         ]
 
     for analysis in spec["analyses"]:
+        if "computation" in analysis:
+            # an own-code analysis: the main program's estimation method is not its method
+            continue
         hid = analysis["hypothesis_ids"][0]
         cited = _reference_of(plan, estimates.get(main_of.get(hid, "")))
         if cited is None:
