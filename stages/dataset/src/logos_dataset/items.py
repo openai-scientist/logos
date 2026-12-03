@@ -400,9 +400,6 @@ def check_question_map(ws: Workspace) -> CheckResult:
     else:
         if outcome["column"] not in {r.get("column") for r in rows if r.get("kind") == "outcome"}:
             problems.append(f"the outcome {outcome['column']} is not an outcome column of the map")
-        proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
-        if is_exploring(ws) and outcome.get("question_id") not in proposed:
-            problems.append("no proposed question is chosen")
     if population.pending(ws):
         problems.append(
             "the researcher has not been asked who the question is about: call ask_population"

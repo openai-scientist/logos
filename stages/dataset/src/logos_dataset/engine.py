@@ -140,6 +140,9 @@ real value or stands for a measure nobody took is your reading of the column, an
 researcher's to confirm; name it with confirm_codes when it matters.
 When another column could reasonably be the outcome, pass up to two as `alternatives` of
 define_outcome with what each would mean; the student chooses once and code keeps valid columns.
+A run that explores the dataset hands over its leads and the questions the data can answer; you
+choose no question (leave question_id empty): the hypothesis stage forms the question. The outcome
+of define_outcome is the working column the split and the leakage flags need.
 
 Boundaries that code enforces, and that you work with, not around:
 - Numbers, checks, counts, the split and the fitness verdict come from code, never from your

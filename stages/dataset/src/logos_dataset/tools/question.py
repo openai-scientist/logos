@@ -790,7 +790,9 @@ class OutcomeAlt(BaseModel):
 
 class OutcomeArgs(BaseModel):
     question_id: str | None = Field(
-        None, description="The chosen question, when questions were proposed; otherwise none."
+        None,
+        description="A proposed question the outcome belongs to, when a run that explores names "
+        "one; otherwise none. The question of the run is formed by the hypothesis stage.",
     )
     column: str = Field(description="The outcome column of the dictionary.")
     alternatives: list[OutcomeAlt] = Field(
@@ -841,9 +843,10 @@ def _outcome_whole(call: _Outcome) -> str | None:
 
 def _question_chosen(call: _Outcome) -> str | None:
     if is_exploring(call.ws):
+        # the question is the hypothesis stage's to form: one named here must be a proposed one
         proposed = {q["id"] for q in call.proposed}
-        if call.question_id not in proposed:
-            return f"choose a proposed question: {', '.join(sorted(proposed)) or 'none proposed'}"
+        if call.question_id is not None and call.question_id not in proposed:
+            return f"name a proposed question or none: {', '.join(sorted(proposed)) or 'none'}"
     elif call.question_id is not None:
         return "this run has its own question; leave question_id empty"
     return None
@@ -877,8 +880,8 @@ OUTCOME_RULES = (
         "take the cut back with write_recipe_step withdraw, or name another column",
     ),
     ToolRule(
-        "A run that proposed questions names one of them as question_id; a run with its own "
-        "question leaves question_id empty.",
+        "A run that explores may name a proposed question as question_id or leave it empty; a run "
+        "with its own question leaves question_id empty.",
         _question_chosen,
         "name a proposed question, or leave question_id empty",
     ),

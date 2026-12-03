@@ -79,6 +79,7 @@ from management.research.case import (
     add_snapshot_reference,
     connection_provenance,
     explores_dataset,
+    load,
     pin_problem,
     pinned_question,
     problem_from_brief,
@@ -1429,6 +1430,10 @@ async def _with_run_seal(db, app_state, run, stage, inputs: Inputs) -> Inputs:
     return with_seal(inputs, to_contract(seal))
 
 
+#: The stage that forms and pins the question of a run that began without one.
+HYPOTHESIS_STAGE_KEY = "hypothesis"
+
+
 async def accept_stage(
     db,
     app_state,
@@ -1509,20 +1514,32 @@ async def accept_stage(
             {"version": amendment.version, "fields": amendment.fields, "reason": amendment.reason},
             actor="system",
         )
-    if (
-        explores_dataset(run)
-        and stage_run.stage_key != pipeline[0].stage_key
-        and (question := await pinned_question(db, app_state, stage_run)) is not None
-        and pin_problem(run, question)
-    ):
-        append_run_event(
-            db,
-            run,
-            stage_run,
-            "case.problem_pinned",
-            {"proposed_by": question.proposed_by, "refs": question.refs},
-            actor="system",
-        )
+    if explores_dataset(run) and stage_run.stage_key == HYPOTHESIS_STAGE_KEY:
+        question = await pinned_question(db, app_state, stage_run)
+        amendment = pin_problem(run, question) if question is not None else None
+        if amendment is not None:
+            append_run_event(
+                db,
+                run,
+                stage_run,
+                "case.problem_pinned",
+                {
+                    "proposed_by": question.proposed_by,
+                    "refs": question.refs,
+                    "version": amendment.version,
+                    "decided_by": str(user_id) if user_id else actor,
+                },
+                actor="system",
+            )
+        elif load(run).problem is None:  # nothing was pinned: the run answers the goal as stated
+            append_run_event(
+                db,
+                run,
+                stage_run,
+                "case.problem_open",
+                {"goal": load(run).intent.text},
+                actor="system",
+            )
     if card is not None:
         version = await db.get(DatasetVersion, run.dataset_version_id)
         set_dataset(

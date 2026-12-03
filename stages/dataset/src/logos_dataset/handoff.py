@@ -683,19 +683,22 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
 
 
 def _brief(ws: Workspace) -> DatasetBrief | None:
-    """The brief of an explore_dataset run whose question is chosen; no other run has one."""
+    """The brief of an explore_dataset run: the questions the data can answer, and the one the
+    researcher chose when one was; no other run has one."""
     outcome, doc = ws.get("outcome"), ws.get("questions")
     if not is_exploring(ws) or not outcome or not doc:
         return None
     chosen = next((q for q in doc["questions"] if q["id"] == outcome.get("question_id")), None)
-    if chosen is None:
-        return None
     # the card goes up as the disclosure rule leaves it, and the brief names those bytes
     published = disclose(encode(build_data_card(ws)), "application/json", limits_of(ws).min_cell)
     return DatasetBrief(
         data_card_sha256=sha256(published.data),
         questions=[Question.model_validate(q) for q in doc["questions"]],
-        chosen=Chosen(question_id=chosen["id"], text=chosen["text"], source="proposed"),
+        chosen=(
+            Chosen(question_id=chosen["id"], text=chosen["text"], source="proposed")
+            if chosen is not None
+            else None
+        ),
         domains=list((ws.get("intent") or {}).get("domains", [])),
     )
 

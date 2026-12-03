@@ -1,9 +1,9 @@
 """The question of a run that began from a dataset and a goal, without one.
 
 The agent forms it from the dataset's leads, the gaps of the evidence map and the cards, and states
-it once. The hand-off carries it with who proposed it and what it comes from, so the researcher
-approves it with the set and the stages after read it. Code checks that each source exists; the
-question is the agent's words."""
+it. The hand-off carries it with who proposed it and what it comes from, so the researcher reviews
+it with the set and the stages after read it once the set is accepted. Code checks that each source
+exists; the question is the agent's words."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _sources(ws: Workspace) -> dict[str, set[str]]:
 
 def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if (ws.get("entry") or {}).get("problem"):
+    if (ws.get("entry") or {}).get("problem_by") == "researcher":
         return {"error": "the researcher stated the question; it is already the run's question"}
     if len(args.question) > _TEXT_CHARS:
         return {"error": f"the question is longer than {_TEXT_CHARS} characters"}
@@ -80,8 +80,8 @@ def question_tools() -> list[HarnessTool]:
         "table, and this question is what the set of hypotheses answers. Form it from the "
         "snapshot's research leads, the ranked gaps and the evidence cards, name each source "
         "(lead:<column>, gap:<id>, card:<id>), and call it once the hypotheses are written. A "
-        "call replaces the question stated before. The researcher approves it with the set. Never "
-        "write a number.",
+        "call replaces the question stated before. It is recorded as the agent's proposal, for the "
+        "researcher to review with the set. Never write a number.",
         PinQuestionArgs,
         _pin,
         mutates=True,

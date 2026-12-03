@@ -335,14 +335,21 @@ REDONE_REASON = (
 )
 
 
-def restate_problem(run, problem: Problem) -> Amendment | None:
-    """A settled case whose dataset stage was redone takes the new brief's problem as a
-    disclosed amendment; None when the problem did not change."""
+#: Why the Platform amended a settled case itself: the hypothesis stage pinned its question.
+PINNED_REASON = (
+    "The hypothesis stage pinned the question of a run that began without one, and the "
+    "researcher approved its set."
+)
+
+
+def restate_problem(run, problem: Problem, reason: str = REDONE_REASON) -> Amendment | None:
+    """A settled case takes a new problem as a disclosed amendment (the dataset stage redone, or
+    the hypothesis stage's pinned question); None when the problem did not change."""
     case = load(run)
     if case.problem == problem:
         return None
     amendment = Amendment(
-        version=case.version + 1, fields=["problem"], reason=REDONE_REASON, at=datetime.now(UTC)
+        version=case.version + 1, fields=["problem"], reason=reason, at=datetime.now(UTC)
     )
     update = {
         "problem": problem,
@@ -486,16 +493,15 @@ async def pinned_question(db, app_state, stage_run) -> ResearchQuestion | None:
         return None
 
 
-def pin_problem(run, question: ResearchQuestion) -> bool:
-    """Give an open case the question the hypothesis stage pinned and the researcher approved
-    with its set. False when the case already has a problem: a stated question is never replaced."""
+def pin_problem(run, question: ResearchQuestion) -> Amendment | None:
+    """Give the case the question the hypothesis stage pinned and the researcher approved with
+    its set, as a disclosed amendment. None when the researcher stated the question (it is never
+    replaced) or the problem did not change."""
     case = load(run)
-    if case.problem is not None:
-        return False
-    source = "researcher" if question.proposed_by == "researcher" else "hypothesis_proposed"
-    problem = Problem(text=question.text.strip()[:TEXT_MAX], source=source)
-    _save(run, case.model_copy(update={"problem": problem, "version": case.version + 1}))
-    return True
+    if case.problem is not None and case.problem.source == "researcher":
+        return None
+    problem = Problem(text=question.text.strip()[:TEXT_MAX], source="hypothesis_proposed")
+    return restate_problem(run, problem, PINNED_REASON)
 
 
 def _invalid(message: str) -> APIError:

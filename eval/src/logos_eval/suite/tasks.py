@@ -287,8 +287,7 @@ TASKS: tuple[Task, ...] = (
     Task(
         "factory_explore",
         CAPABILITY,
-        "Understand what drives output quality across these plants, in particular the role of "
-        "maintenance.",
+        "Understand what drives output quality across these plants.",
         (_world("factory", *_NAMED, seed=20261134),),
         Policy(orders="all", origin=True),
         graders=("truth_in_ci", "adjustment_set"),

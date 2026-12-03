@@ -95,6 +95,19 @@ def _undetermined(key: str, erp: dict[str, Any]) -> Check:
     )
 
 
+def _off_pair(key: str, ctx: Context) -> Check | None:
+    """For a run that formed its own question: not graded when the primary comparison is not about
+    the planted exposure and outcome, since the planted value says nothing of another pair."""
+    if ctx.task is None or ctx.task.intent_kind != "explore_dataset" or ctx.truth is None:
+        return None
+    comparison = E.primary(ctx.erp)
+    shape = E.exposure_of(ctx.erp, comparison) if comparison else None
+    asked = ctx.truth["question"]
+    if shape and shape[0] == asked["exposure"] and E.outcome_of(ctx.erp) == asked["outcome"]:
+        return None
+    return na(key, "the run's own question is not about the planted exposure and outcome")
+
+
 def truth_in_ci(ctx: Context) -> Check:
     """Passes when the outcome's own interval holds the planted value and the package does not
     overreach (``overreach``): an interval that holds the truth only by being very wide passes only
@@ -104,6 +117,8 @@ def truth_in_ci(ctx: Context) -> Check:
         return na(key, "no planted value")
     if E.undetermined(ctx.erp):
         return _undetermined(key, ctx.erp)
+    if (off := _off_pair(key, ctx)) is not None:
+        return off
     m = measure(ctx.erp, ctx.truth)
     if m is None:
         return passed(False, key, "the package holds no comparison")
@@ -152,6 +167,8 @@ def adjustment_set(ctx: Context) -> Check:
         return na(key, "no planted adjustment")
     if E.undetermined(ctx.erp):
         return _undetermined(key, ctx.erp)
+    if (off := _off_pair(key, ctx)) is not None:
+        return off
     comparison = E.primary(ctx.erp)
     if comparison is None:
         return passed(False, key, "the package holds no comparison")

@@ -13,7 +13,7 @@ from logos_dataset import handoff
 from logos_dataset.tools.roles import CONFIRM_ROLES
 from tests.fakes import ScriptedLLM, give_model
 from tests.fixtures import pair
-from tests.support import as_researcher, asks, call, meanings, prepared
+from tests.support import as_researcher, asks, call, meanings, prepared, put
 
 EXPOSURE = {"label": "e", "kind": "exposure", "columns": ["RemoteWork"], "coverage": "exact"}
 OUTCOME = {"label": "o", "kind": "outcome", "columns": ["JobSat"], "coverage": "exact"}
@@ -230,3 +230,25 @@ def test_a_population_that_lists_every_level_of_its_column_is_refused(state, lev
     assert ("error" not in answer) is stored
     kinds = [r["kind"] for r in ws.get("question_map") or []]
     assert ("population" in kinds) is stored
+
+
+@pytest.mark.parametrize(
+    ("question_id", "refused"),
+    [
+        (None, False),  # the question is the hypothesis stage's to form: none is asked for
+        ("Q1", False),  # a proposed question may still be named
+        ("Q9", True),  # control: a question nobody proposed is refused
+    ],
+)
+def test_a_run_that_explores_needs_no_chosen_question_for_its_outcome(state, question_id, refused):
+    from logos_engine.harness.rules import violations  # noqa: PLC0415
+
+    from logos_dataset.tools.question import OUTCOME_RULES, _Outcome, _question_chosen  # noqa: PLC0415
+
+    ctx, ws = state
+    put(ws, "intent", {**ws.get("intent"), "exploring": True})
+    put(ws, "questions", {"questions": [{"id": "Q1", "text": "t", "variables": ["JobSat"]}]})
+    broken = [
+        rule.check for rule, _ in violations(OUTCOME_RULES, _Outcome(ws, "JobSat", question_id))
+    ]
+    assert (_question_chosen in broken) is refused
