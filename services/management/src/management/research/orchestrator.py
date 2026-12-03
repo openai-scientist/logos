@@ -1502,7 +1502,9 @@ async def accept_stage(
     settling = first_stage and run.research_case["status"] == "draft"
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
-    question = await pinned_question(db, app_state, stage_run) if from_set else None
+    question, ignored = (
+        await pinned_question(db, app_state, stage_run) if from_set else (None, None)
+    )
     card = await data_card(db, stage_run) if first_stage else None
     transition(stage_run, "accept")
     await close_on_accept(db, run, stage_run, reason)
@@ -1539,7 +1541,7 @@ async def accept_stage(
                 run,
                 stage_run,
                 "case.problem_open",
-                {"goal": load(run).intent.text},
+                {"goal": load(run).intent.text, **({"ignored": ignored} if ignored else {})},
                 actor="system",
             )
     if card is not None:

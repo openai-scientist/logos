@@ -469,9 +469,9 @@ async def problem_from_brief(db, app_state, stage_run) -> Problem | None:
         ) from None
 
 
-async def pinned_question(db, app_state, stage_run) -> ResearchQuestion | None:
-    """The question the stage pinned in its newest hypothesis set; None when it has no set, the
-    set cannot be read, or the stage pinned none."""
+async def pinned_question(db, app_state, stage_run) -> tuple[ResearchQuestion | None, str | None]:
+    """The question the stage pinned in its newest hypothesis set, and why a question the set
+    carries is left out. No question and no reason when the stage has no set or pinned none."""
     artifact = await db.scalar(
         select(RunArtifact)
         .where(
@@ -482,19 +482,21 @@ async def pinned_question(db, app_state, stage_run) -> ResearchQuestion | None:
         .limit(1)
     )
     if artifact is None:
-        return None
+        return None, None
     try:
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
         found = json.loads(body).get("question")
         if found is None:
-            return None
+            return None, None
         question = ResearchQuestion.model_validate(found)
         text = " ".join(question.text.split())
         if not TEXT_MIN <= len(text) <= TEXT_MAX:
-            return None
-        return question.model_copy(update={"text": text})
-    except (OSError, ValueError, AttributeError):
-        return None
+            return None, (
+                f"the question has {len(text)} characters; the case holds {TEXT_MIN} to {TEXT_MAX}"
+            )
+        return question.model_copy(update={"text": text}), None
+    except (OSError, ValueError, AttributeError) as error:
+        return None, f"the question of the set could not be read: {type(error).__name__}"
 
 
 def pin_problem(run, question: ResearchQuestion | None) -> Amendment | None:

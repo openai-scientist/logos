@@ -305,7 +305,10 @@ async def test_an_exploring_run_without_a_chosen_question_is_open_not_refused(
         ]
     else:
         assert case["problem"] is None
-        assert await _events(harness, run, "case.problem_open") == [{"goal": EXPLORE["text"]}]
+        opened = await _events(harness, run, "case.problem_open")
+        assert [e["goal"] for e in opened] == [EXPLORE["text"]]
+        # a question the case could not hold is ignored with its reason, a missing one with none
+        assert ["ignored" in e for e in opened] == [pinned == "short"]
     if pinned == "redo":
         stage_url = await _approve(
             harness, client, session, project, run, fakes, "experiment_design"
