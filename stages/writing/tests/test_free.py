@@ -1198,3 +1198,97 @@ def test_a_citation_bracket_right_before_another_bracket_is_refused():
     assert cite_then_bracket_problems("It improved [@andika2025] ({{tab:S8}}).")
     assert cite_then_bracket_problems("It improved [@andika2025], as {{tab:S8}} lists.") == []
     assert cite_then_bracket_problems("It improved ({{tab:S8}}) [@andika2025].") == []
+
+
+def test_a_sentence_with_a_mark_the_ledger_lacks_is_read_without_stopping():
+    """v144: the writer typed “{{A4.course_min}}”; reading the unchecked sentence for the
+    said-again check raised KeyError and failed the run. The mark stays as written; the token
+    check reports it."""
+    frame = _frame()
+    out = free.reads("Recall ran from {{A4.course_min}} upward.", frame)
+    assert "{{A4.course_min}}" in out
+    found = free.said_again_problems(
+        "discussion", [("discussion-101.s1", out)], [("results-1.s1", "Other text.", False)]
+    )
+    assert found == []
+
+
+def test_a_sentence_that_weighs_a_result_may_recall_the_results_sentence():
+    """v144: the Discussion printed the course spread by its values, as it must, and was refused
+    as saying again the Results' sentence; another section's twin is still refused."""
+    from logos_writing.free import said_again_problems
+
+    results = (
+        "Exploratory course-level recall at 20% flagged ranged from 0.000 in course 171 to "
+        "0.666 in course 9991 across the evaluated test sets."
+    )
+    mine = [
+        (
+            "discussion-102.s3",
+            "Exploratory course-level recall at 20% flagged ranged from 0.000 in course 171 to "
+            "0.666 in course 9991, so the gain is not uniform across courses.",
+        )
+    ]
+    held = [("results-5.s4", results, False)]
+    assert said_again_problems("discussion", mine, held)
+    assert said_again_problems("discussion", mine, held, {"discussion-102.s3"}) == []
+    other = [("introduction-101.s2", results, False)]
+    assert said_again_problems("discussion", mine, other, {"discussion-102.s3"})
+
+
+def test_a_fault_the_rounds_left_is_mended_in_its_paragraph(monkeypatch):
+    """v144: the Discussion was built again three times for faults its writer had been told
+    of; now the paragraph a fault names is said again on it, and a version that adds a fault
+    is not taken."""
+    from logos_writing.free import FreeSection, Para, Said, as_paragraphs, mended_in_place
+    from logos_writing.paper import Paper, WrittenSection
+
+    out = FreeSection(
+        paragraphs=[
+            Para(steps=["s"], sentences=[Said(text="It shows a bad gain.")]),
+            Para(steps=["s"], sentences=[Said(text="It is fine.")]),
+        ]
+    )
+    paragraphs = as_paragraphs("discussion", out)
+    ids = [p.paragraph_id for p in paragraphs]
+
+    def problems(o, final):
+        return [
+            f"{pid}.s1: “show” where the evidence allows “suggest”"
+            for pid, p in zip(ids, o.paragraphs, strict=True)
+            if "show" in p.sentences[0].text
+        ] + [
+            f"{pid}.s1: says again what results-1.s1 said"
+            for pid, p in zip(ids, o.paragraphs, strict=True)
+            if "again" in p.sentences[0].text
+        ]
+
+    seen = []
+
+    def revise(ctx, frame, paper, para, named, name, guard=None, judge=None):
+        seen.append((para.paragraph_id, named, name))
+        worse = para.model_copy(
+            update={"sentences": [para.sentences[0].model_copy(update={"text": "Said again."})]}
+        )
+        assert guard(worse)  # a version adding a fault is refused
+        good = para.model_copy(
+            update={
+                "sentences": [para.sentences[0].model_copy(update={"text": "It suggests a gain."})]
+            }
+        )
+        assert guard(good) is None
+        return good, []
+
+    monkeypatch.setattr(free, "revise_paragraph", revise)
+
+    def placed(ps):
+        return WrittenSection(section_id="discussion", heading="Discussion", paragraphs=ps)
+
+    paper = Paper(title="", abstract="", keywords=[], sections=[placed([])])
+    new, left = mended_in_place(
+        None, None, paper, "discussion", paragraphs, out, problems, None, placed
+    )
+    assert [p.paragraph_id for p in new] == ids
+    assert len(seen) == 1 and seen[0][0] == ids[0] and seen[0][2] == f"free-discussion-fix-{ids[0]}"
+    assert new[0].sentences[0].text == "It suggests a gain." and new[1] is paragraphs[1]
+    assert left == []

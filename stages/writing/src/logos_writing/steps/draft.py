@@ -1066,7 +1066,9 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                         for sid, w in zip(others, more, strict=True)
                     }
             written("free", f"The {heading} written free", "free", got.section, got.left)
-            if got.left:
+            # A sentence refused at two looks is the researcher's to rule on, on the free
+            # writing: only a fault of the checks still there calls for the planned writing.
+            if [g for g in got.left if not g.startswith(REFUSED)]:
                 built, left = planned()
                 written("built", f"The {heading} as planned", "as planned", built, left)
             first = got.section

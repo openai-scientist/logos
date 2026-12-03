@@ -41,6 +41,7 @@ from logos_writing import style, verify
 from logos_writing.bank.guidance import LEVEL_ORDER
 from logos_writing.edits import Faults
 from logos_writing.evidence import flag_readings
+from logos_writing.package.overlap import copied, overlaps
 from logos_writing.package.supplement import PRIOR_TITLE, SUMMARY_TITLE
 from logos_writing.paper import (
     READ_AS_FOUND,
@@ -354,7 +355,12 @@ def reads(text: str, frame: Frame) -> str:
         return "(" + "; ".join(named) + ")"
 
     once, _ = narrated(text, by_key)
-    return render(once, frame.ledger, {k: k for k in frame.labels}, cite)
+    # A mark the ledger does not hold stays as written: the writer's checks report it, and a
+    # sentence not yet checked is read here too (v144: “{{A4.course_min}}” stopped the run).
+    labels = {k: k for k in frame.labels} | {
+        m[1]: m[0] for m in TOKEN.finditer(once) if m[1] not in frame.ledger
+    }
+    return render(once, frame.ledger, labels, cite)
 
 
 def tidied(paragraphs: list[DraftParagraph]) -> list[DraftParagraph]:
@@ -521,6 +527,7 @@ def said_again_problems(
     section_id: str,
     mine: list[tuple[str, str]],
     others: list[tuple[str, str, bool]],
+    weighing: set[str] = frozenset(),
 ) -> list[str]:
     """A sentence that says again, nearly in its words, what another sentence of the section or of
     a section already written said (``craft.near_repeats``: the paper's guide cuts what is said
@@ -528,18 +535,25 @@ def said_again_problems(
     dataset, the earlier studies' gains and the gap again in the Introduction's words. A
     sentence code wrote elsewhere is left out of the pairs: the Methods quote the plan's question
     by design. The Conclusion sums the paper up, so only its own sentences are held against each
-    other. ``mine``: (where, text); ``others``: (where, text, written by code)."""
+    other. ``weighing``: this section's sentences that print a result to weigh it, as the
+    Discussion weighs a check by what it found; one may recall the Results' sentence that reported
+    it (v144: the course spread, printed by its values as the Discussion must, was refused as said
+    again). ``mine``: (where, text); ``others``: (where, text, written by code)."""
     from logos_writing import craft
 
     if section_id in verify.SUMMING_UP:
         others = []
     seq = [(w, t, False) for w, t, code in others if not code]
     ids = {w for w, _ in mine}
-    return [
-        f"{i.sentence_id}: {i.why}"
-        for i in craft.near_repeats([*seq, *((w, t, False) for w, t in mine)])
-        if i.sentence_id in ids
-    ]
+    out = []
+    for i in craft.near_repeats([*seq, *((w, t, False) for w, t in mine)]):
+        twin = re.search(r"what (\S+) said", i.why)
+        if i.sentence_id not in ids:
+            continue
+        if i.sentence_id in weighing and twin and twin[1].startswith("results-"):
+            continue
+        out.append(f"{i.sentence_id}: {i.why}")
+    return out
 
 
 def restated_problems(sentences: list[tuple[str, str, list[str]]], origins: set[str]) -> list[str]:
@@ -1300,6 +1314,21 @@ def write_section(
                 for n, s in enumerate(p.sentences, start=1)
             ],
             written_elsewhere,
+            {
+                f"{p.paragraph_id}.s{n}"
+                for p in paragraphs
+                for n, s in enumerate(p.sentences, start=1)
+                if any(k in frame.ledger for k, _ in token_keys(s.text))
+            },
+        )
+        # A source's words copied (eight or more in a row): the desk sends the paper back for
+        # it (v144: twelve words of a source in the Introduction), so the writer is told now.
+        found += copied(
+            overlaps(
+                Paper(title="", abstract="", keywords=[], sections=[placed(paragraphs)]),
+                list(frame.sources) + list(frame.candidates),
+                frame.terms,
+            )
         )
         said = {x for p in paragraphs for s in p.sentences for x in s.statements}
         checked = checked_of(frame, wanted) if weighs else {}
@@ -1471,6 +1500,15 @@ def write_section(
             final[n] = was
             became[n] = f"edit not kept, the checks found: {next(iter(worse))[:200]}"
     final = judge.checked(final)
+    # What the writer's rounds still leave is mended where it is: each paragraph the checks
+    # name is said again on what they find, as a later step's finding is, and a version that
+    # adds a fault or a refused sentence is not taken. The free writing stays the paper's, and
+    # the planned one is written beside it only for a fault still there (v144: the Discussion
+    # built again three times, 19 minutes each, for faults its writer had been told of).
+    if left:
+        final, left = mended_in_place(
+            ctx, frame, paper, section_id, final, out, problems, judge, placed
+        )
     left = [
         *left,
         *(f"{REFUSED}: “{x['sentence']}”: " + "; ".join(x["why"])[:300] for x in kept_refused),
@@ -1489,6 +1527,75 @@ def write_section(
             "judged": {"sentences": judge.asked, "rounds": judge.calls},
         },
     )
+
+
+def mended_in_place(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    section_id: str,
+    paragraphs: list[DraftParagraph],
+    out: FreeSection,
+    problems: Callable[[FreeSection, bool], list[str]],
+    judge: Judge,
+    placed: Callable[[list[DraftParagraph]], WrittenSection],
+) -> tuple[list[DraftParagraph], list[str]]:
+    """The section's paragraphs with each one the checks name said again on what they find
+    (``revise_paragraph``), and what the checks still find. A fault names its paragraph by id,
+    as the checks write it; one naming none stays as it is."""
+    steps = {
+        p.paragraph_id: para.steps
+        for p, para in zip(as_paragraphs(section_id, out), out.paragraphs, strict=True)
+    }
+    first = next(iter(steps.values()))
+
+    def faults(ps: list[DraftParagraph]) -> list[str]:
+        return problems(
+            FreeSection(
+                paragraphs=[
+                    Para(
+                        steps=steps.get(p.paragraph_id) or first,
+                        sentences=[Said(text=x.text, statements=x.statements) for x in p.sentences],
+                    )
+                    for p in ps
+                ]
+            ),
+            True,
+        )
+
+    found = faults(paragraphs)
+    paragraphs = list(paragraphs)
+    for n, para in enumerate(list(paragraphs)):
+        mine = re.compile(rf"(?<![\w-]){re.escape(para.paragraph_id)}(?![0-9])")
+        named = [f for f in found if mine.search(f)]
+        if not named:
+            continue
+        here = paper.model_copy(
+            update={
+                "sections": [
+                    placed(paragraphs) if x.section_id == section_id else x for x in paper.sections
+                ]
+            }
+        )
+
+        def held(new: DraftParagraph, n: int = n, before: list[str] = found) -> str | None:
+            worse = [
+                f for f in faults([*paragraphs[:n], new, *paragraphs[n + 1 :]]) if f not in before
+            ]
+            return worse[0] if worse else None
+
+        paragraphs[n], _ = revise_paragraph(
+            ctx,
+            frame,
+            here,
+            para,
+            named,
+            f"free-{section_id}-fix-{para.paragraph_id}",
+            guard=held,
+            judge=judge,
+        )
+        found = faults(paragraphs)
+    return paragraphs, found
 
 
 # ---------- a paragraph a later step finds a fault in ----------
