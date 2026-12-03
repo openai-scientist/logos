@@ -25,7 +25,12 @@ def _ctx():
 
 def _stopped(rejected):
     return AgentResult(
-        None, "tokens", Trace(), ["x"], "token limit 200000 reached", {}, None, rejected
+        output=None,
+        stopped="tokens",
+        trace=Trace(),
+        problems=["x"],
+        reason="token limit 200000 reached",
+        rejected=rejected,
     )
 
 
