@@ -151,6 +151,22 @@ def test_a_named_code_held_by_few_rows_is_not_shown_with_its_count(tmp_path, val
         assert asker.cards == [] and str(held) not in str(found)
 
 
+@pytest.mark.parametrize("exploring", [True, False], ids=["open_case", "fixed_question"])
+def test_a_code_of_any_column_is_asked_only_while_the_case_is_open(tmp_path, exploring):
+    from logos_dataset.workspace import put
+    from tests.support import mapped
+
+    ctx, ws = prepared(tmp_path, settings={"min_cell": 1})
+    mapped(ctx, ws)
+    put(ws, "question_map", [])  # an open case whose outcome awaits the researcher
+    put(ws, "intent", {**(ws.get("intent") or {}), "exploring": exploring})
+    asker = Asker(confirmations.CODE_KEEP)
+    ctx.ask = asker
+    found = call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": "7"}])
+    assert ("error" not in found) is exploring
+    assert bool(asker.cards) is exploring
+
+
 @pytest.mark.parametrize("values", [["7"], ["7", "6"]], ids=["one_value", "two_values"])
 def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_path, values):
     from logos_dataset.workspace import code_answers

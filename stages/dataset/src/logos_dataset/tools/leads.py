@@ -46,7 +46,9 @@ SCAN_RELATIONS = ActionType(name="dataset.scan_relations", group=ActionGroup.rea
 LEADS = "research_leads"
 _MOST = 8
 _SUMMARY = (
-    "Record research leads: columns whose relation with a column of the question, on the "
+    "Record research leads (in an open case, whose outcome may still await the researcher, any "
+    "column of the table can be the target): columns whose relation with a column of the "
+    "question, on the "
     "exploration rows, a later stage should know before it forms hypotheses (for example a "
     "difference between the exposure groups that may be selection, or a column that may modify an "
     "effect). Name the target column and, for each lead, the column, why it matters for the "
@@ -273,6 +275,11 @@ _HAND_OVER = (
     "it: record_leads(target, leads=[{column, why, uncertainty}]) names the columns that matter, "
     "and code recomputes each relation with its noise bar. Recording none is a valid answer."
 )
+_HAND_OVER_OPEN = (
+    " The case is open and its outcome may still await the researcher: that does not stop you. "
+    "Any column of the table can be the target, and what you write only in your finish note does "
+    "not reach the stages after this one."
+)
 
 
 def _recordable(ws: Workspace, target: str) -> bool:
@@ -306,7 +313,11 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     return accepted(
         rows="exploration",
         **({"read_as": notes} if notes else {}),
-        **({"to_hand_over": _HAND_OVER} if _recordable(ws, args.target) else {}),
+        **(
+            {"to_hand_over": _HAND_OVER + (_HAND_OVER_OPEN if is_exploring(ws) else "")}
+            if _recordable(ws, args.target)
+            else {}
+        ),
         **{
             c.op: a.get(c.op, {"error": a.get("error", "no answer")})
             for c, a in zip(calls, answers, strict=True)
