@@ -30,6 +30,7 @@ from logos_hypothesis.evidence.cards import (
     included_records,
     records_without_card,
 )
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.evidence_map import BuildMapArgs, _build_map_tool, check_map
 from logos_hypothesis.evidence.models import REVIEW_LIMIT
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
@@ -151,6 +152,36 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
         "hypothesis, or go "
         "on with what is read: the unread cards and appraisals are recorded as a limit of the "
         "review, and the hypotheses and their set do not wait for them",
+    }
+
+
+_SHOWN_REASONS = 3
+
+
+def _map_mismatch(ws: Workspace) -> dict[str, Any] | None:
+    """The fact that no cell of the map holds a study while cards report effects the concept
+    check judged to be another construct: how many, and the judge's own reasons. It is given with
+    the result of the round, before the agent decides to read more records of the same search."""
+    cells = (ws.get("evidence_map") or {}).get("cells") or []
+    if not cells or any(c["study_count"] for c in cells):
+        return None
+    related = sorted({i for c in cells for i in c.get("related_card_ids") or []})
+    if not related:
+        return None
+    reasons = [
+        {"card_id": s["card_id"], "reason": e["reason"]}
+        for s in ws.get(CONCEPT_MATCH) or []
+        if s["card_id"] in related
+        for e in s.get("effects") or []
+        if e["verdict"] == "different"
+    ]
+    return {
+        "empty_cells": len(cells),
+        "related_cards": len(related),
+        "judged_different": reasons[:_SHOWN_REASONS],
+        "note": "no study is placed in any cell, and these cards report effects the concept check "
+        "judged to measure another construct; the concepts and their terms decide what a cell "
+        "holds",
     }
 
 
@@ -296,7 +327,12 @@ def _review_round(
         if check_cards(ws).ok and check_appraisal(ws).ok and not check_map(ws).ok:
             _build_map_tool(ctx, BuildMapArgs())
         current = check_map(ws).ok
-        result: dict[str, Any] = {**done, "prisma": ws.get("prisma")}
+        mismatch = _map_mismatch(ws) if current else None
+        result: dict[str, Any] = {
+            **({"map_mismatch": mismatch} if mismatch else {}),
+            **done,
+            "prisma": ws.get("prisma"),
+        }
         if current:
             result["map"] = [
                 {"exposure": c["exposure"], "outcome": c["outcome"], "studies": c["study_count"]}

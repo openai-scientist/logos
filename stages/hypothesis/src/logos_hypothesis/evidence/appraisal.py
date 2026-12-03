@@ -57,14 +57,22 @@ class AppraisalBatch(BaseModel):
 class AppraiseArgs(BaseModel):
     card_ids: list[str] = Field(
         default_factory=list,
-        description="Cards to appraise; empty means every card without an appraisal.",
+        description="Cards to appraise; empty means every card that carries an effect and has no "
+        "appraisal. A card with no effect is appraised only when you name it.",
     )
 
 
-def _id_problems(got: list[str], expected: list[str], missing_text: str, extra_text: str):
+def _id_problems(
+    got: list[str],
+    expected: list[str],
+    missing_text: str,
+    extra_text: str,
+    allowed: list[str] | None = None,
+):
+    """``allowed`` are the ids that may be present beyond ``expected``: no extra for them."""
     problems: list[str] = []
     missing = [i for i in expected if i not in got]
-    extra = sorted({i for i in got if i not in expected})
+    extra = sorted({i for i in got if i not in (expected if allowed is None else allowed)})
     repeated = sorted({i for i in got if got.count(i) > 1})
     if missing:
         problems.append(f"{missing_text}: {missing[:_SHOWN]}")
@@ -92,7 +100,7 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             return {"error": f"these cards do not exist: {unknown}"}
         wanted = list(dict.fromkeys(args.card_ids))
     else:
-        wanted = [i for i in cards if i not in done]
+        wanted = [i for i in _carrying(ws.get("cards")) if i not in done]
     size = ctx.settings.screening_batch
     failed: list[dict[str, Any]] = []
     appraised: list[str] = []
@@ -166,31 +174,48 @@ def _store(ws: Workspace, cards: dict[str, Card], done: dict[str, Appraisal]) ->
     ws.put("appraisals", [a.model_dump(mode="json") for a in ordered], Actor.agent)
 
 
+def _carrying(raw: list[dict[str, Any]] | None) -> list[str]:
+    """The ids of the cards that carry an effect: the quantitative appraisal serves the map, the
+    effect range and the prior, which read effects. A card without one is appraised only when the
+    agent names it."""
+    return [c["card_id"] for c in raw or [] if c.get("effects")]
+
+
 def cards_without_appraisal(ws: Workspace) -> list[str]:
-    """The ids of the cards that have no stored appraisal."""
+    """The ids of the cards that carry an effect and have no stored appraisal."""
     done = {a["card_id"] for a in ws.get("appraisals") or []}
-    return [c["card_id"] for c in ws.get("cards") or [] if c["card_id"] not in done]
+    return [i for i in _carrying(ws.get("cards")) if i not in done]
 
 
 def appraisal_pending(ws: Workspace) -> bool:
-    """Whether a card has no appraisal, or an appraisal outlives its card; cards stored empty get
-    an empty appraisal."""
+    """Whether a card that carries an effect has no appraisal, or an appraisal outlives its card;
+    cards stored empty get an empty appraisal."""
     if ws.get("cards") is None:
         return False
     cards = {c["card_id"] for c in ws.get("cards") or []}
     done = {a["card_id"] for a in ws.get("appraisals") or []}
-    return ws.get("appraisals") is None or cards != done
+    return (
+        ws.get("appraisals") is None
+        or bool(set(_carrying(ws.get("cards"))) - done)
+        or bool(done - cards)
+    )
 
 
 def check_appraisal(ws: Workspace) -> CheckResult:
-    """Every card has exactly one appraisal."""
+    """Every card that carries an effect has exactly one appraisal, and no appraisal belongs to a
+    card that does not exist."""
     raw = ws.get("cards")
     if raw is None:
         return CheckResult(False, "there are no cards, so nothing can be appraised")
-    ids = [Card.model_validate(x).card_id for x in raw]
+    every = [Card.model_validate(x).card_id for x in raw]
+    ids = _carrying(raw)
     got = [Appraisal.model_validate(x).card_id for x in ws.get("appraisals") or []]
     problems = _id_problems(
-        got, ids, "cards without an appraisal", "appraisals for cards that do not exist"
+        got,
+        ids,
+        "cards that carry an effect, without an appraisal",
+        "appraisals for cards that do not exist",
+        every,
     )
     if problems:
         if (

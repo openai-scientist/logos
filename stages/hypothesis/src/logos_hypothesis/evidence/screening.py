@@ -47,6 +47,7 @@ from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.names import ENGINE_KEY
 
+from . import construct
 from .models import (
     ExclusionReason,
     NotScreened,
@@ -146,6 +147,8 @@ _RULES = (
     "person alone. A paper on the same mechanism, with a neighbouring exposure, outcome or "
     "population, bears on the question indirectly: include it, since the appraisal labels it "
     "indirect, and exclude for the exposure or outcome only when the mechanism is unrelated. "
+    "The constructs of the task say what the exposure and the outcome mean in this review: judge "
+    "against them. "
     "When include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
     "When include is true, reason must be null. Judge from the title, year and abstract only. A "
     "record whose abstract is empty is judged from its title alone, and you exclude only on what "
@@ -256,6 +259,7 @@ def _task(
     task: dict[str, Any] = {
         "question": protocol.question,
         "peco": peco,
+        "constructs": construct.definition(protocol),
         "inclusion": protocol.inclusion,
         "exclusion": protocol.exclusion,
         "exclusion_reasons": REASONS,

@@ -174,6 +174,7 @@ def certainty_ceiling(
     study_count: int,
     mismatch_share: float | None,
     abstracts_only: bool,
+    indirect_share: float | None = None,
 ) -> tuple[str | None, list[str]]:
     """The certainty a cell's evidence cannot rise above, and the downgrades that set it. The
     start is high for a randomized trial and low for every other design; each of risk of bias,
@@ -190,6 +191,10 @@ def certainty_ceiling(
         reasons.append("opposite directions: the cards of one exposure column disagree")
     if mismatch_share is not None and mismatch_share >= DOWNGRADE_SHARE:
         reasons.append("indirectness: most cards study another population")
+    elif indirect_share is not None and indirect_share >= DOWNGRADE_SHARE:
+        reasons.append(
+            "indirectness: most cards measure the construct another way or by an intervention"
+        )
     if study_count < MIN_STUDIES_FOR_PRECISION:
         reasons.append(
             f"imprecision: {study_count} studies, fewer than {MIN_STUDIES_FOR_PRECISION}"
@@ -332,11 +337,15 @@ def build_map(
     outcome_sides: Mapping[str, str] | None = None,
     screened: set[str] | None = None,
     related: Mapping[tuple[str, str], list[str]] | None = None,
+    indirect: Mapping[tuple[str, str], list[str]] | None = None,
 ) -> EvidenceMap:
     """``screened`` holds the ids of the records that have a screening; with a search log that
     records ids, each cell counts the records its search returned that were never screened.
     ``related`` holds, for an (exposure, outcome) pair, the cards with a result the concept check
-    judged to be another construct (``related_cards``); a cell lists them apart from its own."""
+    judged to be another construct (``related_cards``); a cell lists them apart from its own.
+    ``indirect`` holds, for a pair, the cards with a result the concept check judged to measure the
+    same construct another way (``indirect_cards``); they stay in the cell, labelled, and lower its
+    certainty when they are most of it."""
     appraisal_of = {a.card_id: a for a in appraisals}
     no_effect = [c for c in cards if not c.effects]
     unplaced = sorted(c.card_id for c in no_effect)
@@ -383,6 +392,10 @@ def build_map(
                 members, exposure.key, outcome.key, (outcome_sides or {}).get(outcome.key)
             )
             mismatch = _mismatch_share(cell_appraisals)
+            member_ids = {c.card_id for c in members}
+            indirect_ids = sorted(
+                set((indirect or {}).get((exposure.key, outcome.key), [])) & member_ids
+            )
             certainty, reasons = certainty_ceiling(
                 strongest,
                 cell_appraisals,
@@ -390,6 +403,7 @@ def build_map(
                 len(members),
                 mismatch,
                 all(c.scope == "abstract" for c in members),
+                len(indirect_ids) / len(members) if members else None,
             )
             cells.append(
                 MapCell(
@@ -400,6 +414,7 @@ def build_map(
                         set((related or {}).get((exposure.key, outcome.key), []))
                         - {c.card_id for c in members}
                     ),
+                    indirect_card_ids=indirect_ids,
                     study_count=len(members),
                     directions=directions,
                     falling_is_good=falling,
@@ -607,12 +622,13 @@ def indirect_card_ids(
 ) -> set[str]:
     """The cards that bear on the question only indirectly: the appraisal says the study's
     population is not the review's, or the concept check says an effect measures a narrower
-    construct than the concept. Code reads both from the stored checks; it judges nothing."""
+    construct than the concept or the same construct another way (indirect). Code reads both from
+    the stored checks; it judges nothing."""
     ids = {a["card_id"] for a in appraisals or [] if not a.get("population_match", True)}
     ids.update(
         s["card_id"]
         for s in concepts or []
-        if any(e["verdict"] == "narrower" for e in s.get("effects") or [])
+        if any(e["verdict"] in ("narrower", "indirect") for e in s.get("effects") or [])
     )
     return ids
 
@@ -778,6 +794,34 @@ def related_cards(
     return {pair: sorted(ids) for pair, ids in found.items()}
 
 
+def indirect_cards(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None,
+) -> dict[tuple[str, str], list[str]]:
+    """For each (exposure, outcome) pair, the ids of the cards with an effect the concept check
+    judged ``indirect`` whose quote the support check did not refute: the same construct, measured
+    another way or by an intervention. The effect stays placed in the cell; the card is labelled."""
+    refuted = {
+        (s["card_id"], e["effect"])
+        for s in support or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "no"
+    }
+    judged = {
+        (s["card_id"], e["effect"])
+        for s in concepts or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "indirect"
+    }
+    found: dict[tuple[str, str], set[str]] = {}
+    for card in cards:
+        for n, effect in enumerate(card.effects, start=1):
+            if (card.card_id, n) in judged and (card.card_id, n) not in refuted:
+                found.setdefault((effect.exposure, effect.outcome), set()).add(card.card_id)
+    return {pair: sorted(ids) for pair, ids in found.items()}
+
+
 def _from_workspace(ws: Workspace) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
@@ -804,6 +848,7 @@ def _from_workspace(ws: Workspace) -> EvidenceMap | str:
         ws.get("outcome_sides"),
         {s["record_id"] for s in ws.get("screening") or []},
         related,
+        indirect_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH)),
     )
 
 

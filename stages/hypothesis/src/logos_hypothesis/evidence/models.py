@@ -435,7 +435,7 @@ class EffectConcept(_Record):
 
     #: The position of the effect in the card, counted from 1.
     effect: int = Field(ge=1)
-    verdict: Literal["same", "narrower", "different"]
+    verdict: Literal["same", "narrower", "indirect", "different"]
     reason: str
 
 
@@ -476,6 +476,10 @@ class MapCell(_Record):
     #: and no direction vote. The judge's reason and the quote are in the stored concept check and
     #: on the card. Left out when none.
     related_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
+    #: Cards of this cell with a result the concept check judged to measure the same construct
+    #: another way or by an intervention. They are counted like any card of the cell and read as
+    #: indirect evidence. Left out when none.
+    indirect_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     study_count: int = Field(ge=0)
     #: The cards by direction on the good side of the outcome; a card with only descriptive results
     #: is not counted.
