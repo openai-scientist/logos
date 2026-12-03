@@ -61,6 +61,21 @@ def test_the_zeros_of_an_outcome_are_asked_at_the_hand_off_unless_the_researcher
     assert len(asked) == cards
 
 
+@pytest.mark.parametrize(("answer", "doubted"), [(None, True), (outcome_floor.KEEP, False)])
+def test_the_default_of_the_zeros_question_keeps_the_doubt_and_a_keep_ends_it(
+    tmp_path, answer, doubted
+):
+    ctx, ws, _ = _ready(tmp_path, away=False)
+
+    def ask(question, options, recommended, why, *, header="", **_):
+        # None: the researcher takes what the card offers as its default
+        return Answer(option_id=answer or recommended, label="", text="", by="researcher")
+
+    ctx.ask = ask
+    engine._before_handoff(ctx, ws)
+    assert (outcome_floor.doubted(ws) != []) is doubted
+
+
 def _suspect(ctx, ws, *, answer, prior=None):
     """A suspect code on the outcome column and a researcher who picks ``answer`` for it."""
     from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM

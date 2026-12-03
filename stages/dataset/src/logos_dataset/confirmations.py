@@ -593,7 +593,7 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
 _FLOOR_ASK = "Are these 0s real lowest scores, or values nobody measured?"
 _FLOOR_ASK_VI = "Các số 0 này là điểm thấp nhất thật, hay là giá trị chưa ai đo?"
 _FLOOR_OPTIONS_VI = {
-    "Keep: they are real scores (recommended)": "Giữ: đó là điểm thật (khuyến nghị)",
+    "Keep: they are real scores": "Giữ: đó là điểm thật",
     "The 0s count as the lowest score and nothing more is asked.": (
         "Các số 0 được tính là điểm thấp nhất và không hỏi thêm."
     ),
@@ -604,6 +604,16 @@ _FLOOR_OPTIONS_VI = {
     ): (
         "Các số 0 được đọc là chưa đo; phân tích chính bỏ chúng ra và một giai đoạn sau đọc "
         "chúng trở lại."
+    ),
+    "Not known: keep them and analyse both ways": (
+        "Chưa biết: giữ chúng và phân tích theo cả hai cách"
+    ),
+    (
+        "Nothing is confirmed; the 0s stay as recorded, the doubt stays open and the analysis is "
+        "also run without them."
+    ): (
+        "Không xác nhận gì; các số 0 giữ như đã ghi, nghi vấn vẫn mở và phân tích cũng được chạy "
+        "thêm không có chúng."
     ),
 }
 _FLOOR_WHY = (
@@ -637,7 +647,7 @@ def _floor_options() -> list[AskOption]:
     return [
         AskOption(
             id=outcome_floor.KEEP,
-            label="Keep: they are real scores (recommended)",
+            label="Keep: they are real scores",
             description="The 0s count as the lowest score and nothing more is asked.",
         ),
         AskOption(
@@ -646,6 +656,14 @@ def _floor_options() -> list[AskOption]:
             description=(
                 "The 0s are read as no measure; the main analysis leaves them out and a later "
                 "stage reads them back in."
+            ),
+        ),
+        AskOption(
+            id=CODE_UNKNOWN,
+            label="Not known: keep them and analyse both ways",
+            description=(
+                "Nothing is confirmed; the 0s stay as recorded, the doubt stays open and the "
+                "analysis is also run without them."
             ),
         ),
     ]
@@ -688,7 +706,13 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
             )
             kept = _floor_answer(answer, earlier)
             if kept is None and (answer is None or answer.by == "researcher"):
-                why = "the researcher is away" if answer is None else "the answer chose neither"
+                why = (
+                    "the researcher is away"
+                    if answer is None
+                    else "the researcher does not know"
+                    if answer.option_id == CODE_UNKNOWN
+                    else "the answer chose neither"
+                )
                 ctx.assume(question, [o.label for o in options], "keep the rows as real 0s", why)
         held = recorded(ws)
         put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
@@ -715,7 +739,8 @@ def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[st
     return ctx.ask(
         question,
         options,
-        outcome_floor.KEEP,
+        # no reading is picked for the researcher: only they know whether a 0 was measured
+        CODE_UNKNOWN,
         _FLOOR_WHY,
         header=FLOOR_HEADER,
         action=FLOOR_ACTION,
