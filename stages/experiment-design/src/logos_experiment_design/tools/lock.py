@@ -37,7 +37,7 @@ from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
 from logos_experiment_design.tools.own_question import considered_lines, own_question_lines
-from logos_experiment_design.workbench import choices, outlook, risks
+from logos_experiment_design.workbench import choices, facts, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     ALL_ROWS,
@@ -591,6 +591,8 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     chosen = choices.choice_lines(ws)
     foreseen = outlook.lines(ws)
     parts = [
+        # what code computed on the exploration rows leads: the researcher reads the same numbers
+        facts.head(ws).rstrip(),
         # the open decision leads: the foreseen claim, then each premise it rests on
         "\n".join([say("likely_head", lang), *foreseen]) if foreseen else "",
         premise_words(ws),
