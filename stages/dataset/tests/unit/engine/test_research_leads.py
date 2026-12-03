@@ -25,9 +25,7 @@ def test_an_open_case_can_scan_on_its_split_and_hands_over_unchosen_questions(tm
     assert declared["outcome"] == "JobSat", declared
     assert not ws.get("question_map")
     assert items.check_split(ws).ok and not items.check_split(ws).not_applicable
-    read = call(
-        ctx, ws, "record_leads", target="JobSat", leads=[{"column": "YearsCode", **NOTE}]
-    )
+    read = call(ctx, ws, "record_leads", target="JobSat", leads=[{"column": "YearsCode", **NOTE}])
     assert "error" not in read, read
     (lead,) = handoff.build_snapshot(ws).leads
     assert lead.id == "lead:JobSat:YearsCode"
@@ -223,3 +221,29 @@ def test_recording_leads_for_one_target_keeps_the_leads_of_the_other_targets(tmp
     call(ctx, ws, "record_leads", target="JobSat", leads=[])
     held = handoff.build_snapshot(ws).model_dump(mode="json").get("leads", [])
     assert {lead["target"] for lead in held} == ({"RemoteWork"} if second else set())
+
+
+def test_a_later_call_for_a_target_keeps_its_other_leads_and_a_lead_carries_its_given_relation(
+    tmp_path,
+):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    first = {"column": "YearsCode", "given": ["Education"], **NOTE}
+    call(ctx, ws, "record_leads", target="JobSat", leads=[first])
+    call(ctx, ws, "record_leads", target="JobSat", leads=[{"column": "Education", **NOTE}])
+    held = handoff.build_snapshot(ws).model_dump(mode="json").get("leads", [])
+    assert [(lead["target"], lead["column"]) for lead in held] == [
+        ("JobSat", "YearsCode"),
+        ("JobSat", "Education"),
+    ]
+    lead = held[0]
+    assert lead["given"] == ["Education"] and "given" not in held[1]
+    assert lead["given_call"]["op"] == "partial_association"
+    assert lead["given_call"]["args"]["rows"] == screen.exploration_rows(ws)
+    assert 0 <= lead["given_p_value"] <= 1 and 0 <= lead["given_partial_r2"] <= 1
+    assert lead["given_n"] > 0
+    # the same column again replaces that lead only
+    call(ctx, ws, "record_leads", target="JobSat", leads=[{"column": "YearsCode", **NOTE}])
+    held = handoff.build_snapshot(ws).model_dump(mode="json").get("leads", [])
+    assert sorted(lead["column"] for lead in held) == ["Education", "YearsCode"]
+    assert "given" not in next(lead for lead in held if lead["column"] == "YearsCode")

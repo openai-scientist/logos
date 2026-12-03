@@ -56,8 +56,12 @@ _SUMMARY = (
     "all the columns of the call together; you write only the reasons. A lead changes nothing in "
     "the question. Code reads each lead against the other end of the question's pair too (the "
     "exposure when the target is the outcome, the outcome otherwise): a column that relates to "
-    "both ends is the one that can confound the comparison. Call it once with every lead you "
-    "hold; none is a valid answer."
+    "both ends is the one that can confound the comparison. A call adds or replaces the leads of "
+    "the columns it names and keeps the other leads of that target, so a later call never wipes "
+    "an earlier one; leads=[] clears the target. When a relation holds only once other columns "
+    "are held fixed (weak alone, strong within each level of another column), name them in "
+    "'given': code then computes the relation of the column with the target given those columns, "
+    "on the exploration rows, and stores it with the lead."
 )
 _EXAMPLE = (
     'record_leads(target="<a column of the question>", leads=[{"column": "<another column>", '
@@ -113,6 +117,12 @@ class LeadNote(BaseModel):
     column: str
     why: str = Field(min_length=1, max_length=400, description="Why it matters for the question.")
     uncertainty: str = Field(min_length=1, max_length=400, description="What is not known.")
+    given: list[str] = Field(
+        default_factory=list,
+        max_length=_SCAN_MOST,
+        description="Columns to hold fixed: code computes the relation of the column with the "
+        "target given them and stores it next to the plain relation.",
+    )
 
 
 class RecordLeadsArgs(BaseModel):
@@ -170,6 +180,11 @@ def _refusal(ws: Workspace, args: RecordLeadsArgs, kinds: dict[str, str]) -> str
         return "a lead is another column than the target"
     if len({n.column for n in args.leads}) != len(args.leads):
         return "name each column once"
+    held = {c for n in args.leads for c in n.given}
+    if unknown := [c for c in held if c not in kinds]:
+        return f"given names columns not in the table: {', '.join(sorted(unknown))}"
+    if bad := [n.column for n in args.leads if {args.target, n.column} & set(n.given)]:
+        return f"given holds the target or the lead's own column: {', '.join(bad)}"
     return None
 
 
@@ -426,9 +441,51 @@ def _exposure_smd(
 
 
 def _of_other_targets(ws: Workspace, target: str) -> list[dict[str, Any]]:
-    """The leads held for every target but ``target``: a call replaces the leads of its own target
-    and keeps the rest."""
+    """The leads held for every target but ``target``; an empty call clears its own target with
+    this, and a call with leads keeps those of its target it does not name too."""
     return [lead for lead in ws.get(LEADS) or [] if lead.get("target") != target]
+
+
+def _kept_of_target(ws: Workspace, target: str, named: set[str]) -> list[dict[str, Any]]:
+    """The leads held for ``target`` on columns this call does not name: a call replaces the
+    leads of the columns it names and keeps the others."""
+    return [
+        lead
+        for lead in ws.get(LEADS) or []
+        if lead.get("target") == target and lead.get("column") not in named
+    ]
+
+
+def _given_reads(
+    ctx: RunContext, ws: Workspace, args: RecordLeadsArgs, limits: Any
+) -> dict[str, dict[str, Any]]:
+    """For each lead that names columns to hold fixed, the relation of its column with the target
+    given them, by ``partial_association`` on the exploration rows (the read of ``scan_relations``
+    'partial'): the answer's test for the column, the call that made it, or the reason it was
+    skipped."""
+    found: dict[str, dict[str, Any]] = {}
+    for note in args.leads:
+        if not note.given:
+            continue
+        call = tables.call(
+            "partial_association",
+            column=args.target,
+            anchors=[note.column],
+            given=list(dict.fromkeys(note.given)),
+            min_rows=max(3, limits.min_cell),
+            max_levels=limits.max_levels,
+            rows=screen.exploration_rows(ws),
+        )
+        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+        read = answer.get("partial_association") or {}
+        test = next(iter(read.get("tests") or []), None)
+        skip = next(iter(read.get("skipped") or []), None)
+        found[note.column] = {
+            "call": call.model_dump(mode="json"),
+            "test": test,
+            "reason": (skip or {}).get("reason") or answer.get("error") or read.get("reason"),
+        }
+    return found
 
 
 def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
@@ -476,12 +533,17 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
         _scan_other_end(ctx, ws, other, columns, kinds, limits) if other else ({}, None)
     )
     smd = _exposure_smd(ctx, ws, columns, kinds)
+    conditional = _given_reads(ctx, ws, args, limits)
     stored: list[dict[str, Any]] = []
+    given_missing: dict[str, str] = {}
     for note in args.leads:
         test = tested.get(note.column)
         if test is None or test["p_value"] is None or bar is None:
             continue
         far = other_tested.get(note.column)
+        held = conditional.get(note.column)
+        if held and held["test"] is None:
+            given_missing[note.column] = str(held["reason"] or "no answer")
         stored.append(
             {
                 "id": f"lead:{args.target}:{note.column}",
@@ -505,13 +567,36 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
                     else {}
                 ),
                 **({"exposure_smd": smd[note.column]} if note.column in smd else {}),
+                **(
+                    {
+                        "given": list(dict.fromkeys(note.given)),
+                        "given_call": held["call"],
+                        **(
+                            {
+                                "given_p_value": held["test"]["p_value"],
+                                "given_partial_r2": held["test"]["partial_r2"],
+                                "given_n": held["test"]["n"],
+                            }
+                            if held["test"]
+                            else {}
+                        ),
+                    }
+                    if held
+                    else {}
+                ),
             }
         )
-    put(ws, LEADS, [*_of_other_targets(ws, args.target), *stored])
+    named = {s["column"] for s in stored}
+    put(
+        ws,
+        LEADS,
+        [*_of_other_targets(ws, args.target), *_kept_of_target(ws, args.target, named), *stored],
+    )
     return accepted(
         recorded=len(stored),
         beyond_noise=[s["column"] for s in stored if s["p_value"] < s["noise_bar"]],
         **({"not_recorded": skipped} if skipped else {}),
+        **({"given_not_computed": given_missing} if given_missing else {}),
     )
 
 
@@ -540,6 +625,12 @@ def review_lines(ws: Workspace) -> list[str]:
         + (
             f" | smd across the exposure={lead['exposure_smd']:.3g}"
             if "exposure_smd" in lead
+            else ""
+        )
+        + (
+            f" | given {', '.join(lead['given'])}: p={lead['given_p_value']:.3g} "
+            f"partial_r2={lead['given_partial_r2']:.3g} n={lead['given_n']}"
+            if lead.get("given_p_value") is not None
             else ""
         )
         for lead in found[:_SHOWN_LEADS]
