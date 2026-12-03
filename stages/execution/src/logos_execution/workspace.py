@@ -98,6 +98,12 @@ def _search_shown(ws: Workspace, record: Any) -> Any:
     }
 
 
+def _investigation_shown(ws: Workspace) -> dict[str, Any]:
+    from logos_execution import investigation  # noqa: PLC0415  # it imports this module
+
+    return investigation.view(ws)
+
+
 #: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
 #: repair task and for the reviewers. An object that has no entry cannot be read. Each holds
 #: aggregates, receipts and the words of code, never a data row, so most are shown as stored.
@@ -149,6 +155,8 @@ AGENT_VIEWS = {
     ),
     "run_record": _run_record_shown,
     "search": _search_shown,
+    # computed from the tree and the plan as they stand; the stored value is not read
+    "investigation": lambda ws, _stored: _investigation_shown(ws),
 }
 
 #: What the independent rewrite of an analysis reads of the locked plan: the claim and its estimand,

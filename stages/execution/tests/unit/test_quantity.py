@@ -32,8 +32,8 @@ def w(tmp_path_factory):
     return world.build(tmp_path_factory.mktemp("quantity"))
 
 
-def _runner(request, settings):
-    """The runner's answer: held-out diagnostics for a search job, an estimate for an explore job."""
+def _runner(_ctx, request, _settings):
+    """The runner answers: diagnostics to a search job, an estimate to an explore job."""
     if request.bundle.purpose == "search":
         found = BundleResult(
             n_rows=600,
@@ -60,7 +60,7 @@ def _runner(request, settings):
 
 def test_a_node_of_own_code_stores_what_its_analyze_returns_and_the_test_of_its_p(w, monkeypatch):
     monkeypatch.setattr(explore, "_run_job", _runner)
-    ctx, ws = world.prepared(w)
+    ctx, ws = world.prepared(w, params={"dataset": {"dataset_version_id": "dsv-1"}})
     put(ws, "row_mode", "explore")
     explore.start_tree(ctx, ws)
     shown = world.call(

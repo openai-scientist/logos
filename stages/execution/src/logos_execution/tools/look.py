@@ -28,7 +28,6 @@ VIEWS = {
     "findings": lambda ws, value: value,
     "agent_questions": lambda ws, value: value,
     "session_end": lambda ws, value: value,
-    investigation.KEY: lambda ws, value: investigation.view(ws),
 }
 #: Views computed from the tree and the plan as they stand, which no object stores; an explore
 #: round reads them.
