@@ -128,7 +128,12 @@ def ask_researcher_tool(ws: Workspace) -> Tool[Any]:
         return {
             "answer": said,
             "by": answer.by,
-            "note": "the researcher's answer: act on it with your tools"
+            "note": (
+                "the researcher left this to you: decide with your tools and record the decision "
+                "as your own, with its reason"
+            )
+            if by_researcher and answer.option_id == "leave_to_agent"
+            else "the researcher's answer: act on it with your tools"
             if by_researcher
             else "nobody answered and the run applied your first option; it is not the "
             "researcher's answer",

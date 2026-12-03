@@ -45,6 +45,10 @@ _DONT_KNOW_LABEL = "I don't know"
 _DONT_KNOW_DOES = "The study goes on without this answer and states the gap."
 #: The answer code adds to a question the agent leaves open, beside "I do not know".
 LEAVE_TO_AGENT = "leave_to_agent"
+LEFT_TO_AGENT_NOTE = (
+    "the researcher left this to you: decide with your tools and record the decision as your "
+    "own, with its reason"
+)
 _LEAVE_LABEL = "Leave it to the agent to decide with its tools"
 _LEAVE_DOES = "The agent decides with its tools and says in its finish note what it chose."
 #: The actions whose decision is the researcher's commitment: code asks them, never the agent.
@@ -326,7 +330,9 @@ def _run(
         answer=answer,
         by=said.by,
         note=(
-            "the researcher's answer: act on it with your tools"
+            LEFT_TO_AGENT_NOTE
+            if by_researcher and said.option_id == LEAVE_TO_AGENT
+            else "the researcher's answer: act on it with your tools"
             if by_researcher
             else "nobody answered and the run applied your suggestion; it is not the "
             "researcher's answer"
