@@ -62,6 +62,7 @@ class _Arms(_Blind):
     exposure: str
     covariates: list[str] = []
     max_levels: int = Field(20, ge=2)  # most levels of a categorical exposure or covariate
+    outcomes: list[str] = []  # none while the question maps no outcome
 
 
 class _MissingBy(_Blind):
@@ -69,6 +70,7 @@ class _MissingBy(_Blind):
     columns: list[str]  # read only through their empty cells, so they may be outcomes
     by: list[str] = []  # covariates whose levels (or thirds, for numbers) group the rows
     max_levels: int = Field(20, ge=2)
+    outcomes: list[str] = []  # none while the question maps no outcome
 
 
 class _Reliability(_Blind):

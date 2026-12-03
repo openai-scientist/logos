@@ -286,21 +286,13 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, ScanRelationsArgs) else ScanRelationsArgs.model_validate(raw)
     ws = current_workspace()
     kinds = _kinds(ws)
-    waiting = [] if declared_outcomes(ws) else [r for r in args.reads if r != "association"]
-    kept = [r for r in args.reads if r not in waiting]
-    args, notes = _tidied(args.model_copy(update={"reads": kept or args.reads}))
+    args, notes = _tidied(args)
     if why_not := _scan_refusal(ws, args, kinds):
         return refuse(why_not)
-    if waiting and not kept:
-        return refuse(
-            f"{', '.join(dict.fromkeys(waiting))} need the outcome of the question, and it is not "
-            "declared yet (it awaits the researcher's approval); the association read works now"
-        )
-    if waiting:
+    if set(args.reads) - {"association"} and not declared_outcomes(ws):
         notes.append(
-            f"{', '.join(dict.fromkeys(waiting))} skipped: they need the outcome of the question, "
-            "which awaits the researcher's approval; association reads run now and the skipped "
-            "reads run once the outcome is declared"
+            "no outcome is declared yet (an outcome proposed to the researcher awaits approval): "
+            "these reads ran on the exploration rows with no column held back as the outcome"
         )
     calls = _scan_calls(ws, args, kinds)
     answers = tables.ask(

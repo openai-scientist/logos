@@ -47,6 +47,11 @@ def test_an_open_case_with_no_outcome_yet_has_its_split_and_can_scan(tmp_path):
     read = call(ctx, ws, "scan_relations", target="JobSat", columns=["YearsCode"])
     assert "error" not in read, read
     assert read["rows"] == "exploration"
+    reads = ["distribution", "missingness", "balance", "collinearity"]
+    more = call(ctx, ws, "scan_relations", target="JobSat", columns=["YearsCode"], reads=reads)
+    assert "error" not in more, more
+    assert more["rows"] == "exploration" and more["read_as"]
+    assert all("error" not in more[op] for op in ("marginals", "missing_by", "balance"))
     # fitness is judged against a question; an open case has none, so it waits for no map
     fit = items.check_fitness(ws)
     assert fit.ok and fit.not_applicable, fit
