@@ -456,11 +456,18 @@ def test_a_reference_keeps_what_its_source_gave_and_its_card_points_to_it():
 # -- hypothesis_set.json --------------------------------------------------------------------------
 
 
-def test_the_set_is_built_from_a_valid_selection_and_validates():
-    ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H2")
+@pytest.mark.parametrize(
+    "audit",
+    [None, {"review_complete": False, "gaps": {"the Data Auditor": "temporary outage"}}],
+)
+def test_the_set_is_built_from_a_valid_selection_and_validates(audit):
+    snapshot = {**SNAPSHOT, "dataset_review": audit} if audit else SNAPSHOT
+    ws = selected(with_hypotheses(workspace(snapshot)), ["H1", "H2"], "H2")
     result = build_hypothesis_set(ws)
     assert result is not None
-    HypothesisSet.model_validate(result.model_dump(mode="json"))
+    body = result.model_dump(mode="json")
+    HypothesisSet.model_validate(body)
+    assert body.get("dataset_review") == audit
     first, other = result.hypotheses
     assert (first.primary, other.primary) == (False, True)
     assert first.claim_key == "remote|satisfaction|>0"
@@ -493,7 +500,7 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert result.evidence_cards[0]["population"]["value"] == "developers"
     assert result.evidence_cards[0]["effects"][0]["quote"] == "were related"
     base = build_literature_base(ws)
-    assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
+    assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(snapshot)),
                              base.id: content_hash(base)}  # fmt: skip
     # a common cause that only the researcher's record names still reaches the hand-off
     assert [c["name"] for c in first.confounders] == ["age"]
@@ -511,7 +518,8 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]
 
 
-def test_a_changed_question_reopens_the_existing_selection():
+@pytest.mark.parametrize("refinement", [False, True])
+def test_a_changed_question_reopens_the_existing_selection(refinement):
     ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H2")
     leads = [
         {
@@ -534,6 +542,9 @@ def test_a_changed_question_reopens_the_existing_selection():
         },
     ]
     ws.put("snapshot", {**SNAPSHOT, "leads": leads}, Actor.code)
+    original = "I am using our table to understand what drives satisfaction at work."
+    if refinement:
+        ws.put("entry", {"problem": original, "problem_by": "researcher"}, Actor.code)
     ws.put(
         question_pin.OBJECT,
         {"text": "How does working remotely relate to satisfaction?", "proposed_by": "agent"},
@@ -544,6 +555,7 @@ def test_a_changed_question_reopens_the_existing_selection():
     changed = question_pin.PinQuestionArgs(
         question="How does age relate to job satisfaction?",
         refs=["lead:JobSat:Age", "lead:JobSat:Tenure"],
+        reason="The survey reports age and satisfaction in the same population.",
     )
     with bound_workspace(ws):
         assert "error" in question_pin._pin(
@@ -556,6 +568,8 @@ def test_a_changed_question_reopens_the_existing_selection():
         assert "error" in _select_set(None, waiting)
     assert reply["ok"]
     assert not check_selected_set(ws).ok
+    if refinement:
+        assert build_hypothesis_set(ws).question.approval_gate_id is None
     with bound_workspace(ws):
         assert "error" not in _select_set(None, SelectArgs(ids=["H1", "H2"], primary="H2"))
     ws.put("selected_set", None, Actor.code)
@@ -568,6 +582,10 @@ def test_a_changed_question_reopens_the_existing_selection():
     assert result is not None and result.question is not None
     assert result.question.text == changed.question
     assert result.question.refs == changed.refs
+    if refinement:
+        assert result.question.refines == original
+        assert result.question.reason == changed.reason
+        assert result.question.approval_gate_id == "second"
 
 
 def test_a_map_kept_after_a_cut_is_open_until_the_outcome_sides_are_given():

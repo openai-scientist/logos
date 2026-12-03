@@ -56,6 +56,7 @@ from .review import (
     Reviewer,
     ReviewOutcome,
     Verification,
+    review_failure_lines,
     review_loop,
     short_text,
 )
@@ -130,6 +131,7 @@ __all__ = [
     "project_tools",
     "prose_numbers",
     "references_resolve",
+    "review_failure_lines",
     "review_loop",
     "short_text",
     "system_of",

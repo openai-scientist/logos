@@ -61,8 +61,9 @@ def prelude_entry(ctx: RunContext, ws: Workspace) -> None:
         ENTRY,
         {
             "kind": kind.value,
-            "problem": case.problem.text.strip() if case.problem else "",
+            "problem": case.problem.text if case.problem else "",
             "problem_by": case.problem.source if case.problem else "",
+            "problem_original": case.problem.original_text if case.problem else None,
             "intent": case.intent.text.strip(),
             "dois": list(dict.fromkeys(d for r in literature if (d := r.doi) is not None)),
             "citations": [r.citation for r in literature if r.doi is None],
@@ -70,7 +71,7 @@ def prelude_entry(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     limits = dict(ws.get("limits") or {})
-    if kind is IntentKind.test and limits.get("review_depth") != "brief":
+    if _stated_claim(ws) and limits.get("review_depth") != "brief":
         # a claim needs the field's answer on its pair, not a review of the whole field
         brief_limits = {
             "review_depth": "brief",
@@ -140,12 +141,24 @@ def case_claim_call(ws: Workspace) -> tuple[str, BaseModel] | None:
     """The call that drafts the student's claim of the case as the first hypothesis: when the
     intent is test, the student stated none in the question, and none is stored yet. It needs no
     review, so it comes first."""
-    entry = ws.get(ENTRY)
-    if not entry or entry.get("kind") != IntentKind.test.value or not entry.get("problem"):
+    if not _stated_claim(ws):
         return None
     if (ws.get(CLAIM_KEY) or {}).get("status") == "stated" or student_ids(ws):
         return None
     return (RECORD_TOOL, _NoArgs())
+
+
+def _stated_claim(ws: Workspace) -> bool:
+    """A test can check a claim the person stated. A goal still needs a hypothesis of the agent."""
+    entry = ws.get(ENTRY) or {}
+    if (
+        entry.get("kind") != IntentKind.test.value
+        or not entry.get("problem")
+        or entry.get("problem_by", "researcher") != "researcher"
+    ):
+        return False
+    reading = (ws.get("snapshot") or {}).get("question_reading")
+    return reading is None or reading.get("input_kind") in ("question", "claim")
 
 
 def case_hypothesis(ws: Workspace, entry: dict[str, Any]) -> dict[str, Any]:
@@ -188,6 +201,8 @@ def case_hypothesis(ws: Workspace, entry: dict[str, Any]) -> dict[str, Any]:
 def _record(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     ws = current_workspace()
     entry = ws.get(ENTRY)
+    if not _stated_claim(ws):
+        return {"error": "there is no stated claim to record as the researcher's"}
     if not entry or student_ids(ws):
         return {"error": "the claim of the case is stored already"}
     stored = case_hypothesis(ws, entry)
@@ -292,12 +307,8 @@ def tools() -> list[HarnessTool]:
 
 def gaps(ws: Workspace) -> list[str]:
     """The limits of the start: a claim reviewed as a brief, and a reference that was not found."""
-    entry = ws.get(ENTRY) or {}
     found: list[str] = []
-    if (
-        entry.get("kind") == IntentKind.test.value
-        and (ws.get("limits") or {}).get("review_depth") == "brief"
-    ):
+    if _stated_claim(ws) and (ws.get("limits") or {}).get("review_depth") == "brief":
         found.append(BRIEF_LIMIT)
     for doi in (ws.get(LOOKUP) or {}).get("missing") or []:
         found.append(f"reference {doi} could not be looked up, so the review did not start from it")

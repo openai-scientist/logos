@@ -33,7 +33,16 @@ from logos_engine import Finish, Tool, run_call
 from logos_engine.agent import Trace
 from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import (
+    Actor,
+    CheckResult,
+    HarnessTool,
+    Workspace,
+    answer_ref,
+    answered_by,
+    current_workspace,
+    review_failure_lines,
+)
 from logos_engine.harness import requests as asked
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.i18n import add_templates
@@ -1699,8 +1708,7 @@ def describe_selection(args: SelectArgs) -> str:
     seen = earlier.selection_lines(ws, [by_id[i] for i in ids if i in by_id])
     carried = earlier.carried_lines(ws)
     said = " ".join(args.explanation.split())
-    pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
-    asked = [f"Question (the agent's proposal): {pinned}"] if pinned else []
+    asked = question_pin.review_lines(ws)
     # the agent's words carry the reading; code lists the facts under static labels
     chosen = [
         _chosen_line(by_id[i], i == args.primary) if i in by_id else f"- {i}: not a hypothesis"
@@ -1729,7 +1737,7 @@ def describe_selection(args: SelectArgs) -> str:
         text = "\n".join(
             [
                 *asked,
-                *([show_marks(said)] if pinned and said else []),
+                *([show_marks(said)] if asked and said else []),
                 f"Selected ({len(ids)}), primary {args.primary}:",
                 *note,
                 *chosen,
@@ -1750,7 +1758,7 @@ def describe_selection(args: SelectArgs) -> str:
             shown_studied -= 1
         else:
             shown -= 1
-    return f"{show_marks(said)}\n\n{text}" if said and not pinned else text
+    return f"{show_marks(said)}\n\n{text}" if said and not asked else text
 
 
 def _outcome_refusal(ws: Workspace, ids: list[str]) -> str | None:
@@ -1972,6 +1980,8 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
         return {"error": "; ".join(problems)}
     left_out, _ = coverage.resolve(ws, entries, ids)
     chosen: dict[str, Any] = {"ids": ids, "primary": args.primary, "dropped": dropped}
+    if answered_by() == "researcher" and (ref := answer_ref()).startswith("gate:"):
+        chosen.update(approved_by="researcher", gate_id=ref.removeprefix("gate:"))
     if advice:
         chosen["agent_advice"] = advice
     if left_out:
@@ -1997,16 +2007,16 @@ def handed_over(ws: Workspace) -> dict[str, Any] | None:
 
 def handed_set_lines(ws: Workspace) -> list[str]:
     """The line that names the set the stage hands over while no selection of the researcher's
-    approval is held: each id, the primary marked. Nothing when the set is approved or none
-    exists."""
+    approval is held: each id, the primary marked. Also shows an upstream audit gap."""
     if (held := ws.get("selected_set")) and held.get("approved_by") == "researcher":
         return []
     chosen = ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
     if chosen is None:
         return []
-    pinned = (ws.get(question_pin.OBJECT) or {}).get("text")
+    audit = (ws.get("snapshot") or {}).get("dataset_review") or {}
     return [
-        *([f"Question (the agent's proposal): {pinned}"] if pinned else []),
+        *review_failure_lines(ws.ctx, audit.get("gaps") or {}),
+        *question_pin.review_lines(ws),
         SET_HANDED_LINE.format(ids=", ".join(chosen["ids"]), primary=chosen["primary"]),
     ]
 

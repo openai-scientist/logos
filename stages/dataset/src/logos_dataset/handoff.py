@@ -24,7 +24,7 @@ from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
 from logos_engine import StepError, research_ledger
-from logos_engine.harness import Workspace
+from logos_engine.harness import REVIEWERS_FAILED, Workspace, review_failure_lines
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_copy_rule, split_seed
@@ -73,12 +73,12 @@ from logos_dataset.workspace import (
     card_shown,
     dictionary_of,
     findings_of,
-    is_exploring,
     limits_of,
     outcome_column,
     population_counts,
     published_split,
     question_rows,
+    seeks_research_question,
     sources_of,
     stated_limits,
     survey_answers,
@@ -579,6 +579,17 @@ def _findings_as_answered(ws: Workspace) -> list[dict[str, Any]]:
     return [with_zero_answer(f, said.get((f["columns"] or [""])[0])) for f in findings_of(ws)]
 
 
+def _audit_gaps(ws: Workspace) -> dict[str, str]:
+    gaps = dict(ws.get(REVIEWERS_FAILED) or {})
+    if reason := ws.review_stop_reason():
+        gaps["Dataset"] = reason
+    return gaps
+
+
+def audit_gap_lines(ws: Workspace) -> list[str]:
+    return review_failure_lines(ws.ctx, _audit_gaps(ws))
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -639,6 +650,9 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             "plan_requirements": ws.get("plan_requirements") or [],
         },
         "question_map": rows,
+        "question_reading": ws.get("question_reading") or (
+            {} if (ws.get("intent") or {}).get("objective") else None
+        ),
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": [
@@ -646,6 +660,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             *card_lines.limits(ws.get(card_lines.LINES)),
             *stated_limits(ws),
             *ledger.review_limits(ws),
+            *audit_gap_lines(ws),
         ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)
@@ -674,6 +689,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "public_search": search_record(ws),
         "decisions": [r.model_dump(mode="json") for r in records],
     }
+    if failed := _audit_gaps(ws):
+        snapshot["dataset_review"] = {"review_complete": False, "gaps": failed}
     snapshot["ledger"] = research_ledger.carry(ws, snapshot["limit_records"])
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 
@@ -684,7 +701,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
 def _brief(ws: Workspace) -> DatasetBrief | None:
     """The candidate questions of an open case, for the hypothesis stage to consider."""
     doc = ws.get("questions")
-    if not is_exploring(ws) or not doc:
+    if not seeks_research_question(ws) or not doc:
         return None
     # the card goes up as the disclosure rule leaves it, and the brief names those bytes
     published = disclose(encode(build_data_card(ws)), "application/json", limits_of(ws).min_cell)

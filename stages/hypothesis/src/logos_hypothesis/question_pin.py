@@ -34,13 +34,26 @@ class PinQuestionArgs(BaseModel):
     refs: list[str] = Field(
         min_length=1,
         description="What it comes from: the stored ID of a research lead of the snapshot, "
-        "gap:<id> for a ranked gap, card:<id> for an evidence card.",
+        "gap:<id> for a ranked gap, card:<id> for an evidence card, "
+        "dataset_question:<id> for a question in the dataset brief, "
+        "or mapping:dataset for the working question from Dataset.",
+    )
+    reason: str = Field(
+        default="",
+        max_length=300,
+        description="Why this question serves the researcher's brief and fits the evidence.",
     )
 
 
 def _sources(ws: Workspace) -> dict[str, set[str]]:
-    leads = (ws.get("snapshot") or {}).get("leads") or []
+    snapshot = ws.get("snapshot") or {}
+    leads = snapshot.get("leads") or []
+    reading = snapshot.get("question_reading") or {}
     return {
+        "mapping": {"dataset"} if reading.get("question") else set(),
+        "dataset_question": {
+            q["id"] for q in (ws.get("question") or {}).get("dataset_candidates", [])
+        },
         "lead": {
             entry["id"].removeprefix("lead:")
             for entry in leads
@@ -52,11 +65,12 @@ def _sources(ws: Workspace) -> dict[str, set[str]]:
 
 
 def same_question(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
-    """Whether two stored questions say the same thing: the same words and the same sources, in any
-    order of the sources."""
+    """Whether two proposals have the same text, rationale and sources in any order."""
     if a is None or b is None:
         return a is b
-    return a.get("text") == b.get("text") and set(a.get("refs") or []) == set(b.get("refs") or [])
+    return all(a.get(k) == b.get(k) for k in ("text", "refines", "reason")) and set(
+        a.get("refs") or []
+    ) == set(b.get("refs") or [])
 
 
 def held_question(ws: Workspace) -> str:
@@ -66,13 +80,20 @@ def held_question(ws: Workspace) -> str:
     if not held:
         return ""
     sources = ", ".join(sorted(set(held.get("refs") or [])))
-    return hashlib.sha256(f"{held.get('text')}|{sources}".encode()).hexdigest()[:16]
+    key = f"{held.get('text')}|{sources}"
+    if held.get("refines"):
+        key += f"|{held['refines']}|{held.get('reason', '')}"
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if (ws.get("entry") or {}).get("problem_by") == "researcher":
-        return {"error": "the researcher stated the question; it is already the run's question"}
+    entry = ws.get("entry") or {}
+    has_owner = entry.get("problem_by") == "researcher" or entry.get("problem_original")
+    original = entry.get("problem") if has_owner else None
+    reason = args.reason.strip()
+    if original and (not ws.get("snapshot") or not reason):
+        return {"error": "give a reason for a refinement grounded in the dataset"}
     question = " ".join(args.question.split())
     if not TEXT_MIN <= len(question) <= _TEXT_CHARS:
         return {"error": f"write a question of {TEXT_MIN} to {_TEXT_CHARS} characters"}
@@ -91,6 +112,8 @@ def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
         text=question,
         proposed_by="agent",
         refs=list(dict.fromkeys(args.refs)),
+        refines=original,
+        reason=reason if original else None,
     ).model_dump(mode="json")
     if not same_question(stored, ws.get(OBJECT)):
         ws.put(OBJECT, stored, Actor.agent)
@@ -99,14 +122,28 @@ def _pin(ctx: RunContext, args: PinQuestionArgs) -> dict[str, Any]:
     return {"ok": True, "question": stored}
 
 
+def review_lines(ws: Workspace) -> list[str]:
+    """What both existing approval gates show of the proposal."""
+    held = ws.get(OBJECT)
+    if not held:
+        return []
+    lines = [f"Question (the agent's proposal): {held['text']}"]
+    if before := held.get("refines"):
+        short = " ".join(before.split())
+        reason = " ".join(held["reason"].split())
+        lines.append(f"Why this question: {reason[:120]}{'…' if len(reason) > 120 else ''}")
+        lines.append(f"Researcher's brief: {short[:120]}{'…' if len(short) > 120 else ''}")
+    return lines
+
+
 def question_tools() -> list[HarnessTool]:
     tool = Tool(
         "pin_research_question",
-        "State the research question of a run that has none yet: the researcher gave a goal and a "
-        "table, and this question is what the set of hypotheses answers. Form it from the "
-        "snapshot's research leads, the ranked gaps and the evidence cards, name each source "
-        "(stored lead ID, gap:<id>, card:<id>) before select_set, so the researcher sees it with "
-        "the set. A changed question returns the set to the existing approval. "
+        "Propose the question this set answers when the researcher gave a goal. If their words "
+        "already state a question, keep it or explain why a refinement serves their aim. Form it "
+        "from the dataset reading, research leads, ranked gaps or cards. Cite their IDs before "
+        "select_set so the researcher sees it with the set. A changed question returns the set "
+        "to approval. "
         "Never write a number.",
         PinQuestionArgs,
         _pin,

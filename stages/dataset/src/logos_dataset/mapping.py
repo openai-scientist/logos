@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.disclosure import zero_count_shown
+from logos_contract.handoff import QuestionReading
 from logos_engine import Finish, RunContext
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import Actor, Workspace
@@ -42,6 +43,7 @@ from logos_dataset.workspace import (
 
 class MapAnswer(BaseModel):
     requirements: list[Requirement] = Field(min_length=1)
+    reading: QuestionReading | None = None
 
 
 def objective_of(ws: Workspace) -> str | None:
@@ -110,9 +112,10 @@ def _answer(draft: Draft) -> MapAnswer | None:
 
 def _shape(draft: Draft) -> str | None:
     try:
-        MapAnswer.model_validate(draft.args)
+        answer = MapAnswer.model_validate(draft.args)
         MapArgs(
-            question=draft.question, requirements=MapAnswer.model_validate(draft.args).requirements
+            question=(answer.reading.question if answer.reading else "") or draft.question,
+            requirements=answer.requirements,
         )
     except ValidationError as error:
         return "; ".join(
@@ -135,7 +138,11 @@ def _columns_and_levels(draft: Draft) -> str | None:
     if answer is None:
         return None
     return _map_refusal(
-        draft.ws, MapArgs(question=draft.question, requirements=answer.requirements)
+        draft.ws,
+        MapArgs(
+            question=(answer.reading.question if answer.reading else "") or draft.question,
+            requirements=answer.requirements,
+        ),
     )
 
 
@@ -220,11 +227,7 @@ def draft(ctx: RunContext, ws: Workspace) -> None:
         finish_name=SUBMIT,
     )
     answer = None if result is None else result.output
-    stored = (
-        {"requirements": [r.model_dump(mode="json") for r in answer.requirements]}
-        if answer is not None
-        else {"requirements": None}
-    )
+    stored = answer.model_dump(mode="json", exclude_none=True) if answer else {"requirements": None}
     put(ws, MAP_DRAFT, stored, Actor.code)
 
 

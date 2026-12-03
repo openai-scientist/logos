@@ -51,6 +51,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "review.clean": "Review round {round}: {findings} remarks, none blocks the next step.",
         "review.blocking": "Review round {round}: {findings} remarks, {blocking} must be fixed "
         "before going on.",
+        "review.incomplete": "The independent review did not receive every answer.",
+        "review.unavailable": "Provider unavailable.",
+        "review.timeout": "The review deadline expired.",
+        "review.no_answer": "The review model gave no usable answer.",
+        "review.failed_reviewer": "Independent review incomplete ({reviewer}). {reason}",
         "review.stable.clean": "Last review of the settled version: nothing blocks.",
         "review.stable.blocking": "Last review of the settled version: {blocking} must be fixed.",
         "item.green": "Check {key} is met.",
@@ -127,6 +132,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "tiếp theo.",
         "review.blocking": "Rà soát lần {round}: {findings} nhận xét, trong đó {blocking} điểm "
         "cần sửa trước khi đi tiếp.",
+        "review.incomplete": "Rà soát độc lập chưa nhận đủ phản hồi.",
+        "review.unavailable": "Lỗi nhà cung cấp.",
+        "review.timeout": "Đã hết hạn rà soát.",
+        "review.no_answer": "Mô hình rà soát chưa đưa ra câu trả lời dùng được.",
+        "review.failed_reviewer": "Rà soát độc lập chưa hoàn tất ({reviewer}). {reason}",
         "review.stable.clean": "Rà soát lần cuối khi bản đã ổn định: không có điểm nào chặn.",
         "review.stable.blocking": "Rà soát lần cuối khi bản đã ổn định: còn {blocking} điểm cần "
         "sửa.",

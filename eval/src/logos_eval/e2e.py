@@ -287,7 +287,7 @@ class Platform:
         self,
         project_id: str,
         version_id: str,
-        problem: str,
+        problem: str | None,
         domains: list[str],
         validation_version_id: str | None = None,
         mode: str = "light",
@@ -297,12 +297,13 @@ class Platform:
     ) -> dict[str, Any]:
         body = {
             "pipeline": pipeline,
-            "problem": problem,
             "intent": intent or INTENT,
             "dataset_version_id": version_id,
             "domains": domains,
             "interaction_mode": mode,
         }
+        if problem is not None:
+            body["problem"] = problem
         if documentation_file_ids:
             body["documentation_file_ids"] = documentation_file_ids
         if validation_version_id is not None:
@@ -542,7 +543,7 @@ def offered_ids(selection: dict[str, Any]) -> dict[str, list[str]]:
 
 @dataclass
 class Config:
-    problem: str = DEFAULT_PROBLEM
+    problem: str | None = DEFAULT_PROBLEM
     domains: list[str] = field(default_factory=list)
     limit_seconds: float = 3 * 3600
     poll_seconds: float = 10.0

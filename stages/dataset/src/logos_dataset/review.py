@@ -92,4 +92,14 @@ AUDITOR = object_guard(
     max_chars=MAX_CHARS,
     records=readable,
     addresses=held,
+    # The auditor returns quoted findings or a read request. Give a transient failure one retry,
+    # and share a wall-clock limit across all reads and answers in this review.
+    call_options={
+        "max_output_tokens": 8192,
+        "reasoning_effort": "low",
+        "max_attempts": 2,
+        "deadline_sec": 60,
+    },
+    outage_as_gap=True,
+    review_deadline_sec=110,
 )

@@ -288,10 +288,13 @@ def test_the_zero_count_of_a_column_reaches_the_agent_unless_it_names_few_rows(
     assert seen["n_valid"] is not None  # positive control: the filled rows stay shown
 
 
-def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path):
-    ctx, ws = prepared(tmp_path, away=True)
-    mapped(ctx, ws)
-    column = next(c for c in question_columns(ws) if _numeric(ws, c))
+@pytest.mark.parametrize("open_case", [False, True])
+def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path, open_case):
+    kind = "explore_dataset" if open_case else "explain"
+    ctx, ws = prepared(tmp_path, away=True, kind=kind)
+    if not open_case:
+        mapped(ctx, ws)
+    column = "YearsCode" if open_case else next(c for c in question_columns(ws) if _numeric(ws, c))
     card = copy.deepcopy(ws.get("data_card"))
     held = next(v for v in card["variables"] if v["name"] == column)
     held["measure"], held["summary"]["n_distinct"] = "scale", 9

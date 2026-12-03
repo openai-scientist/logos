@@ -435,11 +435,15 @@ def question_map_draft(ws: Workspace) -> str:
     if is_exploring(ws):
         return ""
     if not question_rows(ws):
-        requirements = (ws.get(MAP_DRAFT) or {}).get("requirements")
+        held = ws.get(MAP_DRAFT) or {}
+        requirements = held.get("requirements")
         question = str((ws.get("intent") or {}).get("objective") or "").strip()
         if not requirements or not question:
             return ""
         draft = {"question": question, "requirements": requirements}
+        if reading := held.get("reading"):
+            draft.update(reading)
+            draft["question"] = reading.get("question") or question
         return "map_question " + json.dumps(draft, ensure_ascii=False)
     column = _mapped_outcome(ws)
     if (

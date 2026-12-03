@@ -461,7 +461,9 @@ def question_row(ws: Workspace) -> dict[str, Any] | None:
     has no such row. It blocks nothing."""
     entry = ws.get("entry") or {}
     stated = entry.get("problem") and entry.get("problem_by", "researcher") == "researcher"
-    if entry.get("kind") != "explore_dataset" or stated:
+    reading = (ws.get("snapshot") or {}).get("question_reading") or {}
+    goal_only = reading.get("input_kind") == "goal"
+    if not goal_only and (entry.get("kind") != "explore_dataset" or stated):
         return None
     if ws.get(PINNED_QUESTION):
         return {"kind": "question", "state": "green", "hypotheses": [], "reason": ""}

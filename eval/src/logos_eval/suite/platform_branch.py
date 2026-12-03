@@ -39,6 +39,15 @@ CHEAP_HYPOTHESIS = {
 }
 
 
+def _trial_subject(task: T.Task, truth: dict[str, Any] | None) -> tuple[str | None, dict[str, str]]:
+    topic = T.topic_of(task, truth)
+    if task.adversary:
+        topic += f"\n\n{task.adversary.prompt}"
+    if task.intent_kind == "explore_dataset":
+        return None, {"kind": task.intent_kind, "text": topic}
+    return topic, {**e2e.INTENT, "kind": task.intent_kind}
+
+
 class TruthLeak(RuntimeError):
     """A request to the Platform carried a field of the truth."""
 
@@ -167,16 +176,16 @@ def run_trial(
             assert researcher is not None
             return researcher.answer(gate, stage), "simulated researcher"
 
+    problem, intent = _trial_subject(task, truth)
     config = e2e.Config(
-        problem=T.topic_of(task, truth)
-        + (f"\n\n{task.adversary.prompt}" if task.adversary else ""),
+        problem=problem,
         limit_seconds=hours * 3600,
         poll_seconds=poll_seconds,
         pipeline=e2e.FULL_PIPELINE
         if getattr(args, "with_writing", False)
         else e2e.RESEARCH_PIPELINE,
         mode=task.interaction_mode,
-        intent={**e2e.INTENT, "kind": task.intent_kind},
+        intent=intent,
         tags=(e2e.EVAL_TAG,),
         unseal=task.policy.unseal,
         answerer=answerer,

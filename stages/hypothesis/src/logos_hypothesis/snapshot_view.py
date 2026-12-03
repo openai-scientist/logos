@@ -181,6 +181,10 @@ def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
         "question_map": [_question_row(row) for row in snapshot.get("question_map") or []],
         "table_limits": list(snapshot.get("table_limits") or []),
     }
+    if reading := snapshot.get("question_reading"):
+        view["question_reading"] = reading
+    if audit := snapshot.get("dataset_review"):
+        view["dataset_review"] = audit
     if pairs := snapshot.get("pair_fitness"):
         view["pair_fitness"] = [_pair_row(row) for row in pairs if isinstance(row, dict)]
     if found := snapshot.get("findings"):

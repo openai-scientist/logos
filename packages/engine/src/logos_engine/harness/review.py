@@ -286,6 +286,7 @@ async def _rounds(
         seen_facts |= {f.computed_fact for f in found if f.computed_fact is not None}
         blocking = list(pending)
         ms = round((time.monotonic() - round_started) * 1000)
+        incomplete = bool(ws.get(REVIEWERS_FAILED))
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -293,15 +294,22 @@ async def _rounds(
                 "round": round_no,
                 "findings": len(found),
                 "blocking": len(blocking),
+                "review_complete": not incomplete,
                 "ms": ms,
             },
-            summary=narrate(
-                ctx,
-                "review.blocking" if blocking else "review.clean",
-                f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
-                round=round_no,
-                findings=len(found),
-                blocking=len(blocking),
+            summary=(
+                narrate(
+                    ctx, "review.incomplete", "The independent review did not receive every answer."
+                )
+                if incomplete
+                else narrate(
+                    ctx,
+                    "review.blocking" if blocking else "review.clean",
+                    f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
+                    round=round_no,
+                    findings=len(found),
+                    blocking=len(blocking),
+                )
             ),
         )
         if not blocking:
@@ -421,6 +429,19 @@ def short_text(text: str, limit: int) -> str:
     head = line[: limit - 3]
     end = max(head.rfind(mark) for mark in (". ", "? ", "! "))
     return head[: end + 1] if end > 0 else head.rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
+def review_failure_lines(host: Any, failed: dict[str, str]) -> list[str]:
+    return [
+        narrate(
+            host,
+            "review.failed_reviewer",
+            f"Independent review incomplete ({name}). {why}",
+            reviewer=name,
+            reason=why,
+        )
+        for name, why in failed.items()
+    ]
 
 
 def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:

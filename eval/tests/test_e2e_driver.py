@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,8 @@ import pytest
 
 from logos_eval import e2e
 from logos_eval.env import ModelEnv, RunEnv
+from logos_eval.suite import tasks
+from logos_eval.suite.platform_branch import _trial_subject
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "so2025"
 KEY = "sk-test-secret-key-0001"
@@ -474,6 +477,22 @@ def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_t
     assert run_body["interaction_mode"] == "light"
     written = "".join(p.read_text(encoding="utf-8") for p in out.rglob("*.json*") if p.is_file())
     assert KEY not in written and "sk-other-key" not in written and "oa-key" not in written
+
+
+@pytest.mark.parametrize("kind", ["explore_dataset", "test"])
+def test_trial_sends_the_open_goal_or_the_stated_question_in_its_own_field(tmp_path, kind):
+    text = "Understand how the clinic data can inform the next investigation."
+    task = replace(tasks.TASKS[0], topic=text, intent_kind=kind)
+    problem, intent = _trial_subject(task, None)
+    fake = FakePlatform()
+    run_flow(fake, tmp_path, problem=problem, intent=intent)
+    body = fake.bodies["POST /projects/p1/runs"]
+    assert body["intent"]["kind"] == kind
+    if kind == "explore_dataset":
+        assert body["intent"]["text"] == text
+        assert body.get("problem") is None
+    else:
+        assert body["problem"] == text
 
 
 def test_e2e_driver_reports_the_stage_code_and_message_of_a_failed_stage(

@@ -473,7 +473,12 @@ def _review_lines(ws: Workspace) -> list[str]:
     lines = end_of_stage_lines(ws)
     if not lines:
         return lines
-    return [*lines, *provenance_words.review_lines(ws), *leads.review_lines(ws)]
+    return [
+        *handoff.audit_gap_lines(ws),
+        *lines,
+        *provenance_words.review_lines(ws),
+        *leads.review_lines(ws),
+    ]
 
 
 def _table_limits(ws: Workspace) -> list[str]:

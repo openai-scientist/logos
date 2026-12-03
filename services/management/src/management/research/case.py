@@ -338,13 +338,18 @@ REDONE_REASON = (
 #: Why the Platform amended a settled case itself: the hypothesis stage pinned its question.
 PINNED_REASON = "The hypothesis stage pinned the question of a run that began without one."
 OPEN_REASON = "The accepted hypothesis set leaves the question open."
+REFINED_REASON = "The researcher approved a question refined in the hypothesis set."
 
 
-def restate_problem(run, problem: Problem | None, reason: str = REDONE_REASON) -> Amendment | None:
+def restate_problem(
+    run, problem: Problem | None, reason: str = REDONE_REASON, *, approved: bool = False
+) -> Amendment | None:
     """A settled case takes a new problem as a disclosed amendment (the dataset stage redone, or
     the hypothesis stage's pinned question); None when the problem did not change."""
     case = load(run)
-    if case.problem == problem or (case.problem and case.problem.source == "researcher"):
+    if case.problem == problem or (
+        case.problem and case.problem.source == "researcher" and not approved
+    ):
         return None
     amendment = Amendment(
         version=case.version + 1, fields=["problem"], reason=reason, at=datetime.now(UTC)
@@ -499,13 +504,26 @@ async def pinned_question(db, app_state, stage_run) -> tuple[ResearchQuestion | 
         return None, f"the question of the set could not be read: {type(error).__name__}"
 
 
-def pin_problem(run, question: ResearchQuestion | None) -> Amendment | None:
+def pin_problem(
+    run, question: ResearchQuestion | None, *, approved_refinement: bool = False
+) -> Amendment | None:
     """Apply the accepted set's question, clearing a prior pin when the new set leaves it open."""
+    previous = load(run).problem
     if question is None:
-        previous = load(run).problem
-        if previous is None or previous.source != "hypothesis_proposed":
+        if previous is None or previous.source != "hypothesis_proposed" or previous.original_text:
             return None
         return restate_problem(run, None, OPEN_REASON)
+    if previous and (previous.source == "researcher" or previous.original_text):
+        if not approved_refinement or question.refines != previous.text or not question.reason:
+            return None
+        problem = Problem(
+            text=question.text,
+            source="hypothesis_proposed",
+            original_text=previous.original_text or previous.text,
+        )
+        return restate_problem(run, problem, REFINED_REASON, approved=True)
+    if question.refines:
+        return None
     problem = Problem(text=question.text, source="hypothesis_proposed")
     return restate_problem(run, problem, PINNED_REASON)
 
@@ -549,6 +567,8 @@ def amend(run, changes: dict, reason: str) -> Amendment:
     for name, value in changes.items():
         if name == "problem":
             data["problem"] = {"text": value, "source": "researcher"}
+            if case.problem and case.problem.original_text:
+                data["problem"]["original_text"] = case.problem.original_text
         elif name in CHARTER_FIELDS:
             charter[name] = value
         else:
