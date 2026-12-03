@@ -9,12 +9,15 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime
+from time import perf_counter
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import update
 
+from management.core.telemetry import emit
 from management.research.model_gateway import (
     EXPLORE_ROLE,
     GATEWAY_PATH,
@@ -41,6 +44,20 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     kind = "invalid_request_error" if status < 500 else "api_error"
     return JSONResponse(
         status_code=status, content={"error": {"message": message, "type": kind, "code": code}}
+    )
+
+
+def _observe_provider(base_url: str, model: str, status: int, started: float) -> None:
+    try:
+        hostname = urlsplit(base_url).hostname
+    except ValueError:
+        hostname = None
+    emit(
+        "provider.request.completed" if 200 <= status < 300 else "provider.request.failed",
+        provider_id=hostname,
+        status_code=status,
+        duration_ms=(perf_counter() - started) * 1000,
+        attributes={"model": model},
     )
 
 
@@ -74,6 +91,7 @@ async def chat_completions(role: str, request: Request) -> Response:
     key = config.api_key.get_secret_value() if config.api_key else ""
     url = config.base_url.rstrip("/") + "/chat/completions"
     client = provider_client(app_state, app_state.settings)
+    started = perf_counter()
     try:
         call = asyncio.ensure_future(
             client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
@@ -91,11 +109,14 @@ async def chat_completions(role: str, request: Request) -> Response:
         finally:
             untrack_call(app_state, tracked, call)
     except httpx.TimeoutException:
+        _observe_provider(config.base_url, config.model, 504, started)
         return _error(504, "provider_timeout", "The model provider did not answer in time")
     except httpx.RequestError as exc:
+        _observe_provider(config.base_url, config.model, 502, started)
         logger.warning("model provider unreachable: %s", type(exc).__name__)
         return _error(502, "provider_unreachable", "The model provider could not be reached")
 
+    _observe_provider(config.base_url, config.model, upstream.status_code, started)
     async with app_state.session_factory() as db:
         over = await book_call(
             db, lease_id, response_usage(upstream) if upstream.is_success else None

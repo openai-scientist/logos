@@ -61,6 +61,7 @@ from management.authority.service import digest_of, lock_needs_review
 from management.authority.service import record_decision as record_authority
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
+from management.datasets.approval_state import ensure_dataset_approved
 from management.datasets.dataset_ingest import dataset_download_path
 from management.datasets.governance import versions_allowed
 from management.datasets.models import Dataset, DatasetVersion
@@ -286,6 +287,9 @@ async def start_research_run(
     if not pipeline:
         raise APIError(422, "PIPELINE_NOT_FOUND", "Unknown pipeline")
     ensure_writable_project(project)
+    for version in (dataset_version, validation_version):
+        if version is not None:
+            await ensure_dataset_approved(db, version.dataset_id)
     await lock_project_scope(db, project.id)
     if await db.scalar(
         select(ResearchRun.id).where(ResearchRun.project_id == project.id, active_run_filter())
