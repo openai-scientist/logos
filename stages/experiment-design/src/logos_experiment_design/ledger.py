@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from itertools import product
 from typing import Any
 
+from logos_analysis.code_reading import read_code
 from logos_analysis.rivals import LOWERS_KIND, is_unmeasured
 from logos_contract import EXPERIMENT_DESIGN_DECISIONS
 from logos_contract.artifacts import carried_from
@@ -22,6 +23,7 @@ from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
     ASSIGNMENT_BY_MEASURED,
+    CHOSEN_EXPLORATION_ONLY,
     CODE_ADDED_SUFFIX,
     COLUMN_TIME,
     COVARIATE_ROLE,
@@ -57,6 +59,7 @@ from logos_engine.decisions import (
 from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
+from logos_experiment_design import chosen as selected
 from logos_experiment_design.workspace import (
     dataset_timeline,
     dated_before,
@@ -71,7 +74,7 @@ logger = logging.getLogger("logos_experiment_design.ledger")
 
 STAGE = "experiment_design"
 #: The records of a design a researcher may object to, by kind, each on the hypothesis.
-PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN)
+PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN, "analysis", "estimand")
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
@@ -92,6 +95,7 @@ CODE_SET = (
 #: An order (``column_time``) is about one exposure, so it is taken only for the exposures of this
 #: run's hypotheses (``earlier_orders``).
 CARRIED_KINDS = (
+    CHOSEN_EXPLORATION_ONLY,
     MARGIN,
     STUDENT_FORECAST,
     EXPOSURE_FORM,
@@ -899,6 +903,7 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid))
     _family(ws, hid, program)
     _margin(ws, hid)
+    _anchors(ws, hid, program)
 
 
 def approved_set(ws: Workspace, hid: str) -> list[str] | None:
@@ -924,6 +929,51 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
     )
     known = variables_of(ws)
     return [str(c) for c in dict.fromkeys([*found.value, *extra]) if c in known]
+
+
+#: The fields of the estimand a finding about the estimated quantity bears on.
+_ESTIMAND_FIELDS = ("population", "exposure", "outcome", "summary_measure", "effect_measure")
+
+
+def _anchors(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
+    """The records ``analysis:<hid>`` (the program and the contrast it computes) and
+    ``estimand:<hid>`` (the quantity it estimates), so a review finding about either has a record
+    to bear on and reads ``changed`` once the program or the estimand is replaced."""
+    from logos_contract.artifacts import IndexedExperiment  # noqa: PLC0415
+
+    from logos_experiment_design import programs  # noqa: PLC0415
+
+    sha = programs.sha(IndexedExperiment.model_validate(program))
+    _part(
+        ws,
+        "analysis",
+        hid,
+        {"program_sha256": sha[:12], "contrast": _form_words(program)},
+        "code",
+        "the program this hypothesis is tested with and the contrast it computes",
+    )
+    estimand = mapping(ws, "estimands").get(hid)
+    if estimand:
+        value = {k: estimand[k] for k in _ESTIMAND_FIELDS if estimand.get(k)}
+        _part(ws, "estimand", hid, value, "code", "the quantity the plan estimates")
+    for node in selected.findings_for(ws, hid, include_exploratory=True):
+        method = node.get("method") or {}
+        if method.get("approach") != selected.CODE:
+            continue
+        code = method.get("code") or ""
+        aid = selected.analysis_id(hid, node["node_id"])
+        _part(
+            ws,
+            "analysis",
+            aid,
+            {
+                "node_id": node["node_id"],
+                "code_sha256": selected.code_digest(code),
+                "returns": read_code(code),
+            },
+            "code",
+            "the code and returned quantity of the chosen finding",
+        )
 
 
 def approve_adjustments(ws: Workspace) -> None:
@@ -1084,10 +1134,15 @@ def plan_records(ws: Workspace, columns: Sequence[str] = ()) -> list[dict[str, A
     for h in hypotheses_of(ws):
         hid = h["id"]
         found += [r for kind in PLAN_KINDS if (r := in_force(held, kind, hid)) is not None]
+        for node in selected.findings_for(ws, hid, include_exploratory=True):
+            aid = selected.analysis_id(hid, node["node_id"])
+            if (r := in_force(held, "analysis", aid)) is not None:
+                found.append(r)
         order += (mapping(ws, "programs").get(hid) or {}).get("covariates") or []
     for column in dict.fromkeys([*order, *columns]):
         if (r := in_force(held, COLUMN_TIME, column)) is not None:
             found.append(r)
+    exploratory = selected.exploratory_findings(ws)
     return [
         {
             "id": r.id,
@@ -1097,6 +1152,7 @@ def plan_records(ws: Workspace, columns: Sequence[str] = ()) -> list[dict[str, A
             "by": r.by,
             "status": r.status,
             "reason": r.reason,
+            **({"exploration_only": exploratory[r.subject]} if r.subject in exploratory else {}),
         }
         for r in found
     ]

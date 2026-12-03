@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from logos_experiment_design import covariates, items, ledger, programs
 from logos_experiment_design import plan as plan_module
+from logos_experiment_design.chosen import code_gate_lines, exploratory_findings
 from logos_experiment_design.chosen import lock_lines as chosen_lock_lines
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.lock_words import say
@@ -37,7 +38,7 @@ from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
 from logos_experiment_design.tools.decision import margin_source_words
 from logos_experiment_design.tools.own_question import considered_lines, own_question_lines
-from logos_experiment_design.workbench import choices, outlook, risks
+from logos_experiment_design.workbench import choices, facts, outlook, risks
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import (
     ALL_ROWS,
@@ -591,6 +592,8 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     chosen = choices.choice_lines(ws)
     foreseen = outlook.lines(ws)
     parts = [
+        # what code computed on the exploration rows leads: the researcher reads the same numbers
+        facts.head(ws).rstrip(),
         # the open decision leads: the foreseen claim, then each premise it rests on
         "\n".join([say("likely_head", lang), *foreseen]) if foreseen else "",
         premise_words(ws),
@@ -658,6 +661,7 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
     rows = exploration_rows(ws)
     lang = ws.ctx.language
     lines = [say("locks_first", lang), say("directions_head", lang)]
+    lines.extend(risks.risk_lines(ws))
     for h in hypotheses[:_GATE_HYPOTHESES]:
         hid = h["id"]
         family = (mapping(ws, "programs").get(hid) or {}).get("family") or say("no_model", lang)
@@ -674,6 +678,7 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
                 forks=say("forks", lang, n=forks, s="s" if forks != 1 else "") if forks else "",
             )
         )
+        lines.extend(facts.estimate_lines(ws, hid))
     if len(hypotheses) > _GATE_HYPOTHESES:
         lines.append(say("more_questions", lang, n=len(hypotheses) - _GATE_HYPOTHESES))
     lines.append(
@@ -817,6 +822,8 @@ def confirm_words(ws: Workspace, explanation: str = "", again: str = "") -> str:
         # a spent partition already says what the researcher chooses, and no lock is offered
         *([] if _spent_for_lock(ws) else [say("you_decide", lang)]),
     ]
+    lines.extend(code_gate_lines(ws))
+    lines.extend(risks.risk_lines(ws))
     if again:
         lines.append(again)
     lines.append(_prior_look_words(ws))
@@ -920,8 +927,13 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     elif reason := mediated_refusal(ctx, ws) or described.refusal(ctx, ws):
         return refuse(reason)
     said = answer_text()
+    exploration = exploratory_findings(ws)
     if reason := folded.apply(ctx, ws, said):
         return refuse(reason)
+    if exploratory_findings(ws) != exploration:
+        return refuse(
+            "The chosen analysis stays exploratory. Ask the researcher to lock the revised plan."
+        )
     # the lines that changed a part are not an objection and not the teach-back sentence
     said = folded.without_lines(said)
     if said and (named := ledger.object_to(ws, said)):
@@ -981,7 +993,10 @@ def lock_records(_args: Any) -> dict[str, Any]:
     ws = current_workspace()
     if ws.get("lock") is None:
         ledger.sync_all(ws)
-    return {"records": ledger.plan_records(ws, order_columns(ws)[0])}
+    return {
+        "records": ledger.plan_records(ws, order_columns(ws)[0]),
+        "review_findings": risks.open_findings(ws),
+    }
 
 
 def record_objection(ctx: RunContext, _args: Any, text: str) -> dict[str, Any] | None:

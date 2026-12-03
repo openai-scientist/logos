@@ -21,7 +21,7 @@ from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, current_workspace, object_guard
 
 from logos_experiment_design.chosen import method_of
-from logos_experiment_design.ledger import records
+from logos_experiment_design.ledger import records, sync_all
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.lock import LOCK_PLAN
 from logos_experiment_design.workspace import (
@@ -37,6 +37,8 @@ OBJECT = "plan"
 #: The most characters of the plan the reviewer is shown; the parts it judges come first.
 MAX_CHARS = 60_000
 DUTY = (
+    "For a chosen node's own code, cite its node-specific analysis record and check which "
+    "quantity the code returns. "
     "Check that each estimand matches its hypothesis statement (population, exposure contrast, "
     "outcome, summary measure); that the adjustment set of the causal diagram fits the "
     "confounders the plan states and adjusts for no collider or mediator; that the time zero of "
@@ -191,6 +193,8 @@ def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     the reviewers can judge it before the lock question. It never refuses."""
     if action.name == LOCK_PLAN:
         ws = current_workspace()
+        if ws.get("lock") is None:
+            sync_all(ws)
         plan = reviewed(ws)
         if ws.get(OBJECT) != plan:
             ws.put(OBJECT, plan, Actor.code)

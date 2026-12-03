@@ -18,10 +18,41 @@ PLAN_OBJECT = "plan"
 
 
 def open_findings(ws: Workspace) -> list[dict[str, Any]]:
-    """The blocking findings of the review of the current version of the plan that stay open:
-    each with its anchor (the field) and the scenario that fails."""
-    record = reviewed_record(ws, PLAN_OBJECT)
-    return list((record or {}).get("known_risks") or [])
+    """The findings of the review of the current version of the plan that stay open: the
+    blocking ones (each with its anchor, the field, and the scenario that fails) and every
+    confirmed finding the agent has not answered, each with whether a record answers it:
+    ``open, no record`` when the record it bears on holds no value (a finding about a part
+    nobody recorded), else ``open``."""
+    from logos_engine import decisions  # noqa: PLC0415
+
+    from logos_experiment_design.ledger import STAGE, records  # noqa: PLC0415
+
+    known = list(((reviewed_record(ws, PLAN_OBJECT)) or {}).get("known_risks") or [])
+    pending = [(r, c) for r, c in decisions.open_challenges(records(ws)) if c.stage == STAGE]
+    # each challenge, by its id, is one finding; a blocking finding of the review that says the
+    # same takes it over once, with its own field as the anchor
+    matched: dict[int, tuple[str, str]] = {}
+    added: list[dict[str, Any]] = []
+    for r, c in pending:
+        state_ = "open, no record" if r.reason == decisions.MISSING else "open"
+        same = (i for i, f in enumerate(known) if f["failure_scenario"] == c.issue)
+        at = next((i for i in same if i not in matched), None)
+        if at is not None:
+            matched[at] = (c.id, state_)
+        else:
+            added.append(
+                {"anchor": r.id, "failure_scenario": f"{c.issue} [{state_}]", "challenge": c.id}
+            )
+    return [
+        {
+            **f,
+            "failure_scenario": f"{f['failure_scenario']} [{matched[i][1]}]",
+            "challenge": matched[i][0],
+        }
+        if i in matched
+        else f
+        for i, f in enumerate(known)
+    ] + added
 
 
 def risk_lines(ws: Workspace) -> list[str]:
@@ -35,8 +66,12 @@ def record_gaps(ws: Workspace) -> None:
     """Make each open finding a gap of the plan, named ``review_finding_open``, with its field and
     its words; findings that are no longer open leave no gap."""
     state.drop_gaps(ws, state.REVIEW_FINDING_OPEN)
-    for risk in open_findings(ws):
-        state.add_gap(ws, state.REVIEW_FINDING_OPEN, risk["anchor"], risk["failure_scenario"])
+    shown: set[str] = set()
+    for i, risk in enumerate(open_findings(ws)):
+        anchor = risk["anchor"]
+        field = f"{anchor}.{risk.get('challenge') or i}" if anchor in shown else anchor
+        state.add_gap(ws, state.REVIEW_FINDING_OPEN, field, risk["failure_scenario"])
+        shown.add(anchor)
 
 
 #: The gaps of the parts the plan locks without; code records them again from state each time the

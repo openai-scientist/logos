@@ -100,6 +100,15 @@ def slope_partial_r2(
     return partial
 
 
+def _slope_reach(partial: float, df_den: int, alpha: float, two_sided: bool) -> float:
+    """The power at a partial R squared: the F test of one slope when two-sided, and the
+    one-sided t test (the same statistic, its sign kept) otherwise."""
+    if two_sided:
+        return f_test_power(partial, 1, df_den, alpha)
+    f2 = partial / (1.0 - partial)
+    return t_power(math.sqrt(f2 * (df_den + 2)), df_den, alpha, two_sided=False)
+
+
 def slope_power(
     slope: float,
     n: int,
@@ -109,21 +118,24 @@ def slope_power(
     sd_x: float,
     r2_x_covariates: float = 0.0,
     r2_y_covariates: float = 0.0,
+    two_sided: bool = True,
 ) -> float:
-    """The power of the F test of one regression slope (a continuous exposure) beside
+    """The power of the test of one regression slope (a continuous exposure) beside
     ``n_covariates`` covariates, from ``n`` rows at level ``alpha``. ``slope`` is in outcome units
     per exposure unit; ``sd_y`` and ``sd_x`` are the standard deviations of the outcome and the
     exposure, in the same units. ``r2_x_covariates`` (the R squared of the exposure on the
     covariates) and ``r2_y_covariates`` (the R squared of the outcome on the covariates) default to
-    0, the case of no covariate help. It is ``f_test_power`` at one numerator and ``n - n_covariates
-    - 2`` denominator degrees of freedom, the ``pwr.f2.test`` call with ``u = 1``, ``v = n -
-    n_covariates - 2`` and ``f2 = r2 / (1 - r2)`` for the partial R squared of ``slope_partial_r2``.
+    0, the case of no covariate help. Two-sided it is ``f_test_power`` at one numerator and ``n -
+    n_covariates - 2`` denominator degrees of freedom, the ``pwr.f2.test`` call with ``u = 1``,
+    ``v = n - n_covariates - 2`` and ``f2 = r2 / (1 - r2)`` for the partial R squared of
+    ``slope_partial_r2``; one-sided it is the t test of the same noncentrality, counting only an
+    estimate on the side of the slope's sign.
     """
     df_den = n - n_covariates - 2
     if df_den < 1:
         raise ValueError("too few rows for the slope and its covariates")
     partial = slope_partial_r2(slope, sd_y, sd_x, r2_x_covariates, r2_y_covariates)
-    return f_test_power(partial, 1, df_den, alpha)
+    return _slope_reach(partial, df_den, alpha, two_sided)
 
 
 def slope_mde(
@@ -135,8 +147,9 @@ def slope_mde(
     sd_x: float,
     r2_x_covariates: float = 0.0,
     r2_y_covariates: float = 0.0,
+    two_sided: bool = True,
 ) -> float | None:
-    """The smallest |slope|, in outcome units per exposure unit, the F test of ``slope_power``
+    """The smallest |slope|, in outcome units per exposure unit, the test of ``slope_power``
     detects with ``power``; the inverse of ``slope_power`` in the slope. ``None`` when ``power``
     does not exceed the level, so no slope is the smallest."""
     from scipy.optimize import brentq  # lazy: scipy dominates import time
@@ -147,7 +160,12 @@ def slope_mde(
     if df_den < 1:
         raise ValueError("too few rows for the slope and its covariates")
     partial = float(
-        brentq(lambda r2: f_test_power(r2, 1, df_den, alpha) - power, 1e-12, 1 - 1e-12, xtol=1e-14)
+        brentq(
+            lambda r2: _slope_reach(r2, df_den, alpha, two_sided) - power,
+            1e-12,
+            1 - 1e-12,
+            xtol=1e-14,
+        )
     )
     scale = sd_y**2 * (1 - r2_y_covariates) / (sd_x**2 * (1 - r2_x_covariates))
     return math.sqrt(partial * scale)

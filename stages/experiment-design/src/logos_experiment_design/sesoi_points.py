@@ -26,6 +26,7 @@ from logos_experiment_design.tools.decision import (
     literature_value,
 )
 from logos_experiment_design.workspace import (
+    diagnosis_alpha,
     limits_of,
     mapping,
     part_rows,
@@ -163,6 +164,40 @@ def _covariate_df(ws: Workspace, program: dict[str, Any]) -> tuple[int, str]:
     return total, note
 
 
+#: What the power says while the share of the exposure its covariates explain is not known.
+UPPER_BOUND = (
+    "the power shown is an optimistic upper bound under the other assumptions: "
+    "the exposure's spread left after "
+    "the covariates is smaller than the one used"
+)
+
+
+def _exposure_r2(ws: Workspace, hid: str) -> tuple[float, str]:
+    """The share of the exposure the covariates of the main program explain, as the data host
+    released it (0 with the reason when no release holds it): the standard error of the slope
+    rests on the exposure left once they are taken out, not on its marginal spread."""
+    from logos_experiment_design.plan import main_program  # noqa: PLC0415
+
+    program = main_program(ws, hid)
+    if program is None:
+        return 0.0, f"the main program is not built yet; {UPPER_BOUND}"
+    if not program.covariates:
+        return 0.0, "the program has no adjustment covariates"
+    args = releases.relations_args(ws, program.model_dump(mode="json"))
+    fit_args = args.get("exposure_fit") or {}
+    if set(fit_args.get("covariates") or []) != set(program.covariates):
+        return 0.0, f"the data host could not fit every adjustment covariate; {UPPER_BOUND}"
+    entry = releases.find_release(ws, args)
+    fit = (releases.answer_of(ws, entry["id"]).get("exposure_r2") or {}) if entry else {}
+    if fit.get("r2") is None:
+        return (
+            0.0,
+            f"how much of the exposure its covariates explain is not released yet; {UPPER_BOUND}",
+        )
+    parts = " and ".join(releases.released_parts(ws)) or "the unsplit table"
+    return float(fit["r2"]), f"released by the data host on {fit['n']} complete rows from {parts}"
+
+
 def _program_rows(ws: Workspace, hid: str) -> tuple[int | None, str]:
     """The confirmation rows the program of ``hid`` will use: the complete rows of the part, kept
     in the share its levels filter keeps of the rows the releases read when that is counted."""
@@ -203,6 +238,7 @@ def power_curve(
         if _metric(ws, hid) == "linear_coefficient"
     }
     limits = limits_of(ws)
+    alpha = diagnosis_alpha(ws, hid)
     reason = ""
     sd_y = sd_x = None
     if _metric(ws, hid) != "linear_coefficient" or exposure is None:
@@ -219,6 +255,8 @@ def power_curve(
         if not sd_y or not sd_x:
             reason = "the spread of the outcome or of the exposure is not released yet"
     covariates, df_note = _covariate_df(ws, program)
+    r2_x, r2_note = _exposure_r2(ws, hid) if not reason else (0.0, "")
+    # A one-term F test corresponds to a two-sided slope test. The rule reads direction separately.
     curve: list[dict[str, Any]] = []
     mde = None
     if not reason:
@@ -233,7 +271,15 @@ def power_curve(
             assert sd_y and sd_x
             try:
                 entry["power"] = float(
-                    slope_power(point["value"], int(rows), limits.alpha, covariates, sd_y, sd_x)
+                    slope_power(
+                        point["value"],
+                        int(rows),
+                        alpha,
+                        covariates,
+                        sd_y,
+                        sd_x,
+                        r2_x,
+                    )
                 )
             except ValueError as error:
                 entry["not_computed"] = str(error)
@@ -241,13 +287,21 @@ def power_curve(
     if not reason:
         assert sd_y and sd_x
         try:
-            mde = slope_mde(int(rows), limits.alpha, limits.min_power, covariates, sd_y, sd_x)
+            mde = slope_mde(
+                int(rows),
+                alpha,
+                limits.min_power,
+                covariates,
+                sd_y,
+                sd_x,
+                r2_x,
+            )
         except ValueError:
             mde = None
     return {
         "calculator": "slope_power",
         "n": int(rows) if rows else None,
-        "alpha": limits.alpha,
+        "alpha": alpha,
         "n_covariates": covariates,
         "test": "F test of one slope",
         "sided": "two",
@@ -258,10 +312,13 @@ def power_curve(
             "sd_y": sd_y,
             "sd_x": sd_x,
             "r2_y_covariates": 0.0,
-            "r2_x_covariates": 0.0,
-            "note": "the covariates are taken to explain none of the spread of the outcome and "
-            "none of the exposure, which is conservative for the first and generous for the "
-            "second",
+            "r2_x_covariates": r2_x,
+            "r2_x_note": r2_note,
+            "note": "the covariates are taken to explain none of the spread of the outcome, which "
+            "is conservative; the power rests on the exposure's spread left after the "
+            "covariates, by the share in r2_x_covariates (see r2_x_note). This model-based "
+            "approximation uses the first Holm cutoff and does not model robust or clustered "
+            "standard errors or the margin verdict",
         },
         "points": curve,
         **(

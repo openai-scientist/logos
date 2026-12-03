@@ -106,6 +106,33 @@ def test_the_slope_power_and_mde_match_the_f_test_of_the_partial_r2(
     assert f2_power == pytest.approx(0.8, abs=1e-8)  # the inverse lands on the target
 
 
+@pytest.mark.parametrize(
+    ("slope", "n", "covariates", "sd_y", "sd_x", "r2_x"),
+    [(0.8, 120, 3, 10.0, 4.0, 0.3), (0.25, 300, 5, 2.0, 1.5, 0.5), (0.25, 300, 5, 2.0, 1.5, 0.0)],
+)
+def test_a_one_sided_slope_power_matches_the_statsmodels_t_test_on_the_residual_exposure(
+    slope, n, covariates, sd_y, sd_x, r2_x
+):
+    """The standard error of the slope rests on the exposure left after its covariates: the
+    reference has the effect size of the slope over the residual spread, with the one-sided t
+    test of statsmodels (its sample size is the degrees of freedom plus one)."""
+    df_den = n - covariates - 2
+    residual_x = sd_x * math.sqrt(1 - r2_x)
+    f2 = (slope * residual_x / sd_y) ** 2 / (1 - (slope * residual_x / sd_y) ** 2)
+    effect = math.sqrt(f2 * (df_den + 2) / (df_den + 1))
+    reference = TTestPower().power(effect, df_den + 1, 0.05, alternative="larger")
+    got = slope_power(slope, n, 0.05, covariates, sd_y, sd_x, r2_x, two_sided=False)
+    assert got == pytest.approx(reference, abs=1e-8)
+    # the exposure's own spread would have given a smaller power than the residual one: a control
+    # that the covariates' share is read
+    if r2_x > 0:
+        assert slope_power(slope, n, 0.05, covariates, sd_y, sd_x, 0.0, two_sided=False) > got
+    found = slope_mde(n, 0.05, 0.8, covariates, sd_y, sd_x, r2_x, two_sided=False)
+    assert slope_power(found, n, 0.05, covariates, sd_y, sd_x, r2_x, two_sided=False) == (
+        pytest.approx(0.8, abs=1e-8)
+    )
+
+
 @pytest.mark.parametrize("two_sided", [True, False])
 def test_the_normal_power_matches_statsmodels_and_its_shift_inverts_it(two_sided):
     alternative = "two-sided" if two_sided else "larger"

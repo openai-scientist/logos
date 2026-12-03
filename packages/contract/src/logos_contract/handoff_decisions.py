@@ -198,6 +198,7 @@ PRIOR_LOOK_SUBJECT = "data"
 # The kinds the design and execution stages write; the subject is a hypothesis id.
 #: The columns the main program adjusts for, a sorted list.
 ADJUSTMENT_SET = "adjustment_set"
+CHOSEN_EXPLORATION_ONLY = "chosen_exploration_only"
 #: The ending of the subject of the ``adjustment_set`` record of the columns code added to the set
 #: the researcher approved (``H1:+code``): code's, resting on the researcher's record of the set.
 CODE_ADDED_SUFFIX = ":+code"
@@ -253,6 +254,7 @@ RESEARCHER_DECISIONS: dict[str, str] = {
     "rows_kept": "plan",
     "exposure_form": "plan",
     "family": "plan",
+    CHOSEN_EXPLORATION_ONLY: "plan",
     "claim": "claim",
     "answer_selected": "claim",
     "next_step": "claim",

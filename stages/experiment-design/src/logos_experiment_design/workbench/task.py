@@ -14,7 +14,7 @@ from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
-from logos_experiment_design.workbench import choices
+from logos_experiment_design.workbench import choices, facts
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import exploring
 
@@ -149,4 +149,5 @@ def lock_task(ws: Workspace) -> str:
     """The task of the lock: what to judge, then what is open now."""
     lines = open_lines(ws)
     task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
-    return task + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"
+    open_now = "\n".join(lines) if lines else "- nothing"
+    return facts.head(ws) + task + "\nWhat is open now:\n" + open_now + "\n"

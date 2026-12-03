@@ -127,7 +127,9 @@ _ADDRESS_RULE = (
     "listed after the output (the decision the problem is in, or the one it rests on), or, when "
     "the decision is missing, as <kind>:<subject> of the premise that is missing (adjustment_set "
     "with a hypothesis id, covariate_role with exposure->outcome:column, or column_time with a "
-    "column). A finding that names no record is not confirmed."
+    "column). A finding about the analysis or the estimated quantity of a hypothesis names "
+    "analysis:<hypothesis id> or estimand:<hypothesis id>, not its adjustment set. A finding "
+    "that names no record is not confirmed."
 )
 
 

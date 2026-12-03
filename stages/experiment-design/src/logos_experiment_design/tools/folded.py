@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from logos_contract.handoff_decisions import MARGIN
+from logos_contract.handoff_decisions import CHOSEN_EXPLORATION_ONLY, MARGIN
 from logos_engine import typed_words
 from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
@@ -37,7 +37,7 @@ HEAD = (
     "note, for example 'margin H1: 0.3':"
 )
 _CANDIDATE = re.compile(
-    r"^\s*(margin|forecast|assignment|prior_look|floor)\b[^\n]*:",
+    r"^\s*(margin|forecast|assignment|prior_look|floor|exploration)\b[^\n]*:",
     re.IGNORECASE | re.MULTILINE,
 )
 #: ``floor G3: G1 G2`` (typed in Vietnamese as ``cột sàn G3: G1 G2``): the columns, measured
@@ -53,6 +53,7 @@ _PRIOR_LOOK = re.compile(r"^\s*prior_look\s*:\s*(yes|no|unknown)\s*$", re.IGNORE
 _PRIOR_SHOWN = {"not_recorded": "chưa khai báo", "recorded": "có", "none_seen": "chưa"}
 _ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", re.IGNORECASE)
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
+_EXPLORATION = re.compile(r"^\s*exploration\s+([\w.-]+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -232,11 +233,35 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
         return _by_measured(ws, assignment.group(1), line)
     if (looked := _PRIOR_LOOK.match(line)) is not None:
         return _prior_look(ws, looked.group(1).lower(), typed or line)
+    if (exploration := _EXPLORATION.match(line)) is not None:
+        aid, reason = exploration.groups()
+        record = next(
+            (
+                r for r in ledger.plan_records(ws)
+                if r["kind"] == "analysis" and r["subject"] == aid
+            ),
+            None,
+        )
+        code = record["value"].get("code_sha256") if record else None
+        if not code:
+            return f"names {aid}, which is not a chosen analysis with its own code"
+        if not ledger.write(
+            ws,
+            kind=CHOSEN_EXPLORATION_ONLY,
+            subject=aid,
+            value=code,
+            by="researcher",
+            reason=reason,
+            **_theirs(typed or line),
+        ):
+            return f"could not record the exploration choice for {aid}"
+        ledger.settle_objection(ws, "analysis", aid)
+        return None
     keyed = _KEYED.match(line)
     if keyed is None:
         return (
-            "is not 'margin H1: <number>', 'forecast H1: <number>', "
-            "'assignment: by_measured' or 'prior_look: yes|no|unknown'"
+            "is not 'margin H1: <number>', 'forecast H1: <number>', 'assignment: by_measured', "
+            "'prior_look: yes|no|unknown' or 'exploration <analysis id>: <reason>'"
         )
     key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
     if hid not in ids:

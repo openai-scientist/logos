@@ -2,7 +2,7 @@ import json
 
 import pytest
 from logos_contract.actions import PermissionPolicy, Presence, Preset
-from logos_contract.handoff_decisions import COVARIATE_ROLE
+from logos_contract.handoff_decisions import ADJUSTMENT_SET, COVARIATE_ROLE
 
 from logos_engine.agent import Reply, Usage
 from logos_engine.decisions import record
@@ -91,13 +91,28 @@ _ROLE = record(
     stage="design",
     reason="need is judged after the hours",
 )[0]
+# the plan holds a hypothesis H1: its adjustment set is recorded, so H1 names a hypothesis it holds
+_HELD = record(
+    _ROLE,
+    kind=ADJUSTMENT_SET,
+    subject="H1",
+    value=["need"],
+    by="code",
+    stage="design",
+    reason="the set of the plan",
+)[0]
 
 
 @pytest.mark.parametrize(
     ("named", "verdict"),
     [
         ("covariate_role:hours->score:need#1", Verification.confirmed),  # a record it holds
-        ("adjustment_set:H1", Verification.confirmed),  # a premise that is missing
+        ("adjustment_set:H9", Verification.confirmed),  # a premise that is missing
+        ("analysis:H1", Verification.confirmed),  # the analysis of a hypothesis the plan holds
+        ("estimand:H1", Verification.confirmed),  # the quantity it estimates
+        ("analysis:H9", Verification.rejected),  # no hypothesis H9 in the plan
+        ("estimand:H9", Verification.rejected),
+        ("analysis:", Verification.rejected),  # an anchor with no subject
         ("fitness:table#1", Verification.rejected),  # no such record
         ("H1", Verification.rejected),
         (None, Verification.rejected),
@@ -113,7 +128,7 @@ async def test_a_finding_that_names_no_known_record_is_refused(named, verdict):
         lambda ws: OBJECT,
         object_name="set",
         max_chars=10_000,
-        addresses=lambda ws: _ROLE,
+        addresses=lambda ws: _HELD,
     )
     with bound_workspace(ws):
         out = await review_loop(toy, "set", ws, [guard], no_fix, max_rounds=1)
