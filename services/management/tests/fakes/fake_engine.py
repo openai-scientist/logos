@@ -96,6 +96,8 @@ class FakeEngine:
         # The chosen question the fake `dataset` engine writes in its brief: {"text", "source"}.
         # Unset, it repeats the case's problem (researcher_refined), or proposes a question.
         self.brief_chosen: dict | None = None
+        # True: the `dataset` engine chooses no question and publishes no brief (an open case).
+        self.no_brief = False
         # Further (schema, bytes) artifacts the engine publishes with its primary one.
         self.extra_artifacts: list[tuple[str, bytes]] = []
         # The metadata the primary artifact carries (for example the stage's `signals`).
@@ -535,7 +537,7 @@ class FakeEngine:
     async def _upload_brief(self, engine_run_id: str) -> None:
         """The `dataset` engine leaves a brief with a chosen question when the researcher explores
         the dataset; for any other intent it publishes the data card only."""
-        if self.engine_key != "dataset" or engine_run_id in self._briefed:
+        if self.engine_key != "dataset" or self.no_brief or engine_run_id in self._briefed:
             return
         self._briefed.add(engine_run_id)
         case = self._requests[engine_run_id].inputs.params.get("case") or {}

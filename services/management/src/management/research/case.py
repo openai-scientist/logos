@@ -5,6 +5,7 @@ Every function here replaces the stored dict instead of editing it in place, so 
 the change.
 """
 
+import json
 import re
 from datetime import UTC, datetime
 from uuid import UUID
@@ -22,9 +23,9 @@ from logos_contract import (
     ResearchCase,
     Seal,
 )
-from logos_contract.artifacts import DATASET_BRIEF, DatasetBrief
-from logos_contract.case import MAX_REFERENCES, TEXT_MIN
-from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
+from logos_contract.artifacts import DATASET_BRIEF, DATASET_DATA_CARD, DatasetBrief
+from logos_contract.case import MAX_REFERENCES, TEXT_MAX, TEXT_MIN
+from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot, HypothesisSet, ResearchQuestion
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -419,32 +420,82 @@ def explores_dataset(run) -> bool:
     return load(run).intent.kind == IntentKind.explore_dataset
 
 
-async def problem_from_brief(db, app_state, stage_run) -> Problem:
-    """The problem the accepted dataset stage settled on, read from its newest brief.
+async def problem_from_brief(db, app_state, stage_run) -> Problem | None:
+    """The problem the accepted dataset stage settled on, read from its newest brief; None when
+    the stage chose no question, so the run stays open and the hypothesis stage forms one.
 
-    Raises 409 CASE_PROBLEM_MISSING when the brief is absent, unreadable or holds no chosen
-    question; the stage then stays completed and the researcher redoes it."""
+    Raises 409 CASE_PROBLEM_MISSING when the stage left neither a readable brief nor a data card,
+    or a brief that cannot be read; the stage then stays completed and the researcher redoes it."""
     artifact = await db.scalar(
         select(RunArtifact)
         .where(RunArtifact.stage_run_id == stage_run.id, RunArtifact.schema_id == DATASET_BRIEF)
         .order_by(RunArtifact.version.desc())
         .limit(1)
     )
+    if artifact is None:
+        card = await db.scalar(
+            select(RunArtifact.id)
+            .where(
+                RunArtifact.stage_run_id == stage_run.id,
+                RunArtifact.schema_id == DATASET_DATA_CARD,
+            )
+            .limit(1)
+        )
+        if card is not None:
+            return None  # a valid snapshot with no chosen question: the open case
+        raise APIError(
+            409,
+            "CASE_PROBLEM_MISSING",
+            "The dataset stage left neither a chosen question nor a data card, so there is "
+            "nothing to build the research on. Redo the dataset stage, then accept it.",
+        )
     try:
-        if artifact is None:
-            raise ValueError("no brief")
         body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
         chosen = DatasetBrief.model_validate_json(body).chosen
         if chosen is None:
-            raise ValueError("no chosen question")
+            return None
         return Problem(text=chosen.text, source=_PROBLEM_SOURCE[chosen.source])
     except (OSError, ValueError):  # pydantic's ValidationError is a ValueError
         raise APIError(
             409,
             "CASE_PROBLEM_MISSING",
-            "The dataset stage left no chosen question, so the research problem is unknown. "
-            "Pick a question at the dataset gate, or redo the dataset stage, then accept it.",
+            "The dataset stage left a brief that cannot be read, so the research problem is "
+            "unknown. Redo the dataset stage, then accept it.",
         ) from None
+
+
+async def pinned_question(db, app_state, stage_run) -> ResearchQuestion | None:
+    """The question the stage pinned in its newest hypothesis set; None when it has no set, the
+    set cannot be read, or the stage pinned none."""
+    artifact = await db.scalar(
+        select(RunArtifact)
+        .where(
+            RunArtifact.stage_run_id == stage_run.id,
+            RunArtifact.schema_id == HANDOFF_SCHEMAS[HypothesisSet],
+        )
+        .order_by(RunArtifact.version.desc())
+        .limit(1)
+    )
+    if artifact is None:
+        return None
+    try:
+        body = b"".join([chunk async for chunk in app_state.file_store.open(artifact.storage_key)])
+        found = json.loads(body).get("question")
+        return None if found is None else ResearchQuestion.model_validate(found)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def pin_problem(run, question: ResearchQuestion) -> bool:
+    """Give an open case the question the hypothesis stage pinned and the researcher approved
+    with its set. False when the case already has a problem: a stated question is never replaced."""
+    case = load(run)
+    if case.problem is not None:
+        return False
+    source = "researcher" if question.proposed_by == "researcher" else "hypothesis_proposed"
+    problem = Problem(text=question.text.strip()[:TEXT_MAX], source=source)
+    _save(run, case.model_copy(update={"problem": problem, "version": case.version + 1}))
+    return True
 
 
 def _invalid(message: str) -> APIError:

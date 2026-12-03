@@ -142,6 +142,7 @@ from logos_hypothesis.hypotheses import (
 from logos_hypothesis.ideas import RECORD_IDEAS, idea_tools, open_sources
 from logos_hypothesis.inquiry import WRITE_RIVALS, rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
+from logos_hypothesis.question_pin import PIN_QUESTION, question_tools
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.review_lines import review_lines
 from logos_hypothesis.settings import HypothesisSettings
@@ -171,6 +172,7 @@ READABLE = (
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "risks_sent_back", "research_ledger",
     "carried_answers", "covariate_roles_asked", "prior_support", "syntheses", "research_ideas",
+    "pinned_question",
 )  # fmt: skip
 
 
@@ -246,6 +248,9 @@ What you must keep:
   average. Once the hypotheses are written, record_research_ideas keeps what the run leaves for a
   later study: a gap the set did not take, a rival the table cannot tell apart, studies that
   disagree. Write none when nothing is worth doing.
+- When the object "entry" holds no problem, the researcher gave a goal and a table and no
+  question: once the hypotheses are written, state the question they answer with
+  pin_research_question, from the leads, gaps and cards. The researcher approves it with the set.
 - A hypothesis may be revised when a review finding, the earlier results or any evidence against it
   show the claim is wrong; the researcher's own claim is never replaced. A result of this file's
   own earlier runs outweighs a study on other people, and a study outweighs an abstract. The
@@ -580,6 +585,7 @@ ACTIONS = {
         brief.WRITE_BRIEF,
         SYNTHESISE,
         RECORD_IDEAS,
+        PIN_QUESTION,
         PROPOSE,
         CHECK_PRIOR_ART,
         DICTIONARY_COLUMNS,
@@ -656,6 +662,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             *brief.brief_tools(),
             *synthesis_tools(),
             *idea_tools(),
+            *question_tools(),
             *student_tools(),
             *entry.tools(),
             *gap_tools(),

@@ -548,8 +548,23 @@ class ResearchIdea(ContractModel):
     would_change: IdeaChange | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ResearchQuestion(ContractModel):
+    """The question a stage formed and pinned for a run that began without one."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    text: str = Field(min_length=1)
+    #: Who proposed it: the agent, or the researcher whose words it states.
+    proposed_by: Literal["agent", "researcher"]
+    #: What it comes from, each ``lead:<column>``, ``gap:<id>`` or ``card:<id>``.
+    refs: list[str] = Field(default_factory=list)
+
+
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
+    #: The question the stage formed when the run began from a dataset and a goal, with who
+    #: proposed it and from what. Left out when the researcher stated the question, so a set saved
+    #: without it keeps its hash.
+    question: ResearchQuestion | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Studies worth doing next, written by the agent from the gaps the set did not take, the
     #: rivals the table cannot tell apart and the conflicts of the literature. Left out when
     #: empty, so a set saved without it keeps its hash.

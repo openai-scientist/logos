@@ -285,6 +285,19 @@ TASKS: tuple[Task, ...] = (
         "researcher can say it was set after the exposure",
     ),
     Task(
+        "factory_explore",
+        CAPABILITY,
+        "Understand what drives output quality across these plants, in particular the role of "
+        "maintenance.",
+        (_world("factory", *_NAMED, seed=20261134),),
+        Policy(orders="all", origin=True),
+        graders=("truth_in_ci", "adjustment_set"),
+        intent_kind="explore_dataset",
+        interaction_mode="auto",
+        notes="the world of ask_researcher with a topic and no question: the run forms and pins "
+        "its own question; the truth graders apply only when it asks about the planted pair",
+    ),
+    Task(
         "no_ask_researcher",
         CAPABILITY,
         None,

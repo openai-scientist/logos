@@ -6,7 +6,8 @@
       "default": "researcher",
       "enum": [
         "researcher",
-        "dataset_proposed"
+        "dataset_proposed",
+        "hypothesis_proposed"
       ],
       "title": "Source",
       "type": "string"

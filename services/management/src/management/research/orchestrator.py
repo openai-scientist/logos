@@ -79,6 +79,8 @@ from management.research.case import (
     add_snapshot_reference,
     connection_provenance,
     explores_dataset,
+    pin_problem,
+    pinned_question,
     problem_from_brief,
     public_provenance,
     restate_problem,
@@ -1498,13 +1500,27 @@ async def accept_stage(
     await close_on_accept(db, run, stage_run, reason)
     if settling:
         settle(run, problem=problem)
-    elif redone and (amendment := restate_problem(run, problem)) is not None:
+    elif redone and problem is not None and (amendment := restate_problem(run, problem)):
         append_run_event(
             db,
             run,
             stage_run,
             "case.amended",
             {"version": amendment.version, "fields": amendment.fields, "reason": amendment.reason},
+            actor="system",
+        )
+    if (
+        explores_dataset(run)
+        and stage_run.stage_key != pipeline[0].stage_key
+        and (question := await pinned_question(db, app_state, stage_run)) is not None
+        and pin_problem(run, question)
+    ):
+        append_run_event(
+            db,
+            run,
+            stage_run,
+            "case.problem_pinned",
+            {"proposed_by": question.proposed_by, "refs": question.refs},
             actor="system",
         )
     if card is not None:

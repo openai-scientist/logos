@@ -211,6 +211,69 @@ async def test_accepting_the_dataset_stage_cites_the_data_from_stated_fields_onl
         assert [e.payload["reason"] for e in events] == reasons
 
 
+CARD = {
+    "title": "Exam scores",
+    "n_rows": 2,
+    "n_columns": 1,
+    "source": {"filename": "d.csv", "format": "csv"},
+    "variables": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("card", "status", "problem"),
+    [
+        # the open case: a data card and no chosen question settles the case with no problem
+        (True, 200, None),
+        # control: neither a brief nor a data card is an honest refusal and the stage stays
+        (False, 409, "CASE_PROBLEM_MISSING"),
+    ],
+)
+async def test_an_exploring_run_without_a_chosen_question_is_open_not_refused(
+    env, card, status, problem
+):
+    harness, client, session, project, version, fakes = env
+    fakes["dataset"].no_brief = True
+    if card:
+        fakes["dataset"].extra_artifacts = [(DATASET_DATA_CARD, json.dumps(CARD).encode())]
+    run = (
+        await _start(client, session, project, dataset_version_id=version["id"], intent=EXPLORE)
+    ).json()["data"]
+    stage = await _stage_row(harness, "dataset")
+    await fakes["dataset"].open_review_gate(stage.engine_run_id)
+    base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
+    current = (await client.get(base)).json()["data"]["current_stage"]
+    stage_url = f"{base}/stages/{current['stage_run_id']}"
+    gate = current["open_gate"]["gate_id"]
+    await client.post(
+        f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=_headers(session)
+    )
+    accepted = await client.post(f"{stage_url}/accept", json={}, headers=_headers(session))
+    assert accepted.status_code == status, accepted.text
+    if status != 200:
+        assert accepted.json()["error"]["code"] == problem
+        return
+    case = (await client.get(base)).json()["data"]["case"]
+    assert (case["status"], case["problem"]) == ("settled", None)
+    # the hypothesis stage then pins its question; the approved set settles it as the problem
+    question = {
+        "text": "Which plant practices lift the share of passing units?",
+        "proposed_by": "agent",
+    }
+    fakes["hypothesis"].extra_artifacts = [
+        (
+            "hypothesis.set/v1",
+            json.dumps({"hypotheses": [{"id": "H1"}], "question": question}).encode(),
+        )
+    ]
+    await _finish_stage(harness, client, session, project, run, fakes, "hypothesis")
+    case = (await client.get(base)).json()["data"]["case"]
+    assert (case["problem"]["text"], case["problem"]["source"]) == (
+        question["text"],
+        "hypothesis_proposed",
+    )
+
+
 async def test_exploring_a_dataset_starts_the_dataset_stage_on_a_draft_case(env):
     harness, client, session, project, version, fakes = env
     response = await _start(
