@@ -36,22 +36,23 @@ def _estimate(entry: dict[str, Any], who: str) -> str:
     )
 
 
-def _estimates(ws: Workspace, hid: str) -> list[str]:
+def estimate_lines(ws: Workspace, hid: str) -> list[str]:
     """The estimate of each adjustment tried on the same exploration rows, the plan's own first;
     an adjustment that repeats one already shown is shown once."""
     first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
     program = mapping(ws, "programs").get(hid) or {}
     nothing = say("facts_nothing")
     lines = []
-    shown: set[tuple[str, ...]] = set()
+    shown: set[tuple[tuple[str, ...], int | None]] = set()
     if "estimate" in first:
         main = program.get("covariates") or []
-        shown.add(tuple(sorted(main)))
+        shown.add((tuple(sorted(main)), first.get("n_used")))
         lines.append(_estimate(first, say("facts_own", covs=", ".join(main) or nothing)))
     for tried in (ws.get(state.TRIED) or {}).get(hid) or []:
         held = tuple(sorted(tried.get("covariates") or []))
-        if tried.get("estimate") is not None and held not in shown:
-            shown.add(held)
+        key = (held, tried.get("n_used"))
+        if tried.get("estimate") is not None and key not in shown:
+            shown.add(key)
             lines.append(_estimate(tried, say("facts_tried", covs=", ".join(held) or nothing)))
     return lines
 
@@ -90,7 +91,7 @@ def head(ws: Workspace) -> str:
     for h in hypotheses_of(ws):
         hid = h["id"]
         parts = [
-            (say("facts_estimates"), _estimates(ws, hid)),
+            (say("facts_estimates"), estimate_lines(ws, hid)),
             (say("facts_support"), _support(ws, hid, h)),
             (say("facts_rivals"), _rivals(ws, hid, h)),
         ]

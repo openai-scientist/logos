@@ -95,7 +95,8 @@ def test_a_finding_on_the_analysis_or_estimand_stays_open_in_the_lock_and_its_ga
     assert [g["field"] for g in gaps] == ([f"{named}#1"] if attached else [])
 
 
-def test_a_fix_that_replaces_the_program_reads_changed_on_the_finding_about_the_analysis(tmp_path):
+@pytest.mark.parametrize("kind", ["analysis", "estimand"])
+def test_a_fix_marks_the_finding_on_that_part_changed(tmp_path, kind):
     from logos_engine import decisions
 
     from logos_experiment_design import ledger
@@ -104,22 +105,29 @@ def test_a_fix_that_replaces_the_program_reads_changed_on_the_finding_about_the_
     finding = {
         "verification": "confirmed",
         "severity": "major",
-        "anchor": "plan.hypotheses[0].program",
+        "anchor": f"plan.hypotheses[0].{kind}",
         "evidence": "the program compares the wrong groups",
         "failure_scenario": "the program tests another contrast than the one the plan states",
-        "record_id": "analysis:H1",
+        "record_id": f"{kind}:H1",
     }
     with bound_workspace(ws):
         assert decisions.attach_review(ws, [finding], ledger.STAGE)
         def states() -> list[str]:
             settled = decisions.follow_changes(ledger.records(ws))
-            return [c.state for r in settled if r.kind == "analysis" for c in r.challenges]
+            return [c.state for r in settled if r.kind == kind for c in r.challenges]
 
         ledger.sync(ws, "H1")  # positive control: the program is as it was, the finding is open
         assert states() == ["open"]
-        programs = mapping(ws, "programs")
-        assert programs["H1"]["covariates"]
-        put(ws, "programs", {**programs, "H1": {**programs["H1"], "covariates": []}}, Actor.code)
+        if kind == "analysis":
+            programs = mapping(ws, "programs")
+            assert programs["H1"]["covariates"]
+            put(ws, "programs", {**programs, "H1": {**programs["H1"], "covariates": []}}, Actor.code)
+        else:
+            estimands = mapping(ws, "estimands")
+            stated = estimands["H1"]
+            contrast = list(reversed(stated["exposure"]["contrast"]))
+            updated = {**stated, "exposure": {**stated["exposure"], "contrast": contrast}}
+            put(ws, "estimands", {**estimands, "H1": updated}, Actor.code)
         ledger.sync(ws, "H1")
         assert states() == ["changed"]
 
@@ -132,6 +140,57 @@ OWN_CODE = (
     "    est = fit.params['RemoteWork']\n"
     "    return {'value': est, 'n': len(df)}\n"
 )
+
+
+def test_a_chosen_code_finding_has_its_own_record_and_can_stay_exploratory(tmp_path):
+    from logos_engine import decisions
+
+    from logos_experiment_design import ledger
+
+    ctx, ws = _missing_parts(tmp_path)
+    method = {"approach": "code", "code": OWN_CODE, "code_sha256": "a" * 64, "imports": []}
+    node = {"node_id": "n04", "hypothesis_id": "H1", "line": "finding", "method": method}
+    subject = "H1-n04"
+    with bound_workspace(ws):
+        put(ws, "round", {**mapping(ws, "round"), "chosen": [node]}, Actor.code)
+        ledger.sync(ws, "H1")
+        rid = f"analysis:{subject}#1"
+        assert rid in {record["id"] for record in ledger.plan_records(ws)}
+        for i, evidence in enumerate(("fit.params['RemoteWork']", "JobSat ~ C(RemoteWork) + Age")):
+            assert decisions.attach_review(
+                ws,
+                [{
+                    "verification": "confirmed",
+                    "severity": "major",
+                    "anchor": "plan.hypotheses[0].chosen_analyses[0]",
+                        "evidence": evidence,
+                    "failure_scenario": f"wrong contrast {i}",
+                    "record_id": rid,
+                }],
+                ledger.STAGE,
+            )
+        programs = mapping(ws, "programs")
+        updated = {**programs, "H1": {**programs["H1"], "covariates": []}}
+        put(ws, "programs", updated, Actor.code)
+        ledger.sync(ws, "H1")
+        open_ = decisions.open_challenges(ledger.records(ws))
+        assert [record.id for record, _ in open_] == [rid, rid]
+        primary = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+        assert [a["analysis_id"] for a in primary["chosen_analyses"]] == [subject]
+        put(ws, "programs", programs, Actor.code)
+
+    changed = world.lock(ctx, ws, said=f"exploration {subject}: repair the contrast")
+    assert "error" in changed and ws.get("lock") is None
+    assert ctx.uploads[-1][2]["decisions"][-1]["kind"] == "chosen_exploration_only"
+    assert world.lock(ctx, ws).get("ok")
+    with bound_workspace(ws):
+        sealed = assemble(ws)
+        primary = next(h for h in sealed.hypotheses if h["id"] == "H1")
+        assert not primary.get("chosen_analyses")
+        assert ("chosen_exploration_only", subject) in _gaps(ws)
+        assert {
+            g["field"] for g in sealed.open_gaps if g["kind"] == "review_finding_open"
+        } == {rid, f"{rid}.{open_[1][1].id}"}
 
 
 def test_the_lock_question_shows_what_the_own_code_of_a_chosen_finding_returns(tmp_path):

@@ -30,6 +30,7 @@ from logos_contract.artifacts.project import RequestKind, RequestState, RequestT
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
+    CHOSEN_EXPLORATION_ONLY,
     CODE_ADDED_SUFFIX,
     COLUMN_MEANING,
     COLUMN_MEASURE,
@@ -108,6 +109,7 @@ SETTLED_KINDS = (
     ASSIGNMENT,
     UNMEASURED_CAUSE,
     ADJUSTMENT_SET,
+    CHOSEN_EXPLORATION_ONLY,
 )
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")

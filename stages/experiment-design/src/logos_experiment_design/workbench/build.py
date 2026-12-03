@@ -666,16 +666,14 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
 
 
-def _refresh_power(ws: Workspace, hid: str) -> None:
-    """The power curve of the rule of ``hid`` again, once the diagnosis' release holds how much of
-    the exposure the covariates explain: the rule was built before that release existed, so its
-    curve was computed without it."""
+def refresh_power(ws: Workspace, hid: str) -> None:
+    """Refresh the rule's power after a change to its release or Holm cutoff."""
     from logos_experiment_design import sesoi_points  # noqa: PLC0415
 
     rule = mapping(ws, "decision_rules").get(hid)
-    if not rule or not rule.get("sesoi_range"):
+    if not rule:
         return
-    curve = sesoi_points.power_curve(ws, hid, rule["sesoi_range"], rule.get("sesoi"))
+    curve = sesoi_points.power_curve(ws, hid, rule.get("sesoi_range") or [], rule.get("sesoi"))
     if curve:
         put(
             ws,
@@ -727,7 +725,9 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
     program = main_program(ws, hid)
     assert program is not None
     args = releases.relations_args(ws, program.model_dump(mode="json"))
-    if reason := releases.release_missing(ctx, ws, [args]):
+    reason = releases.release_missing(ctx, ws, [args])
+    refresh_power(ws, hid)
+    if reason:
         state.add_gap(ws, "diagnosis_not_done", hid, say("twin_not_built", hid=hid, reason=reason))
         return None
     release = releases.find_release(ws, args)
@@ -1490,7 +1490,6 @@ def build_hypothesis(
     ledger.sync(ws, hid)
     made = _light_diagnosis(ctx, ws, hid)
     if made is not None:
-        _refresh_power(ws, hid)
         _first_answer(ctx, ws, hid, *made)
         _floor_line(ctx, ws, hid, row)
         _missing_codes_line(ctx, ws, hid, row)

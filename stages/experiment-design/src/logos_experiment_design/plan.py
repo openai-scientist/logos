@@ -19,6 +19,7 @@ from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_contract.handoff_decisions import (
+    CHOSEN_EXPLORATION_ONLY,
     Decision,
     unmeasured_causes,
 )
@@ -35,7 +36,7 @@ from logos_experiment_design import (
     programs,
     rival_tests,
 )
-from logos_experiment_design.chosen import INTENT_GAP, intent_limit
+from logos_experiment_design.chosen import INTENT_GAP, exploratory_findings, intent_limit
 from logos_experiment_design.chosen import analyses_of as chosen_analyses_of
 from logos_experiment_design.families import metric_of
 from logos_experiment_design.pairing import unpaired
@@ -838,6 +839,10 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         threat_readings=mapping(ws, bank_design.THREAT_READINGS),
         open_gaps=[
             *workbench.gaps_of(ws),
+            *(
+                {"kind": CHOSEN_EXPLORATION_ONLY, "field": aid, "text": reason}
+                for aid, reason in exploratory_findings(ws).items()
+            ),
             # what the plan owes the question asked and the bank's design of the study
             *(
                 {"kind": "question", "field": "question", "text": t}

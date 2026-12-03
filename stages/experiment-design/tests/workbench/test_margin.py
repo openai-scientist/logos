@@ -140,3 +140,50 @@ def test_the_power_curve_is_that_of_the_two_sided_test_even_for_a_signed_claim(t
     assert curve["points"][0]["power"] == pytest.approx(expected)
     # without the release of the exposure's R squared the power is an upper bound, and says so
     assert shown["r2_x_covariates"] == 0.0 and "upper bound" in shown["r2_x_note"]
+
+
+def test_the_plan_power_curve_uses_the_exposure_fit_after_refreshing_the_cohort(tmp_path):
+    import pytest
+    from logos_engine.harness import Actor, bound_workspace
+    from scipy.stats import f, ncf
+
+    from logos_experiment_design import sesoi_points
+    from logos_experiment_design.plan import assemble
+    from logos_experiment_design.tools.aside import record_aside
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workspace import diagnosis_alpha, hypotheses_of, mapping, put
+
+    ws, programs = _slope_on_work_experience(tmp_path)
+    with bound_workspace(ws):
+        # Age and WorkExp covary in the data host's frame.
+        updated = {**programs, "H1": {**programs["H1"], "covariates": ["Age"]}}
+        put(ws, "programs", updated, Actor.code)
+        reference = sesoi_points.power_curve(ws, "H1", [{"id": "small", "value": 0.2}])
+        spread = reference["assumptions"]
+        slope = 2 * spread["sd_y"] / (spread["sd_x"] * reference["n"] ** 0.5)
+        points = [{"id": "small", "value": slope}]
+        before = sesoi_points.power_curve(ws, "H1", points)
+        assert before["assumptions"]["r2_x_covariates"] == 0
+        rules = mapping(ws, "decision_rules")
+        put(
+            ws, "decision_rules",
+            {**rules, "H1": {**rules["H1"], "sesoi_range": points, "power_curve": before}},
+            Actor.code,
+        )
+        build.refresh_cohort_diagnosis(ws.ctx, ws, "H1")
+        plan = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+        curve = plan["decision_rule"]["power_curve"]
+        other = next(h["id"] for h in hypotheses_of(ws) if h["id"] != "H1")
+        record_aside(ws, other, "the twin could not estimate the effect")
+        updated_plan = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+        updated_curve = updated_plan["decision_rule"]["power_curve"]
+        assert updated_curve["alpha"] == diagnosis_alpha(ws, "H1") > curve["alpha"]
+    assumptions = curve["assumptions"]
+    r2 = assumptions["r2_x_covariates"]
+    assert 0 < r2 < 1
+    partial = (slope * assumptions["sd_x"] / assumptions["sd_y"]) ** 2 * (1 - r2)
+    df = curve["df_den"]
+    expected = ncf.sf(f.isf(curve["alpha"], 1, df), 1, df, partial / (1 - partial) * (df + 2))
+    assert curve["points"][0]["power"] == pytest.approx(expected)
+    assert curve["points"][0]["power"] < before["points"][0]["power"]
+    assert updated_curve["points"][0]["power"] > curve["points"][0]["power"]

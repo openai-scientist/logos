@@ -11,12 +11,15 @@ model's words, in the run language."""
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any
 
 from logos_analysis.code_reading import read_code
+from logos_contract.handoff_decisions import CHOSEN_EXPLORATION_ONLY
+from logos_engine.decisions import of_workspace, researcher_answer
 from logos_engine.harness import Workspace
 
-from logos_experiment_design.workspace import chosen_of, exploring, hypothesis_of
+from logos_experiment_design.workspace import chosen_of, exploring, hypotheses_of, hypothesis_of
 
 REGISTRY, CODE = "registry", "code"
 #: The program fields that make the method: two programs equal on them compute the same estimate.
@@ -51,6 +54,8 @@ _WORDS = {
         "returns": " It returns: {expr}{formula}.",
         "from": " from {formula}",
         "returns_nothing": " The quantity it returns could not be read from the code.",
+        "exploration": " To keep it exploratory, write 'exploration {aid}: <reason>'.",
+        "quantity": "{aid} returns {expression}.",
         "plan_too": "- The verdict of {hid} reads the plan's own analysis, computed twice: "
         "{family}, adjusting for {covs}. It is not the own code of a finding below, so its "
         "confirmation is not a confirmation of that code.",
@@ -74,6 +79,8 @@ _WORDS = {
         "returns": " Mã trả về: {expr}{formula}.",
         "from": " từ {formula}",
         "returns_nothing": " Không đọc được đại lượng mà mã trả về từ chính mã.",
+        "exploration": " Để giữ ở mức thăm dò, ghi 'exploration {aid}: <lý do>'.",
+        "quantity": "{aid} trả về {expression}.",
         "plan_too": "- Kết luận của {hid} dựa trên phân tích của kế hoạch, được tính hai lần: "
         "{family}, hiệu chỉnh cho {covs}. Đó không phải mã tự viết của một phát hiện bên dưới, "
         "nên xác nhận của nó không phải là xác nhận mã đó.",
@@ -104,11 +111,41 @@ def method_differs(method_program: dict[str, Any], program: dict[str, Any]) -> l
     return out
 
 
-def findings_for(ws: Workspace, hid: str) -> list[dict[str, Any]]:
+def analysis_id(hid: str, node_id: str) -> str:
+    return f"{hid}-{node_id}"
+
+
+def code_digest(code: str | None) -> str | None:
+    return sha256(code.encode()).hexdigest() if code else None
+
+
+def exploratory_findings(ws: Workspace) -> dict[str, str]:
+    """The researcher's decisions for the exact code still selected in this round."""
+    held = of_workspace(ws)
+    found = {}
+    for node in chosen_of(ws):
+        method = node.get("method") or {}
+        code = code_digest(method.get("code"))
+        if method.get("approach") != CODE or not code:
+            continue
+        aid = analysis_id(node["hypothesis_id"], node["node_id"])
+        record = researcher_answer(held, CHOSEN_EXPLORATION_ONLY, aid)
+        if record and record.value == code:
+            found[aid] = record.reason
+    return found
+
+
+def findings_for(
+    ws: Workspace, hid: str, *, include_exploratory: bool = False
+) -> list[dict[str, Any]]:
     """The chosen findings of ``hid`` in a confirmation round; none in the first round."""
     if exploring(ws):
         return []
-    return [c for c in chosen_of(ws) if c.get("hypothesis_id") == hid]
+    left = {} if include_exploratory else exploratory_findings(ws)
+    return [
+        c for c in chosen_of(ws)
+        if c.get("hypothesis_id") == hid and analysis_id(hid, c["node_id"]) not in left
+    ]
 
 
 def method_of(found: dict[str, Any]) -> dict[str, Any] | None:
@@ -140,7 +177,7 @@ def analyses_of(ws: Workspace, hid: str, program: dict[str, Any]) -> list[dict[s
             # the same method, and no field comparison could make them one
             entry |= {
                 "approach": CODE,
-                "analysis_id": f"{hid}-{found['node_id']}",
+                "analysis_id": analysis_id(hid, found["node_id"]),
                 "differs": [CODE],
             }
         else:
@@ -158,6 +195,31 @@ def _returns_words(w: dict[str, str], code: str | None) -> str:
         return w["returns_nothing"]
     formula = w["from"].format(formula=read["formula"]) if read.get("formula") else ""
     return w["returns"].format(expr=read["expression"], formula=formula)
+
+
+def code_gate_lines(ws: Workspace) -> list[str]:
+    """Keep the returned quantity and the scope choice near the front of the capped gate."""
+    langs = _words(ws)
+    shown = []
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        for node in findings_for(ws, hid):
+            method = node.get("method") or {}
+            if method.get("approach") != CODE:
+                continue
+            aid = analysis_id(hid, node["node_id"])
+            reading = read_code(method.get("code")) or {}
+            expr = reading.get("expression")
+            if expr and len(expr) > 96:
+                expr = expr[:93] + "..."
+            line = (
+                langs["quantity"].format(aid=aid, expression=expr)
+                if expr else f"{aid}:{langs['returns_nothing']}"
+            )
+            shown.append((aid, line))
+    if not shown:
+        return []
+    return [*(line for _, line in shown), langs["exploration"].format(aid=shown[0][0]).strip()]
 
 
 def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
@@ -189,6 +251,7 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
                     aid=a["analysis_id"],
                 )
                 + _returns_words(w, method.get("code"))
+                + w["exploration"].format(aid=a["analysis_id"])
             )
             continue
         ran = method.get("program") or program

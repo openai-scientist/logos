@@ -66,8 +66,12 @@ def record_gaps(ws: Workspace) -> None:
     """Make each open finding a gap of the plan, named ``review_finding_open``, with its field and
     its words; findings that are no longer open leave no gap."""
     state.drop_gaps(ws, state.REVIEW_FINDING_OPEN)
-    for risk in open_findings(ws):
-        state.add_gap(ws, state.REVIEW_FINDING_OPEN, risk["anchor"], risk["failure_scenario"])
+    shown: set[str] = set()
+    for i, risk in enumerate(open_findings(ws)):
+        anchor = risk["anchor"]
+        field = f"{anchor}.{risk.get('challenge') or i}" if anchor in shown else anchor
+        state.add_gap(ws, state.REVIEW_FINDING_OPEN, field, risk["failure_scenario"])
+        shown.add(anchor)
 
 
 #: The gaps of the parts the plan locks without; code records them again from state each time the
