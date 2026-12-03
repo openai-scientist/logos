@@ -172,9 +172,9 @@ def _computed_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
     for c in (tree.contrasts or []) if tree is not None else []:
         span = c["range"]
         lines.append(
-            f"- {c['hypothesis_id']}: estimates across {span['nodes']} exploration nodes range "
-            f"{fmt(span['min'])} to {fmt(span['max'])}; opposite to the planned direction: "
-            f"{fmt(c['opposite_to_planned'])}"
+            f"- {c['hypothesis_id']}: estimates ({c.get('metric')}) across {span['nodes']} "
+            f"exploration nodes range {fmt(span['min'])} to {fmt(span['max'])}; "
+            f"opposite to the planned direction: {fmt(c['opposite_to_planned'])}"
         )
         for n in c["nodes"]:
             change = (
@@ -184,6 +184,11 @@ def _computed_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
                 else f"reads beyond the program {fmt(n.get('reads_beyond_program'))}"
             )
             lines.append(f"  - {n['node_id']}: {fmt(n['estimate'])}; {change}")
+        for n in c.get("sample_changing") or []:
+            lines.append(
+                f"  - {n['node_id']} (other rows, n {fmt(n.get('n_used'))}, outside the range): "
+                f"{fmt(n['estimate'])}"
+            )
     return [*lines, ""] if len(lines) > start else []
 
 

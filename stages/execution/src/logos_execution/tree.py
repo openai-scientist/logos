@@ -603,18 +603,24 @@ def counts_of(nodes: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Per hypothesis, how the estimate moves across its computed nodes, as numbers only: the range,
-    the nodes whose sign is not the planned one, and for each node the covariates it keeps, drops
-    and adds against the main program (a node of code lists the columns it reads beyond the
-    program's). Every figure is an estimate already in the tree, computed on the exploration
-    rows."""
+    """Per hypothesis and metric, how the estimate moves across its computed nodes, as numbers only:
+    the range, the nodes whose sign is not the planned one, and for each node the covariates it
+    keeps, drops and adds against the main program (a node of code lists the columns it reads
+    beyond the program's). Estimates of different metrics are never put on one range: the first
+    computed node sets the metric the plan's null value and direction apply to, and a group of
+    another metric states its range with no sign check. A node that used other rows than the
+    group's first is listed apart (``sample_changing``), outside the range. Every figure is an
+    estimate already in the tree, computed on the exploration rows."""
     out = []
     stored = state(ws)["nodes"]
     for hid in hypothesis_ids(plan_of(ws)):
         hypothesis = hypothesis_of(plan_of(ws), hid) or {}
         main = hypothesis.get("program") or {}
         base = list(main.get("covariates") or [])
-        planned = direction_of(hypothesis.get("decision_rule") or {})
+        rule = hypothesis.get("decision_rule") or {}
+        planned = direction_of(rule)
+        null = rule.get("null_value")
+        null = float(null) if isinstance(null, int | float) else 0.0
         rows = []
         for public, node in zip(nodes, stored, strict=True):
             estimate = public["estimate"]
@@ -629,8 +635,8 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
                 "estimate": value,
                 "ci_low": estimate.get("ci_low"),
                 "ci_high": estimate.get("ci_high"),
-                "sign": (value > 0) - (value < 0),
-                "differs_in_sign": sign_fact(value, planned) == "opposite",
+                "metric": estimate.get("metric"),
+                "n_used": estimate.get("n_used"),
             }
             if node["approach"] == REGISTRY:
                 own = list((node["program"] or main).get("covariates") or [])
@@ -640,19 +646,30 @@ def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, A
             else:
                 row["reads_beyond_program"] = list(node.get("extra_columns") or [])
             rows.append(row)
-        if not rows:
-            continue
-        values = [r["estimate"] for r in rows]
-        out.append(
-            {
-                "hypothesis_id": hid,
-                "planned_direction": planned or None,
-                "main_covariates": base,
-                "range": {"min": min(values), "max": max(values), "nodes": len(values)},
-                "opposite_to_planned": [r["node_id"] for r in rows if r["differs_in_sign"]],
-                "nodes": rows,
-            }
-        )
+        for metric in dict.fromkeys(r["metric"] for r in rows):
+            group = [r for r in rows if r["metric"] == metric]
+            same = [r for r in group if r["n_used"] == group[0]["n_used"]]
+            apart = [r for r in group if r not in same]
+            comparable = metric == rows[0]["metric"]
+            for r in group:
+                r["sign"] = (r["estimate"] > null) - (r["estimate"] < null) if comparable else None
+                r["differs_in_sign"] = (
+                    sign_fact(r["estimate"] - null, planned) == "opposite" if comparable else None
+                )
+            values = [r["estimate"] for r in same]
+            out.append(
+                {
+                    "hypothesis_id": hid,
+                    "metric": metric,
+                    "null_value": null if comparable else None,
+                    "planned_direction": (planned or None) if comparable else None,
+                    "main_covariates": base,
+                    "range": {"min": min(values), "max": max(values), "nodes": len(values)},
+                    "opposite_to_planned": [r["node_id"] for r in same if r["differs_in_sign"]],
+                    "nodes": same,
+                    "sample_changing": apart,
+                }
+            )
     return out
 
 
