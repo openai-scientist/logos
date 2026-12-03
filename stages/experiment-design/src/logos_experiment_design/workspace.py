@@ -397,16 +397,15 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
 
 
 def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]:
-    """Every limit that keeps the label exploratory: those the diagnosis recorded (power within
-    its Monte Carlo error of min_power, a twin whose spread falls short of the release) and those
-    of a result that may be seen."""
+    """Every limit that keeps the label exploratory: those the diagnosis recorded (a twin whose
+    spread falls short of the release) and those of a result that may be seen."""
     return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
 
 
 def intent_ceiling(ws: Workspace, hid: str) -> str | None:
     """What the student said the analysis of ``hid`` is for, when that is less than a test
     (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
-    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered.
+    ``confirmatory`` intent, or none, sets no ceiling and never raises a label a limit lowered.
     A confirmation round that tests a finding the researcher chose for ``hid`` sets none either:
     its rows are untouched and the plan is locked first; the answer stays a limit
     (``chosen.intent_limit``)."""

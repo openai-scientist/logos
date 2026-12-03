@@ -623,11 +623,11 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     # an earlier margin question made only in the run that asked it: a build releases it itself.
     _release_spread(ctx, ws, hid)
     points = sesoi_points.sesoi_range(ws, hid)
-    curve = sesoi_points.power_curve(ws, hid, points)
     # the margin is read from the researcher's record; a build writes nothing of it
     statement = margin.read(ws, hid, ctx) or {}
     stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
+    curve = sesoi_points.power_curve(ws, hid, points, float(stated) if has_margin else None)
     margin_state = ledger.margin_state(ws, hid)
     source = None
     if has_margin:

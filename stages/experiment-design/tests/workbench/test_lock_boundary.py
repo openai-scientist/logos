@@ -164,9 +164,12 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
             assert shown["sesoi_source"]
             # whether or not they gave a margin, the plan keeps every size and the power at each
             assert shown["sesoi_range"]
-            assert [p["id"] for p in shown["power_curve"]["points"]] == [
-                p["id"] for p in shown["sesoi_range"]
-            ]
+            ids = [p["id"] for p in shown["power_curve"]["points"]]
+            assert ids[: len(shown["sesoi_range"])] == [p["id"] for p in shown["sesoi_range"]]
+            if value is not None:
+                # the stated margin is a point of its own, with its power or the reason it has none
+                stated = [p for p in shown["power_curve"]["points"] if p["value"] == value]
+                assert len(stated) == 1 and ("power" in stated[0] or stated[0]["not_computed"])
     assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
     assert states == ["not_asked", "asked_none", "stated"]
 

@@ -60,17 +60,16 @@ NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
 
 
 def power_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
-    """The label the diagnosis alone allows: exploratory when its power is below min_power, or when
-    a limit of the diagnosis applies, or when the result may be seen (the researcher looked at the
-    data, or the claim is not fresh)."""
-    below = entry["power"]["value"] < limits_of(ws).min_power
-    return "exploratory" if below or label_limits_of(ws, hid, entry) else "confirmatory"
+    """The label the diagnosis alone allows: exploratory when a limit of the diagnosis applies, or
+    when the result may be seen (the researcher looked at the data, or the claim is not fresh). The
+    power sets no label: it is stated beside the claim."""
+    return "exploratory" if label_limits_of(ws, hid, entry) else "confirmatory"
 
 
 def label_for(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
-    """The weaker of the label the power allows and what the student said the analysis is for: an
-    exploratory or descriptive intent keeps the label exploratory, and a confirmatory intent never
-    raises a label the power made exploratory."""
+    """The weaker of the label the diagnosis allows and what the student said the analysis is for:
+    an exploratory or descriptive intent keeps the label exploratory, and a confirmatory intent
+    never raises a label the diagnosis made exploratory."""
     if intent_ceiling(ws, hid) is not None:
         return "exploratory"
     return power_label(ws, hid, entry)

@@ -84,7 +84,7 @@ measured and the label is exploratory. When the designs are final, measure_power
 takes minutes for each design, and its answer gives each power with the label it allows. The lock
 does not wait for it: lock_plan needs only an estimand and a program with a golden output for each
 hypothesis, and the researcher's approval; an unmeasured power stays a gap the plan states, and the
-label stays exploratory. A power below the minimum comes back with
+label stays exploratory. A power below the plan's aim sets no label and comes back with
 what would raise it: act on it before lock_plan (another form of the exposure, rows a filter sets
 aside) or say why not, and tell the researcher what a low power means for the claim; never suggest
 another margin to raise it.

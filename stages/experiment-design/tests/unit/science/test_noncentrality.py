@@ -84,26 +84,11 @@ def test_no_outcome_enters_the_twin_or_the_release_fit():
     assert relations(other, probe_args())["exposure_r2"] == answer["exposure_r2"]
 
 
-def test_the_spread_gap_that_takes_the_real_power_to_min_power_is_a_label_limit():
-    alpha, power, min_power = 0.05, 0.95, 0.8
-    z = Z(1 - alpha / 2)
-    edge = 1 - (z + Z(min_power)) / (z + Z(power))  # the gap with real power exactly 0.8
-    assert edge == pytest.approx(0.2228, abs=1e-4)
-
+def test_only_a_twin_spread_gap_is_a_label_limit_and_power_is_none():
     def limits(gap):
-        return label_limits(
-            power=power,
-            mcse=0.0,
-            reps=10_000,
-            min_power=min_power,
-            mcse_factor=2.0,
-            fidelity={"sd_max_rel_diff": gap, "sd_column": "pay"},
-            sd_max=0.25,
-            alpha=alpha,
-        )
+        return label_limits(fidelity={"sd_max_rel_diff": gap, "sd_column": "pay"}, sd_max=0.25)
 
-    assert limits(edge - 0.01) == []
-    (reason,) = limits(edge + 0.01)
-    assert "pay" in reason and "below min_power" in reason
-    # the 25% setting alone passes a gap of 23%: the power it leaves is 0.79
-    assert "above" not in reason
+    # a gap that would take a power of 0.95 below 0.8 (0.2228) is no limit under the spread cut
+    assert limits(0.23) == []
+    (reason,) = limits(0.26)  # positive control: the spread cut still limits
+    assert "pay" in reason and "above 25%" in reason

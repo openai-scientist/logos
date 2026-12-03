@@ -200,8 +200,8 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
 
 
 def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
-    """Why the label holds: the diagnosed power against min_power and any limit of the diagnosis,
-    written by code; without a current diagnosis, the sentence that says it has not run."""
+    """Why the label holds: any limit of the diagnosis, and the diagnosed power as a fact that sets
+    no label, written by code; without a current diagnosis, the sentence saying it has not run."""
     if rule is None:
         return ""
     if (intent := intent_ceiling(ws, hid)) is not None:
@@ -226,13 +226,8 @@ def _power_reason(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
             f"The power is not measured {when}. The design diagnosis is light: it holds the twin "
             "and the golden output, so nothing here shows the design can detect the SESOI."
         )
-    power, needed = diagnosis["power"]["value"], limits_of(ws).min_power
-    side = "below" if power < needed else "at or above"
-    # a power just under min_power must not print as equal to it
-    digits = 3
-    while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
-        digits += 1
-    reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
+    power = diagnosis["power"]["value"]
+    reason = f"The diagnosed power at the SESOI is {power:.3f}; it does not set the label"
     limits = label_limits_of(ws, hid, diagnosis)
     if limits:
         return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
@@ -256,10 +251,6 @@ def exploratory_why(ws: Workspace, hid: str) -> str:
             "could detect one"
         )
     reasons = []
-    if diagnosis["power"]["value"] < limits_of(ws).min_power:
-        reasons.append(
-            "its chance of detecting the smallest effect that matters was below the plan's minimum"
-        )
     if diagnosis.get("label_limits"):
         reasons.append("the design check found a limit of the twin it ran on")
     # a reason the result may already be known; its count of earlier runs stays in the plan

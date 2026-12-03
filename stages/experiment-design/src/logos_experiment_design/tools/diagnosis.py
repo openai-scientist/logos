@@ -467,14 +467,8 @@ def _diagnose_one(
         + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(
-        power=entry["power"]["value"],
-        mcse=entry["power"]["mcse"],
-        reps=entry["power"]["reps"],
-        min_power=settings.min_power,
-        mcse_factor=settings.power_mcse_factor,
         fidelity=entry["twin"]["fidelity"],
         sd_max=settings.twin_sd_max,
-        alpha=None if rule["direction"] == science.EQUIVALENCE else diagnosis_settings.alpha,
     )
     entry["split"] = split_entry(ws, analysed, entry["power"]["value"], entry)
     return entry
@@ -490,8 +484,8 @@ def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     if rule is not None and (intent := intent_ceiling(ws, hid)) is not None:
         ws.note_decided(
             f"{hid}: label {must}: you said this is {'an' if intent == 'exploratory' else 'a'} "
-            f"{intent} analysis; power alone gave {power_label(ws, hid, entry)}. A confirmatory "
-            "intent would never raise a label that power made exploratory."
+            f"{intent} analysis; the diagnosis alone gave {power_label(ws, hid, entry)}. A "
+            "confirmatory intent would never raise a label a limit made exploratory."
         )
     if rule is None or rule.get("label") == must:
         return False

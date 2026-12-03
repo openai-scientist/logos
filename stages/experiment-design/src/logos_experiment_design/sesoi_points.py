@@ -10,6 +10,7 @@ plan keeps the points and the power at each, so a result can be read at each mar
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from logos_engine.harness import Workspace
@@ -175,11 +176,21 @@ def _program_rows(ws: Workspace, hid: str) -> tuple[int | None, str]:
     return rows, "the complete confirmation rows, before any population filter of the program"
 
 
-def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[str, Any] | None:
+def power_curve(
+    ws: Workspace,
+    hid: str,
+    points: list[dict[str, Any]],
+    stated: float | None = None,
+) -> dict[str, Any] | None:
     """The power of the plan of ``hid`` at each point, with the assumptions it holds, and the
     smallest slope the design detects at ``min_power`` as a reference. The spread comes from the
     release, never from an estimate; the rows are the confirmation rows the test will read. A point
-    whose power cannot be computed keeps its reason. None when there are no points."""
+    whose power cannot be computed keeps its reason. A stated smallest effect of interest that no
+    point sits at is computed with the same function and kept as the point ``sesoi``. None when
+    there are no points."""
+    points = list(points)
+    if stated and not any(math.isclose(p["value"], stated, rel_tol=1e-3) for p in points):
+        points.append({"id": "sesoi", "value": float(stated)})
     if not points:
         return None
     program = mapping(ws, "programs").get(hid) or {}
@@ -238,6 +249,9 @@ def power_curve(ws: Workspace, hid: str, points: list[dict[str, Any]]) -> dict[s
         "n": int(rows) if rows else None,
         "alpha": limits.alpha,
         "n_covariates": covariates,
+        "test": "F test of one slope",
+        "sided": "two",
+        **({"df_den": int(rows) - covariates - 2} if rows else {}),
         "covariate_df_note": df_note,
         "rows_note": rows_note,
         "assumptions": {
