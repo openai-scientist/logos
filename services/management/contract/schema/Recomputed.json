@@ -88,6 +88,19 @@
           ],
           "title": "N Valid"
         },
+        "n_zero": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero"
+        },
         "p25": {
           "anyOf": [
             {

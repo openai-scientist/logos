@@ -207,3 +207,22 @@ def test_describe_sends_no_level_count_that_adds_the_filled_rows_back(state):
     prompt = json.dumps(llm.calls[0].messages)
     assert "120" in prompt  # positive control: the other level still shows its count
     assert "477" not in prompt and "597" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("zeros", "valid", "shown"),
+    [(120, 900, 120), (3, 900, None), (897, 900, None), (0, 900, 0)],
+    ids=["many", "few", "few_left", "none"],
+)
+def test_the_zero_count_of_a_column_reaches_the_agent_unless_it_names_few_rows(
+    state, monkeypatch, zeros, valid, shown
+):
+    ctx, ws = state
+    card = copy.deepcopy(ws.get("data_card"))
+    variable = next(v for v in card["variables"] if v["name"] == "Pay")
+    variable["summary"].update(n_valid=valid, n_missing=card["n_rows"] - valid, n_zero=zeros)
+    put(ws, "data_card", card, Actor.code)
+    read = _read(monkeypatch, ctx, ws, "data_card")
+    seen = next(v for v in read["variables"] if v["name"] == "Pay")
+    assert seen["summary"]["n_zero"] == shown
+    assert seen["summary"]["n_valid"] == valid  # positive control: the filled rows stay shown

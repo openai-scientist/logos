@@ -111,7 +111,9 @@ _CODES_SUMMARY = (
     "first with scan_relations and treat_as_missing, then put what you found. Their reading is "
     "kept with the file and a later run on the same file does not ask again; the values never "
     "change here. Without an answer the values stay, with their limit, and a later stage "
-    "analyses the column both ways."
+    "analyses the column both ways. The n_zero of a column's summary on the card counts its cells "
+    "equal to 0; whether those are real values is your reading and the researcher's to confirm: "
+    "name the value in `values` to ask."
 )
 _PROVENANCE_SUMMARY = (
     "Ask the researcher where the data came from, on one card that code prefills from the "

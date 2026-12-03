@@ -124,6 +124,8 @@ def _summary(cells: Cells, n_rows: int, n_distinct: int | None, floor: int) -> S
         "n_distinct": n_distinct,
     }
     numbers = cells.numbers
+    if numbers is not None:
+        base["n_zero"] = int((numbers == 0).sum())
     if numbers is None or numbers.empty or len(numbers) < floor:
         return Summary(**base)
     return Summary(**base, **number_statistics(numbers))

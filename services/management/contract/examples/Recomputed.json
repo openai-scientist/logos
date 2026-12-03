@@ -11,6 +11,7 @@
     "n_distinct": null,
     "n_missing": 0,
     "n_valid": 120,
+    "n_zero": null,
     "p25": null,
     "p75": null,
     "sd": null

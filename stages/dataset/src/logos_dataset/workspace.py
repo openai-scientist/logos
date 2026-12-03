@@ -211,7 +211,13 @@ def variable_shown(variable: dict[str, Any], min_cell: int) -> dict[str, Any]:
     summary = variable["summary"]
     counts = row_counts_shown(summary.get("n_valid"), summary.get("n_missing"), min_cell)
     extremes = {"min": None, "max": None} if variable.get("kind") == "identifier" else {}
-    shown = {**variable, "summary": {**summary, **counts, **extremes}}
+    zeros = summary.get("n_zero")
+    valid = summary.get("n_valid")
+    few = zeros is not None and names_small(zeros, valid if valid is not None else zeros, min_cell)
+    shown = {
+        **variable,
+        "summary": {**summary, **counts, **extremes, **({"n_zero": None} if few else {})},
+    }
     known = [v for v in variable.get("values") or [] if v.get("count") is not None]
     if known and counts["n_valid"] is None and summary.get("n_valid") is not None:
         largest = max(known, key=lambda v: v["count"])

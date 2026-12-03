@@ -31,7 +31,9 @@ DEFAULT_MIN_CELL = 5
 #: A numeric column with more distinct values than this is a measurement, and has no levels.
 MAX_LEVELS = 20
 #: Keys whose integer value is a number of table rows.
-COUNT_KEYS = frozenset({"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "support"})
+COUNT_KEYS = frozenset(
+    {"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "n_zero", "support"}
+)
 #: A key with one of these endings holds a frequency table: its values are counts of the levels
 #: it is keyed by. A bare ``counts`` is too generic (tallies of nodes or studies use it), so it is
 #: a frequency table only where a column is named in the enclosing mapping.

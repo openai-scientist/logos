@@ -134,6 +134,9 @@ set_survey_design, confirm_rule, answer_word and confirm_key_meaning. A question
 is published as the limit an away researcher leaves, so ask each one the contract names; only
 the times are asked for you at the hand-off, when you have not, because they set whether the
 pair may claim an order or only an association.
+In the summary of a numeric column of the card, n_zero is the number of cells equal to 0 (None when
+it is withheld as small). Whether a 0 is a real value or stands for a measure nobody took is your
+reading of the column, and the researcher's to confirm; name it with confirm_codes when it matters.
 When another column could reasonably be the outcome, pass up to two as `alternatives` of
 define_outcome with what each would mean; the student chooses once and code keeps valid columns.
 

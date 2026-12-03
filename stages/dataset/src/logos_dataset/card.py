@@ -257,6 +257,9 @@ def after_recipe(
         if counted and name in columns:
             variable = _with_counts(variable, counted, high_missing)  # noqa: PLW2901
             variable = _recounted_row(variable, counted, name in changed)  # noqa: PLW2901
+            if name in changed:
+                # a step may recode a 0, so no count of the file's zeros is left to show
+                variable = {**variable, "summary": {**variable["summary"], "n_zero": None}}  # noqa: PLW2901
         variables.append(variable)
     return {**card, "variables": variables}
 
@@ -280,7 +283,7 @@ def _changed_by_few(stored: Mapping[str, Any], after: Mapping[str, Any], min_cel
 
 def _without_numbers(variable: dict[str, Any]) -> dict[str, Any]:
     summary = {
-        k: None if k in ("n_valid", "n_missing", *_CARD_STATISTICS) else v
+        k: None if k in ("n_valid", "n_missing", "n_zero", *_CARD_STATISTICS) else v
         for k, v in variable["summary"].items()
     }
     values = [{**x, "count": None} for x in variable.get("values") or []]
