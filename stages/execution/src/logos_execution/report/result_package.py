@@ -20,6 +20,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from logos_analysis.frame import card_bounds, merged_label
+from logos_analysis.planned_power import planned_power
 from logos_analysis.program import outcome_sources
 from logos_analysis.registry.contract import CONTRACTS, differs_in_outcome_units
 from logos_analysis.registry.core import CI_LEVEL
@@ -1331,6 +1332,13 @@ def _trust(
 ) -> dict[str, dict[str, Any]]:
     """Beside the grade, per hypothesis, what a reader weighs it with: how many specifications
     were computed, how many of them have the sign of the primary estimate and how many have an
+def _power_at_sesoi(hypothesis: Mapping[str, Any]) -> float | None:
+    """The planned power at the stated smallest effect of interest; None when none is stated or
+    the plan computed none (the candidate points stay in ``planned_power``)."""
+    found = planned_power(hypothesis)
+    return found["points"][0]["power"] if found and found["kind"] == "at_sesoi" else None
+
+
     interval that excludes zero, the power of the confirmation part at the smallest effect of
     interest (None when the plan records none) and the checks that failed. Every value is read
     from a computed row; none of them changes a verdict or a grade."""
@@ -1347,7 +1355,8 @@ def _trust(
             "exclude_zero": sum(
                 c["ci_low"] is not None and not c["ci_low"] <= 0 <= c["ci_high"] for c in own
             ),
-            "power_at_sesoi": (h.get("split_choice") or {}).get("power"),
+            "power_at_sesoi": _power_at_sesoi(h),
+            "planned_power": planned_power(h),
             "failed_checks": [
                 c["check_id"]
                 for c in checks
@@ -1370,7 +1379,7 @@ def _next_step_of(
     for name, step, why in NEXT_STEP_FLAGS:
         if name in flags:
             return step, why
-    power = (hypothesis.get("split_choice") or {}).get("power")
+    power = _power_at_sesoi(hypothesis)
     wanted = (hypothesis.get("decision_rule") or {}).get("mde_power")
     if power is not None and wanted is not None and power < wanted:
         return (

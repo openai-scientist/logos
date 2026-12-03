@@ -274,7 +274,7 @@ EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
 #: The code of a supported verdict held at ``exploratory`` because the confirmation part cannot
 #: carry it (``weak_confirmation``).
 WEAK_CONFIRMATION = "weak_confirmation"
-#: The confirmation power under which a confirmation part cannot carry a claim.
+#: The realised power under which an inconclusive verdict is read as underpowered.
 POWER_FLOOR = 0.5
 #: The reason ``weak_confirmation`` gives for confirmation rows an earlier run already unsealed.
 WEAK_UNSEALED = "The confirmation rows were already unsealed by an earlier run"
@@ -292,22 +292,19 @@ def weak_confirmation(hypothesis: Mapping[str, Any], unsealed: bool = False) -> 
     """Why the confirmation part of ``hypothesis`` (its item of the plan) cannot carry a supported
     or effect claim, or None: the researcher used every row with no confirmation part, looked at
     the data before the lock (``prior_knowledge`` recorded), an earlier run already unsealed the
-    confirmation rows (``unsealed``, from ``unsealed_before``), or the measured confirmation power
-    (``split_choice.power``) is under ``POWER_FLOOR``. The finding's claim kind and the
-    assessment's value both read this one rule."""
+    confirmation rows (``unsealed``, from ``unsealed_before``). The power of the design is no
+    reason here: ``planned_power`` states it beside the claim and the agent reads it. The
+    finding's claim kind and the assessment's value both read this one rule."""
     prior = hypothesis.get("prior_knowledge")
     choice = hypothesis.get("split_choice")
     prior = prior if isinstance(prior, Mapping) else {}
     choice = choice if isinstance(choice, Mapping) else {}
-    power = choice.get("power")
     if choice.get("kind") == "exploratory_all":
         return "The researcher used every row with no confirmation part"
     if prior.get("status") == "recorded":
         return "The researcher looked at this data before the lock"
     if unsealed:
         return WEAK_UNSEALED
-    if isinstance(power, int | float) and not isinstance(power, bool) and power < POWER_FLOOR:
-        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
     return None
 
 
@@ -436,7 +433,7 @@ def judge_claim(
     every row with no confirmation part: a ``supported`` verdict is then the claim ``exploratory``
     (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
     verdict keeps its own value. ``weak`` is ``weak_confirmation``'s reason (the researcher looked
-    at the data before the lock, or the confirmation power is under ``POWER_FLOOR``): a
+    at the data before the lock, or an earlier run unsealed the confirmation rows): a
     ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``). The
     statistical verdict is never changed.
 

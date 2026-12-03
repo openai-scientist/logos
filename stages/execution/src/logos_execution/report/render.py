@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from typing import Any
 
+from logos_analysis.planned_power import planned_power_words
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
 from logos_engine.ask_text import show_marks
@@ -276,8 +277,9 @@ def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
     """The power the plan diagnosed beside the power of the standard error the run got, both at
     the SESOI; none when the verdict has no realised power."""
     found = verdict.get("realised_power")
+    said = planned_power_words(verdict.get("planned_power"))
     if not found:
-        return []
+        return ["", f"Design power, {said}."] if said else []
     planned = (
         f"the plan diagnosed {found['planned']:.3g}"
         if found.get("planned") is not None
@@ -287,6 +289,7 @@ def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
         "",
         f"Power at the SESOI {found['sesoi']:.3g}: {planned}; "
         f"the standard error of this run ({found['se']:.3g}) gives {found['realised']:.3g}.",
+        *([f"Design power, {said}."] if said else []),
     ]
 
 

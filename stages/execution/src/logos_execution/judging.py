@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_analysis.finding import computation_state
+from logos_analysis.planned_power import planned_power
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
@@ -426,6 +427,12 @@ def judge_results(
     for verdict in verdicts:
         if verdict["hypothesis_id"] in realised:
             verdict["realised_power"] = realised[verdict["hypothesis_id"]]
+    held = {h["id"]: h for h in plan.hypotheses}
+    for verdict in verdicts:
+        # the power the plan computed at the smallest effect of interest and its type M error: a
+        # fact beside the verdict, which it never changes
+        if found := planned_power(held.get(verdict["hypothesis_id"]) or {}):
+            verdict["planned_power"] = found
     for verdict in verdicts:
         # one decision over the table's step, the flags, the failed requirements and the premises
         # the claim turns on: the rule the claim assessment applies (``judge_claim``)

@@ -1140,13 +1140,18 @@ class TrustBlock(_Open):
     """What a reader weighs a hypothesis with, beside its grade. Every value is read from a
     computed row and none changes a verdict or a grade. ``specifications`` counts the comparisons
     computed, ``same_sign`` those with the sign of the primary estimate and ``exclude_zero``
-    those whose interval excludes zero; ``power_at_sesoi`` is the power of the confirmation part
-    at the smallest effect of interest, None when the plan records none."""
+    those whose interval excludes zero; ``power_at_sesoi`` is the planned power of the
+    confirmation part at the stated smallest effect of interest, None when none is stated or the
+    plan computed none. ``planned_power`` holds the points the plan computed (the stated one, or
+    each candidate when none is stated) with their assumptions and, per point, ``type_m``: the
+    expected exaggeration of a significant estimate of a true effect of that size. It is a
+    warning, never a correction."""
 
     specifications: int = Field(ge=0)
     same_sign: int = Field(ge=0)
     exclude_zero: int = Field(ge=0)
     power_at_sesoi: float | None = None
+    planned_power: dict[str, Any] | None = None
     failed_checks: list[str] = Field(default_factory=list)
 
 
