@@ -222,39 +222,73 @@ def test_the_agent_revises_its_own_claim_and_never_replaces_the_students():
     assert hypotheses[0] == before[0]
 
 
-def test_the_students_hypothesis_cites_the_cards_of_its_cell_as_evidence_on_the_gap():
-    own = Card(
-        card_id="c2",
-        record_id="r2",
+def _remote_card(card_id: str, direction: str) -> Card:
+    return Card(
+        card_id=card_id,
+        record_id=f"r-{card_id}",
         effects=[
             Effect(
                 exposure="remote",
                 outcome="satisfaction",
                 measure="correlation",
-                direction="positive",
+                direction=direction,  # type: ignore[arg-type]
                 quote="r",
             )
         ],
     )
+
+
+def _attach(ws: Workspace, cards: list[dict[str, str]]) -> dict[str, Any]:
+    tool = next(ht.tool for ht in student_tools() if ht.tool.name == "attach_evidence")
+    with bound_workspace(ws):
+        return tool.run(None, tool.args.model_validate({"hypothesis_id": "H1", "cards": cards}))
+
+
+def test_the_students_hypothesis_cites_no_card_until_the_agent_attaches_each_in_its_role():
+    own, against = _remote_card("c2", "positive"), _remote_card("c3", "negative")
     appraised = [
         *APPRAISALS,
-        Appraisal(
-            card_id="c2",
-            design=Design.cohort,
-            risk_of_bias="low",
-            population_match=True,
-            reason="x",
+        *(
+            Appraisal(
+                card_id=c,
+                design=Design.cohort,
+                risk_of_bias="low",
+                population_match=True,
+                reason="x",
+            )
+            for c in ("c2", "c3")
         ),
     ]
     ws = workspace()
-    ws.put("cards", [c.model_dump(mode="json") for c in [*CARDS, own]], Actor.code)
-    built = build_map(PROTOCOL, [*CARDS, own], appraised, SNAPSHOT)
+    ws.put("cards", [c.model_dump(mode="json") for c in [*CARDS, own, against]], Actor.code)
+    built = build_map(PROTOCOL, [*CARDS, own, against], appraised, SNAPSHOT)
+    ws.put("appraisals", [a.model_dump(mode="json") for a in appraised], Actor.code)
     ws.put("evidence_map", built.model_dump(mode="json"), Actor.code)
     stated(ws)
     [h] = ws.get("hypotheses")
-    assert h["card_ids"] == ["c2"]
-    assert h["evidence_trail"][0]["card_ids"] == ["c2"]
-    assert h["evidence_trail"][0]["label"] == "evidence on this gap"
+    # the cell holds both cards; the decision is the only source of the claim
+    assert h["card_ids"] == []
+    assert h["evidence_trail"][0]["card_ids"] == []
+    assert h["evidence_trail"][0]["source"] == "stated by the researcher"
+    assert h["evidence_trail"][0]["direction"] == "> 0"
+    # a card that points the other way is not support (the refusal changes nothing)
+    refused = _attach(ws, [{"card_id": "c3", "role": "support", "reason": "it is in the cell"}])
+    assert "contrast" in refused["error"] and ws.get("hypotheses")[0]["card_ids"] == []
+    # positive control: the same card as contrast, and the supporting card, are attached
+    done = _attach(
+        ws,
+        [
+            {"card_id": "c3", "role": "contrast", "reason": "negative correlation, cohort"},
+            {"card_id": "c2", "role": "support", "reason": "positive correlation, cohort"},
+        ],
+    )
+    assert [(c["card_id"], c["role"], c["direction"]) for c in done["attached"]] == [
+        ("c3", "contrast", "negative"),
+        ("c2", "support", "positive"),
+    ]
+    kept = ws.get("hypotheses")[0]
+    assert kept["card_ids"] == ["c3", "c2"] and kept["prediction"] == "> 0"
+    assert kept["evidence_trail"][-1]["cards"][0]["design"] == "cohort"
     bare = workspace()  # control: a cell that holds no card gives the claim none
     stated(bare)
     assert bare.get("hypotheses")[0]["card_ids"] == []

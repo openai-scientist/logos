@@ -95,6 +95,15 @@ class HypothesisSettings(BaseModel):
     #: review. A wide question composes hundreds of queries and thousands of records, which one
     #: stage cannot screen.
     max_screened_per_round: int = Field(400, ge=1)
+    #: One review_round call starts no further card or appraisal batch once it has spent this
+    #: share of the stage token cap, and returns what it did with what is left pending: the agent
+    #: calls it again, or goes on with what is read. A single call can then not use the whole cap.
+    review_round_share: float = Field(0.2, gt=0, le=1)
+    #: The share of the stage token cap that no review_round batch may use: the agent reads the
+    #: exploration evidence and builds the hypotheses with it. A round stops starting batches
+    #: once the stage has this share or less left; the cards and appraisals still pending are then
+    #: a stated limit of the review.
+    review_reserve_share: float = Field(0.25, ge=0, lt=1)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in

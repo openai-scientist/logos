@@ -28,7 +28,17 @@ from logos_hypothesis.names import ENGINE_KEY
 
 from . import concept, fulltext
 from .findings import source_of
-from .models import Card, ConceptMatch, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
+from .models import (
+    REVIEW_LIMIT,
+    Card,
+    ConceptMatch,
+    Effect,
+    Protocol,
+    Quoted,
+    QuoteSupport,
+    Record,
+    Screening,
+)
 from .support import check_card, store_support
 
 #: The activity event of the extraction's progress: one each time the calls of a card end.
@@ -546,6 +556,12 @@ async def _each(
     return ended, None
 
 
+def records_without_card(ws: Workspace) -> list[str]:
+    """The finally included records that have no card yet, in the order of the screening."""
+    have = {c["record_id"] for c in ws.get("cards") or []}
+    return [r for r in _included_ids(ws) if r not in have]
+
+
 def cards_pending(ws: Workspace) -> bool:
     """Whether the cards lack or hold a record: an included record has no card, a card's record is
     no longer included, or no cards are stored although the protocol exists (stored empty once no
@@ -573,6 +589,7 @@ def check_cards(ws: Workspace) -> CheckResult:
     missing = [r for r in _included_ids(ws) if r not in have]
     if missing:
         problems.append(f"included records without a card: {missing}")
+    cut = bool(missing) and bool((ws.get(REVIEW_LIMIT) or {}).get("reason"))
     included = set(_included_ids(ws))
     for card in cards:
         if card.record_id not in included:
@@ -591,10 +608,12 @@ def check_cards(ws: Workspace) -> CheckResult:
         ]
     if not problems:
         if not cards:
-            return CheckResult(
-                True, empty=f"{len(included)} included studies: no card was written"
-            )
+            return CheckResult(True, empty=f"{len(included)} included studies: no card was written")
         return CheckResult(True)
     shown = "; ".join(problems[:_SHOWN_PROBLEMS])
     more = len(problems) - _SHOWN_PROBLEMS
-    return CheckResult(False, shown + (f"; and {more} more" if more > 0 else ""))
+    reason = shown + (f"; and {more} more" if more > 0 else "")
+    if cut and len(problems) == 1:
+        # the stage budget stopped the reading: no repair can add to it, so it is a stated limit
+        return CheckResult(False, reason, not_applicable=True)
+    return CheckResult(False, reason)

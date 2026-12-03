@@ -88,7 +88,7 @@ from logos_hypothesis.evidence.protocol import (
     protocol_draft,
     protocol_tools,
 )
-from logos_hypothesis.evidence.review_round import REVIEW_ROUND, review_tools
+from logos_hypothesis.evidence.review_round import REVIEW_ROUND, review_limit_gaps, review_tools
 from logos_hypothesis.evidence.screening import (
     SCREEN_PROGRESS,
     check_screening,
@@ -147,6 +147,7 @@ from logos_hypothesis.review_lines import review_lines
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.story import build_story
 from logos_hypothesis.student_claim import (
+    ATTACH_EVIDENCE,
     RECORD_CLAIM,
     STATE_CLAIM,
     ask_claim,
@@ -175,6 +176,8 @@ READABLE = (
 
 def _as_stored(_ws: Workspace, value: Any) -> Any:
     return value
+
+
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
 #: The most turns of a repair task: a contract item or a blocking review finding.
 REPAIR_TURNS = 12
@@ -441,12 +444,15 @@ def _claims_task(ws: Workspace) -> str:
         return ""
     return (
         "Develop the researcher's question into hypotheses worth testing. Start from what the "
-        "run holds: the object \"snapshot\" (the dataset hand-off with its findings and limits, "
+        'run holds: the object "snapshot" (the dataset hand-off with its findings and limits, '
         "and research leads when it has them), the evidence cards and the map, the brief, "
-        "\"earlier_results\" and \"exploration_scans\" when they exist, and the researcher's own "
+        '"earlier_results" and "exploration_scans" when they exist, and the researcher\'s own '
         "words. The researcher's own claim is one candidate and stays as it is: its columns, "
         "direction and words are theirs, but the line code wrote for it is a template, so write "
-        "it as a scientific statement with write_student_statement. You may propose "
+        "it as a scientific statement with write_student_statement. Attach to it, with "
+        "attach_evidence, each card of its cell in its role (support, contrast or mechanism): "
+        "a card that points the other way is contrast, and the direction stays theirs. You may "
+        "propose "
         "other candidates, each on the columns that carry it, which need not be the researcher's "
         "pair: an effect modifier, a difference between schools, courses or groups, a selection "
         "mechanism with its own columns, a competing explanation of the same pair. A reverse path "
@@ -579,6 +585,7 @@ ACTIONS = {
         JUDGE_PRIOR_SUPPORT,
         STATE_CLAIM,
         RECORD_CLAIM,
+        ATTACH_EVIDENCE,
         SELECT_GAPS,
         RECORD_GAPS,
         ASK_AGAIN,
@@ -593,6 +600,7 @@ ACTIONS = {
 def _stage_gaps(ws: Workspace) -> list[str]:
     return [
         *_stopping_gaps(ws),
+        *review_limit_gaps(ws),
         *not_screened_gaps(ws),
         *brief.brief_gaps(ws),
         *synthesis_gaps(ws),

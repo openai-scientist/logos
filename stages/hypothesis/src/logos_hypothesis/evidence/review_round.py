@@ -11,7 +11,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence import brief
@@ -19,10 +19,18 @@ from logos_hypothesis.evidence.appraisal import (
     AppraiseArgs,
     _appraise,
     appraisal_pending,
+    cards_without_appraisal,
     check_appraisal,
 )
-from logos_hypothesis.evidence.cards import ExtractArgs, _extract, cards_pending, check_cards
+from logos_hypothesis.evidence.cards import (
+    ExtractArgs,
+    _extract,
+    cards_pending,
+    check_cards,
+    records_without_card,
+)
 from logos_hypothesis.evidence.evidence_map import BuildMapArgs, _build_map_tool, check_map
+from logos_hypothesis.evidence.models import REVIEW_LIMIT
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
 from logos_hypothesis.evidence.search import RunSearchArgs, _run_search
 from logos_hypothesis.literature.models import LiteraturePort
@@ -63,6 +71,56 @@ class ReviewRoundArgs(BaseModel):
 
 def _failed(failures: list[Any]) -> list[Any]:
     return failures[:_SHOWN_FAILURES]
+
+
+def _room(ctx: RunContext, started: int) -> str:
+    """Why no further batch may start now, or an empty string when one may. The sub-calls of a
+    round draw on the stage cap, and the agent's task budget is read only when the tool returns,
+    so the round counts its own spend here."""
+    budget, settings = ctx.budget, ctx.settings
+    limit = budget.limit
+    if budget.remaining <= int(settings.review_reserve_share * limit):
+        return "the stage keeps its remaining tokens for the hypotheses"
+    if budget.used - started >= int(settings.review_round_share * limit):
+        return "this call spent its share of the stage tokens"
+    return ""
+
+
+def review_limit_gaps(ws: Workspace) -> list[str]:
+    """The reading the stage budget left undone, as a gap of the stage; empty when nothing is
+    pending or no round was cut short."""
+    why = (ws.get(REVIEW_LIMIT) or {}).get("reason")
+    cards, appraisals = len(records_without_card(ws)), len(cards_without_appraisal(ws))
+    if not why or not (cards or appraisals):
+        return []
+    return [
+        f"literature review cut short ({why}): {cards} included records have no card and "
+        f"{appraisals} cards have no appraisal"
+    ]
+
+
+def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
+    """The result of a round that stopped before its cards and appraisals were done: what is
+    stored stays, and the limit is recorded for the stage to state."""
+    waiting_cards = len(records_without_card(ws))
+    waiting_appraisals = len(cards_without_appraisal(ws))
+    ws.put(
+        REVIEW_LIMIT,
+        {"reason": why, "cards_pending": waiting_cards, "appraisals_pending": waiting_appraisals},
+        Actor.code,
+    )
+    return {
+        **done,
+        "prisma": ws.get("prisma"),
+        "stopped": {
+            "reason": why,
+            "cards_pending": waiting_cards,
+            "appraisals_pending": waiting_appraisals,
+        },
+        "next": "call review_round with no queries to read more while the stage has room, or go "
+        "on with what is read: the unread cards and appraisals are recorded as a limit of the "
+        "review, and the hypotheses and their set do not wait for them",
+    }
 
 
 def _review_round(
@@ -111,22 +169,60 @@ def _review_round(
             if stop := halted("screening the backlog", found):
                 return stop
             done["backlog"] = {k: found[k] for k in _SCREENING_KEYS if k in found}
+        # The cards and the appraisals go in parts the stored objects already hold, and a part
+        # starts only while the call is inside its share of the stage cap and the stage keeps the
+        # reserve the agent needs for the hypotheses. What is left stays pending and stated.
+        started = ctx.budget.used
+        cut = ""
         if cards_pending(ws):
-            found = await _extract(ctx, ExtractArgs())
-            if stop := halted("cards", found):
-                return stop
-            done["cards"] = {
-                "extracted": len(found["extracted"]),
-                "failed": _failed(found["failed"]),
-            }
-        if appraisal_pending(ws):
-            found = await _appraise(ctx, AppraiseArgs())
-            if stop := halted("appraisal", found):
-                return stop
+            extracted: list[str] = []
+            failed_cards: list[Any] = []
+            tried: set[str] = set()
+            while cards_pending(ws):
+                part = [r for r in records_without_card(ws) if r not in tried]
+                if part and (cut := _room(ctx, started)):
+                    break
+                part = part[: ctx.settings.card_concurrency * 2]
+                if not part and tried:
+                    break  # what is left failed in this call
+                tried.update(part)
+                # with no record to read, the call only settles the cards the review dropped
+                found = await _extract(ctx, ExtractArgs(record_ids=part))
+                if stop := halted("cards", found):
+                    return stop
+                extracted += found["extracted"]
+                failed_cards += found["failed"]
+                if not part:
+                    break
+            done["cards"] = {"extracted": len(extracted), "failed": _failed(failed_cards)}
+        if not cut and appraisal_pending(ws):
+            appraised: list[str] = []
+            failed_batches: list[Any] = []
+            tried_cards: set[str] = set()
+            while appraisal_pending(ws):
+                part = [c for c in cards_without_appraisal(ws) if c not in tried_cards]
+                if part and (cut := _room(ctx, started)):
+                    break
+                part = part[: ctx.settings.screening_batch]
+                if not part and tried_cards:
+                    break
+                tried_cards.update(part)
+                found = await _appraise(ctx, AppraiseArgs(card_ids=part))
+                if stop := halted("appraisal", found):
+                    return stop
+                appraised += found["appraised"]
+                failed_batches += found["failed"]
+                if not part:
+                    break
             done["appraisal"] = {
-                "appraised": len(found["appraised"]),
-                "failed": _failed(found["failed"]),
+                "saved": len(appraised),
+                "failed": _failed(failed_batches),
+                "failed_cards": sum(len(f["card_ids"]) for f in failed_batches),
             }
+        if cut:
+            return _cut_short(ws, done, cut)
+        if ws.get(REVIEW_LIMIT):
+            ws.put(REVIEW_LIMIT, {}, Actor.code)
 
         # The map is rebuilt only when the agent has given its sides: the stopping rule of a brief
         # reads the stored map, so a stale map would give the rule a wrong answer.

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from logos_hypothesis.framing import RULE, frame_quotes, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
-from .models import Appraisal, Card, Design, Protocol
+from .models import REVIEW_LIMIT, Appraisal, Card, Design, Protocol
 
 #: The activity event of the appraisal's progress: one each time a batch of cards ends.
 APPRAISE_PROGRESS = f"{ENGINE_KEY}.appraise_progress"
@@ -123,29 +123,53 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             task=task,
             finish=Finish(AppraisalBatch, check),
         )
-        ended = start + len(ids)
+        if result.output is None:
+            failed.append({"card_ids": ids, "reason": result.reason})
+        else:
+            done.update({a.card_id: a for a in result.output.appraisals})
+            appraised += ids
+            # a valid batch is stored before its progress is reported, so a later call reuses it
+            _store(ws, cards, done)
+        saved, lost = len(appraised), sum(len(f["card_ids"]) for f in failed)
         ctx.emit(
             APPRAISE_PROGRESS,
-            {"done": ended, "total": len(wanted)},
+            {
+                "done": saved,
+                "total": len(wanted),
+                "failed": lost,
+                "pending": len(wanted) - saved - lost,
+            },
             summary=narrate(
                 ctx,
                 APPRAISE_PROGRESS,
-                f"appraisal: {ended} of {len(wanted)} cards",
-                done=ended,
+                f"appraisal: {saved} of {len(wanted)} cards saved, {lost} failed",
+                done=saved,
                 total=len(wanted),
             ),
         )
-        if result.output is None:
-            failed.append({"card_ids": ids, "reason": result.reason})
-            continue
-        done.update({a.card_id: a for a in result.output.appraisals})
-        appraised += ids
     # The appraisal of a card that is gone (its record left the review) goes with the card.
     stale = any(i not in cards for i in done)
-    if appraised or stale or (ws.get("appraisals") is None and not wanted):
-        ordered = [done[i] for i in cards if i in done]
-        ws.put("appraisals", [a.model_dump(mode="json") for a in ordered], Actor.agent)
-    return {"appraised": appraised, "failed": failed}
+    if stale or (ws.get("appraisals") is None and not wanted):
+        _store(ws, cards, done)
+    lost = sum(len(f["card_ids"]) for f in failed)
+    return {
+        "appraised": appraised,
+        "failed": failed,
+        "saved": len(appraised),
+        "failed_cards": lost,
+        "pending": len(wanted) - len(appraised) - lost,
+    }
+
+
+def _store(ws: Workspace, cards: dict[str, Card], done: dict[str, Appraisal]) -> None:
+    ordered = [done[i] for i in cards if i in done]
+    ws.put("appraisals", [a.model_dump(mode="json") for a in ordered], Actor.agent)
+
+
+def cards_without_appraisal(ws: Workspace) -> list[str]:
+    """The ids of the cards that have no stored appraisal."""
+    done = {a["card_id"] for a in ws.get("appraisals") or []}
+    return [c["card_id"] for c in ws.get("cards") or [] if c["card_id"] not in done]
 
 
 def appraisal_pending(ws: Workspace) -> bool:
@@ -169,6 +193,13 @@ def check_appraisal(ws: Workspace) -> CheckResult:
         got, ids, "cards without an appraisal", "appraisals for cards that do not exist"
     )
     if problems:
+        if (
+            (ws.get(REVIEW_LIMIT) or {}).get("reason")
+            and len(problems) == 1
+            and not set(got) - set(ids)
+        ):
+            # the stage budget stopped the reading: a stated limit, which no repair can lift
+            return CheckResult(False, problems[0], not_applicable=True)
         return CheckResult(False, "; ".join(problems))
     if not ids:
         return CheckResult(True, empty="0 cards: no study was appraised")

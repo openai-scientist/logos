@@ -10,7 +10,13 @@ from logos_contract.artifacts import StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_hypothesis import gaps
-from logos_hypothesis.evidence.models import GAP_WORDS, EvidenceMap, GapType, NotScreenedReason
+from logos_hypothesis.evidence.models import (
+    GAP_WORDS,
+    REVIEW_LIMIT,
+    EvidenceMap,
+    GapType,
+    NotScreenedReason,
+)
 from logos_hypothesis.evidence.search import build_prisma, failed_sources
 from logos_hypothesis.names import ENGINE_KEY
 
@@ -80,7 +86,8 @@ def build_story(ws: Workspace) -> StageStory:
     )
 
     # -- evidence map
-    evidence = EvidenceMap.model_validate(ws.get("evidence_map") or {"cells": []})
+    stored_map = ws.get("evidence_map")
+    evidence = EvidenceMap.model_validate(stored_map or {"cells": []})
     cells = []
     gap_cells: dict[GapType, int] = {}
     for i, cell in enumerate(evidence.cells):
@@ -93,11 +100,21 @@ def build_story(ws: Workspace) -> StageStory:
         for gap in cell.gaps:
             gap_cells[gap] = gap_cells.get(gap, 0) + 1
         cells.append(cell.model_dump(mode="json"))
-    b.figure(
-        "evidence_map",
-        {"cells": cells, "unplaced_card_ids": evidence.unplaced_card_ids},
-        "Studies in each exposure and outcome cell of the evidence map",
-    )
+    if stored_map is not None:
+        b.figure(
+            "evidence_map",
+            {"cells": cells, "unplaced_card_ids": evidence.unplaced_card_ids},
+            "Studies in each exposure and outcome cell of the evidence map",
+        )
+    else:
+        # no map figure without its reason: an empty map would read as a map with no studies
+        limit = ws.get(REVIEW_LIMIT) or {}
+        why = limit.get("reason") or "the review ended before the cards and appraisals it needs"
+        b.limitation(
+            Validity.external,
+            f"The evidence map was not built: {why}.",
+            MAP,
+        )
     for gap, kind in _GAP_LIMITS.items():
         if n := gap_cells.get(gap):
             count = b.fact(f"gaps.{gap.value}", n, MAP, unit="cells")
@@ -124,6 +141,20 @@ def build_story(ws: Workspace) -> StageStory:
             f"{count} records the search found were never screened ({_NOT_SCREENED[reason]}), "
             "so the literature was read in part.",
             PRISMA,
+        )
+    cut = ws.get(REVIEW_LIMIT) or {}
+    if cut.get("reason") and (cut.get("cards_pending") or cut.get("appraisals_pending")):
+        left_cards = b.fact(
+            "review.cards_pending", cut["cards_pending"], REVIEW_LIMIT, unit="records"
+        )
+        left_appraisals = b.fact(
+            "review.appraisals_pending", cut["appraisals_pending"], REVIEW_LIMIT, unit="cards"
+        )
+        b.limitation(
+            Validity.external,
+            f"The reading of the literature stopped early ({cut['reason']}): {left_cards} "
+            f"included records have no card and {left_appraisals} cards have no appraisal.",
+            REVIEW_LIMIT,
         )
     scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]
     if scopes:

@@ -8,6 +8,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
+#: The workspace object a review round writes when the stage budget cut it short: why, and how
+#: many cards and appraisals it left pending. Empty once a round ends with nothing pending.
+REVIEW_LIMIT = "review_limit"
+
 
 class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
