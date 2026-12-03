@@ -104,6 +104,24 @@ def test_a_working_outcome_recorded_while_away_is_the_agents_and_leaves_the_spli
     assert all("error" not in more[op] for op in ("marginals", "missing_by", "balance"))
 
 
+def test_the_snapshot_and_the_brief_name_the_working_outcome_and_who_stands_behind_it(tmp_path):
+    ctx, ws = prepared(
+        tmp_path, kind="explore_dataset", settings={"outcome_tasks": True}, away=True
+    )
+    candidate = {"id": "Q1", "text": "What relates?", "variables": ["JobSat"]}
+    put(ws, "questions", {"questions": [candidate]})
+    assert handoff.build_snapshot(ws).working_outcome is None
+    held = next(t for t in dataset_tools() if t.tool.name == "define_outcome")
+    with bound_workspace(ws):
+        held.when_queued(ctx, held.tool.args(column="JobSat"))
+    snapshot = handoff.build_snapshot(ws)
+    assert snapshot.working_outcome.model_dump() == {"column": "JobSat", "by": "agent"}
+    assert handoff.build_brief(ws)["working_outcome"] == {"column": "JobSat", "by": "agent"}
+    with as_researcher():
+        call(ctx, ws, "define_outcome", column="JobSat")
+    assert handoff.build_snapshot(ws).working_outcome.by == "researcher"
+
+
 @pytest.mark.parametrize(
     ("columns", "flag"),
     [(["YearsCode", "Education"], True), ([], True), (["YearsCode"], False)],

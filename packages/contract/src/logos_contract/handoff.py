@@ -15,6 +15,7 @@ from .handoff_dataset import (
     PairFitness,
     SensitivityRequest,
     Timeline,
+    WorkingOutcome,
 )
 from .handoff_decisions import Decision, EarlierJudgement, LedgerEntry
 from .handoff_finding import ResearchFinding
@@ -208,6 +209,11 @@ class DatasetSnapshot(HandoffObject):
     #: The exploratory relations handed to the hypothesis stage; left out when empty for the same
     #: reason.
     leads: list[Lead] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The outcome an open case explored, when it named one; left out when none, for the same
+    #: reason.
+    working_outcome: WorkingOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: What the researcher said of where the data came from, part by part, with the reading
     #: "not stated by the researcher" for each part they left out, and the limits that follow.
     #: Left out when empty, for the same reason.

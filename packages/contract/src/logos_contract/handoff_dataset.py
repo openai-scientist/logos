@@ -52,6 +52,7 @@ __all__ = [
     "TIME_TIERS",
     "Timeline",
     "UNIT_BREAK",
+    "WorkingOutcome",
 ]
 
 ClaimSource = Literal["file", "codebook", "document", "researcher", "code", "model"]
@@ -283,6 +284,15 @@ class Confirmation(_Fact):
     #: The run where the researcher gave the answer, kept on every later reuse of it; None when
     #: this run asked it or the run is not known.
     from_run_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class WorkingOutcome(ContractModel):
+    """The column an open case explored as its outcome, and who stands behind it: ``agent`` when the
+    researcher has not answered the question that fixes it, ``researcher`` once they approved it.
+    It is a working choice for exploring, not the question of the study."""
+
+    column: str = Field(min_length=1)
+    by: Literal["agent", "researcher"]
 
 
 class Lead(_Fact):

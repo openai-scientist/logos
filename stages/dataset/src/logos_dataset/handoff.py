@@ -73,6 +73,7 @@ from logos_dataset.workspace import (
     card_shown,
     dictionary_of,
     findings_of,
+    is_exploring,
     limits_of,
     outcome_column,
     population_counts,
@@ -590,6 +591,16 @@ def audit_gap_lines(ws: Workspace) -> list[str]:
     return review_failure_lines(ws.ctx, _audit_gaps(ws))
 
 
+def _working_outcome(ws: Workspace) -> dict[str, str] | None:
+    """The outcome an open case explored, and whether the researcher or the agent stands behind
+    it; nothing in a closed case, whose outcome the question map holds, or before one is named."""
+    held = ws.get("outcome") or {}
+    if not is_exploring(ws) or not held.get("column"):
+        return None
+    by = "researcher" if held.get("status") == "approved" else "agent"
+    return {"column": held["column"], "by": by}
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -677,6 +688,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "sensitive_columns": ledger.sensitive_columns(records),
         "findings": _findings_as_answered(ws),
         "leads": list(ws.get("research_leads") or []),
+        "working_outcome": _working_outcome(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
@@ -709,6 +721,7 @@ def _brief(ws: Workspace) -> DatasetBrief | None:
         data_card_sha256=sha256(published.data),
         questions=[Question.model_validate(q) for q in doc["questions"]],
         domains=list((ws.get("intent") or {}).get("domains", [])),
+        working_outcome=_working_outcome(ws),
     )
 
 
