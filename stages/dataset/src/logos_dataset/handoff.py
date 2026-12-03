@@ -593,9 +593,10 @@ def audit_gap_lines(ws: Workspace) -> list[str]:
 
 def _working_outcome(ws: Workspace) -> dict[str, str] | None:
     """The outcome an open case explored, and whether the researcher or the agent stands behind
-    it; nothing in a closed case, whose outcome the question map holds, or before one is named."""
+    it; nothing in a closed case, whose outcome the question map holds, before one is named, or
+    once the researcher refused it."""
     held = ws.get("outcome") or {}
-    if not is_exploring(ws) or not held.get("column"):
+    if not is_exploring(ws) or not held.get("column") or held.get("status") == "rejected":
         return None
     by = "researcher" if held.get("status") == "approved" else "agent"
     return {"column": held["column"], "by": by}
