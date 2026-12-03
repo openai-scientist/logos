@@ -18,8 +18,8 @@ on the workspace (``items.py``), and the run ends when none is red or the budget
 is still open is published as a gap. ``handoff.py`` builds the published files: the data card
 (primary: the runner and the later stages read it), its Markdown and the dataset snapshot with
 its findings, timeline, pair fitness and sensitivity requests; ``story.py`` builds the story of
-the run; and, when the run explores the dataset and a question is chosen, ``handoff.py`` builds
-the brief with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
+the run; and, when the run explores the dataset, ``handoff.py`` builds the brief of candidate
+questions with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
 the candidates or the data suggestions.
 """
 
