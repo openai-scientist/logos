@@ -176,6 +176,7 @@ _ON_SOURCES = [
     ("cleaning_recipe", "cleaning_recipe", items.check_cleaning_recipe),
     ("question_map", "question_map", items.check_question_map),
     ("split", "split", items.check_split),
+    ("research_leads", leads.LEADS, leads.check_research_leads),
     ("data_checks", "data_checks", items.check_data_checks),
     ("gap_readings", "gap_readings", gaps.check_gap_readings),
     ("method_notes", "method_notes", method_notes.check_method_notes),
@@ -196,6 +197,7 @@ _REQUIRES = {
     "label_groups": ("sources", "question_map"),
     "order_encodings": ("sources", "question_map"),
     "question_variants": ("sources", "question_map", "split"),
+    "research_leads": ("sources", "question_map", "split"),
     # the question about the source also confirms the attributes the agent stated for the fitness
     "confirmations": ("sources", "question_map", "split", "fitness"),
 }
@@ -223,6 +225,7 @@ _LABELS = {
     "dictionary": "the data dictionary",
     "cleaning_recipe": "the cleaning recipe",
     "question_map": "the link between your question and the columns",
+    "research_leads": "the leads for the stages after this one",
     "split": "the split of the rows",
     "data_checks": "the check of each rule on the data",
     "fitness": "the verdict on whether the data fits your question",
@@ -320,6 +323,7 @@ _OUTCOME_OF = {
     "profile_quality": "meaning",
     "dictionary": "meaning",
     "question_map": "meaning",
+    "research_leads": "meaning",
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
@@ -351,6 +355,7 @@ _NOT_SCREENED = frozenset(
         "dictionary",
         "question_map",
         "split",
+        "research_leads",
         "method_notes",
         "label_groups",
         "order_encodings",

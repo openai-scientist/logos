@@ -25,7 +25,7 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.ask_text import agent_text_problems, citable_ids
 from logos_engine.context import RunContext
-from logos_engine.harness import HarnessTool, Workspace, current_workspace
+from logos_engine.harness import CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.tool_rules import accepted, describe
 from pydantic import BaseModel, Field
 
@@ -91,7 +91,10 @@ _WHAT_IF = "what_if"
 
 
 class ScanRelationsArgs(BaseModel):
-    target: str = Field(description="A column of the question the relations are measured with.")
+    target: str = Field(
+        description="The column the relations are measured with: a column of the question, or, in "
+        "an open case, the column you explore as its outcome or any other you chose."
+    )
     columns: list[str] = Field(min_length=1, max_length=_SCAN_MOST)
     reads: list[_READS] = Field(default_factory=lambda: ["association"], min_length=1)
     given: list[str] = Field(
@@ -113,8 +116,26 @@ class LeadNote(BaseModel):
 
 
 class RecordLeadsArgs(BaseModel):
-    target: str = Field(description="A column of the question the relations are measured with.")
+    target: str = Field(
+        description="The column the relations are measured with: a column of the question, or, in "
+        "an open case, the column you explore as its outcome or any other you chose."
+    )
     leads: list[LeadNote] = Field(max_length=_MOST)
+
+
+def check_research_leads(ws: Workspace) -> CheckResult:
+    """In an open case, the agent has handed over its leads, or none: leads are part of its work,
+    so a run that never reached ``record_leads`` shows a red row. It has no boundary: unmet, it is
+    left as a stated limit and never stops the stage."""
+    if not is_exploring(ws) or _enabled(ws) is not None:
+        return CheckResult(True, "leads are an open case's work; this run does not record them", not_applicable=True)
+    if ws.get(LEADS) is not None:
+        return CheckResult(True)
+    return CheckResult(
+        False,
+        "no lead is recorded yet: read relations with scan_relations, then hand over what matters "
+        "with record_leads; recording none is a valid answer when the data show none",
+    )
 
 
 def _enabled(ws: Workspace) -> str | None:
