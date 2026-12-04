@@ -184,6 +184,10 @@ class _ReadArgs(BaseModel):
         default=None, description="For a record that is a mapping: the one entry to read."
     )
     offset: int = Field(default=0, ge=0, description="Where to start, for a long record.")
+    keys: list[str] = Field(
+        default_factory=list,
+        description="Several entries of a mapping to read in one call, in place of key.",
+    )
 
 
 def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
@@ -194,6 +198,22 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
         if args.name not in records:
             return {"error": f"no record named {args.name!r}", "records": sorted(records)}
         value = records[args.name]
+        if args.keys:
+            if not isinstance(value, Mapping):
+                return {"error": f"record {args.name!r} is not a mapping, so it has no keys"}
+            entries: dict[str, Any] = {}
+            for key in dict.fromkeys(args.keys):
+                if key not in value:
+                    entries[key] = {
+                        "error": f"no entry {key!r}",
+                        "keys": list(value)[:_KEYS_LISTED],
+                    }
+                    continue
+                text = json.dumps(value[key], ensure_ascii=False, default=str)
+                entries[key] = {"value": text[:READ_CHARS]} | (
+                    {"truncated": True, "total": len(text)} if len(text) > READ_CHARS else {}
+                )
+            return {"name": args.name, "entries": entries}
         if args.key is not None:
             if not isinstance(value, Mapping) or args.key not in value:
                 keys = list(value)[:_KEYS_LISTED] if isinstance(value, Mapping) else []
@@ -211,8 +231,8 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
     return Tool(
         "read_record",
         "Read a stored record the output was built from, to check a claim of the output against "
-        "it. A long record comes in parts: when the answer says truncated, read again with "
-        "next_offset as the offset.",
+        "it. Several entries of a mapping come in one call with keys. A long record comes in "
+        "parts: when the answer says truncated, read again with next_offset as the offset.",
         _ReadArgs,
         read_record,
         memo=False,

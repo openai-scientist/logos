@@ -762,6 +762,11 @@ class _ReadArgs(BaseModel):
         description="With one name: the one entry to read, by its key (a mapping) or by its id "
         "(a list whose entries carry an id, card_id, record_id or key), instead of paging.",
     )
+    keys: list[str] = Field(
+        default_factory=list,
+        description="With one name: several entries to read in one call, each by its key or id "
+        "as with key.",
+    )
 
 
 _ENTRY_IDS = ("id", "card_id", "record_id", "key")
@@ -866,6 +871,22 @@ def _builtins(
             ),
         }
 
+    def read_entries(name: str, keys: list[str]) -> dict[str, Any]:
+        """Several entries of one object in one call, each as ``read_one`` gives it with a key."""
+        value = _agent_value(spec, ws, name)
+        if value is None:
+            return read_one(name, 0)
+        entries: dict[str, Any] = {}
+        for key in dict.fromkeys(keys):
+            if (found := _entry(value, key)) is None:
+                entries[key] = {"error": f"object {name!r} has no entry {key!r}"}
+                continue
+            text = json.dumps(found, ensure_ascii=False, default=str)
+            entries[key] = {"value": text[:_READ]} | (
+                {"truncated": True, "total": len(text)} if len(text) > _READ else {}
+            )
+        return {"name": name, "version": ws.history(name)[-1], "entries": entries}
+
     def read_object(ctx: Any, args: _ReadArgs | dict[str, Any]) -> dict[str, Any]:
         if isinstance(args, dict):  # the schema above is raw, so the arguments come as a dict
             try:
@@ -880,6 +901,8 @@ def _builtins(
             dict.fromkeys(part.strip() for n in [args.name, *args.names] for part in n.split(","))
         )
         given = [n for n in given if n]
+        if args.keys and len(given) == 1:
+            return read_entries(given[0], args.keys)
         if len(given) <= 1 and not args.names:
             return read_one(given[0] if given else args.name, args.offset, args.key)
         # several objects in one call: each from its start, so a long one says it is cut
@@ -922,8 +945,9 @@ def _builtins(
             "read_object",
             "Read the latest version of workspace objects by name: one with name, or several in "
             "one call with names. One entry of a long object (a card by its card_id) is read "
-            "with name and key, without paging. A long object comes in parts: when the answer "
-            "says truncated, read it again alone with next_offset as the offset.",
+            "with name and key, without paging, and several in one call with name and keys. A "
+            "long object comes in parts: when the answer says truncated, read it again alone "
+            "with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,
