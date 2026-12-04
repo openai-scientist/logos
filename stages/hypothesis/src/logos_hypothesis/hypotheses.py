@@ -380,15 +380,6 @@ def _cell(ws: Workspace, exposure: str, outcome: str) -> MapCell | None:
     return MapCell.model_validate(found) if found else None
 
 
-#: The bases whose hypothesis may name a pair that is not a cell of the map.
-_OFF_MAP = (
-    HypothesisBasis.question.value,
-    HypothesisBasis.theory.value,
-    HypothesisBasis.data.value,
-)
-_OFF_MAP_HINT = "; a hypothesis off the map needs basis question or theory"
-
-
 def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
     """Where the hypothesis sits on the evidence map, from its cell: no cell, a cell with no study,
     or a cell with studies. For a cell with studies the agent's judgement of them decides:
@@ -519,7 +510,7 @@ def trace_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
 
 
 def basis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
-    """Why the basis of a hypothesis does not hold. gap: at least one card of its cell, unless the
+    """Why the basis of a hypothesis does not hold. gap: at least one stored card, unless the
     researcher added it. question: an exposure column the question names as an exposure, an outcome
     column it names as an outcome (the pinned question's, with no map), or a column the researcher
     typed about the selection. theory: a
@@ -527,8 +518,8 @@ def basis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     variables = h["variables"]
     if h.get("basis") == HypothesisBasis.gap and not h["card_ids"] and h.get("origin") != "user":
         return [
-            "basis gap rests on at least one card of its cell; cite one, or use basis theory or "
-            "question when the cell holds no card"
+            "basis gap rests on at least one evidence card; cite a stored card, or use basis "
+            "theory or question when no card grounds the proposal"
         ]
     if h.get("basis") == HypothesisBasis.question:
         named = question_columns(ws)
@@ -790,20 +781,13 @@ def _pair_refusals(pair: tuple[str, str], snapshot: dict[str, Any] | None) -> li
 def _confounder_problems(
     confounder: dict[str, Any],
     h: dict[str, Any],
-    cell: MapCell | None,
     cards: set[str],
     dictionary: dict[str, dict[str, Any]],
 ) -> list[str]:
-    """Why a confounder does not stand: it cites cards of the cell of its hypothesis (any stored
-    card off the map), or it names a column of the dictionary that ``rivals.adjustable`` accepts."""
+    """Check references to cards and columns that a confounder names."""
     name, cited, column = confounder["name"], confounder["card_ids"], confounder.get("column")
     if missing := [i for i in cited if i not in cards]:
         return [f"confounder {name!r} must cite existing cards; not found: {missing}"]
-    if cell is not None and (outside := [i for i in cited if i not in cell.card_ids]):
-        return [
-            f"confounder {name!r} cites cards not in the cell {cell.exposure} x {cell.outcome}: "
-            f"{outside}"
-        ]
     if column and not rivals.adjustable(column, h, dictionary):
         return [
             f"confounder {name!r} names {column!r}, which is not a covariate of this claim: name a "
@@ -811,7 +795,7 @@ def _confounder_problems(
         ]
     if not cited and not column:
         return [
-            f"confounder {name!r} must cite existing cards of its cell or name a column of the "
+            f"confounder {name!r} must cite existing cards or name a column of the "
             "dictionary outside the claim whose role is covariate or other"
         ]
     return []
@@ -850,8 +834,7 @@ def parts_problems(
 
 
 def _outside_concept(h: dict[str, Any], ws: Workspace) -> list[str]:
-    """A column of the claim that its concept does not list, when the concept lists columns: the
-    claim is filed under a concept whose cards and cell speak of other columns."""
+    """A known concept key carries a measurement mapping used by numeric literature priors."""
     raw = ws.get("protocol")
     if not raw:
         return []
@@ -860,32 +843,22 @@ def _outside_concept(h: dict[str, Any], ws: Workspace) -> list[str]:
     problems: list[str] = []
     for side in ("exposure", "outcome"):
         concept = concepts.get(h[side])
-        if concept is None or not concept.columns:
-            continue
-        if outside := [c for c in h["variables"][side] if c not in concept.columns]:
-            problems.append(
-                f"the {side} columns {outside} are not columns of the concept {concept.key} "
-                f"({sorted(concept.columns)}); use its columns, or the concept that lists them, "
-                "or amend the protocol so the concept lists them"
-            )
+        if concept and concept.columns:
+            outside = sorted(set(h["variables"][side]) - set(concept.columns))
+            if outside:
+                problems.append(
+                    f"{concept.key} is mapped to {concept.columns}, so its numeric evidence "
+                    f"cannot be assigned to {outside}. Give your measurement its own concept "
+                    "key or amend the protocol's measurement mapping."
+                )
     return problems
 
 
 def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
-    """Why a stored hypothesis is not backed by the map, the cards or the dataset (empty when it
-    is)."""
+    """Check a hypothesis's references, dataset variables and declared basis."""
     problems: list[str] = []
-    cell = _cell(ws, h["exposure"], h["outcome"])
-    off_map = h.get("basis") in _OFF_MAP
-    if cell is None and not off_map:
-        return [f"the evidence map has no cell {h['exposure']} x {h['outcome']}{_OFF_MAP_HINT}"]
     cards = {c["card_id"] for c in ws.get("cards") or []}
-    if cell is not None:
-        if outside := [i for i in h["card_ids"] if i not in cell.card_ids]:
-            problems.append(
-                f"these cards are not in the cell {cell.exposure} x {cell.outcome}: {outside}"
-            )
-    elif missing := [i for i in h["card_ids"] if i not in cards]:
+    if missing := [i for i in h["card_ids"] if i not in cards]:
         problems.append(f"these cards are not stored: {missing}")
     snapshot = ws.get("snapshot")
     dictionary = snapshot_view.dictionary(snapshot) if snapshot is not None else {}
@@ -899,13 +872,8 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
         problems += _outside_concept(h, ws)
         if not variables["exposure"] or not variables["outcome"]:
             problems.append("list the dataset columns of the exposure and of the outcome")
-        # a question or theory hypothesis is tested on its own columns, checked above
-        if cell is not None and not off_map and not cell.testable:
-            problems.append(
-                f"the cell {cell.exposure} x {cell.outcome} is not testable with the dataset"
-            )
     for confounder in h["confounders"]:
-        problems += _confounder_problems(confounder, h, cell, cards, dictionary)
+        problems += _confounder_problems(confounder, h, cards, dictionary)
     empty = [k for k, v in h["draft_estimand"].items() if not str(v).strip()]
     if empty:
         problems.append(f"the draft estimand has empty fields: {empty}")
@@ -1128,13 +1096,12 @@ def _draft(
         trace = found
     basis = HypothesisBasis.data if trace is not None else args.basis
     cell = _cell(ws, args.exposure, args.outcome)
-    if cell is None and basis not in _OFF_MAP:
-        return {
-            "error": f"the evidence map has no cell {args.exposure} x {args.outcome}{_OFF_MAP_HINT}"
-        }
     user = actor is Actor.user
-    gap = basis == HypothesisBasis.gap
-    if not user and gap and (refusal := gaps.outside_refusal(ws, args.exposure, args.outcome)):
+    if (
+        not user
+        and basis == HypothesisBasis.gap
+        and (refusal := gaps.outside_refusal(ws, args.exposure, args.outcome))
+    ):
         return {"error": refusal}
     found = _hypotheses(ws)
     cards = ws.get("cards") or []
@@ -1227,12 +1194,14 @@ def _draft(
             {
                 "cell": {"exposure": args.exposure, "outcome": args.outcome},
                 "card_ids": list(args.card_ids),
+                "label": "cited for the hypothesis",
             },
             *(
                 [
                     {
                         "cell": {"exposure": args.exposure, "outcome": args.outcome},
                         "card_ids": sized["card_ids"],
+                        "label": "prior effect range from the literature brief",
                     }
                 ]
                 if sized

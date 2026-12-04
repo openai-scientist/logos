@@ -269,16 +269,10 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
-    cells = {f"{e.key} x {o.key}" for e in args.exposures for o in args.outcomes}
     for lens in args.lenses or []:
         if not lens.string.isascii():
             return (
                 f"the lens {lens.string!r} must be English: the literature is searched in English"
-            )
-        if lens.cell and lens.cell not in cells:
-            return (
-                f"the lens {lens.string!r} names the cell {lens.cell!r}, which is not one of: "
-                + "; ".join(sorted(cells))
             )
     for concept in concepts:
         if not _terms(concept):

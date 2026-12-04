@@ -230,17 +230,16 @@ def chosen_cells(ws: Workspace) -> set[tuple[str, str]] | None:
 
 
 def outside_refusal(ws: Workspace, exposure: str, outcome: str) -> str | None:
-    """Why a hypothesis with basis gap on this cell is refused: the researcher chose other gaps.
-    The choice binds only that basis."""
+    """A confirmed gap choice is a source a gap-based hypothesis may claim."""
+    if not (ws.get(SELECTED) or {}).get("confirmed"):
+        return None
     cells = chosen_cells(ws)
     if cells is None or (exposure, outcome) in cells:
         return None
     allowed = ", ".join(f"{e} x {o}" for e, o in sorted(cells))
     return (
         f"the cell {exposure} x {outcome} is not a gap the researcher chose; propose on one of: "
-        f"{allowed}; or give basis question when the hypothesis reads an exposure or outcome "
-        "column the question names, or basis theory with a mechanism and a falsification that "
-        "names its exposure and outcome columns"
+        f"{allowed}; or use basis question or theory to give the source of this proposal"
     )
 
 

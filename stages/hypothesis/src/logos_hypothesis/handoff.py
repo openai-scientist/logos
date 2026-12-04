@@ -49,7 +49,7 @@ from logos_hypothesis import (
 )
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
+from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects, thin_cells
 from logos_hypothesis.evidence.models import (
     Card,
     EvidenceMap,
@@ -59,6 +59,7 @@ from logos_hypothesis.evidence.models import (
     Record,
     ReviewMethod,
 )
+from logos_hypothesis.evidence.review_round import unextracted_gaps
 from logos_hypothesis.evidence.screening import (
     agreement_restrictions,
     limit_line,
@@ -320,7 +321,9 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
     records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
     citing: dict[str, list[str]] = {}
     for h in _selected(ws):
-        for card_id in h["card_ids"]:
+        for card_id in dict.fromkeys(
+            i for step in h["evidence_trail"] for i in step.get("card_ids") or []
+        ):
             citing.setdefault(card_id, []).append(h["id"])
     cards: list[EvidenceCard] = []
     for raw in ws.get("cards") or []:
@@ -660,21 +663,22 @@ def review_method(ws: Workspace) -> ReviewMethod:
     if screeners == 1:
         not_done.append(limit_line("one_screener"))
     rounds_run = max((e["round"] for e in log), default=0)
-    if depth == "brief":
-        not_done.append(
-            f"{rounds_run} of {rounds} allowed search rounds ran: the review did not search until "
-            "a round found nothing new"
-        )
+    not_done.append(
+        f"The review ran {rounds_run} search rounds. Its planning reference was {rounds}. "
+        "The relevance of additional evidence to the hypotheses determines whether to continue."
+    )
+    not_done.extend(unextracted_gaps(ws))
     not_done.extend(
         unscreened_lines([NotScreenedReason(n["reason"]) for n in ws.get("not_screened") or []])
     )
     return ReviewMethod(
         depth=depth,  # type: ignore[arg-type]
         screeners=screeners,
-        rounds_allowed=rounds,
+        rounds_allowed=max(rounds, rounds_run),
         rounds_run=rounds_run,
         sources_asked=sorted({e["source"] for e in log}),
         sources_failed=failed,
+        coverage_gaps=thin_cells(ws),
         not_done=not_done,
     )
 
@@ -811,6 +815,7 @@ def _cited_cards(
             "design": c.get("design") or {},
             "population": c.get("population") or {},
             "effects": [{k: e.get(k) for k in kept} for e in c.get("effects") or []],
+            **({"reading_purpose": c["extraction_reason"]} if c.get("extraction_reason") else {}),
         }
         for c in ws.get("cards") or []
         if c["card_id"] in ids

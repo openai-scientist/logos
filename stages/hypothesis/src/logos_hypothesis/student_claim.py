@@ -40,9 +40,9 @@ from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
     PROPOSED,
     STUDENT,
-    _cell,
     _column_risks,
     _hypotheses,
+    falling_is_good,
     known_gaps,
     researcher_claim,
     student_ids,
@@ -528,7 +528,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
     if policy_for(ctx.request).presence is Presence.away:
         # nobody is there to answer: go on with no claim and record that it was assumed
         ctx.assume(
-            "Does the student state a claim before the review?",
+            "Does the researcher state a claim before the review?",
             [o.label for o in _OPTIONS],
             _OPTIONS[1].label,
             "the researcher is away",
@@ -883,7 +883,7 @@ def _card_facts(
 
 
 def _attach(ctx: RunContext, args: AttachArgs) -> dict[str, Any]:
-    """Add cards of the claim's map cell to the researcher's hypothesis, each in its role. Code
+    """Add stored evidence cards to the researcher's hypothesis, each in its role. Code
     reads the design, the measure and the direction from the card; the agent gives the role and
     the reason. The researcher's direction and words stay as they are."""
     ws = current_workspace()
@@ -891,17 +891,10 @@ def _attach(ctx: RunContext, args: AttachArgs) -> dict[str, Any]:
     if not found or not researcher_claim(found[0]):
         return {"error": f"{args.hypothesis_id} is not the researcher's claim"}
     h = found[0]
-    cell = _cell(ws, h["exposure"], h["outcome"])
-    if cell is None:
-        return {"error": f"the map has no cell {h['exposure']} x {h['outcome']}"}
     stored = {c["card_id"]: Card.model_validate(c) for c in ws.get("cards") or []}
     if gone := [c.card_id for c in args.cards if c.card_id not in stored]:
         return {"error": f"these cards are not stored: {gone}"}
-    if outside := [c.card_id for c in args.cards if c.card_id not in cell.card_ids]:
-        return {
-            "error": f"these cards are not in the cell {h['exposure']} x {h['outcome']}: {outside}"
-        }
-    planned = _planned_on_good_side(h["prediction"], cell.falling_is_good)
+    planned = _planned_on_good_side(h["prediction"], falling_is_good(ws, h))
     steps: list[dict[str, Any]] = []
     for given in dict.fromkeys(c.card_id for c in args.cards):
         role = next(c for c in args.cards if c.card_id == given)
