@@ -392,7 +392,18 @@ class Researcher:
         placed against the order it knows, rows other than its population, and a pair of levels
         where it asks about more of the exposure."""
         q, orders, found = self.question, self.knowledge.orders, []
+        # the researcher knows its own question only: the records of a hypothesis on another
+        # exposure are not its to contradict
+        others = {
+            r.get("subject")
+            for r in records
+            if r.get("kind") == "estimand"
+            and isinstance(r.get("value"), dict)
+            and ((r["value"].get("exposure") or {}).get("variable") not in (None, q["exposure"]))
+        }
         for r in records:
+            if r.get("subject") in others:
+                continue
             kind, value = r.get("kind"), r.get("value")
             if kind == "adjustment_set" and isinstance(value, list):
                 changed = [c for c in value if orders.get(c) == "changed"]
