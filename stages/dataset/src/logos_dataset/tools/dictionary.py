@@ -101,7 +101,8 @@ class DescribeArgs(BaseModel):
     columns: list[str] | None = Field(
         None,
         description="Columns to describe; none means every column that lacks a meaning, a time "
-        "axis (a key needs none) or the unit of a numeric column.",
+        "axis (a key needs none) or the unit of a numeric column. A named column that lacks none "
+        "of them is not sent to the model again.",
     )
 
 
@@ -205,10 +206,17 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     rows = {r["column"]: r for r in dictionary_of(ws)}
     if found := violations(DESCRIBE_RULES, _Described(ws, args.columns or [])):
         return observation(found)
-    wanted = set(args.columns or undescribed(ws))
+    # a column that holds a meaning, a time axis and a unit takes nothing from a second answer
+    # (an answer fills only what is empty), so naming it asks the model for nothing
+    left = set(undescribed(ws))
+    wanted = left & set(args.columns) if args.columns else left
     names = [c for c in rows if c in wanted]  # the order of the file: the same table, same batches
     if not names:
-        return {"described": 0, "note": "every column has a meaning, a time axis and a unit"}
+        return {
+            "described": 0,
+            "note": "every column named has a meaning, a time axis and a unit; correct a row "
+            "with set_dictionary_row",
+        }
     card = copy.deepcopy(ws.get("data_card"))
     log = describe.Log()
     client = ctx.llm("stage")
