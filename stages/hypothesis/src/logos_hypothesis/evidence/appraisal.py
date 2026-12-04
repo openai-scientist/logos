@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from logos_engine import Finish, run_call
+from logos_engine import BudgetExhausted, Finish, StageCapReached, run_call
 from logos_engine.harness import (
     Actor,
     CheckResult,
@@ -107,6 +107,9 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
     failed: list[dict[str, Any]] = []
     appraised: list[str] = []
     gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
+    # the budget that ended the reading: a batch already running finishes and is stored, a batch
+    # that has not started stays pending, and the call ends with this stop once the running ones end
+    stopped: list[BaseException] = []
 
     async def batch_of(start: int) -> None:
         ids = wanted[start : start + size]
@@ -128,15 +131,24 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             )
 
         async with gate:
-            result = await run_call(
-                ctx,
-                f"appraise-{start // size + 1}",
-                role="stage",
-                system=SYSTEM,
-                task=task,
-                finish=Finish(AppraisalBatch, check),
-                call_options=reading_options(ctx),
-            )
+            # a batch asks the budget when its turn comes, after the batches that ended before it
+            # have charged theirs; the batches already running were admitted with room
+            try:
+                if stopped:
+                    return
+                ctx.budget.ensure_open()
+                result = await run_call(
+                    ctx,
+                    f"appraise-{start // size + 1}",
+                    role="stage",
+                    system=SYSTEM,
+                    task=task,
+                    finish=Finish(AppraisalBatch, check),
+                    call_options=reading_options(ctx),
+                )
+            except (BudgetExhausted, StageCapReached) as stop:
+                stopped.append(stop)
+                return
         if result.output is None:
             failed.append({"card_ids": ids, "reason": result.reason})
         else:
@@ -171,18 +183,29 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         raise
+    if stopped:
+        raise stopped[0]
     # The appraisal of a card that is gone (its record left the review) goes with the card.
     stale = any(i not in cards for i in done)
     if stale or (ws.get("appraisals") is None and not wanted):
         _store(ws, cards, done)
     lost = sum(len(f["card_ids"]) for f in failed)
-    return {
+    got: dict[str, Any] = {
         "appraised": appraised,
         "failed": failed,
         "saved": len(appraised),
         "failed_cards": lost,
         "pending": len(wanted) - len(appraised) - lost,
     }
+    if ctx.budget.over:
+        # batches run side by side, so those already running when the budget ran out finished
+        # and are stored: the spend went past the budget by their calls
+        got["over_budget_tokens"] = ctx.budget.used - ctx.budget.limit
+        got["note"] = (
+            "the budget ran out while batches were running; they finished and are stored, "
+            "and the spend went past the budget by their tokens"
+        )
+    return got
 
 
 def _store(ws: Workspace, cards: dict[str, Card], done: dict[str, Appraisal]) -> None:

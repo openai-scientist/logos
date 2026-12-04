@@ -87,6 +87,18 @@ async def test_the_appraisals_of_a_finished_batch_stay_when_the_stage_cap_ends_t
     stored = [a["card_id"] for a in ws.get("appraisals") or []]
     assert stored == ids[:2]
 
+    # side by side, both batches start with room, so both finish and stay; the spend past the
+    # budget is stated in what the call returns, never left silent
+    ctx = ProbeCtx(ENGINE_KEY, [_answer(ids[:2]), _answer(ids[2:])], budget=1_000)
+    ctx.settings = SimpleNamespace(
+        screening_batch=2, screening_concurrency=2, **_READING, **vars(ctx.settings)
+    )  # type: ignore[assignment]
+    ws.put("appraisals", [], Actor.agent)
+    with bound_workspace(ws):
+        got = await _appraise(ctx, AppraiseArgs())
+    assert [a["card_id"] for a in ws.get("appraisals") or []] == ids
+    assert got["pending"] == 0 and got["over_budget_tokens"] == 1_000
+
 
 async def test_only_the_cards_that_carry_an_effect_are_appraised_and_the_check_is_met():
     ws = Workspace(_Host())  # type: ignore[arg-type]
