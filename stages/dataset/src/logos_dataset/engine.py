@@ -78,6 +78,7 @@ from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools import ACTIONS, confirm, dataset_tools, leads, provenance_words, roles
+from logos_dataset.tools.cleaning import ANSWER_WORD, CONFIRM_RULE
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.provenance import _decide as decide_provenance
@@ -574,6 +575,8 @@ def harness_spec() -> HarnessSpec:
         input_schemas=[PLATFORM_DATASET],
         activity_types=[progress.PROGRESS],
         settings_model=DatasetSettings,
+        # a rule or a word that cuts or fills a value of the data is the researcher's to confirm
+        researcher_decisions=frozenset({CONFIRM_RULE.name, ANSWER_WORD.name}),
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,
         # each confirmed finding is a challenge on the record it names; the agent answers it
