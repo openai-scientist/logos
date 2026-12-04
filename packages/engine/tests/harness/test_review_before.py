@@ -28,6 +28,7 @@ from logos_engine.harness import (
     no_fix,
     to_engine_spec,
 )
+from logos_engine.harness.spec import ASK_REVIEW_SHOWN, challenge_block
 from logos_engine.testing import EngineHarness, tool_reply
 from logos_engine.testing.backoff import Backoff
 
@@ -215,3 +216,11 @@ def test_a_review_that_did_not_run_is_a_limit_the_next_stage_reads(tmp_path):
     (held,) = [e for e in research_ledger.entries(ws) if e.id.startswith("review_not_done")]
     assert held.kind == "limit" and "ProviderUnavailable: timed out" in held.value
 
+
+def test_a_challenge_still_standing_is_never_cut_from_the_question():
+    opening = (True, "Points the review raised:")
+    open_ones = [(False, f"- open {n}") for n in range(5)]
+    settled = [(True, f"- settled {n}") for n in range(5)]
+    shown = challenge_block([opening, *settled[:3], *open_ones, *settled[3:]], "en").split("\n")
+    assert [line for line in shown if line.startswith("- open")] == [x for _, x in open_ones]
+    assert len([line for line in shown if line.startswith("- settled")]) == ASK_REVIEW_SHOWN

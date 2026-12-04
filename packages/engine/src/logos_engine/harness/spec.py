@@ -104,6 +104,20 @@ def capped_lines(lines: Sequence[str], shown: int, hidden_extra: int, language: 
     return [*kept, f"- {_more_line(left_out, language)}"] if left_out else kept
 
 
+def challenge_block(found: Sequence[tuple[bool, str]], language: str) -> str:
+    """The challenges of the review as the question shows them: the opening line, then every
+    challenge still standing (the agent changed no record for it) whole, then the settled ones cut
+    to ``ASK_REVIEW_SHOWN``. A finding that is still open is never cut from what is shown or
+    kept."""
+    if not found:
+        return ""
+    standing = [line for settled, line in found[1:] if not settled]
+    settled = [line for settled, line in found[1:] if settled]
+    return "\n".join(
+        [found[0][1], *standing, *capped_lines(settled, ASK_REVIEW_SHOWN, 0, language)]
+    )
+
+
 def _unshown_decided(ws: Workspace, journal: Any, engine_key: str) -> list[str]:
     """The lines an earlier stage carried (``NOTE_REPLY`` of the ledger) and the lines this stage
     decided that no gate showed yet; they count as shown from now on. What an earlier stage left
@@ -840,11 +854,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     def _challenge_words(ws: Workspace, language: str) -> str:
         if h.review_records is None:
             return ""
-        from ..challenges import challenge_lines
+        from ..challenges import challenge_entries
 
-        found = challenge_lines(h.review_records(ws), h.engine_key)
-        # the opening line stays; at most ASK_REVIEW_SHOWN challenges follow it
-        return "\n".join([*found[:1], *capped_lines(found[1:], ASK_REVIEW_SHOWN, 0, language)])
+        return challenge_block(challenge_entries(h.review_records(ws), h.engine_key), language)
 
     async def before_ask(
         ctx: RunContext,
