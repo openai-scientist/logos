@@ -903,6 +903,30 @@ class RunContext:
             self._content_sent = sent
         return self._content_sent
 
+    def note_revision_reused(self, prior_id: str, objects: int) -> None:
+        """The step goes on from the workspace of the run this revision answers, not from a copy
+        of its finished steps: the record says the work was reused and one event tells the
+        researcher, as it does when finished steps are copied. ``objects`` counts what was kept."""
+        self._store.update(revision_reused=True)
+        findings = sum(len(item.findings) for item in self.request.inputs.feedback)
+        self._record_activity(
+            f"{self._engine_key}.run_revising",
+            {
+                "prior_engine_run_id": prior_id,
+                "steps": [],
+                "workspace_objects": objects,
+                "findings": findings,
+            },
+            narrate(
+                self,
+                "run_revising_workspace",
+                f"Revising from run {prior_id}: its workspace is reused; "
+                f"{findings} finding(s) to address",
+                count=objects,
+                findings=findings,
+            ),
+        )
+
     def _usage_assumed(self, role: str, tokens: int, bound: str) -> None:
         """Tell the researcher that unreported usage was charged (from any client thread)."""
         self._record_activity(

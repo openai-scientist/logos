@@ -949,7 +949,15 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
 
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
-        journal = Journal.open(ctx, resumed_state(ctx, h))
+        seed = resumed_state(ctx, h)
+        journal = Journal.open(ctx, seed)
+        revision = getattr(ctx, "revision", None)
+        if seed is not None and revision is not None and not revision.reused:
+            # the revision goes on from the prior workspace: say so once, as copied steps do
+            ctx.note_revision_reused(
+                revision.prior.engine_run_id if revision.prior is not None else "",
+                len(seed.versions),
+            )
         ctx.bind_answer_log(
             answer_logger(
                 ctx,
