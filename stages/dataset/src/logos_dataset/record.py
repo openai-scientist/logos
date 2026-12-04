@@ -120,7 +120,7 @@ def pair_table(pairs: Sequence[PairFitness]) -> list[str]:
 def computed_lines(snapshot: DatasetSnapshot) -> list[str]:
     """What the stage computed that the stages after it and the report read: the smallest effect
     the confirmation rows detect for each pair, whether the leakage check found a column that
-    gives the outcome away, and how unevenly each candidate confounder is spread across the
+    gives the outcome away, and how unevenly each lead is spread across the
     exposure and how it relates to both ends. Each line states what the snapshot holds."""
     lines = [
         f"- Smallest effect the confirmation rows detect, {p.exposure} → {p.outcome}: "
@@ -157,7 +157,9 @@ def computed_lines(snapshot: DatasetSnapshot) -> list[str]:
             both.append(f"p={lead.other_p_value:.2g} with {lead.other_end}")
         if lead.given and lead.given_p_value is not None:
             both.append(f"p={lead.given_p_value:.2g} given {', '.join(lead.given)}")
-        lines.append(f"- Candidate confounder {lead.column}: " + "; ".join(both))
+        if lead.uncertainty:
+            both.append(f"left open by the agent: {lead.uncertainty}")
+        lines.append(f"- Lead {lead.column}: " + "; ".join(both))
     return lines
 
 

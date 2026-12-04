@@ -758,7 +758,8 @@ def _scope_notes() -> Templates:
             "\n- Leakage check: not applicable ({r})",
             "\n- Kiểm tra rò rỉ: không áp dụng ({r})",
         ),
-        ("\n- Candidate confounder {c}: ", "\n- Yếu tố gây nhiễu tiềm năng {c}: "),
+        ("\n- Lead {c}: ", "\n- Manh mối {c}: "),
+        ("left open by the agent: ", "tác tử để ngỏ: "),
         (
             "standardised difference across the exposure {x_w}",
             "chênh lệch chuẩn hóa theo yếu tố nghiên cứu {x_w}",
