@@ -710,6 +710,23 @@ def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column
     assert _unstated_conditioning(ws, stated) == ""  # positive control: the field holds it
 
 
+def test_a_round_says_per_hypothesis_which_cards_it_added_and_nothing_when_it_added_none():
+    from logos_hypothesis.evidence.round_synthesis import round_synthesis
+
+    ws = _agreeing_mismatched()
+    added = round_synthesis(ws, {}, set(), ["H1"])
+    row = added["hypotheses"][0]
+    assert (row["id"], row["named_by_this_round"], row["new_cards_on_its_cell"]) == (
+        "H1",
+        True,
+        ["card-p-1"],
+    )
+    assert sum(row["new_directions"].values()) == 1
+    assert {c["cell"] for c in added["cells"] if c.get("new_cards")} == {"remote x satisfaction"}
+    quiet = round_synthesis(ws, {}, {"card-p-1"}, [])["hypotheses"][0]
+    assert (quiet["named_by_this_round"], quiet["new_cards_on_its_cell"]) == (False, [])  # control
+
+
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
     ws = workspace()
     assert "id" in record_hypothesis(ws, args(), Actor.user, answer=_ADDED)
