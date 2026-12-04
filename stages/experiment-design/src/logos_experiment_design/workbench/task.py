@@ -14,7 +14,7 @@ from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
-from logos_experiment_design.workbench import choices, facts
+from logos_experiment_design.workbench import choices, context, facts
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import exploring
 
@@ -127,8 +127,8 @@ uncertainties about support or coding into the design. Explain what would settle
 Use the records to propose a grounded direction. Propose the smallest effect that matters of \
 every hypothesis yourself with set_margin, before any estimate is shared; ask the researcher only \
 a fact you cannot know that would change the analysis. Explain the design and its strongest limit \
-before asking the researcher to lock. If the design is ready, you can finish and code puts the lock question. If it cannot be built, \
-call cannot_repair with the reason, then finish."""
+before asking the researcher to lock. If the design is ready, you can finish and code puts the \
+lock question. If it cannot be built, call cannot_repair with the reason, then finish."""
 
 
 DESIGN_TASK = """\
@@ -154,4 +154,4 @@ def lock_task(ws: Workspace) -> str:
     lines = open_lines(ws)
     task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
     open_now = "\n".join(lines) if lines else "- nothing"
-    return facts.head(ws) + task + "\nWhat is open now:\n" + open_now + "\n"
+    return facts.head(ws) + context.head(ws) + task + "\nWhat is open now:\n" + open_now + "\n"

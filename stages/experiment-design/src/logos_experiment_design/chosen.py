@@ -143,7 +143,8 @@ def findings_for(
         return []
     left = {} if include_exploratory else exploratory_findings(ws)
     return [
-        c for c in chosen_of(ws)
+        c
+        for c in chosen_of(ws)
         if c.get("hypothesis_id") == hid and analysis_id(hid, c["node_id"]) not in left
     ]
 
@@ -214,7 +215,8 @@ def code_gate_lines(ws: Workspace) -> list[str]:
                 expr = expr[:93] + "..."
             line = (
                 langs["quantity"].format(aid=aid, expression=expr)
-                if expr else f"{aid}:{langs['returns_nothing']}"
+                if expr
+                else f"{aid}:{langs['returns_nothing']}"
             )
             shown.append((aid, line))
     if not shown:
