@@ -315,7 +315,9 @@ def key_columns(ws: Workspace) -> set[str]:
     nothing."""
     found = set((ws.get("identifiers") or {}).get(PRIMARY, []))
     return found | {
-        r["column"] for r in dictionary_of(ws) if r.get("role") == "key" and r.get("key_confirmed")
+        r["column"]
+        for r in dictionary_of(ws)
+        if r.get("role") == "key" and (r.get("key_confirmed") or r.get("key_assumed"))
     }
 
 

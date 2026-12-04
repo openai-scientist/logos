@@ -437,6 +437,8 @@ def _with_kind(
         entry = coded[row["column"]]
         low, high = orders.value_range(entry)
         found["order_coding"] = {**entry, "range": {"min": low, "max": high}}
+        if orders.in_force(entry) and row.get("type") != "numeric":
+            found["measure"] = "ordinal"  # the labels stand as ordered levels, as the coding says
     return found
 
 

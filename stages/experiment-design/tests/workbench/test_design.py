@@ -600,3 +600,32 @@ def test_only_a_missing_answer_with_a_number_is_a_code_read_as_missing():
         ]
     }
     assert _missing_code_answers(body) == [{"column": "bmi", "codes": [0.0]}]
+
+
+def test_a_covariate_the_hypothesis_states_starts_the_set_or_is_held_out_with_a_reason(tmp_path):
+    from logos_experiment_design import covariates
+    from logos_experiment_design.workspace import hypothesis_of, variables_of
+
+    body = world.set_dict()
+    for sub in ("a", "b"):
+        (tmp_path / sub).mkdir()
+    _, plain = world.world(tmp_path / "a", snapshot=_snapshot(), hypothesis_set=body, chosen=())
+    h2 = hypothesis_of(plain, "H2")
+    ends = h2["exposure"][0]
+    # a column code's own default leaves out: stated, it still starts the set
+    extra = next(
+        c
+        for c in variables_of(plain)
+        if c not in covariates.default_of(plain, "H2")
+        and covariates.held_out_reason(plain, h2, c) is None
+        and c not in covariates.stated_of(plain, h2)
+    )
+    body["hypotheses"][1]["covariates"] = [extra, ends]
+    _, ws = world.world(tmp_path / "b", snapshot=_snapshot(), hypothesis_set=body, chosen=())
+    record = covariates.record_of(ws, "H2")
+    held = {item["column"]: item["why"] for item in record["held_out"]}
+    assert record["stated"] == [extra, ends]
+    assert extra in record["chosen"] and extra not in held
+    assert held[ends] == "it is the exposure or the outcome of this hypothesis"
+    assert ends not in record["chosen"]
+    assert any(ends in line for line in covariates.limitation_texts(ws, "H2"))
