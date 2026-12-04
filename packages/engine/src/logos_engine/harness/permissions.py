@@ -46,13 +46,11 @@ def owed_request(request: RunCreateRequest) -> bool:
     return policy.presence is Presence.present and preset is Preset.milestones
 
 
-#: Selection has a collaboration checkpoint outside autopilot.
-_SELECTION = "hypothesis.select_set"
-#: The pinned decisions retained when only owed gates are asked.
+#: The actions that stay ``must_ask`` when only owed gates are asked: every S4 decision (the
+#: question, the lock, the final claim). The ``pinned`` group floor holds them;
+#: the name set is kept here so a floor on any other content action is the one that is dropped.
 S4_ACTIONS: frozenset[str] = frozenset(
-    name
-    for name, action in CATALOGUE.items()
-    if action.group is ActionGroup.pinned and name != _SELECTION
+    name for name, action in CATALOGUE.items() if action.group is ActionGroup.pinned
 )
 
 
@@ -74,7 +72,6 @@ def effective_level(
     action's floor and the floor of its group. An override can lower a level only to a floor.
     With ``owed``, a ``must_ask`` floor of an action outside ``S4_ACTIONS`` does not apply."""
     preset = policy.presets.get(stage_key, Preset.milestones)
-    action = _action_for_preset(action, preset)
     base = policy.overrides.get(action.name) or PRESET_LEVELS[preset][action.group]
     candidates = [base, hint, *_floors(action, owed)]
     return max((level for level in candidates if level is not None), key=LEVEL_ORDER.__getitem__)
@@ -87,19 +84,10 @@ def _floors(action: ActionType, owed: bool = False) -> list[Level]:
     return [level for level in (own, FLOORS.get(action.group)) if level is not None]
 
 
-def _action_for_preset(action: ActionType, preset: Preset) -> ActionType:
-    if action.name == _SELECTION and preset is Preset.autopilot:
-        return action.model_copy(update={"group": ActionGroup.content_judgment})
-    return action
-
-
-def floor_note(
-    action: ActionType, policy: PermissionPolicy, stage_key: str, owed: bool = False
-) -> str:
+def floor_note(action: ActionType, policy: PermissionPolicy, owed: bool = False) -> str:
     """Why the researcher's override of this action does not apply, when it is below a floor;
     empty otherwise."""
     override = policy.overrides.get(action.name)
-    action = _action_for_preset(action, policy.presets.get(stage_key, Preset.milestones))
     floor = max(_floors(action, owed), key=LEVEL_ORDER.__getitem__, default=None)
     if override is None or floor is None or LEVEL_ORDER[override] >= LEVEL_ORDER[floor]:
         return ""

@@ -355,7 +355,7 @@ class ActionPipeline:
         required = action.name in getattr(self._ctx, "researcher_decisions", ())
         if required:
             level = Level.must_ask
-        note = floor_note(action, self._policy, self._stage_key, owed)
+        note = floor_note(action, self._policy, owed)
         proposal = text or describe(action, args)
         for guard in self._guards:
             reason = guard(action, args)
