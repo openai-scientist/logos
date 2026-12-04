@@ -17,22 +17,27 @@ LITERATURE_SOURCES = ("openalex", "crossref", "semantic_scholar", "arxiv")
 
 
 class HypothesisSettings(BaseModel):
-    #: A wide review can spend several million tokens before gap choice and claims take their
-    #: turns. The run's own budget can still be smaller.
-    stage_max_tokens: int = Field(8_000_000, gt=0)
+    #: No stage cap (0): the run's budget is the only ceiling. A wide review can spend several
+    #: million tokens, and a cap that ended it before the hypotheses stood would hand over none;
+    #: with the run budget spent instead, the run pauses and says so.
+    stage_max_tokens: int = Field(0, ge=0)
 
     # -- literature
     literature_sources: list[Literal["openalex", "crossref", "semantic_scholar", "arxiv"]] = Field(
         default_factory=lambda: list(LITERATURE_SOURCES), min_length=1
     )
     literature_max_results_per_query: int = Field(20, ge=1)
+    #: The pause between two DOI lookups. A search needs none: each source spaces its own
+    #: requests at its documented rate.
     literature_inter_query_delay_sec: float = Field(1.0, ge=0.0)
     literature_timeout_sec: float = Field(30.0, ge=1.0)
-    #: The most seconds one search call waits for one source. The sources are asked side by
-    #: side, so a slow or failing source costs at most this, not the round; the queries it did not
-    #: answer are recorded as such and asked again in a later round (``source_retries``). Raise it
-    #: for a deep review of many queries on a slow source; 0 waits without a limit.
-    literature_source_wait_sec: float = Field(300.0, ge=0.0)
+    #: The most seconds one search call waits for one source; 0, the default, waits without a
+    #: limit. A fixed wait drops the strings a slow source has not reached, which is a cut of the
+    #: review made by a clock: each request already ends at ``literature_timeout_sec`` and each
+    #: source stops at its breaker, so a hung source cannot hold the round, and the run budget is
+    #: the ceiling. Set it to trade the completeness of a round for its time; the strings it drops
+    #: are recorded and asked again in a later round (``source_retries``).
+    literature_source_wait_sec: float = Field(0.0, ge=0.0)
     literature_max_retries: int = Field(3, ge=1)
     literature_cache: bool = True
     literature_cache_dir: str = ".cache"

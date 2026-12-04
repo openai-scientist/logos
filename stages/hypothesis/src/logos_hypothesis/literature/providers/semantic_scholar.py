@@ -32,6 +32,8 @@ MAX_PER_REQUEST = 100
 
 class SemanticScholarProvider:
     name = "semantic_scholar"
+    #: The free tier allows one request a second, so one at a time.
+    concurrency = 1
 
     def __init__(
         self,
