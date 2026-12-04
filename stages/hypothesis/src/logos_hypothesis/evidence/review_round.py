@@ -24,6 +24,7 @@ from logos_hypothesis.evidence.appraisal import (
     check_appraisal,
 )
 from logos_hypothesis.evidence.cards import (
+    DeepRead,
     ExtractArgs,
     _extract,
     cards_pending,
@@ -82,6 +83,13 @@ class ReviewRoundArgs(BaseModel):
         "and the reasons they were included. The others keep their order after them. When the "
         "stage budget cuts the reading short, what you listed is what was read first; the "
         "result says how many of them were read.",
+    )
+    deep: list[DeepRead] = Field(
+        default_factory=list,
+        description="Records whose cards are read deeply (open-access methods and results), each "
+        "with kind and reason. Every other record gets its card from the title and abstract, "
+        "and the review states how many. A cell is one reason among a mechanism, a rival "
+        "explanation, a method and a new hypothesis; having a cell does not decide it.",
     )
     backlog: bool = Field(
         False,
@@ -344,7 +352,7 @@ def _review_round(
                 break  # what is left failed in this call
             tried.update(part)
             # with no record to read, the call only settles the cards the review dropped
-            found = await _extract(ctx, ExtractArgs(record_ids=part))
+            found = await _extract(ctx, ExtractArgs(record_ids=part, deep=args.deep))
             if stop := halted("cards", found):
                 return stop
             extracted += found["extracted"]
@@ -429,7 +437,9 @@ def review_tools(
         "has its outcome_sides, the round rebuilds the map, so the stopping rule reads current "
         "cells. You choose the queries of the next round, and when the review has enough or "
         "cannot get more. Give priority, record ids you choose, to have those records read first "
-        "when the stage budget may cut the reading short.",
+        "when the stage budget may cut the reading short. Give deep, record ids each with a kind "
+        "and a reason, for the records whose open-access methods and results you want read; "
+        "the others are read from the title and abstract, and the review states how many.",
         ReviewRoundArgs,
         _review_round(literature, stopping, limit),
         mutates=True,

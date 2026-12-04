@@ -38,6 +38,7 @@ _NOT_SCREENED = {
 #: Why a card was read from its abstract although reading full text was on, in the words of the
 #: limit (the reasons of ``evidence.cards``).
 _UNREAD_WORDS = {
+    "no_deep_reading_stated": "were kept without a stated reason to read them deeply",
     "no_open_access_address": "had no open-access address in its source record",
     "host_not_allowed": "had an open-access copy on a host the settings do not allow",
     "not_readable_or_failed": (

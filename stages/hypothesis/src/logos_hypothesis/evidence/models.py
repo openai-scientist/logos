@@ -423,6 +423,8 @@ class Card(_Record):
     card_id: str
     record_id: str
     scope: Literal["abstract", "full_text"] = "abstract"
+    #: Why the agent read this record deeply (its kind and its reason); empty for an abstract card.
+    deep_reason: str = Field("", exclude_if=lambda text: not text)
     population: Quoted = Field(default_factory=Quoted)
     setting: Quoted = Field(default_factory=Quoted)
     design: Quoted = Field(default_factory=Quoted)

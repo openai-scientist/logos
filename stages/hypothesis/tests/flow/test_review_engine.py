@@ -1530,3 +1530,46 @@ async def test_a_reference_with_a_doi_is_the_first_record_of_the_search_from_the
     assert (log[0]["source"], log[0]["query"], log[0]["round"]) == ("researcher", f"doi:{seed}", 1)
     assert log[0]["record_ids"] == [records[0]["record_id"]]
     assert records[0]["doi"] == seed
+
+
+async def test_a_record_is_read_deeply_only_for_a_reason_the_agent_states(tmp_path, monkeypatch):
+    named = card_id(TITLES[0])[5:]
+    monkeypatch.setitem(
+        SCRIPT,
+        "search_log",
+        [
+            [
+                (
+                    "review_round",
+                    {
+                        "reason": "the first round",
+                        "deep": [
+                            {
+                                "record_id": named,
+                                "kind": "mechanism",
+                                "reason": "its methods may show how the exposure acts",
+                            }
+                        ],
+                    },
+                )
+            ]
+        ],
+    )
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    h, _ = await start(tmp_path)
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        cards = {c["record_id"]: c for c in workspace_object(h, "cards")}
+        assert (
+            cards[named]["deep_reason"] == "mechanism: its methods may show how the exposure acts"
+        )
+        # a record the agent did not name carries no reason, and the review counts why
+        others = [c for r, c in cards.items() if r != named]
+        assert others and all("deep_reason" not in c for c in others)
+        unread = workspace_object(h, "fulltext_unread")
+        assert named not in unread or unread[named] != "no_deep_reading_stated"
+        assert {unread[c["record_id"]] for c in others} == {"no_deep_reading_stated"}

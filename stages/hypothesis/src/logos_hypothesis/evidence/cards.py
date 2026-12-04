@@ -8,7 +8,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from logos_engine import Finish, run_call
@@ -131,10 +131,28 @@ class CardDraft(BaseModel):
     effects: list[Effect] = Field(default_factory=list)
 
 
+class DeepRead(BaseModel):
+    """Why one record is read deeply (its open-access methods and results), in the agent's words."""
+
+    record_id: str
+    kind: Literal["cell", "mechanism", "rival", "method", "hypothesis"] = Field(
+        description="What the reading is for: a cell of the question, a mechanism, a rival "
+        "explanation, a method the analysis needs, or a new hypothesis.",
+    )
+    reason: str = Field(min_length=1, description="Why this record deserves the deep reading.")
+
+
 class ExtractArgs(BaseModel):
     record_ids: list[str] = Field(
         default_factory=list,
         description="Records to extract; empty means every included record without a card.",
+    )
+    deep: list[DeepRead] = Field(
+        default_factory=list,
+        description="Records to read deeply, each with the reason. A record not named here is "
+        "read from its title and abstract, and the review states how many were. Name a record "
+        "when its methods and results can matter: a number for a cell, a mechanism, a rival "
+        "explanation, a method, a new hypothesis. Whether it has a cell does not decide it.",
     )
 
 
@@ -394,17 +412,21 @@ def _card_task(
     }
 
 
-def _build(card_id: str, record_id: str, draft: CardDraft, sections: str | None) -> Card:
+def _build(
+    card_id: str, record_id: str, draft: CardDraft, sections: str | None, deep_reason: str = ""
+) -> Card:
     scope = "full_text" if sections else "abstract"
-    return Card(card_id=card_id, record_id=record_id, scope=scope, **dict(draft))
+    return Card(
+        card_id=card_id, record_id=record_id, scope=scope, deep_reason=deep_reason, **dict(draft)
+    )
 
 
 #: The reasons a card was read from the abstract although full text reading is on.
 NO_OA_URL = "no_open_access_address"
 HOST_NOT_ALLOWED = "host_not_allowed"
 NOT_READ = "not_readable_or_failed"
-#: The record was kept for a purpose and bears on no cell, so the deep reading was not spent on it.
-NO_CELL = "no_cell_so_abstract_only"
+#: The agent named no reason to read the record deeply, so its card comes from the abstract.
+NO_DEEP = "no_deep_reading_stated"
 
 
 async def _read_full_text(ctx: Any, record: Record) -> tuple[str | None, str]:
@@ -452,6 +474,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
     kept_by_record = {s["record_id"]: kept_for(s) for s in ws.get("screening") or []}
+    deep = {d.record_id: d for d in args.deep if d.record_id in included_set}
     read: dict[str, str] = {}  # the full-text sections of the records whose card used them
     unread: dict[str, str] = {}  # why the card of a record was read from its abstract
 
@@ -462,13 +485,14 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             return "the record is not stored"
         card_id = f"card-{record_id}"
         kept = kept_by_record.get(record_id, ([], ""))
-        # The full text is read for a record that bears on a cell of the question, where a
-        # number from the methods and results can matter. One kept for a mechanism, a rival or a
-        # method is read from its abstract: that is a stated limit of its card, not a hidden one.
-        if kept[0] or not (kept[1] and ctx.settings.read_full_text):
+        # The full text is read for a record the agent named for deep reading, with its reason,
+        # which the card keeps. Any other record is read from its abstract: that is counted and
+        # stated as a limit of its card, not hidden. Having a cell does not decide it.
+        why_deep = deep.get(record_id)
+        if why_deep is not None:
             sections, why_not = await _read_full_text(ctx, record)
         else:
-            sections, why_not = None, NO_CELL
+            sections, why_not = None, NO_DEEP if ctx.settings.read_full_text else ""
         source = f"{record.abstract}\n\n{sections}" if sections else record.abstract
 
         def check(draft: CardDraft, trace: Any) -> list[str]:
@@ -497,7 +521,13 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             read[record_id] = sections
         elif why_not:
             unread[record_id] = why_not
-        return _build(card_id, record_id, result.output, sections)
+        return _build(
+            card_id,
+            record_id,
+            result.output,
+            sections,
+            f"{why_deep.kind}: {why_deep.reason}" if why_deep is not None else "",
+        )
 
     filled, stop = await _each(ctx, "extract", wanted, fill)
     # read in the order of ``wanted``, so the stored cards do not depend on which call ends first
