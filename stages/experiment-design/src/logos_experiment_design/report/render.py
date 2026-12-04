@@ -273,7 +273,9 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
         *(
             [
                 t(
-                    "d_unconfirmed_convention"
+                    "d_unconfirmed_agent"
+                    if rule.get("sesoi_source_kind") == "agent"
+                    else "d_unconfirmed_convention"
                     if rule.get("sesoi_source_kind") == "convention"
                     else "d_unconfirmed_scale",
                     v=fmt(rule.get("sesoi")),

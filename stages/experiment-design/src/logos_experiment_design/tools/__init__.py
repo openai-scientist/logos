@@ -27,7 +27,12 @@ from logos_experiment_design.tools.family import (
 )
 from logos_experiment_design.tools.levels import SHOW_LEVELS, VARIABLE_ROWS, levels_tools
 from logos_experiment_design.tools.lock import REOPEN, lock_tools
-from logos_experiment_design.tools.margin import ASK_MARGIN, MEASURE_POWER, margin_tools
+from logos_experiment_design.tools.margin import (
+    ASK_MARGIN,
+    MEASURE_POWER,
+    SET_MARGIN,
+    margin_tools,
+)
 from logos_experiment_design.tools.own_question import (
     ASK_RESEARCHER,
     KEEP_DESIGN,
@@ -60,6 +65,7 @@ ACTIONS = {
         ASK_COMPARISON,
         CHANGE_FAMILY,
         ASK_MARGIN,
+        SET_MARGIN,
         MEASURE_POWER,
         TRY_ADJUSTMENT,
         SET_ADJUSTMENT,
@@ -78,12 +84,15 @@ ACTIONS = {
 
 
 def agent_tools() -> list[HarnessTool]:
-    """The tools the agent is offered: every tool but ``set_dag``. Code draws the causal diagram
+    """The tools the agent is offered: every tool but ``set_dag`` and ``ask_margin``. The smallest
+    effect that matters is an expert decision: the agent proposes it with ``set_margin`` for every
+    hypothesis at once and the researcher changes it at the lock, so no question of its own opens
+    for each. Code draws the causal diagram
     whole from the hypothesis and the choices on record, and draws it again on every rebuild, so a
     diagram typed whole by the agent would be lost; the agent states the part it chooses
     (change_family, set_adjustment, set_comparison, set_population, set_negative_control,
     set_fork) and code fills the rest."""
-    return [t for t in design_tools() if t.action != SET_DAG.name]
+    return [t for t in design_tools() if t.action not in (SET_DAG.name, ASK_MARGIN.name)]
 
 
 def design_tools() -> list[HarnessTool]:

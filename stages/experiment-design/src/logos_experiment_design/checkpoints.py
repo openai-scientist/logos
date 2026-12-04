@@ -127,6 +127,21 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         otherwise="The plan says no smallest effect that matters was set.",
         header="Margin",
     ),
+    "experiment_design.set_margin": Checkpoint(
+        idea=(
+            "A difference can be real and still too small to matter. The smallest effect of "
+            "interest is the size below which a reader would not act (Lakens, 2017)."
+        ),
+        decides="Set the smallest effect that matters of each hypothesis, as the agent's proposal.",
+        why="The result is read against that size. The agent grounds it in the scale of the "
+        "outcome, the field's convention or the literature, never in an estimate.",
+        if_approved="Each size is recorded as the agent's, with its reason, and the design is "
+        "built again. You read all of them at the lock and change any one there.",
+        risk="A size you would not choose reads a different verdict; change it at the lock, or say "
+        "you do not know and the result is read at each size the plan lists.",
+        otherwise="The plan says no smallest effect that matters was set.",
+        header="Margin",
+    ),
     "experiment_design.set_comparison": Checkpoint(
         idea=(
             "The sign of a difference between two groups depends on which group is subtracted "

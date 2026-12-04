@@ -195,8 +195,13 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     if rule.get("sesoi_revisions"):
         shown["sesoi_revisions"] = rule["sesoi_revisions"]
     stated = typed.get("sesoi")
-    if rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]:
+    if rule["sesoi_source_kind"] == "agent" or (
+        rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]
+    ):
         shown["sesoi_unconfirmed"] = True
+    if rule.get("sesoi_set_by"):
+        shown["sesoi_set_by"] = rule["sesoi_set_by"]
+        shown["sesoi_reason"] = rule["sesoi_reason"]
     return shown
 
 
