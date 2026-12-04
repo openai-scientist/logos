@@ -262,6 +262,8 @@ def margin_source_words(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
         return "literature: a value the assistant took from the card; code did not compute it"
     if kind == "instrument":
         return "instrument: the scale of the outcome gives it its meaning"
+    if kind == "agent":
+        return f"agent's proposal, not yet yours: {rule.get('sesoi_reason') or 'no reason given'}"
     if kind == "not_stated" or rule.get("sesoi") is None:
         return "nobody stated one, so the result says a direction only"
     from logos_experiment_design.tools.margin import read  # noqa: PLC0415

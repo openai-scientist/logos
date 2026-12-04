@@ -86,10 +86,19 @@ def _decided_lines(ws: Workspace) -> list[str]:
                 f", 'margin {hid}: {option_id}' ({value:g}: {words})"
                 for option_id, (value, words) in offered.items()
             )
-            found.append(
-                f"margin {hid}: not set. The agent sets no number: the result reads a direction "
-                f"only. Change: write 'margin {hid}: <number>'{picks}."
-            )
+            proposed = ledger.margin_in_force(ws, hid) if answer is None else None
+            if proposed is not None:
+                found.append(
+                    f"margin {hid}: the agent proposed {proposed.value:g} ({proposed.reason}). "
+                    f"It was set before any confirmation number and from no exploration estimate. "
+                    f"Change: write 'margin {hid}: <number>'{picks}, or 'margin {hid}: unknown' "
+                    "and the result is read at each size the plan lists."
+                )
+            else:
+                found.append(
+                    f"margin {hid}: not set. The agent sets no number: the result reads a "
+                    f"direction only. Change: write 'margin {hid}: <number>'{picks}."
+                )
         if hid not in given:
             found.append(
                 f"forecast {hid}: no forecast from the student. The agent sets none for you. "
@@ -236,10 +245,7 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
     if (exploration := _EXPLORATION.match(line)) is not None:
         aid, reason = exploration.groups()
         record = next(
-            (
-                r for r in ledger.plan_records(ws)
-                if r["kind"] == "analysis" and r["subject"] == aid
-            ),
+            (r for r in ledger.plan_records(ws) if r["kind"] == "analysis" and r["subject"] == aid),
             None,
         )
         code = record["value"].get("code_sha256") if record else None

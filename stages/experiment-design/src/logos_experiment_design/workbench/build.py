@@ -648,6 +648,7 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     curve = sesoi_points.power_curve(ws, hid, points, float(stated) if has_margin else None)
     margin_state = ledger.margin_state(ws, hid)
     source = None
+    by_agent = has_margin and statement.get("by") == "agent"
     if has_margin:
         source = _margin_source(ws, hid)
         state.drop_gaps(ws, "sesoi_not_set", hid)
@@ -663,7 +664,16 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
     rule = {
         "sesoi": float(stated) if has_margin else None,
-        "sesoi_source_kind": "researcher" if has_margin else "not_stated",
+        "sesoi_source_kind": (
+            "agent" if by_agent else "researcher" if has_margin else "not_stated"
+        ),
+        # who set the number and why, for the lock question and the result: the agent's proposal
+        # stands until the researcher answers, and is never a record in their name
+        **(
+            {"sesoi_set_by": statement["by"], "sesoi_reason": statement["reason"]}
+            if has_margin
+            else {}
+        ),
         "sesoi_state": margin_state,
         "sesoi_source": source,
         **({"sesoi_range": points} if points else {}),
@@ -713,6 +723,8 @@ def _margin_source(ws: Workspace, hid: str) -> str:
         if statement.get("carried")
         else ""
     )
+    if statement.get("by") == "agent":
+        return f"the agent proposed it: {statement.get('reason') or 'no reason given'}"
     if said := margin_said(ws, hid):
         return f"the researcher stated {said}{again}"
     return f"the value the researcher stated{again}"

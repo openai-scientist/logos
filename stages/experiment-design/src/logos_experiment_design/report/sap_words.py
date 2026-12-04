@@ -221,6 +221,13 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Giới hạn: chưa ai xác nhận SESOI {v}; đó là một tác động nhỏ chung, không phải giá "
         "trị do nhà nghiên cứu chọn.",
     ),
+    "d_unconfirmed_agent": (
+        "- Limitation: the agent proposed the SESOI {v}, with its reason, before any confirmation "
+        "number; the researcher has not confirmed it. The result is read at the sizes the plan "
+        "lists with their power.",
+        "- Giới hạn: tác tử đề xuất SESOI {v}, kèm lý do, trước mọi số xác nhận; nhà nghiên cứu "
+        "chưa xác nhận. Kết quả được đọc ở các mức kế hoạch liệt kê, kèm power của từng mức.",
+    ),
     "d_unconfirmed_scale": (
         "- Limitation: nobody confirmed the SESOI {v}; its source, the scale of the outcome, was "
         "not checked against a reply of the researcher.",

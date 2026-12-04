@@ -536,8 +536,7 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
                 if current_diagnosis(ws, hid)
                 else "has no check on a twin table yet; set it again to run it. "
             )
-            + "The plan can go on without a margin; ask_margin only when the researcher can "
-            "say which size would matter to them."
+            + "The plan can go on without a margin; set_margin proposes one with its reason."
         )
         for hid in no_margin
     }
