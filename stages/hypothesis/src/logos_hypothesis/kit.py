@@ -10,6 +10,7 @@ from typing import Any
 from logos_contract.case import ResearchCase
 from logos_contract.runs import GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES
 from logos_engine import RunContext, StepError
+from logos_engine.harness import load_views
 
 from logos_hypothesis.dataset_inputs import INVALID_PARAMS, DatasetContext, read_dataset
 from logos_hypothesis.literature.models import LiteraturePort
@@ -103,6 +104,14 @@ def read_job(ctx: RunContext) -> Job:
     notes += [
         f"Open request {r.request_id} from {r.source_stage_key}, in full: {r.text.strip()}"
         for r in ctx.request.inputs.open_requests
+    ]
+    views = load_views(ctx)
+    notes += [
+        f"Open request {r.record_id} from {r.from_scope} ({r.request_kind}): "
+        f"{' '.join(r.reasons)} Act on it or decline it, and close it with "
+        "project_request_settle and your reason."
+        for r in (views.requests if views is not None else [])
+        if r.to == "hypothesis"
     ]
     notes += [
         f"Feedback from a later stage: {f.note.strip()}"
