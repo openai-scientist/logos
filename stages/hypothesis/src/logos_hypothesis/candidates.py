@@ -30,7 +30,6 @@ from logos_hypothesis.evidence import rivals
 from logos_hypothesis.hypotheses import (
     DATA,
     EXPLORATION_SCANS,
-    PROPOSE,
     SELECT_SET,
     _hypotheses,
     question_columns,
@@ -414,23 +413,23 @@ def tools() -> list[HarnessTool]:
 # -- the end of the review ------------------------------------------------------------------------
 
 
-def claims_only(*claims_keys: str):
-    """A guard that lets the hypotheses and the set be written only where they belong: in the task
-    of the outcome (or, without outcome tasks, of an item) in ``claims_keys``, in a question put
-    to the researcher, and in a call made by code. Any other task, the literature review and the
-    single-item repairs included, ends at its own items, so the hypotheses wait for the task that
-    follows with its own budget."""
+def selection_only(*claims_keys: str):
+    """A guard that lets the set be selected only where it belongs: in the task of the outcome (or,
+    without outcome tasks, of an item) in ``claims_keys``, in a question put to the researcher, and
+    in a call made by code. A hypothesis may be proposed, revised or sharpened in any task: the
+    literature and the hypotheses grow together, and a draft written after the first round tells
+    the next round what to look for."""
     allowed = (*(f"repair-{key}-" for key in claims_keys), "question:", "by_code:")
 
     def guard(action: Any, args: dict[str, Any]) -> str | None:
-        if action.name not in (PROPOSE.name, SELECT_SET):
+        if action.name != SELECT_SET:
             return None
         unit = current_unit.get()
         if unit is None or unit.startswith(allowed):
             return None
         return (
-            "this task is not the task of the hypotheses; propose them and select the set in the "
-            "task that follows the literature review, which has its own budget"
+            "the set is selected in the task of the hypotheses, once the evidence and the "
+            "hypotheses are judged enough; propose and revise hypotheses in any task before it"
         )
 
     return guard

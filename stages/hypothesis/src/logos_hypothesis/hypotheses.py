@@ -97,6 +97,8 @@ JUDGE_PRIOR_SUPPORT = ActionType(
 #: The agent's judgement of the prior work of each hypothesis: ``{id: {judgement, reason,
 #: card_ids}}``. The map label ``supported_prior`` is set only by a judgement of ``supported``.
 PRIOR_SUPPORT = "prior_support"
+#: The versions a hypothesis had before the agent revised it, with what changed it.
+HISTORY = "hypothesis_history"
 SELECT_SET = "hypothesis.select_set"
 SELECT_SET_TOOL = "select_set"
 #: The origin of the claim the student stated before the review. No step drops it.
@@ -243,8 +245,11 @@ class ProposeArgs(BaseModel):
     )
     card_ids: list[str] = Field(default_factory=list, description="Cards of that cell it rests on.")
     variables: HypothesisVariables = Field(
-        description="Dataset columns for the exposure and the outcome. Leave covariates empty: "
-        "code chooses them in the design stage and ignores any named here."
+        description="Dataset columns for the exposure and the outcome, and in covariates the "
+        "columns the claim itself is conditional on: the ones it adjusts for, stratifies by or "
+        'holds fixed (a claim "within age bands" names the age band column). They go to the '
+        "design stage as part of the claim. The design stage picks its own adjustment set and "
+        "records any column of yours it does not use."
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
@@ -259,6 +264,12 @@ class ProposeArgs(BaseModel):
         "each with its parts. None is required; name only one whose parts you can state.",
     )
     constructs: list[Construct] = Field(default_factory=list)
+    changed_because: str = Field(
+        default="",
+        description="When this proposal revises your own hypothesis on the same columns: what "
+        "changed it (a round's finding, a card, a rival), in one or two sentences. The earlier "
+        "version stays in the object hypothesis_history with this reason.",
+    )
     request_id: str = Field(
         default="",
         description="The id of the researcher's open request that asks for this hypothesis. The "
@@ -302,9 +313,11 @@ class SupportArgs(BaseModel):
         "studies of another population or of very low certainty, say why that still holds.",
     )
     card_ids: list[str] = Field(
-        min_length=1,
-        description="The cards the judgement rests on, each a stored card; a related (indirect) "
-        "card of the cell may be cited when the cell holds no direct study.",
+        default_factory=list,
+        description="The cards the judgement rests on, each a stored card, from any cell: a "
+        "study of another pair or population that bears on this claim is cited like any other. "
+        "Leave it empty when the review found no study that bears on the claim: the "
+        "hypothesis is then recorded with no prior study found and your reason.",
     )
 
 
@@ -387,17 +400,18 @@ def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
     judgement, studies that disagree or do not share the prediction give ``contested``, and
     studies that agree give no label: a count never says the prior work supports the claim. A
     label only."""
+    judged = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"])
+    if judged and judged.get("judgement"):
+        # the agent's judgement of the cards it cites stands wherever they sit on the map
+        return (
+            MapLabel.supported_prior if judged["judgement"] == "supported" else MapLabel.contested
+        )
     cell = _cell(ws, h["exposure"], h["outcome"])
     if cell is None:
         return MapLabel.unmapped
     cell = cell_for_columns(cell, h.get("variables"))
     if not cell.study_count:
         return MapLabel.no_prior
-    judged = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"])
-    if judged:
-        return (
-            MapLabel.supported_prior if judged["judgement"] == "supported" else MapLabel.contested
-        )
     if GapType.conflicting in cell.gaps or not prediction_is_shared(cell, h.get("prediction")):
         return MapLabel.contested
     return None
@@ -408,7 +422,8 @@ def prior_support_facts(ws: Workspace, h: dict[str, Any]) -> PriorSupportFacts |
     ``None`` when the pair is not a cell of the map."""
     cell = _cell(ws, h["exposure"], h["outcome"])
     if cell is None:
-        return None
+        # off the map: no study is counted for it, and a judgement of cards still has facts beside
+        return PriorSupportFacts(studies=0) if (ws.get(PRIOR_SUPPORT) or {}).get(h["id"]) else None
     cell = cell_for_columns(cell, h.get("variables"))
     appraised = [a for a in ws.get("appraisals") or [] if a["card_id"] in cell.card_ids]
     clear = [d for d in ("positive", "negative", "null") if cell.directions.get(d)]
@@ -1277,6 +1292,23 @@ def record_hypothesis(
     found = _hypotheses(ws)
     revised = any(_is_revised(h, stored) for h in found)
     if revised:
+        before = next(h for h in found if _is_revised(h, stored))
+        ws.update(
+            HISTORY,
+            lambda held: [
+                *(held or []),
+                {
+                    "id": before["id"],
+                    "version": 1 + sum(1 for r in held or [] if r["id"] == before["id"]),
+                    "statement": before["statement"],
+                    "prediction": before["prediction"],
+                    "mechanism": before.get("mechanism"),
+                    "card_ids": list(before["card_ids"]),
+                    "replaced_because": " ".join(args.changed_because.split()),
+                },
+            ],
+            actor,
+        )
         ws.put(
             "hypotheses",
             [stored if _is_revised(h, stored) else h for h in found],
@@ -1325,31 +1357,62 @@ async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         claim_of(protocol, args.exposure, args.outcome, args),
         effects,
     )
-    return record_hypothesis(ws, args, verdicts=verdicts)
+    stored = record_hypothesis(ws, args, verdicts=verdicts)
+    if "error" not in stored and (note := _unstated_conditioning(ws, args)):
+        stored["note"] = note
+    return stored
+
+
+def _unstated_conditioning(ws: Workspace, args: ProposeArgs) -> str:
+    """Information for the agent when its statement or estimand names a dataset column that the
+    structured fields leave out: the hand-off carries the fields, not the sentence. It refuses
+    nothing."""
+    snapshot = ws.get("snapshot")
+    if snapshot is None:
+        return ""
+    variables = args.variables
+    stated = {
+        *variables.exposure,
+        *variables.outcome,
+        *variables.covariates,
+        *(c.column for c in args.confounders if c.column),
+    }
+    text = " ".join([args.statement, *args.draft_estimand.model_dump().values()])
+    left_out = [
+        c for c in snapshot_view.dictionary(snapshot) if c not in stated and _names(text, c)
+    ]
+    if not left_out:
+        return ""
+    return (
+        f"your statement or estimand names {left_out}, which none of variables.exposure, "
+        "variables.outcome, variables.covariates or the confounders holds. The hand-off carries "
+        "those fields, not the sentence: if the claim is conditional on such a column, propose "
+        "again on the same columns with it in variables.covariates; otherwise ignore this note."
+    )
 
 
 def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
-    """Store the agent's judgement of the prior work of a hypothesis. Code checks that the
-    hypothesis, its cell and the cited cards exist; it does not weigh what the judgement says."""
+    """Store the agent's judgement of the prior work of a hypothesis, with the cards it cites.
+    Code checks that the hypothesis and the cited cards exist; it does not weigh what the
+    judgement says, and the cards need not sit in the cell of the hypothesis. With no card cited
+    the hypothesis is recorded as having no prior study found, with the agent's reason."""
     ws = current_workspace()
     h = next((h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id), None)
     if h is None:
         return {"error": f"{args.hypothesis_id} is not a hypothesis"}
-    cell = _cell(ws, h["exposure"], h["outcome"])
-    view = cell_for_columns(cell, h.get("variables")) if cell is not None else None
-    if view is None or not (view.study_count or view.related_card_ids):
-        return {"error": f"{h['id']} has no earlier study on the map, so there is nothing to judge"}
     known = {c["card_id"] for c in ws.get("cards") or []}
     if missing := [c for c in args.card_ids if c not in known]:
         return {"error": f"{missing} are no stored cards; cite cards of the review"}
+    cited = list(dict.fromkeys(args.card_ids))
     ws.update(
         PRIOR_SUPPORT,
         lambda held: {
             **(held or {}),
             h["id"]: {
-                "judgement": args.judgement,
+                # a judgement rests on the cards it cites; with none, no study was found
+                "judgement": args.judgement if cited else None,
                 "reason": " ".join(args.reason.split()),
-                "card_ids": list(dict.fromkeys(args.card_ids)),
+                "card_ids": cited,
             },
         },
         Actor.agent,
@@ -1358,13 +1421,14 @@ def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
     return {
         "ok": True,
         "hypothesis_id": h["id"],
+        "prior_study": "cited" if cited else "none found",
         "map_label": map_label(ws, h),
         # the counted facts beside the label; the label follows your judgement alone
         "facts": facts.model_dump(mode="json") if facts else None,
         "cards": [
             {k: a[k] for k in ("card_id", "design", "risk_of_bias", "population_match")}
             for a in ws.get("appraisals") or []
-            if facts and a["card_id"] in facts.card_ids
+            if a["card_id"] in cited
         ],
     }
 
@@ -2111,9 +2175,11 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "the cell, the cards, the dataset columns or the confounders do not hold. A claim per "
         "pair of columns: proposing again on the columns of your own hypothesis revises it under "
         "the same id (after a review finding or evidence against it); the researcher's own "
-        "hypothesis is never replaced. Name no "
-        "covariates: code chooses them in the design stage and ignores any named here; a column "
-        "that a confirmed tier puts after the outcome is refused as a covariate.",
+        "hypothesis is never replaced. Name in "
+        "variables.covariates every column the statement says the claim is conditional on (an "
+        "adjustment, a stratifier, a held-fixed column): the hand-off carries them, and the "
+        "design stage chooses its own set and records those it does not use. A column that a "
+        "confirmed tier puts after the outcome is refused as a covariate.",
         ProposeArgs,
         _propose,
         mutates=True,

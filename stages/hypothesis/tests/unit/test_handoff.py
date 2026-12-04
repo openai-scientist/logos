@@ -54,6 +54,7 @@ from logos_hypothesis.hypotheses import (
     SupportArgs,
     _judge_support,
     _select_set,
+    _unstated_conditioning,
     approve_handed_set,
     check_selected_set,
     record_hypothesis,
@@ -660,6 +661,70 @@ def test_a_hypothesis_with_only_related_cards_can_cite_them_as_prior_support():
     support = _entry(ws).prior_support
     assert (support.facts.studies, support.facts.related_card_ids) == (0, ["card-p-1"])
     assert support.cited_card_ids == ["card-p-1"]
+
+
+@pytest.mark.parametrize(
+    ("judgement", "label"), [("unsupported", MapLabel.contested), ("mixed", MapLabel.contested)]
+)
+def test_a_judgement_cites_cards_of_the_cell_when_the_hypothesis_pair_holds_none(judgement, label):
+    ws = _agreeing_mismatched()
+    held = ws.get("evidence_map")
+    for cell in held["cells"]:
+        if cell["card_ids"]:  # the cell holds the card, its column pair for this claim holds none
+            cell["pairs"] = [
+                {"exposure_column": "RemoteWork", "outcome_column": "JobSat", "study_count": 0}
+            ]
+    ws.put("evidence_map", held, Actor.code)
+    with bound_workspace(ws):
+        said = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+        none_found = _judge_support(
+            None,
+            SupportArgs(
+                hypothesis_id="H1", judgement="supported", reason="no study found for the claim"
+            ),
+        )
+    assert "error" not in said and said["prior_study"] == "cited"
+    assert none_found["prior_study"] == "none found" and "error" not in none_found
+    support = _entry(ws).prior_support
+    assert support.judgement is None and support.cited_card_ids == []
+    assert _entry(ws).map_label == MapLabel.no_prior
+    with bound_workspace(ws):
+        _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+    assert (_entry(ws).prior_support.judgement, _entry(ws).map_label) == (judgement, label)
+
+
+def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column_left_out_is_told():
+    ws = workspace()
+    stated = args(statement="Remote work goes with satisfaction within Age groups.")
+    assert record_hypothesis(ws, stated)["id"] == "H1"
+    assert build_hypothesis_set(selected(ws, ["H1"], "H1")).hypotheses[0].covariates == ["Age"]
+    left_out = args(
+        statement="Remote work goes with satisfaction within Age groups.",
+        variables={"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []},
+    )
+    assert _unstated_conditioning(ws, left_out)  # the sentence names Age, the fields do not
+    assert _unstated_conditioning(ws, stated) == ""  # positive control: the field holds it
+
+
+def test_a_round_says_per_hypothesis_which_cards_it_added_and_nothing_when_it_added_none():
+    from logos_hypothesis.evidence.round_synthesis import round_synthesis
+
+    ws = _agreeing_mismatched()
+    added = round_synthesis(ws, {}, set(), ["H1"])
+    row = added["hypotheses"][0]
+    assert (row["id"], row["named_by_this_round"], row["new_cards_on_its_cell"]) == (
+        "H1",
+        True,
+        ["card-p-1"],
+    )
+    assert sum(row["new_directions"].values()) == 1
+    assert {c["cell"] for c in added["cells"] if c.get("new_cards")} == {"remote x satisfaction"}
+    quiet = round_synthesis(ws, {}, {"card-p-1"}, [])["hypotheses"][0]
+    assert (quiet["named_by_this_round"], quiet["new_cards_on_its_cell"]) == (False, [])  # control
 
 
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():

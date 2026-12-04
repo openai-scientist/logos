@@ -79,7 +79,8 @@ _REASON_CHARS = 400
 class ProposeArgs(BaseModel):
     ids: list[str] = Field(
         default_factory=list,
-        description="The ids of the gaps you propose, from the ranked gaps. May be "
+        description="The ids of the gaps you propose, from the ranked gaps of the object "
+        "gap_candidates (its ranked list, G1 first). May be "
         "empty only when every gap is kept whatever you say (the student's own claim).",
     )
     reason: str = Field(
@@ -569,12 +570,12 @@ def gap_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 TOOL,
-                "Propose the gaps to work on, with the reason: ids from the ranked gaps and a "
-                "plain reason with no number. The "
+                "Propose the gaps to work on, with the reason: ids from the ranked gaps (the "
+                "object gap_candidates) and a plain reason with no number. The "
                 "researcher is asked and may keep your proposal, change it or send other ids; "
                 "when they do not answer, your proposal stands. Then each chosen gap is "
-                "explained in six sentences. The gap of the student's own claim is always "
-                "included.",
+                "explained in six sentences (the object gap_anatomy). The gap of the student's "
+                "own claim is always included.",
                 ProposeArgs,
                 _propose,
                 mutates=True,
