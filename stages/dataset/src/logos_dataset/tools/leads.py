@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
 from typing import Any, Literal
 
 from logos_contract import TableRecipe
@@ -33,6 +32,7 @@ from logos_dataset import derived, screen, tables
 from logos_dataset.tools.common import refuse
 from logos_dataset.workspace import (
     PRIMARY,
+    current_leads,
     declared_outcomes,
     is_exploring,
     limits_of,
@@ -141,8 +141,10 @@ def check_research_leads(ws: Workspace) -> CheckResult:
         return CheckResult(
             True, "leads belong to an open case; this run records none", not_applicable=True
         )
-    if ws.get(LEADS) is not None:
+    if (stored := ws.get(LEADS)) is not None and len(current_leads(ws)) == len(stored):
         return CheckResult(True)
+    if stored:
+        return CheckResult(False, "the split or cleaning recipe changed; recompute the stale leads")
     return CheckResult(
         False,
         "no lead is recorded yet: read relations with scan_relations, then hand over what matters "
@@ -186,10 +188,6 @@ def _refusal(ws: Workspace, args: RecordLeadsArgs, kinds: dict[str, str]) -> str
     if bad := [n.column for n in args.leads if {args.target, n.column} & set(n.given)]:
         return f"given holds the target or the lead's own column: {', '.join(bad)}"
     return None
-
-
-def _repeated(names: list[str]) -> list[str]:
-    return [n for n, k in Counter(names).items() if k > 1]
 
 
 def _scan_refusal(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -> str | None:
@@ -325,7 +323,7 @@ _HAND_OVER_OPEN = (
 def _recordable(ws: Workspace, target: str) -> bool:
     """Whether the agent can still record leads for ``target`` and has recorded none for it."""
     return _enabled(ws) is None and not any(
-        lead.get("target") == target for lead in ws.get(LEADS) or []
+        lead.get("target") == target for lead in current_leads(ws)
     )
 
 
@@ -405,7 +403,9 @@ def _scan_other_end(
         max_levels=limits.max_levels,
         seed=_seed(other, names),
     )
-    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+    (answer,) = tables.ask(
+        ctx, ws, PRIMARY, [call], derived.recipe_of(ws), (ws.get("split") or {}).get("mask_digest")
+    )
     scan = answer.get("lead_scan")
     if scan is None:
         return {}, None
@@ -435,7 +435,9 @@ def _exposure_smd(
         max_levels=limits_of(ws).max_levels,
         rows=screen.exploration_rows(ws),
     )
-    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+    (answer,) = tables.ask(
+        ctx, ws, PRIMARY, [call], derived.recipe_of(ws), (ws.get("split") or {}).get("mask_digest")
+    )
     held = ((answer.get("balance") or {}).get("covariates")) or {}
     return {n: e["smd"] for n, e in held.items() if e.get("smd") is not None}
 
@@ -476,7 +478,14 @@ def _given_reads(
             max_levels=limits.max_levels,
             rows=screen.exploration_rows(ws),
         )
-        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+        (answer,) = tables.ask(
+            ctx,
+            ws,
+            PRIMARY,
+            [call],
+            derived.recipe_of(ws),
+            (ws.get("split") or {}).get("mask_digest"),
+        )
         read = answer.get("partial_association") or {}
         test = next(iter(read.get("tests") or []), None)
         skip = next(iter(read.get("skipped") or []), None)
@@ -521,7 +530,9 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
         max_levels=limits.max_levels,
         seed=_seed(args.target, columns),
     )
-    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws))
+    mask = (ws.get("split") or {}).get("mask_digest")
+    recipe_hash = (ws.get("cleaning_recipe") or {}).get("hash")
+    (answer,) = tables.ask(ctx, ws, PRIMARY, [call], derived.recipe_of(ws), mask)
     scan = answer.get("lead_scan")
     if scan is None:
         return refuse(f"the lead scan could not run: {answer.get('error', 'no answer')}")
@@ -554,6 +565,8 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 "n": test["n"],
                 "candidates": len(tested),
                 "call": call.model_dump(mode="json"),
+                "mask_digest": mask,
+                "recipe_hash": recipe_hash,
                 "why": note.why,
                 "uncertainty": note.uncertainty,
                 **(
@@ -578,7 +591,7 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
                                 "given_n": held["test"]["n"],
                             }
                             if held["test"]
-                            else {}
+                            else {"given_not_computed": given_missing[note.column]}
                         ),
                     }
                     if held
@@ -587,11 +600,9 @@ def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
             }
         )
     named = {s["column"] for s in stored}
-    put(
-        ws,
-        LEADS,
-        [*_of_other_targets(ws, args.target), *_kept_of_target(ws, args.target, named), *stored],
-    )
+    if stored:
+        kept = [*_of_other_targets(ws, args.target), *_kept_of_target(ws, args.target, named)]
+        put(ws, LEADS, [*kept, *stored])
     return accepted(
         recorded=len(stored),
         beyond_noise=[s["column"] for s in stored if s["p_value"] < s["noise_bar"]],
@@ -608,7 +619,7 @@ def review_lines(ws: Workspace) -> list[str]:
     relation as code computed it and the agent's reasons, the ones beyond the noise bar first. It
     renders the stored fields and states nothing more."""
     found = sorted(
-        ws.get(LEADS) or [], key=lambda lead: lead["p_value"] / max(lead["noise_bar"], 1e-12)
+        current_leads(ws), key=lambda lead: lead["p_value"] / max(lead["noise_bar"], 1e-12)
     )
     if not found:
         return []

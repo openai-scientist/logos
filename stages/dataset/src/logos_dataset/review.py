@@ -26,8 +26,11 @@ DUTY = (
     "split, so the outcome named there is not a model input and is not leakage. Read the "
     "findings that code made (a code many rows share, columns that move almost together, a "
     "column in another unit in some rows) and check that each is answered or stated. Read the "
-    "numbers the stage computed: pair_fitness.mde (the smallest effect the confirmation rows "
-    "detect), the leakage row of ida_summary.checks and the leads. A lead that relates to both "
+    "numbers the stage computed: pair_fitness.mde where available, the leakage row of "
+    "ida_summary.checks and the leads. In an open case exploratory_lead_id links the pair to "
+    "exploration evidence. Its confirmation sample strength and MDE await a design. Check "
+    "timeline.measurement_timing against its own reference and treat unresolved orders as limits. "
+    "A documented no_bound is a validity limit. A lead that relates to both "
     "ends of the question (p value and other_p_value beyond their noise bars) or is unevenly "
     "spread across the exposure (exposure_smd) can confound the comparison: check that the "
     "snapshot states it, and that each number that would surprise a later stage (a large "
@@ -42,12 +45,13 @@ _ORDER = (
     "split",
     "pair_fitness",
     "leads",
+    "timeline",
+    "data_checks",
     "ida_summary",
     "source_roles",
     "sources",
     "dictionary",
     "findings",
-    "data_checks",
     "cleaning_recipe",
     "question_map",
     "table_model",

@@ -27,9 +27,21 @@ def test_an_open_case_can_scan_on_its_split_and_hands_over_unchosen_questions(tm
     assert items.check_split(ws).ok and not items.check_split(ws).not_applicable
     read = call(ctx, ws, "record_leads", target="JobSat", leads=[{"column": "YearsCode", **NOTE}])
     assert "error" not in read, read
-    (lead,) = handoff.build_snapshot(ws).leads
+    snapshot = handoff.build_snapshot(ws)
+    (lead,) = snapshot.leads
     assert lead.id == "lead:JobSat:YearsCode"
     assert lead.call["args"]["rows"] == screen.exploration_rows(ws)
+    assert lead.mask_digest == snapshot.split["mask_digest"]
+    assert lead.recipe_hash == snapshot.cleaning_recipe["hash"]
+    (pair,) = snapshot.pair_fitness
+    assert (pair.exposure, pair.outcome, pair.exploratory_lead_id) == (
+        "YearsCode",
+        "JobSat",
+        lead.id,
+    )
+    assert pair.sample_strength.status == "unknown" and pair.mde is None
+    assert pair.timing.status == "unknown"
+    assert snapshot.question_map == [] and snapshot.fitness_verdict == {}
     brief = handoff.build_brief(ws)
     assert brief is not None and brief.get("chosen") is None
     assert [q["id"] for q in brief["questions"]] == ["Q1"]

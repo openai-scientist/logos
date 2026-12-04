@@ -401,9 +401,8 @@ def _wide_refusal(
     if not _rules_given(args) or args.rule_source not in UNBACKED_MARKS:
         return None
     checks = [c.model_dump(mode="json") for c in compile_dictionary([_apply_row(ws, args, row)])]
-    runs = derived.trial_runs(ctx, ws, checks)
-    for check in checks:
-        if held := derived.wide_count(ws, runs[check["id"]]):
+    for run in derived.trial_runs(ctx, ws, checks).values():
+        if held := derived.wide_count(ws, run):
             return wide_rule_refusal(held, args.rule_source)
     return None
 

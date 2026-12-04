@@ -71,6 +71,7 @@ from logos_dataset.workspace import (
     PRIMARY,
     anomalies_of,
     card_shown,
+    current_leads,
     dictionary_of,
     findings_of,
     is_exploring,
@@ -381,6 +382,7 @@ def _data_checks(ws: Workspace) -> list[dict]:
             "kind": w["kind"],
             "columns": w["columns"],
             "reason": w["reason"],
+            **({"source_mark": "model"} if w["kind"] == "no_bound" else {}),
         }
         for w in ws.get("check_waivers") or []
     ]
@@ -673,6 +675,14 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             *stated_limits(ws),
             *ledger.review_limits(ws),
             *audit_gap_lines(ws),
+            *(
+                [
+                    "Some leads were computed before the current split or cleaning recipe and "
+                    "need to be recomputed."
+                ]
+                if len(current_leads(ws)) < len(ws.get("research_leads") or [])
+                else []
+            ),
         ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)
@@ -688,7 +698,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
         "findings": _findings_as_answered(ws),
-        "leads": list(ws.get("research_leads") or []),
+        "leads": current_leads(ws),
         "working_outcome": _working_outcome(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pairs],

@@ -577,6 +577,7 @@ LEAVE_AS_IS = "leave_as_is"
 #: The kind of the researcher's answer about a suspect code, and what it can say: read the value as
 #: missing, or keep it as a real value.
 CODE_KIND = "suspect_code"
+NAMED_SUSPECT_CODES = "named_suspect_codes"
 CODE_MISSING = "missing"
 CODE_KEEP = "keep"
 
@@ -645,10 +646,14 @@ def stated_limits(ws: Workspace) -> list[str]:
     ]
     gaps = (ws.get("data_card") or {}).get("gaps") or []
     limits += [g for c in scope_columns(ws) if (g := SUSPECT_GAP.format(column=c)) in gaps]
+    suspected = _zero_code_columns(ws.get(NAMED_SUSPECT_CODES) or [])
     return (
         limits
         + [ZEROS_RAISED.format(column=c) for c in zeros_raised(ws)]
-        + [ZEROS_UNASSESSED.format(column=c) for c in zeros_unassessed(ws)]
+        + [
+            (ZEROS_SUSPECTED if c in suspected else ZEROS_UNASSESSED).format(column=c)
+            for c in zeros_unassessed(ws)
+        ]
     )
 
 
@@ -659,6 +664,10 @@ ZEROS_UNASSESSED = (
 ZEROS_RAISED = (
     "{column}: whether the 0s of this column are real values or stand for a measure nobody took "
     "was put to the researcher and is not answered; the 0s stay in the table, read both ways"
+)
+ZEROS_SUSPECTED = (
+    "{column}: the agent flagged 0 as a possible missing code; its meaning remains unknown and "
+    "the values stay in the table."
 )
 
 
@@ -682,7 +691,10 @@ def _zeros_read(ws: Workspace) -> set[str]:
 
 def _zeros_asked(ws: Workspace) -> set[str]:
     """The columns whose 0 was put to the researcher as a suspect code."""
-    keys = (ws.get("confirmations") or {}).get("asked") or []
+    return _zero_code_columns((ws.get("confirmations") or {}).get("asked") or [])
+
+
+def _zero_code_columns(keys: list[str]) -> set[str]:
     return {
         column
         for key in keys
@@ -725,7 +737,8 @@ def zeros_unread(ws: Workspace) -> list[str]:
     return [
         c
         for c in columns
-        if roles.get(c) != "key" and c not in read
+        if roles.get(c) != "key"
+        and c not in read
         and measured(c)
         and (
             zero_count_shown(
@@ -783,9 +796,20 @@ def explored_columns(ws: Workspace) -> list[str]:
     if asked or not is_exploring(ws):
         return asked
     found = [outcome_column(ws)]
-    for lead in ws.get("research_leads") or []:
-        found += [lead.get("target"), lead.get("column")]
+    for lead in current_leads(ws):
+        found += [lead.get("target"), lead.get("column"), *(lead.get("given") or [])]
     return [c for c in dict.fromkeys(found) if c]
+
+
+def current_leads(ws: Workspace) -> list[dict[str, Any]]:
+    """Leads that still describe the split and recipe the snapshot will carry."""
+    mask = (ws.get("split") or {}).get("mask_digest")
+    recipe = (ws.get("cleaning_recipe") or {}).get("hash")
+    return [
+        lead
+        for lead in ws.get("research_leads") or []
+        if lead.get("mask_digest", mask) == mask and lead.get("recipe_hash", recipe) == recipe
+    ]
 
 
 def question_outcomes(ws: Workspace, source_id: str = PRIMARY) -> list[str]:
