@@ -447,10 +447,19 @@ def _claims_task(ws: Workspace) -> str:
     text otherwise, and the task is then the list of items."""
     if not (ws.get("limits") or {}).get("outcome_tasks"):
         return ""
+    snapshot = ws.get("snapshot") or {}
+    timing = (snapshot.get("timeline") or {}).get("measurement_timing") or []
+    open_timing = [
+        item["question"]
+        for item in timing
+        if item.get("question")
+        and any(
+            claim.get("status") != "confirmed" for claim in (item.get("columns") or {}).values()
+        )
+    ]
     return (
         "Develop the researcher's question into hypotheses worth testing: what this part owes is "
-        "propose_hypothesis calls and a select_set, and its tokens are a fixed allowance that "
-        "every turn spends again on all that was read so far. Read the object "
+        "propose_hypothesis calls and a select_set. Read the object "
         '"candidate_pool" first: each of its candidates carries its ids and, for a cell of the '
         "map, its cards in a line each (who was studied, which way each effect went, the start of "
         "each quote); a gap you were given that holds no card is listed too, with the bases a "
@@ -474,8 +483,12 @@ def _claims_task(ws: Workspace) -> str:
         "mechanism that would mask the relation is a hypothesis of its own when the table can "
         "test it: propose it with its prediction, not only as a rival in prose. Where an "
         "alternative explanation of a claim has its own mechanism, add it as a rival with the "
-        "observable it predicts that the claim does not. Ground each candidate in cards or in a "
-        "computed result of the run, never in your own figures, and say why it matters: what the "
+        "observable it predicts that the claim does not. An association scan is unordered. For "
+        "a recorded label with undocumented timing, examine how it was assigned and whether "
+        "the exposure or outcome could have triggered it. Carry selection and reverse order as "
+        "rivals if the table cannot distinguish them. A contrast by that label can describe the "
+        "groups without saying which measurement came first. Ground each candidate in cards or "
+        "in a computed result of the run, and say why it matters: what the "
         "researcher would learn from it that the claim alone does not give. Read the object "
         '"candidate_pool": the pairs of the exploration scans (propose one with its scan_rank), '
         "the rivals with their predictions and the check on the exploration rows (a rival whose "
@@ -494,6 +507,10 @@ def _claims_task(ws: Workspace) -> str:
         "holds your choice. When a tool refuses a candidate for a reason that "
         "protects the integrity of the study, take the reason as given; when it refuses for "
         "another reason, say so in your finish note."
+    ) + (
+        "\nTiming questions carried by the dataset:\n- " + "\n- ".join(open_timing)
+        if open_timing
+        else ""
     )
 
 
