@@ -246,7 +246,9 @@ class Platform:
 
     def set_models(self, env: RunEnv) -> None:
         for role, model in (("stage", env.stage), ("review", env.review)):
-            self.call("PUT", f"/admin/models/{role}", json={**model.as_request(), "extra": {}})
+            self.call(
+                "PUT", f"/admin/models/{role}", json={**model.as_request(), "extra": model.extra()}
+            )
         for name, value in env.integrations.items():
             self.call("PUT", f"/admin/integrations/{name}", json={"value": value})
 
