@@ -662,6 +662,40 @@ def test_a_hypothesis_with_only_related_cards_can_cite_them_as_prior_support():
     assert support.cited_card_ids == ["card-p-1"]
 
 
+@pytest.mark.parametrize(
+    ("judgement", "label"), [("unsupported", MapLabel.contested), ("mixed", MapLabel.contested)]
+)
+def test_a_judgement_cites_cards_of_the_cell_when_the_hypothesis_pair_holds_none(judgement, label):
+    ws = _agreeing_mismatched()
+    held = ws.get("evidence_map")
+    for cell in held["cells"]:
+        if cell["card_ids"]:  # the cell holds the card, its column pair for this claim holds none
+            cell["pairs"] = [
+                {"exposure_column": "RemoteWork", "outcome_column": "JobSat", "study_count": 0}
+            ]
+    ws.put("evidence_map", held, Actor.code)
+    with bound_workspace(ws):
+        said = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+        none_found = _judge_support(
+            None,
+            SupportArgs(
+                hypothesis_id="H1", judgement="supported", reason="no study found for the claim"
+            ),
+        )
+    assert "error" not in said and said["prior_study"] == "cited"
+    assert none_found["prior_study"] == "none found" and "error" not in none_found
+    support = _entry(ws).prior_support
+    assert support.judgement is None and support.cited_card_ids == []
+    assert _entry(ws).map_label == MapLabel.no_prior
+    with bound_workspace(ws):
+        _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+    assert (_entry(ws).prior_support.judgement, _entry(ws).map_label) == (judgement, label)
+
+
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
     ws = workspace()
     assert "id" in record_hypothesis(ws, args(), Actor.user, answer=_ADDED)
