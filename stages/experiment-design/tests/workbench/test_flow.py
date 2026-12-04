@@ -249,3 +249,57 @@ async def test_the_lock_handed_off_pins_the_plan_handed_off_after_a_challenge(
     plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
     assert lock.spec_hash == content_hash(plan)
     assert lock.teach_back == SAID
+
+
+@pytest.mark.slow
+async def test_the_agent_builds_the_whole_plan_in_two_calls_and_the_researcher_is_asked_once(
+    tmp_path,
+):
+    """The margins of every hypothesis and several designs go in one call each, with a result for
+    each design; the researcher is asked at the lock only, and the plan states the margins as the
+    agent's own."""
+    forks = [
+        {
+            "hypothesis_id": "H2",
+            "name": "empty design",
+            "change": "changes nothing at all",
+            "reason": "A design that changes nothing is refused and leaves the others.",
+        },
+        {
+            "hypothesis_id": "H1",
+            "name": "country only",
+            "change": "Adjust for the country alone.",
+            "covariates": ["Country"],
+            "reason": "Shows how far the answer rests on the adjustment set.",
+        },
+    ]
+    margins = [
+        {
+            "hypothesis_id": hid,
+            "source": "own",
+            "value": 0.37,
+            "reason": "A reader of this field would act on a difference of this size.",
+        }
+        for hid in ("H1", "H2")
+    ]
+    model = WorkbenchModel(
+        {
+            "lock": [
+                [
+                    turn(("set_margin", {"proposals": margins})),
+                    turn(("set_forks", {"forks": forks})),
+                    _lock_turn(),
+                ]
+            ]
+        }
+    )
+    state, gates, files, _ = await _run(tmp_path, model, chosen=("H1", "H2"))
+    assert state["phase"] == "published", state
+    assert len(gates) == 1 and gates[0]["data"]["records"]  # the lock, and nothing before it
+    plan = AnalysisPlan.model_validate(json.loads(files["analysis_plan.json"][1]))
+    rules = {h["id"]: h["decision_rule"] for h in plan.hypotheses}
+    assert {r["sesoi_source_kind"] for r in rules.values()} == {"agent"}
+    assert all(r["sesoi"] > 0 and r["sesoi_set_by"] == "agent" for r in rules.values())
+    held = {hid: [f["name"] for f in plan.robustness[hid].get("forks") or []] for hid in rules}
+    assert "country only" in held["H1"]
+    assert "empty_design" not in held["H2"] and "empty design" not in held["H2"]

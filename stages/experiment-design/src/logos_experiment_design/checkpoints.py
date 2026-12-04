@@ -246,6 +246,22 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         otherwise="The plan carries the comparison designs code adds.",
         header="Extra design",
     ),
+    "experiment_design.set_forks": Checkpoint(
+        idea=(
+            "A result that holds under another reasonable design is sturdier than one that holds "
+            "under one design only."
+        ),
+        decides="Add, change or remove several comparison designs in one step, each with its "
+        "own result.",
+        why="It shows how much the result rests on one choice of the design, for every "
+        "hypothesis at once.",
+        if_approved="Each design is kept as set_fork keeps one; a design that is refused leaves "
+        "the others. The execution stage runs them beside the designs of the plan.",
+        risk="Many designs invite picking the one that agrees; each is in the plan before any "
+        "result, and none replaces the plan's.",
+        otherwise="The plan carries the comparison designs code adds.",
+        header="Extra designs",
+    ),
     "experiment_design.try_adjustment": Checkpoint(
         idea=(
             "An estimate that moves when a column is adjusted for shows that the column is tied "

@@ -13,6 +13,7 @@ from logos_experiment_design.tools.dag import SET_DAG, dag_tools
 from logos_experiment_design.tools.derive import DERIVE_VARIABLE, derive_tools
 from logos_experiment_design.tools.design_choices import (
     SET_FORK,
+    SET_FORKS,
     SET_NEGATIVE_CONTROL,
     SET_POPULATION,
     design_choice_tools,
@@ -74,6 +75,7 @@ ACTIONS = {
         SET_POPULATION,
         SET_NEGATIVE_CONTROL,
         SET_FORK,
+        SET_FORKS,
         ASK_RESEARCHER,
         KEEP_DESIGN,
         REOPEN,
