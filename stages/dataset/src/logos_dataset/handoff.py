@@ -20,11 +20,12 @@ from logos_contract.artifacts import (
     SurveyDesign,
 )
 from logos_contract.disclosure import disclose
-from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff import DatasetSnapshot, Fitness, ResearcherAnswer
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
 from logos_engine import StepError, research_ledger
 from logos_engine.harness import REVIEWERS_FAILED, Workspace, review_failure_lines
+from logos_engine.harness.stage_review import STAGE_REVIEW_POINTS
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_copy_rule, split_seed
@@ -611,6 +612,27 @@ def _audit_gaps(ws: Workspace) -> dict[str, str]:
     return gaps
 
 
+def researcher_answers(ws: Workspace) -> list[ResearcherAnswer]:
+    """Every answer the researcher gave at a gate of this stage, "I don't know" included, with the
+    question as the gate showed it, so a later stage reads what was asked and does not ask it
+    again. An answer an agent gave in the researcher's place is not listed."""
+    return [
+        ResearcherAnswer(
+            stage=ledger.STAGE,
+            action=e.action if not e.action.endswith(".ask") else "",
+            gate_id=e.gate_id,
+            asked=asked,
+            options=[o for o in e.options if o],
+            chosen=e.chosen,
+            typed=e.typed,
+        )
+        for e in ws.decision_entries()
+        if e.answered_by == "researcher"
+        and e.chosen
+        and (asked := (e.proposal.split("\nRecommended:")[0] or e.proposal).strip())
+    ]
+
+
 def audit_gap_lines(ws: Workspace) -> list[str]:
     return review_failure_lines(ws.ctx, _audit_gaps(ws))
 
@@ -733,6 +755,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "sensitive_assumed": ledger.sensitive_assumed(records),
         "public_search": search_record(ws),
         "decisions": [r.model_dump(mode="json") for r in records],
+        "researcher_answers": [a.model_dump(mode="json") for a in researcher_answers(ws)],
+        "review_points": list(ws.get(STAGE_REVIEW_POINTS) or []),
     }
     if failed := _audit_gaps(ws):
         snapshot["dataset_review"] = {"review_complete": False, "gaps": failed}

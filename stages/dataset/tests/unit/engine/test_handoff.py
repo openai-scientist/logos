@@ -191,3 +191,59 @@ def test_a_not_fit_verdict_raises_its_signal_at_the_end_though_it_was_never_acce
     assert ctx.files["signals.json"]
     handoff.build_final_card(ws)
     assert len(_signals(ws)) == 1
+
+
+def test_the_snapshot_carries_every_answer_of_the_researcher_the_unknown_ones_too(tmp_path):
+    """What the researcher answered at a gate, "unknown" included, and the whole list of points the
+    stage review showed travel in the hand-off; an answer the agent gave in their place does not."""
+    from logos_engine.harness import DecisionEntry
+    from logos_engine.harness.contract import Workspace
+    from logos_engine.harness.journal import HarnessState, Journal
+    from logos_engine.harness.stage_review import STAGE_REVIEW_POINTS
+
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+
+    def entry(chosen, by, gate_id, proposal, typed=""):
+        return DecisionEntry(
+            action="dataset.confirm_timing",
+            level="must_ask",
+            policy_version="v",
+            actor="user",
+            presence="present",
+            args_digest="d",
+            outcome="done",
+            proposal=proposal,
+            options=["Timing unknown", "Need the documents"],
+            chosen=chosen,
+            typed=typed,
+            answered_by=by,
+            gate_id=gate_id,
+        )
+
+    entries = [
+        entry(
+            "timing_unknown", "researcher", "ask_user-4", "When was the flag set?\nRecommended: x"
+        ),
+        entry("timing_unknown", "agent", "", "Which gaps?"),
+    ]
+    versions = {n: ws.versions(n) for n in ws.names()}
+    versions[STAGE_REVIEW_POINTS] = [["first point", "second point"]]
+    state = HarnessState(versions=versions, entries=entries)
+    held = Workspace(ctx, Journal(ctx, state, persist=False))  # type: ignore[arg-type]
+
+    snapshot = handoff.build_snapshot(held).model_dump(mode="json")
+
+    assert snapshot["researcher_answers"] == [
+        {
+            "stage": "dataset",
+            "action": "dataset.confirm_timing",
+            "gate_id": "ask_user-4",
+            "asked": "When was the flag set?",
+            "options": ["Timing unknown", "Need the documents"],
+            "chosen": "timing_unknown",
+        }
+    ]
+    assert snapshot["review_points"] == ["first point", "second point"]
+    # positive control: a run that asked nothing leaves both out, and its hash is unchanged
+    assert "researcher_answers" not in handoff.build_snapshot(ws).model_dump(mode="json")

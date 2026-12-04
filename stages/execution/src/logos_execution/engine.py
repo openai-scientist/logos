@@ -43,6 +43,7 @@ from logos_engine import (
     RunContext,
     Step,
     StepResult,
+    carried,
     run_agent,
 )
 from logos_engine.agent_trace import trace_of
@@ -151,7 +152,10 @@ The researcher decides whether to lock it. Before you choose, look at what the
 choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
 which records come from a source or the researcher and which are only proposed), such as when a
 column was recorded that moves the estimate, put that question with ask_researcher first and weigh
-the answer; do not propose stopping for a question you never put. In note of finish, say what you
+the answer; do not propose stopping for a question you never put. A question the researcher already
+answered at an earlier step (the task lists them, "unknown" included) is not put again: ask only
+when you find a contradiction that was not there when they answered, and say which; when they said
+"unknown", go on with the conservative reading and say so. In note of finish, say what you
 checked and why you stop.
 
 Write every sentence for the researcher in the run language, with a number only as a {{ref:...}}
@@ -239,7 +243,10 @@ def _task(ctx: RunContext, ws: Workspace) -> str:
             head = "\n\n" + investigation.task_head(ws)
         except Exception:  # noqa: BLE001 - facts that cannot be read leave the task without them
             head = ""
-    return f"The language of the run is {language}. The plan names {ids}. {instructions}{head}"
+    earlier = carried.block(ws.get("snapshot") or {}, ctx.language)
+    earlier = f"\n\n{earlier.rstrip()}" if earlier else ""
+    said = f"The language of the run is {language}. The plan names {ids}."
+    return f"{said} {instructions}{earlier}{head}"
 
 
 async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:
