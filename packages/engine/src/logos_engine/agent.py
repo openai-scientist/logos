@@ -682,7 +682,7 @@ def charge(
         )
         return outcome.usage.input_tokens + outcome.usage.output_tokens
     cap = _cap(llm)
-    usage.add(role, 0, cap, to=budget)
+    usage.add(role, 0, cap, to=budget, measured=False)
     _emit_quietly(
         host,
         f"{host.engine_key}.agent.usage_assumed",

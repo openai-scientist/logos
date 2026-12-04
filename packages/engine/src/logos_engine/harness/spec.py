@@ -147,13 +147,14 @@ class HarnessSettings(BaseModel):
     """Settings every harness engine has, merged into the engine's own settings model."""
 
     #: The share of the stage token budget one contract item may spend before it goes to the
-    #: researcher.
-    item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: researcher. The default is the whole budget: the researcher's ceiling is the run's, and the
+    #: agent decides how much of it a task needs. A lower share is a cap on research.
+    item_budget_share: float = Field(1.0, gt=0, le=1)
     #: The share of the stage token budget one open request of the researcher adds to the budget
     #: of the revision that answers it, on top of ``item_budget_share``.
     revise_request_share: float = Field(0.04, ge=0, le=1)
     #: The most share of the stage token budget a revision may spend, whatever the requests.
-    revise_budget_cap: float = Field(0.4, gt=0, le=1)
+    revise_budget_cap: float = Field(1.0, gt=0, le=1)
     #: The most repair tasks one contract item gets before it goes to the researcher.
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
@@ -161,11 +162,9 @@ class HarnessSettings(BaseModel):
     #: The most times the researcher may send a stage back with a note at its end. After that a
     #: note stays an open gap and the run goes on. Zero keeps every note as a gap.
     stage_review_max_rounds: int = Field(2, ge=0)
-    #: The most turns a reviewer may spend reading stored records before it answers; 0 turns off
-    #: reading, so a review is one call.
-    review_read_turns: int = Field(5, ge=0)
-    #: The most tokens one review that reads may spend.
-    review_read_tokens: int = Field(150_000, ge=10_000)
+    #: The most turns a reviewer may spend reading stored records before it answers; ``None`` sets
+    #: no cap (the run budget ends it), 0 turns off reading, so a review is one call.
+    review_read_turns: int | None = Field(None, ge=0)
     #: Whether the independent review runs. Off, the run records that it was not reviewed.
     review_enabled: bool = True
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
@@ -184,8 +183,8 @@ class HarnessSettings(BaseModel):
     localize_timeout_per_kchar_s: float = Field(20, ge=0)
     localize_timeout_max_s: float = Field(180, gt=0)
     #: The most turns of one repair task of an outcome (a group of contract items); below it, the
-    #: task gets the spec's turns of one item for each red item of the group.
-    outcome_max_turns: int = Field(36, ge=1)
+    #: task gets the spec's turns of one item for each red item of the group. ``None``: no cap.
+    outcome_max_turns: int | None = Field(None, ge=1)
     #: The context window of the stage model, in tokens. Set, an agent task folds its old turns
     #: into a summary when its prompt passes ``compact_at`` of it; ``None`` never folds.
     context_window_tokens: int | None = Field(None, ge=1)
@@ -195,7 +194,7 @@ class HarnessSettings(BaseModel):
     compact_keep_turns: int = Field(4, ge=1)
     #: The most of the stage token budget one outcome may spend; below it, an outcome may spend
     #: ``item_budget_share`` for each of its items.
-    outcome_budget_share: float = Field(0.5, gt=0, le=1)
+    outcome_budget_share: float = Field(1.0, gt=0, le=1)
     #: How many units of work run at once. 1 runs them one at a time in the declared order; above
     #: it, independent units of the prelude, derived objects, calls by code of items on different
     #: objects and the reads of one agent turn run together.
@@ -243,8 +242,10 @@ class HarnessSpec:
     settings_model: type[BaseModel] | None = None
     #: The activity events the stage emits itself, beside those of the harness.
     activity_types: Sequence[str] = ()
-    #: The most turns of one repair task of a contract item.
-    repair_turns: int = 12
+    #: The most turns of one repair task of a contract item; ``None``: no cap. A task then ends
+    #: when the agent finishes, when the run budget is spent, or by the guards against a loop
+    #: (the same call repeated, the same answer refused again and again).
+    repair_turns: int | None = None
     #: Workspace objects an agent cannot read: ``read_object`` answers as if they did not exist and
     #: no list of object names shows them. Code reads them with ``Workspace.get``.
     hidden: frozenset[str] = frozenset()

@@ -68,13 +68,16 @@ def test_the_guard_raises_the_stage_cap_error_when_the_stage_limit_binds():
         guarded.complete("two")
 
 
-def test_usage_meter_total_is_input_plus_output_and_cached_is_part_of_input():
+def test_the_budget_is_charged_fresh_input_and_output_and_never_unmeasured_usage():
     root = TokenBudget(1000, name="stage")
     usage = UsageMeter(budget=root)
     usage.add("stage", 100, 20, 60)
-    assert usage.total == 120 and root.used == 120
+    # the usage keeps what the provider billed; the budget takes only what was not cached
+    assert usage.total == 120 and root.used == 60
     assert usage.snapshot()["stage"] == {
         "input_tokens": 100,
         "output_tokens": 20,
         "cached_tokens": 60,
     }
+    usage.assume("stage", 500, "max_tokens")
+    assert usage.total == 620 and usage.assumed == 500 and root.used == 60

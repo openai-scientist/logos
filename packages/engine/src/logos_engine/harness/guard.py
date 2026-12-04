@@ -215,18 +215,15 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
     )
 
 
-def _read_limits(ctx: RunContext) -> tuple[int, int]:
+def _read_limits(ctx: RunContext) -> tuple[int | None, int]:
     """The turns of reading and the tokens of a review that reads, from the stage's settings."""
     from .spec import HarnessSettings  # spec imports this module
 
     settings = getattr(ctx, "settings", None)
     turns = getattr(settings, "review_read_turns", None)
-    tokens = getattr(settings, "review_read_tokens", None)
-    defaults = HarnessSettings()
-    return (
-        defaults.review_read_turns if turns is None else turns,
-        defaults.review_read_tokens if tokens is None else tokens,
-    )
+    if turns is None:
+        turns = HarnessSettings().review_read_turns
+    return turns, max(1, ctx.budget.remaining)
 
 
 def _records_note(records: Mapping[str, Any]) -> str:
@@ -269,8 +266,8 @@ def object_guard(
 ) -> Reviewer:
     """A reviewer of the object ``render(ws)`` returns (``None``: nothing to review). Findings are
     anchored at ``<object_name>.<path>``. With ``records``, one review is one agent run that may
-    read those records with ``read_record`` (read-only, bounded by the settings
-    ``review_read_turns`` and ``review_read_tokens``); with none, or when ``records`` returns
+    read those records with ``read_record`` (read-only; the setting ``review_read_turns``
+    caps its turns when set, the run budget otherwise); with none, or when ``records`` returns
     nothing, it is one call as before. With ``addresses``, the reviewer is shown those decision
     records by id and each finding names the one it bears on (``record_id``); verification
     rejects a finding that names no known record or missing premise (``decisions.address``), as
@@ -321,7 +318,7 @@ def object_guard(
             )
         readable = dict(records(ws)) if records is not None else {}
         turns, tokens = _read_limits(ctx)
-        if readable and turns > 0:
+        if readable and (turns is None or turns > 0):
             result = await run_agent(
                 ctx,
                 step,
@@ -333,7 +330,9 @@ def object_guard(
                 finish=Finish(shape, lambda *_: []),
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
-                limits=AgentLimits(max_turns=turns + 2, max_tokens=tokens),
+                limits=AgentLimits(
+                    max_turns=None if turns is None else turns + 2, max_tokens=tokens
+                ),
                 call_options=options,
             )
         else:
@@ -414,7 +413,7 @@ Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[Revision
 
 
 def agent_fix(
-    system_prompt: str, render: Render, *, turns: int, close_requests: bool = False
+    system_prompt: str, render: Render, *, turns: int | None, close_requests: bool = False
 ) -> Fix:
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
     top-level fields of the rendered object whose text changed, and the agent's finish note: the

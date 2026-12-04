@@ -187,8 +187,6 @@ def _as_stored(_ws: Workspace, value: Any) -> Any:
 
 
 SNAPSHOT_SCHEMA = "dataset.snapshot/v1"
-#: The most turns of a repair task: a contract item or a blocking review finding.
-REPAIR_TURNS = 12
 LITERATURE_BASE_FILE, LITERATURE_BASE = "literature_base.json", f"{ENGINE_KEY}.literature_base/v1"
 HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/v1"
 
@@ -439,8 +437,6 @@ def _hypotheses_check(ws: Workspace) -> CheckResult:
 #: another item's object (a new search term for a thin cell) is reachable. The gaps stay alone:
 #: they are the researcher's or code's choice.
 REVIEW = "evidence_review"
-#: Keep a proportional cap for runs with small token budgets.
-REVIEW_TOKENS = 0.6
 #: The hypotheses and the set: one task proposes, hears the review of the set, revises its own
 #: claims and selects, so a finding of the review reaches the author of the claim.
 CLAIMS = "hypothesis_set"
@@ -501,25 +497,11 @@ def _claims_task(ws: Workspace) -> str:
     )
 
 
-def _claims_reserve(ctx: RunContext) -> tuple[float, int]:
-    tokens = min(ctx.settings.claims_reserve_tokens, ctx.budget.limit // 3)
-    return ctx.settings.claims_reserve_seconds, tokens
-
-
-def _review_reserve(ctx: RunContext) -> tuple[float, int]:
-    """What the review leaves: the choice of gaps and then the hypotheses."""
-    seconds, tokens = _claims_reserve(ctx)
-    wanted = tokens + ctx.settings.gaps_reserve_tokens
-    return seconds + ctx.settings.gaps_reserve_seconds, min(wanted, ctx.budget.limit // 3)
-
-
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
         "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
         "the evidence map and, in a brief, what the field says of each pair",
-        budget_share=REVIEW_TOKENS,
-        reserve=_review_reserve,
         withheld=("propose_hypothesis", "select_set"),
     ),
     ContractOutcome(
@@ -527,8 +509,6 @@ OUTCOMES = (
         "hypotheses that stand against the evidence and the review, and the set the researcher "
         "approves",
         task=_claims_task,
-        # nothing follows it: its task ends with the stage's time, not after a task's own limit
-        ends_at=1.0,
         # the work of the review and of the choice of gaps is done before it starts
         withheld=(
             "write_protocol",
@@ -606,7 +586,6 @@ CONTRACT = [
         check_selected_gaps,
         draft=gap_draft,
         label="the choice of gaps to work on",
-        reserve=_claims_reserve,
     ),
     ContractItem(
         "hypotheses",
@@ -691,7 +670,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
 
 
 #: Leave time for wide reviews and for the claims that use their evidence.
-BUDGETS = Budgets(stage_s=2700, call_s=120, task_s=2100)
+BUDGETS = Budgets(call_s=120)
 
 
 def build_harness(kit: Kit | None = None) -> HarnessSpec:
@@ -799,11 +778,10 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         # each confirmed finding is a challenge on the record it names; the agent answers it
         # before the selection question
         review_records=ledger.held,
-        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS, close_requests=True),
+        fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=None, close_requests=True),
         # a note of several parts is one request each; a request is closed before the stage
         # finishes, or by code as not done when the revision runs out of budget
         split_note=True,
-        repair_turns=REPAIR_TURNS,
         handoff_items={HYPOTHESIS_SET_FILE: "hypotheses"},  # experiment design needs the set
         outputs=[
             (names.EVIDENCE_FILE, names.EVIDENCE, build_evidence),

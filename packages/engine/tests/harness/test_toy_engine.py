@@ -264,3 +264,22 @@ async def test_a_known_risk_is_published_as_one_open_blocking_finding(tmp_path):
     assert finding["kind"] == "fix"
     assert "a reader sees no sign the greeting was chosen" in finding["issue"]
     assert report["reviewed_artifact_id"]
+
+
+@pytest.mark.parametrize("failed_writes", [0, 40], ids=["small", "large"])
+async def test_a_task_runs_as_many_turns_as_its_work_needs_and_ends_when_the_agent_does(
+    tmp_path, failed_writes
+):
+    # no turn cap and no share of the budget is set for a task: the large problem needs forty
+    # turns more than the small one (more than any cap the stage used to carry), and both publish
+    replies = [tool_reply(("set_greeting", {"text": f"try {n}"})) for n in range(failed_writes)]
+    replies += [tool_reply(("set_greeting", {"text": "Hello world"})), tool_reply(FINISH)]
+    factory = FakeLLMFactory(tokens=(100, 10), tool_replies={"stage": replies})
+    async with EngineHarness(to_engine_spec(TOY), tmp_path, client_factory=factory) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        gaps, body = published(h)
+        turns = [t for t in h.platform.types() if t.endswith("agent.turn")]
+    assert gaps == [] and body == {"greeting": "Hello world"}
+    assert len(turns) == failed_writes + 2

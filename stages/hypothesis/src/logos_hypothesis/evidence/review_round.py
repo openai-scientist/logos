@@ -96,14 +96,13 @@ def _failed(failures: list[Any]) -> list[Any]:
 def _room(ctx: RunContext, started: int, first: bool = False) -> str:
     """Why no further batch may start now, or an empty string when one may. The sub-calls of a
     round draw on the stage cap, and the agent's task budget is read only when the tool returns,
-    so the round counts its own spend here. The first cards and their appraisals can use tokens
-    beyond the review share if the reserved claims budget and the active time still allow it."""
+    so the round counts its own spend here. One call may not take more than ``review_round_share``
+    of the stage cap: the agent calls it again, so this bounds a call it cannot interrupt, not
+    the review."""
     budget, settings = ctx.budget, ctx.settings
     if why := remaining_repair_reason(within_share=not first):
         return why
     limit = budget.limit
-    if not first and budget.remaining <= int(settings.review_reserve_share * limit):
-        return "the stage keeps its remaining tokens for the hypotheses"
     if budget.used - started >= int(settings.review_round_share * limit):
         return "this call spent its share of the stage tokens"
     return ""

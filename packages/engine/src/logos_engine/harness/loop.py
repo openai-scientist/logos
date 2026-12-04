@@ -1976,6 +1976,16 @@ async def _repairs_once(
                     cause = "It spent its share of the run budget."
                 if not cause and clock.over(deadline):
                     cause = "The time this task may use is over."
+                if (
+                    not cause
+                    and m.boundary
+                    and result.output is not None
+                    and m.at_task_end is not None
+                    and m.at_task_end(ws) is not None
+                ):
+                    # the agent finished and what is left is the researcher's: code puts the
+                    # question below, the task does not start again to be refused
+                    cause = "The agent ended its task; what is left is the researcher's decision."
                 if not cause and goal and not m.boundary and result.output is not None:
                     # the agent finished the goal task with this row open: its stated limit
                     cause = "The agent finished its task with it still open."
@@ -2150,9 +2160,7 @@ def _start(
         members = len(_members(spec, key))
         budget = _outcome_allowance(ctx, allowance, members, outcome) - state.spent.get(key, 0)
         red = sum(1 for m in scope if status[m.key].state is ItemState.red)
-        turns = outcome.turns or min(
-            spec.repair_turns * max(1, red), ctx.settings.outcome_max_turns
-        )
+        turns = outcome.turns or _outcome_turns(spec, ctx, red)
     if (keeps := _reserve_of(outcome, scope[0])) is not None:
         _, reserve = keeps(ctx)
         remaining = ctx.budget.remaining
@@ -2171,6 +2179,7 @@ def _start(
             _setting(ctx, "continue_on_no_progress", True),
         )
     task += _sent_back(ctx)
+    task += _budget_note(ctx, spec, scope, status)
     return {
         ("outcome" if outcome else "item"): key,
         "attempt": state.attempts.get(key, 0) + 1,
@@ -2181,6 +2190,41 @@ def _start(
         "max_turns": turns,
         "used_before": ctx.budget.used,
     }
+
+
+def _budget_note(
+    ctx: RunContext,
+    spec: "HarnessSpec",
+    scope: Sequence[ContractItem],
+    status: Mapping[str, ItemStatus],
+) -> str:
+    """What the agent sees of the shared budget when a task starts: the room the run has left
+    and the work of the stage that is still open beyond this task. No share is set for the task:
+    the agent decides how much work it needs, and what is still owed is its to protect."""
+    here = {m.key for m in scope}
+    owed = [
+        m.plain_label
+        for m in spec.contract
+        if m.key not in here and (st := status.get(m.key)) is not None and st.state is ItemState.red
+    ]
+    note = (
+        f"\n\nThe run's token budget has {ctx.budget.remaining} of {ctx.budget.limit} tokens "
+        "left. No share of it is set aside for this task: you decide how much work it needs and "
+        "when it is enough."
+    )
+    if owed:
+        note += " The stage still owes, after this task: " + "; ".join(owed) + "."
+    return note
+
+
+def _outcome_turns(spec: "HarnessSpec", ctx: RunContext, red: int) -> int | None:
+    """The turn cap of an outcome's task: the spec's turns for each red item, at most
+    ``outcome_max_turns``; ``None`` when the stage sets no turn cap."""
+    if spec.repair_turns is None:
+        return ctx.settings.outcome_max_turns
+    each = spec.repair_turns * max(1, red)
+    cap = ctx.settings.outcome_max_turns
+    return each if cap is None else min(each, cap)
 
 
 def _reserve_of(
@@ -2697,7 +2741,7 @@ def _accepted(
         given = {k for k, _ in gave_up}
         if len(scope) == 1 and not scope[0].outcome:  # an item alone
             (item,) = scope
-            if given:
+            if given or _researcher_next(item, ws):
                 return []
             (row,) = peek([item], ws)
             return [] if row["state"] != "red" else [row["reason"] or f"{item.key} is red"]
@@ -2710,12 +2754,25 @@ def _accepted(
             and item.key not in given
             and not (goal and not item.boundary)
             and all(_settled(r, states, items, limited) for r in item.requires)
+            and not _researcher_next(item, ws)
         ]
         if any(_code_ready(item, ws, rows[item.key]["reason"], coded) for item in left):
             return []
         return [f"{item.key}: {rows[item.key]['reason'] or 'red'}" for item in left]
 
     return check
+
+
+def _researcher_next(item: ContractItem, ws: Workspace) -> bool:
+    """Whether all that is left of a red item with a boundary is the researcher's decision, which
+    code puts to them when the task ends (``at_task_end``). The agent has nothing more to do, so
+    its finish is accepted: the stage waits for the researcher, it is not refused to a loop."""
+    if not item.boundary or item.at_task_end is None:
+        return False
+    try:
+        return item.at_task_end(ws) is not None
+    except Exception:  # noqa: BLE001 - a question that cannot be built is not ready
+        return False
 
 
 def _code_ready(

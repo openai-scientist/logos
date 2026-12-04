@@ -1,6 +1,8 @@
 """One token budget tree: run -> stage -> task/agent.
 
-Tokens are input + output (cached input is part of input). A budget never refuses a call by itself:
+Tokens are the fresh input plus the output: input the provider served from its cache is not
+charged here (``Usage`` keeps it apart), and tokens the provider did not report are not charged
+at all (``Usage.assumed`` counts them). A budget never refuses a call by itself:
 ``charge`` only counts. The caller checks ``exhausted`` before it starts the next call, so a call
 that starts with one token left still runs and the next one sees the exhausted budget.
 """

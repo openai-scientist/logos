@@ -60,10 +60,9 @@ def _version() -> str:
         return "0+unknown"
 
 
-#: The time limits are measured on the saved runs (median active time 415 s, longest 881 s, longest
-#: wait for an answer 415 s); they are held while the run's ``enforce_budgets`` setting is on. The
-#: lock task is 60% of the design work: a live run stopped it on time three times at 300 s.
-BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=900)
+#: Only a model call is bounded in time: the stage and its tasks end by the agent's own finish or
+#: by the run's token budget, not by a clock.
+BUDGETS = Budgets(call_s=120)
 
 
 def _gaps(ws) -> list[str]:
@@ -75,7 +74,6 @@ def _gaps(ws) -> list[str]:
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
-        repair_turns=20,
         # the answers of the releases: read by code only, so no agent reads an aggregate directly
         hidden=frozenset({"release_answers"}),
         agent_views=AGENT_VIEWS,

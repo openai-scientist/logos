@@ -146,6 +146,9 @@ class UsageMeter:
             role: dict(counts) for role, counts in (start or {}).items()
         }
         self.budget = budget
+        #: Tokens charged on a call the provider reported no usage for (``assume``): in the usage
+        #: the Platform meters, never in a budget, so a failed call cannot use up a part's room.
+        self.assumed = 0
         #: Called after every ``add`` (any thread); the runner reports usage to the Platform.
         self.on_add: Callable[[], None] | None = None
         #: Called after ``assume`` with (role, tokens, bound); the run context records the activity.
@@ -159,19 +162,27 @@ class UsageMeter:
         cached_tokens: int = 0,
         *,
         to: TokenBudget | None = None,
+        measured: bool = True,
     ) -> None:
+        """Count one call. The budget is charged the fresh input and the output: input the
+        provider served from its cache (``cached_tokens``) is part of the usage but not a new
+        spend. ``measured=False`` is usage the provider did not report: the usage keeps it, no
+        budget is charged, and ``assumed`` counts it apart."""
         name = ModelRole(role).value
         tokens_in, tokens_out = max(0, int(input_tokens)), max(0, int(output_tokens))
+        cached = max(0, int(cached_tokens))
         with self._lock:
             counts = self._by_role.setdefault(
                 name, {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
             )
             counts["input_tokens"] += tokens_in
             counts["output_tokens"] += tokens_out
-            counts["cached_tokens"] = counts.get("cached_tokens", 0) + max(0, int(cached_tokens))
+            counts["cached_tokens"] = counts.get("cached_tokens", 0) + cached
+            if not measured:
+                self.assumed += tokens_in + tokens_out
         target = to or self.budget
-        if target is not None:
-            target.charge(tokens_in + tokens_out)
+        if target is not None and measured:
+            target.charge(max(0, tokens_in - cached) + tokens_out)
         if self.on_add is not None:
             self.on_add()
 
@@ -180,7 +191,7 @@ class UsageMeter:
     ) -> None:
         """Charge tokens the provider did not report (``bound``: how they were bounded)."""
         name = ModelRole(role).value
-        self.add(name, tokens, 0, to=to)
+        self.add(name, tokens, 0, to=to, measured=False)
         if self.on_assumed is not None:
             self.on_assumed(name, tokens, bound)
 

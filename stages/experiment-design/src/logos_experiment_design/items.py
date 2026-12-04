@@ -168,11 +168,6 @@ OUTCOMES = (
         ANALYSIS, "each hypothesis has an estimand and a program with a golden output on the twin"
     ),
 )
-#: The share of the stage budget and the turns of the task of the lock. The task of the lock is the
-#: whole design: reading it, the researcher's questions, the power and the lock,
-#: about twenty calls that each send the conversation again. It gets the budget of that work.
-LOCK_BUDGET_SHARE = 0.6
-LOCK_TURNS = 40
 CONTRACT = [
     ContractItem("estimands", "estimands", check_estimands, outcome=ANALYSIS),
     ContractItem("programs", "programs", check_programs, ("estimands",), outcome=ANALYSIS),
@@ -186,7 +181,5 @@ CONTRACT = [
         at_task_end=lock_at_task_end,
         if_stuck=NOT_LOCKED,
         task=lock_task,
-        budget_share=LOCK_BUDGET_SHARE,
-        turns=LOCK_TURNS,
     ),
 ]

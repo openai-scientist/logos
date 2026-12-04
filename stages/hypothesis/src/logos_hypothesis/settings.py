@@ -87,7 +87,7 @@ class HypothesisSettings(BaseModel):
     #: default is calibrated on a live run: screening cost about 650 tokens a record, so about 650
     #: records cost about 430 thousand tokens, on top of about 340 thousand the stage spends
     #: before them; the steps after the search took about 760 thousand of a two-million cap.
-    search_budget_share: float = Field(0.5, gt=0, le=1)
+    search_budget_share: float = Field(1.0, gt=0, le=1)
     #: A review with at most this many records has every record screened by two screeners; a
     #: larger one has every fifth record screened by two, and by all when the agreement is low.
     screening_dual_limit: int = Field(300, ge=0)
@@ -108,21 +108,6 @@ class HypothesisSettings(BaseModel):
     #: share of the stage token cap, and returns what it did with what is left pending: the agent
     #: calls it again, or goes on with what is read. A single call can then not use the whole cap.
     review_round_share: float = Field(0.2, gt=0, le=1)
-    #: The share of the stage token cap that no review_round batch may use: the agent reads the
-    #: exploration evidence and builds the hypotheses with it. A round stops starting batches
-    #: once the stage has this share or less left; the cards and appraisals still pending are then
-    #: a stated limit of the review.
-    review_reserve_share: float = Field(0.4, ge=0, lt=1)
-    #: What the hypotheses and the set keep for themselves, and what the choice of gaps keeps
-    #: before them: the review leaves both, the choice of gaps leaves the first. One proposal turn
-    #: of a reasoning model takes minutes, and every turn sends again all that was read, so a
-    #: part of seventeen turns of 20 to 40 thousand tokens can spend close to 700 thousand.
-    #: A claims part of about thirty turns takes seven minutes or more, and the choice of the set
-    #: comes at its end, so the reserve is what keeps the choice the agent's.
-    claims_reserve_seconds: float = Field(600, ge=0)
-    claims_reserve_tokens: int = Field(750_000, ge=0)
-    gaps_reserve_seconds: float = Field(240, ge=0)
-    gaps_reserve_tokens: int = Field(250_000, ge=0)
     #: The bounds of one model call that reads the literature (screening, a card, an appraisal, the
     #: concept and quote checks): the reply limit with its reasoning, the reasoning effort, the
     #: provider attempts and the seconds it may take. The deadline stays below the provider
@@ -203,12 +188,6 @@ class HypothesisSettings(BaseModel):
     #: The stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
     #: the items still red are gaps of the stage, so a run ends in a time known beforehand.
     enforce_budgets: bool = True
-    #: The most turns of the one repair task that owns the literature review: the agent writes the
-    #: protocol, runs the rounds (one tool call each), maps and writes the brief itself, one tool
-    #: call a turn. A round is one turn, so the review fits a few turns over the harness default.
-    outcome_max_turns: int = Field(40, ge=1)
-    #: The most of the stage's tokens an outcome may spend unless it declares its own share.
-    outcome_budget_share: float = Field(0.7, gt=0, le=1)
     #: The task of the hypotheses and the set states the scientific objective (develop the question
     #: into hypotheses worth testing, the researcher's claim being one candidate) in place of the
     #: list of items to turn green. Off: the task is the list.
