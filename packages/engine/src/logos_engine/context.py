@@ -978,7 +978,7 @@ class RunContext:
         findings_id = await self.upload(
             REVIEW_FINDINGS_FILE, REVIEW_FINDINGS, report.model_dump(mode="json")
         )
-        self.review_completed(round, passed, findings_id, error)
+        self.review_completed(round, passed and error is None, findings_id, error)
         return findings_id
 
     async def publish_revision(

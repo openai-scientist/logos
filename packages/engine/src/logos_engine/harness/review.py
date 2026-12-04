@@ -599,6 +599,7 @@ async def review_before(
     if not outcome.stopped:
         blocking = sum(1 for f in confirmed if _is_blocking(f))
         ms = round((time.monotonic() - round_started) * 1000)
+        incomplete = bool(ws.get(REVIEWERS_FAILED))
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -606,15 +607,22 @@ async def review_before(
                 "round": round_no,
                 "findings": len(new),
                 "blocking": blocking,
+                "review_complete": not incomplete,
                 "ms": ms,
             },
-            summary=narrate(
-                ctx,
-                "review.blocking" if blocking else "review.clean",
-                f"Review round {round_no} of {obj_name}: {blocking} blocking",
-                round=round_no,
-                findings=len(new),
-                blocking=blocking,
+            summary=(
+                narrate(
+                    ctx, "review.incomplete", "The independent review did not receive every answer."
+                )
+                if incomplete
+                else narrate(
+                    ctx,
+                    "review.blocking" if blocking else "review.clean",
+                    f"Review round {round_no} of {obj_name}: {blocking} blocking",
+                    round=round_no,
+                    findings=len(new),
+                    blocking=blocking,
+                )
             ),
         )
     return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))

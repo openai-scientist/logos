@@ -708,22 +708,30 @@ async def _publish_findings(
     ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue, ws: Workspace
 ) -> None:
     """Publish the stage's review as one ``ReviewFindings``, so the Platform counts its findings,
-    carries the blocking ones as obligations and tells the PI. A review with no findings that a
-    limit cut short says nothing, so it publishes nothing. A finding whose challenge the stage's
-    agent answered by changing the record is published closed."""
+    carries the blocking ones as obligations and tells the PI. An incomplete review with no
+    findings publishes an error event. A finding whose challenge the stage's agent answered by
+    changing the record is published closed."""
     review = state.review
-    if review is None or (review.get("stopped") and not review.get("findings")):
+    if review is None:
         return
     findings = wire_findings(
         review,
         can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled,
         changed=_changed_by_answer(h, ws),
     )
+    error = review.get("stopped")
+    if ws.get(REVIEWERS_FAILED) and not error:
+        error = "The independent review did not receive every answer."
+    round_no = max(int(review.get("rounds") or 1), 1)
+    if error and not findings:
+        ctx.review_completed(round_no, False, None, error)
+        return
     await ctx.publish_review(
-        max(int(review.get("rounds") or 1), 1),
+        round_no,
         ("reviewed.json", f"{h.engine_key}.reviewed/v1", handoff),
         findings,
         not any(f.severity is Severity.blocking for f in findings),
+        error=error,
     )
 
 

@@ -92,6 +92,9 @@ async def test_a_reviewer_with_no_answer_is_a_gap_not_a_clean_review(tmp_path):
         await h.wait_delivered(run)
         gaps, body = published(h)
         complete = review_complete(h)
+        (review,) = h.platform.of_type("review.completed")
+        assert review.payload["passed"] is False
+        assert review.payload["error"]
     assert body == {"greeting": "Hello world"}
     [gap] = gaps
     assert gap.startswith("review by the Skeptic not done: ") and "scripted" not in gap
