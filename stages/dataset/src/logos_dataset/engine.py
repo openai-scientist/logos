@@ -527,11 +527,12 @@ CALLS = (
     provenance_words.CALL,
     roles.NOTE_CALL,
 )
-#: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
-#: (``CallSpec.timeout_s``); the others are read from the events of a run.
-#: A live run stopped the repair tasks on time at 180 s and ended the stage before the researcher's
-#: answer at 600 s.
-BUDGETS = Budgets(stage_s=1200, first_question_s=90, after_answer_s=30, call_s=90, task_s=360)
+#: The one time limit of the stage: a model call that has not answered after ``call_s`` seconds is
+#: treated as hung (``CallSpec.timeout_s`` may set a tighter one for a call). It guards against a
+#: stuck provider, not against slow work. No repair task and not the stage has a time of its own:
+#: the run budget is their ceiling, and an agent that is still recording useful work is not
+#: stopped by a clock.
+BUDGETS = Budgets(call_s=90)
 
 
 def harness_spec() -> HarnessSpec:

@@ -220,9 +220,9 @@ class DatasetSettings(BaseModel):
     discover_max_bytes: int = Field(200_000_000, ge=1)
 
     # the harness settings the stage runs with: the screening, the questions and the reads of one
-    # turn run beside each other; the stage ends its repairs at its time limit; code puts right an
-    # argument that differs from an allowed value only in case; a tool answer names the items it
-    # changed; a task after one that ran out starts from what that one left
+    # turn run beside each other; a model call that hangs is ended at its call limit; code puts
+    # right an argument that differs from an allowed value only in case; a tool answer names the
+    # items it changed; a task after one that ran out starts from what that one left
     concurrency: int = Field(2, ge=1, le=8)
     enforce_budgets: bool = True
     normalize_arguments: bool = True
