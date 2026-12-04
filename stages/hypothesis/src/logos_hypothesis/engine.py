@@ -99,6 +99,7 @@ from logos_hypothesis.evidence.screening import (
 )
 from logos_hypothesis.evidence.search import (
     SEARCH_PROGRESS,
+    chase_tools,
     check_one_round,
     check_search_log,
     check_stopping,
@@ -210,8 +211,15 @@ name or a caveat about the data: the label is for the researcher and is never se
 finds feeds three things: the rivals (the mechanisms of confounding and the reverse paths), the
 third variables of the brief (what to adjust for), and the effect range that sets the smallest
 effect of interest. Evidence on the same mechanism, a neighbouring exposure or another population
-is welcome when it is labelled indirect: the appraisal marks it, the label follows the card into
-the effect range, the suggested margin and the brief, and a reader weighs it as indirect.
+is welcome when it is labelled indirect and you can say what it opens (the screener keeps a paper
+for a cell or for a stated purpose): the appraisal marks it, the label follows the card into the
+effect range, the suggested margin and the brief, and a reader weighs it as indirect. A cell that
+topical papers cannot fill (a column that exists only in this table, one that records a decision
+or a process) is searched by the mechanism that produces it and the bias that follows, with
+lenses in the protocol, not by the column's name. chase_citations follows the references or the
+citing papers of included records when you judge a thin cell may open that way; it is yours to
+use or leave. Each round's cell_yield says what it added to each cell: read it to judge whether
+another round would add to what you would propose.
 check_prior_art helps when the pair may already be tested by a paper: use it before you propose
 a claim as new. judge_prior_support helps once cards exist for a pair: it says how far they
 back the claim, so call it before you rely on them. add_rival is for an explanation of a claim
@@ -386,7 +394,7 @@ def _stopping(ws: Workspace) -> CheckResult:
         )
     )
     reached = _stopping_limit(ws)
-    if result.ok or not reached:
+    if result.ok or not reached or result.not_applicable:
         return result
     named = result.reason if reached in result.reason else f"{result.reason}; {reached}"
     return CheckResult(False, f"{named}; {STOPPING_GAP}", not_applicable=True)
@@ -514,11 +522,37 @@ def _claims_task(ws: Workspace) -> str:
     )
 
 
+def _review_task(ws: Workspace) -> str:
+    """The objective of the literature review once it holds something to judge (the evidence map
+    is built from cards), when the setting asks for it: grounds for the hypotheses, which the
+    agent judges enough, so a row still open then is a stated limit. Before the first map, and
+    when the setting is off, no text: the task is the list of items, which build the review."""
+    if not (ws.get("limits") or {}).get("outcome_tasks") or ws.get("evidence_map") is None:
+        return ""
+    return (
+        "Gather the grounds the hypotheses need: the literature serves them and is not a goal of "
+        "its own. Write and lock the protocol, run review_round, and read what comes back: the "
+        "cards, the evidence map and the yield of each cell (which cells hold studies, which "
+        "round added them, what stays thin). Search further only while a round can still add "
+        "to what you would propose: a new lens on a thin cell, the mechanism or a rival "
+        "explanation of the pair, or a cell no topical paper describes, searched by the "
+        "mechanism that produces it (for a recorded flag, how it is set and the bias that "
+        "follows) and not by the column's name. Keep a paper for a stated reason and read it "
+        "deeply only for a stated purpose. You finish this task when you judge the grounds "
+        "enough to propose hypotheses worth testing; the hypotheses are the next task and do "
+        "not wait for a complete review. What the review did not reach (records not screened "
+        "or not read, a cell that stays thin, a source that did not answer) is stated as a "
+        "limit of the review, so a row that is still open when you finish is a stated limit, "
+        "not an unfinished job."
+    )
+
+
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
         "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
         "the evidence map and, in a brief, what the field says of each pair",
+        task=_review_task,
         withheld=("propose_hypothesis", "select_set"),
     ),
     ContractOutcome(
@@ -531,6 +565,7 @@ OUTCOMES = (
             "write_protocol",
             "lock_protocol",
             "review_round",
+            "chase_citations",
             "build_map",
             "write_brief",
             "synthesise_effects",
@@ -715,6 +750,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         tools=[
             *protocol_tools(),
             *review_tools(literature, _stopping, _stopping_limit),
+            *chase_tools(literature, REVIEW_ROUND),
             *map_tools(),
             *brief.brief_tools(),
             *synthesis_tools(),

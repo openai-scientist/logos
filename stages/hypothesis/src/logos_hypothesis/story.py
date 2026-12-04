@@ -17,7 +17,7 @@ from logos_hypothesis.evidence.models import (
     GapType,
     NotScreenedReason,
 )
-from logos_hypothesis.evidence.search import build_prisma, failed_sources
+from logos_hypothesis.evidence.search import build_prisma, failed_sources, not_searched
 from logos_hypothesis.names import ENGINE_KEY
 
 PRISMA = "prisma"
@@ -122,6 +122,13 @@ def build_story(ws: Workspace) -> StageStory:
 
     # -- search limits
     log = ws.get("search_log") or []
+    for source in sorted(not_searched(log)):
+        name = b.fact(f"search.not_searched.{source}.name", source, "search_log")
+        b.limitation(
+            Validity.external,
+            f"The source {name} was not searched, so what it holds is missing from the review.",
+            "search_log",
+        )
     for source, queries in sorted(failed_sources(log).items()):
         name = b.fact(f"search.failed.{source}.name", source, "search_log")
         count = b.fact(

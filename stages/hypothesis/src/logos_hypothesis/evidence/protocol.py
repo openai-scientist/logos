@@ -33,7 +33,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import snapshot_view
-from logos_hypothesis.evidence.models import Concept, Peco, Protocol, StopRule
+from logos_hypothesis.evidence.models import Concept, Lens, Peco, Protocol, StopRule
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,16 @@ class WriteProtocolArgs(BaseModel):
     inclusion: list[str] | None = Field(None, min_length=1)
     exclusion: list[str] | None = Field(None, min_length=1)
     year_min: int | None = None
+    lenses: list[Lens] | None = Field(
+        None,
+        description="Search strings of your own, each with the cell it serves and why: a look at "
+        "the cell that its terms do not give. Use them where topical papers cannot fill a cell, "
+        "such as a column that records a decision or a process: search the mechanism that "
+        "produces it and the bias that follows (selection into the record, reverse causation), "
+        "not the column's name; or a rival explanation or a method the pair needs. They are "
+        "searched in the rounds beside the composed strings and kept in later versions; leave "
+        "the field out to keep the earlier ones, give an empty list to drop them.",
+    )
     amendment_reason: str = Field(
         "",
         description="Why this version differs from the one before, in a plain sentence. Required "
@@ -259,6 +269,17 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
+    cells = {f"{e.key} x {o.key}" for e in args.exposures for o in args.outcomes}
+    for lens in args.lenses or []:
+        if not lens.string.isascii():
+            return (
+                f"the lens {lens.string!r} must be English: the literature is searched in English"
+            )
+        if lens.cell and lens.cell not in cells:
+            return (
+                f"the lens {lens.string!r} names the cell {lens.cell!r}, which is not one of: "
+                + "; ".join(sorted(cells))
+            )
     for concept in concepts:
         if not _terms(concept):
             return (
@@ -337,8 +358,16 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     depth = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth)
     compose = brief_queries if depth == "brief" else compose_queries
     queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
+    lenses = (
+        args.lenses
+        if args.lenses is not None
+        else [Lens.model_validate(x) for x in (previous or {}).get("lenses") or []]
+    )
+    queries = list(
+        dict.fromkeys([*queries, *(" ".join(lens.string.split()) for lens in lenses)]).keys()
+    )
     protocol = Protocol(
-        **dict(args),
+        **{**dict(args), "lenses": lenses},
         sources=list(ctx.settings.literature_sources),
         search_strings=queries,
         version=version,
@@ -412,7 +441,8 @@ def protocol_tools() -> list[HarnessTool]:
         "design whose result bears on the relation (a trial of the exposure is evidence about "
         "it even when the table at hand is observational). "
         "Code composes the search strings from the English "
-        "labels and terms of the concepts, asks every enabled source, and returns the strings. "
+        "labels and terms of the concepts, asks every enabled source, and returns the strings; "
+        "lenses add strings of your own, for a cell the terms do not reach. "
         "After screening it is an amendment: "
         "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "

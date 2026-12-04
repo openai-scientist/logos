@@ -960,8 +960,11 @@ def map_tools() -> list[HarnessTool]:
 def check_cell_support(ws: Workspace) -> CheckResult:
     """The stop rule of the frozen protocol, read from the stored map: green while no map exists
     or the protocol states no rule, and when every testable cell holds as many placed studies as
-    the rule asks. A related study is not placed and does not count. A red result names the cells
-    and the work left: the records the round cap left unscreened, then new terms."""
+    the rule asks. A related study is not placed and does not count. An unmet rule informs and
+    does not drive: some cells, such as a column no topical literature describes, may never hold
+    the studies the rule names, so it opens no repair task. It is stated as a gap of the review,
+    with the cells that hold less and the records the round cap left unscreened, and the agent
+    judges whether another round would add to them."""
     rule = (ws.get("protocol") or {}).get("stop_rule")
     stored = ws.get("evidence_map")
     if not rule or stored is None:
@@ -979,18 +982,14 @@ def check_cell_support(ws: Workspace) -> CheckResult:
         for c in thin
     )
     backlog = sum(1 for n in ws.get("not_screened") or [] if n["reason"] == "round_cap")
-    first = (
-        f"screen the {backlog} records the round cap left over (review_round with backlog "
-        "true), then "
-        if backlog
-        else ""
-    )
+    left = f"; {backlog} records the round cap left are not screened" if backlog else ""
     return CheckResult(
         False,
         f"the protocol's stop rule asks for {rule['min_studies_per_cell']} studies in each cell "
-        f"and up to {rule['max_rounds']} rounds: {named}; {first}amend the protocol with new "
-        "English terms the field uses for the concepts, lock it, then call review_round with the "
-        "new strings",
+        f"and up to {rule['max_rounds']} rounds: {named}{left}. More terms for a concept, "
+        "records of the backlog or a search by mechanism may add to a thin cell; the review "
+        "states what stays thin",
+        not_applicable=True,
     )
 
 

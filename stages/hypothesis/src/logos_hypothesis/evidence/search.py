@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
@@ -19,12 +19,15 @@ from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.models import (
+    Concept,
     ExclusionReason,
     NotScreenedReason,
     Prisma,
     Record,
     SearchEntry,
+    kept_for,
 )
+from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.literature.models import (
     SKIPPED_NO_KEY,
     LiteraturePort,
@@ -93,6 +96,7 @@ def build_prisma(
     for entry in search_log:
         by_source[entry["source"]] = by_source.get(entry["source"], 0) + entry["hits"]
     excluded = [s for s in screening if not s["include"]]
+    no_cell = sum(1 for s in screening if s["include"] and not kept_for(s)[0])
     return Prisma(
         identified=identified,
         duplicates_removed=max(identified - len(records), 0),
@@ -101,6 +105,7 @@ def build_prisma(
         included=len(screening) - len(excluded),
         excluded_by_reason=dict(Counter(s["reason"] for s in excluded if s.get("reason"))),
         title_only=sum(1 for s in screening if s.get("title_only")),
+        included_without_cell=no_cell,
         identified_by_source=by_source,
         not_screened=len(left_out),
         not_screened_by_reason=dict(Counter(NotScreenedReason(n["reason"]) for n in left_out)),
@@ -168,7 +173,7 @@ def source_causes(search_log: list[dict[str, Any]]) -> dict[str, str]:
         errors = [e["error"] for e in search_log if e["source"] == source and e.get("error")]
         root = next((e for e in errors if _BREAKER not in e or RATE_LIMIT in e), errors[0])
         causes[source] = failure_cause(root)
-    return causes
+    return {**causes, **not_searched(search_log)}
 
 
 def coverage_line(search_log: list[dict[str, Any]]) -> str:
@@ -185,9 +190,72 @@ def coverage_line(search_log: list[dict[str, Any]]) -> str:
     return line
 
 
+def cell_of(query: str, protocol: dict[str, Any]) -> str:
+    """The cell (``exposure x outcome`` keys) a search string serves: the cell its lens names, else
+    the first that its words fit; empty for a string that names none."""
+    for lens in protocol.get("lenses") or []:
+        if " ".join(lens["string"].split()) == query and lens.get("cell"):
+            return str(lens["cell"])
+    for exposure in protocol.get("exposures") or []:
+        for outcome in protocol.get("outcomes") or []:
+            if names_cell(query, Concept.model_validate(exposure), Concept.model_validate(outcome)):
+                return f"{exposure['key']} x {outcome['key']}"
+    return ""
+
+
+def spread_over_cells(queries: list[str], protocol: dict[str, Any]) -> list[str]:
+    """The strings in an order that takes one string of each cell before a second of any: a source
+    that stops part-way (a rate limit, its breaker) then leaves every cell with some of its
+    strings, not the last cells with none."""
+    groups: dict[str, list[str]] = {}
+    for query in queries:
+        groups.setdefault(cell_of(query, protocol), []).append(query)
+    lanes = list(groups.values())
+    return [
+        lane[i] for i in range(max(map(len, lanes), default=0)) for lane in lanes if i < len(lane)
+    ]
+
+
+def source_cost(protocol: dict[str, Any], search_log: list[dict[str, Any]]) -> list[str]:
+    """What each source that did not answer cost the review, by cell: for every cell, how many of
+    its search strings the source left unanswered (a failure, a breaker that stopped asking, or a
+    source never asked). A cell with every string unanswered by a source has none of that source's
+    literature, and the line says so."""
+    strings = [q for q in protocol.get("search_strings") or [] if q]
+    total: dict[str, int] = {}
+    for query in strings:
+        total[cell_of(query, protocol)] = total.get(cell_of(query, protocol), 0) + 1
+    lost: dict[str, dict[str, int]] = {source: dict(total) for source in not_searched(search_log)}
+    for source, queries in failed_sources(search_log).items():
+        counts: dict[str, int] = {}
+        for query in queries:
+            counts[cell_of(query, protocol)] = counts.get(cell_of(query, protocol), 0) + 1
+        lost[source] = counts
+    lines = []
+    for source, counts in sorted(lost.items()):
+        parts = [
+            f"{n} of {total[cell]} strings of {cell or 'no cell'}"
+            for cell, n in counts.items()
+            if n and cell in total
+        ]
+        if parts:
+            lines.append(f"{source} left unanswered: " + "; ".join(parts))
+    return lines
+
+
 def _latest(search_log: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
     """The last log entry of each source and query."""
     return {(entry["source"], entry["query"]): entry for entry in search_log}
+
+
+def not_searched(search_log: list[dict[str, Any]]) -> dict[str, str]:
+    """The sources the search never asked, each with why: one that needs a key and has none. It is
+    a limit of the whole review, stated once, and not a failure of each query."""
+    return {
+        entry["source"]: SKIPPED_NO_KEY
+        for entry in search_log
+        if SKIPPED_NO_KEY in (entry.get("error") or "")
+    }
 
 
 def failed_sources(
@@ -195,11 +263,16 @@ def failed_sources(
 ) -> dict[str, list[str]]:
     """The sources that failed, with the queries they failed for. A query that a later round
     answered without an error is no longer failed. ``rate_limited`` keeps only the failures that
-    are external (a rate limit; True) or only the others (False); None keeps all."""
+    are external (a rate limit; True) or only the others (False); None keeps all. A source that
+    was never asked (``not_searched``) did not fail."""
     failed: dict[str, list[str]] = {}
     for (source, query), entry in _latest(search_log).items():
         error = entry.get("error")
-        if error and (rate_limited is None or _external(error) == rate_limited):
+        if (
+            error
+            and SKIPPED_NO_KEY not in error
+            and (rate_limited is None or _external(error) == rate_limited)
+        ):
             failed.setdefault(source, []).append(query)
     return failed
 
@@ -217,13 +290,11 @@ def unsent_sources(search_log: list[dict[str, Any]]) -> dict[str, list[str]]:
 def retryable(search_log: list[dict[str, Any]], retries: int) -> dict[str, list[str]]:
     """The sources with the queries asking again can still mend: those whose latest answer failed
     for another reason than a rate limit, and those that failed by a rate limit or an open breaker
-    and have been asked at most ``retries`` times since. A source skipped for want of a key is not
-    asked again: no later round gives it a key."""
-    latest = _latest(search_log)
+    and have been asked at most ``retries`` times since. A source never asked for want of a key is
+    not a failure (``not_searched``), so it is never asked again: no later round gives it a key."""
     found = {
-        source: kept
+        source: list(queries)
         for source, queries in failed_sources(search_log, rate_limited=False).items()
-        if (kept := [q for q in queries if SKIPPED_NO_KEY not in latest[(source, q)]["error"]])
     }
     for source, queries in failed_sources(search_log, rate_limited=True).items():
         for query in queries:
@@ -245,7 +316,11 @@ def _to_ask(
     mendable = retryable(search_log, retries)
     repeat = {(source, query) for source, found in mendable.items() for query in found}
     settled = {(entry["source"], entry["query"]) for entry in search_log} - repeat
-    return {q: [s for s in sources if (s, q) not in settled] for q in dict.fromkeys(queries)}
+    never = not_searched(search_log)
+    return {
+        q: [s for s in sources if (s, q) not in settled and s not in never]
+        for q in dict.fromkeys(queries)
+    }
 
 
 def check_prisma(prisma: Prisma, record_count: int) -> list[str]:
@@ -645,11 +720,14 @@ def _run_search(
                 + ". Write a new protocol version first."
             }
         log = ws.get("search_log") or []
-        records = ws.get("records") or []
         round_number = max((entry["round"] for entry in log), default=0) + 1
         retries = ctx.settings.source_retries
         asked = {
-            q: s for q, s in _to_ask(args.queries, log, protocol["sources"], retries).items() if s
+            q: s
+            for q, s in _to_ask(
+                spread_over_cells(args.queries, protocol), log, protocol["sources"], retries
+            ).items()
+            if s
         }
         if not asked:
             return {
@@ -718,26 +796,105 @@ def _run_search(
         report = await beating(ctx, search, searching)
         if round_number == 1:
             report = await _seeded(ctx, ws, literature(ctx), report, searching)
-        today = datetime.now(UTC).date().isoformat()
-        limit = ctx.settings.literature_max_results_per_query
-        added = _new_records(report.papers, records, round_number)
-        marked, screening = _flag_retracted(report.papers, records, ws.get("screening") or [])
-        stored = [*marked, *(r.model_dump(mode="json") for r in added)]
-        entries = _entries(report, round_number, today, limit, found_ids(report, stored))
-        ws.put("search_log", [*log, *entries], Actor.agent)
-        ws.put("records", stored, Actor.agent)
-        # The rank of each record in each query: screening reaches the top hits of every query.
-        ranks = {**(ws.get("search_ranks") or {}), **query_ranks(report, stored)}
-        ws.put("search_ranks", ranks, Actor.code)
-        if screening != (ws.get("screening") or []):
-            ws.put("screening", screening, Actor.code)
-        ws.put("prisma", _prisma_from(ws).model_dump(mode="json"), Actor.agent)
+        entries, added = _store_round(ctx, ws, report, round_number)
+        cost = source_cost(protocol, ws.get("search_log") or [])
         return {
             "round": round_number,
             "hits": sum(e["hits"] for e in entries),
             "new_records": len(added),
             "hits_by_source": _prisma_from(ws).identified_by_source,
             "provider_errors": report.errors,
+            **({"source_cost_by_cell": cost} if cost else {}),
+        }
+
+    return run
+
+
+def _store_round(
+    ctx: RunContext, ws: Workspace, report: SearchReport, round_number: int
+) -> tuple[list[dict[str, Any]], list[Record]]:
+    """Store what a round of searching found: the new records, the search log, the rank of each
+    record in each query and the PRISMA counts. Returns the log entries and the new records."""
+    log = ws.get("search_log") or []
+    records = ws.get("records") or []
+    today = datetime.now(UTC).date().isoformat()
+    limit = ctx.settings.literature_max_results_per_query
+    added = _new_records(report.papers, records, round_number)
+    marked, screening = _flag_retracted(report.papers, records, ws.get("screening") or [])
+    stored = [*marked, *(r.model_dump(mode="json") for r in added)]
+    entries = _entries(report, round_number, today, limit, found_ids(report, stored))
+    ws.put("search_log", [*log, *entries], Actor.agent)
+    ws.put("records", stored, Actor.agent)
+    # The rank of each record in each query: screening reaches the top hits of every query.
+    ranks = {**(ws.get("search_ranks") or {}), **query_ranks(report, stored)}
+    ws.put("search_ranks", ranks, Actor.code)
+    if screening != (ws.get("screening") or []):
+        ws.put("screening", screening, Actor.code)
+    ws.put("prisma", _prisma_from(ws).model_dump(mode="json"), Actor.agent)
+    return entries, added
+
+
+class ChaseArgs(BaseModel):
+    record_ids: list[str] = Field(min_length=1, max_length=25)
+    direction: Literal["references", "cited_by", "both"] = "both"
+    reason: str = Field(
+        min_length=1,
+        description="What you hope the chase opens (a thin cell, a mechanism, a rival), in a "
+        "plain sentence with no number.",
+    )
+
+
+def _chase_citations(
+    literature: Callable[[RunContext], LiteraturePort],
+) -> Callable[[RunContext, ChaseArgs], Awaitable[dict[str, Any]]]:
+    async def run(ctx: RunContext, args: ChaseArgs) -> dict[str, Any]:
+        ws = current_workspace()
+        protocol = ws.get("protocol")
+        if protocol is None or not protocol.get("locked"):
+            return {"error": "lock the protocol before searching"}
+        port = literature(ctx)
+        if not hasattr(port, "chase"):
+            return {"error": "no source of this review can follow citations"}
+        included = {s["record_id"] for s in ws.get("screening") or [] if s["include"]}
+        by_id = {r["record_id"]: r for r in ws.get("records") or []}
+        seeds, skipped = [], []
+        for record_id in dict.fromkeys(args.record_ids):
+            record = by_id.get(record_id)
+            if record is None or record_id not in included:
+                skipped.append({"record_id": record_id, "why": "not an included record"})
+            elif not record.get("doi"):
+                skipped.append({"record_id": record_id, "why": "no DOI to follow"})
+            else:
+                seeds.append((record_id, record["doi"]))
+        if not seeds:
+            return {"error": "no record can be followed", "skipped": skipped}
+        round_number = max((e["round"] for e in ws.get("search_log") or []), default=0) + 1
+        directions = ("references", "cited_by") if args.direction == "both" else (args.direction,)
+
+        def chasing() -> None:
+            ctx.emit(
+                SEARCH_PROGRESS,
+                {"round": round_number, "queries": len(seeds) * len(directions), "sources": []},
+                summary=f"following the citations of {len(seeds)} papers",
+            )
+
+        report = await beating(
+            ctx,
+            port.chase(  # type: ignore[attr-defined]
+                seeds, directions, limit=ctx.settings.literature_max_results_per_query
+            ),
+            chasing,
+        )
+        entries, added = _store_round(ctx, ws, report, round_number)
+        return {
+            "round": round_number,
+            "followed": len(seeds),
+            "hits": sum(e["hits"] for e in entries),
+            "new_records": len(added),
+            "provider_errors": report.errors,
+            **({"skipped": skipped} if skipped else {}),
+            "next": "call review_round with no queries: it screens the new records, so each is "
+            "kept for a cell or a stated purpose, or left out",
         }
 
     return run
@@ -755,3 +912,20 @@ def search_tools(literature: Callable[[RunContext], LiteraturePort]) -> list[Har
         mutates=True,
     )
     return [HarnessTool(tool, SEARCH.name)]
+
+
+def chase_tools(
+    literature: Callable[[RunContext], LiteraturePort], action: ActionType
+) -> list[HarnessTool]:
+    chase = Tool(
+        "chase_citations",
+        "Follow the citations of included records (their references, the papers that cite them, "
+        "or both) in the sources that hold them. The papers found become records of a new round "
+        "and are screened by review_round like any other: a paper is kept for a cell or a stated "
+        "purpose, or left out. Use it when you judge a thin cell or a mechanism may open through "
+        "the papers that are already in; a search by terms stays the way to start.",
+        ChaseArgs,
+        _chase_citations(literature),
+        mutates=True,
+    )
+    return [HarnessTool(chase, action.name)]

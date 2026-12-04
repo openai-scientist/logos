@@ -146,9 +146,17 @@ _RULES = (
     "only when its findings cannot bear on the question. stratum_comment, when shown, says where "
     "the researcher's own table sits; it is a comment and never a reason to exclude, and where an "
     "inclusion criterion also names that place or course, apply the criterion to the kind of "
-    "person alone. A paper on the same mechanism, with a neighbouring exposure, outcome or "
-    "population, bears on the question indirectly: include it, since the appraisal labels it "
-    "indirect, and exclude for the exposure or outcome only when the mechanism is unrelated. "
+    "person alone. Say what each included paper is for. cells holds the ids of the task's cells "
+    "whose exposure and outcome the paper reports on, directly or through a neighbouring measure "
+    "or population (the appraisal labels that indirect). A paper that bears on no cell is "
+    "still included when it can open something the question needs: how an exposure acts "
+    "(a mechanism), an explanation that competes with the pair (a confounder, a collider, a "
+    "reverse path, a way the data came to be recorded), a method the analysis needs, or a new "
+    "hypothesis. Then cells is empty and purpose is one sentence that names which of these it is "
+    "and why. A paper with neither a cell nor such a purpose, for example the same words in "
+    "another field or a product or process that shares no mechanism with the question, is "
+    "excluded for the exposure or the outcome. When include is false, cells is empty and purpose "
+    "is null. "
     "The constructs of the task say what the exposure and the outcome mean in this review: judge "
     "against them. "
     "When include is false, reason is required and is exactly one of: " + ", ".join(REASONS) + ". "
@@ -181,6 +189,8 @@ class _Decision(BaseModel):
     include: bool
     score: float = Field(ge=0, le=1)
     reason: str | None = None
+    cells: list[str] = Field(default_factory=list)
+    purpose: str | None = None
 
 
 class _Answer(BaseModel):
@@ -209,7 +219,12 @@ def cohen_kappa(pairs: list[tuple[bool, bool]]) -> float | None:
     return (observed - expected) / (1 - expected)
 
 
-def _problems(answer: _Answer, expected: list[str]) -> list[str]:
+def cell_ids(protocol: Protocol) -> list[str]:
+    """The cells of the question as a screener names them: every exposure with every outcome."""
+    return [f"{e.key} x {o.key}" for e in protocol.exposures for o in protocol.outcomes]
+
+
+def _problems(answer: _Answer, expected: list[str], cells: list[str]) -> list[str]:
     problems: list[str] = []
     seen = [d.record_id for d in answer.decisions]
     missing = [i for i in expected if i not in seen]
@@ -230,12 +245,24 @@ def _problems(answer: _Answer, expected: list[str]) -> list[str]:
             problems.append(
                 f"record {d.record_id}: reason {d.reason!r} is not one of {', '.join(REASONS)}"
             )
+        if outside := [c for c in d.cells if c not in cells]:
+            problems.append(
+                f"record {d.record_id}: cells {outside} are not cells of the task "
+                f"({'; '.join(cells)})"
+            )
+        if d.include and not d.cells and not (d.purpose or "").strip():
+            problems.append(
+                f"record {d.record_id} is included, so it needs a cell it bears on or, with no "
+                "cell, a purpose that says what it can open"
+            )
+        if not d.include and (d.cells or d.purpose):
+            problems.append(f"record {d.record_id} is excluded, so its cells and purpose are empty")
     return problems
 
 
-def _finish(expected: list[str]) -> Finish[_Answer]:
+def _finish(expected: list[str], cells: list[str]) -> Finish[_Answer]:
     def check(answer: _Answer, trace: Trace) -> list[str]:
-        return _problems(answer, expected)
+        return _problems(answer, expected, cells)
 
     return Finish(_Answer, check)
 
@@ -265,6 +292,14 @@ def _task(
         "inclusion": protocol.inclusion,
         "exclusion": protocol.exclusion,
         "exclusion_reasons": REASONS,
+        "cells": [
+            {"id": cell, "exposure": e.label, "outcome": o.label}
+            for cell, (e, o) in zip(
+                cell_ids(protocol),
+                ((e, o) for e in protocol.exposures for o in protocol.outcomes),
+                strict=True,
+            )
+        ],
         "records": items,
     }
     if protocol.peco.stratum:
@@ -290,7 +325,7 @@ async def _decide(
         role=role,
         system=system,
         task=_task(protocol, records, nonce_for(ctx, name), earlier),
-        finish=_finish(ids),
+        finish=_finish(ids, cell_ids(protocol)),
         call_options=reading_options(ctx),
     )
     if result.output is None:
@@ -303,6 +338,8 @@ async def _decide(
             include=by_id[i].include,
             score=by_id[i].score,
             reason=ExclusionReason(by_id[i].reason) if by_id[i].reason else None,
+            cells=by_id[i].cells,
+            purpose=(by_id[i].purpose or "").strip(),
         )
         for i in ids
     ]

@@ -38,7 +38,7 @@ from logos_hypothesis.evidence.evidence_map import (
     check_map,
     keep_partial_map,
 )
-from logos_hypothesis.evidence.models import REVIEW_LIMIT
+from logos_hypothesis.evidence.models import REVIEW_LIMIT, kept_for
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
 from logos_hypothesis.evidence.search import RunSearchArgs, _run_search
 from logos_hypothesis.literature.models import LiteraturePort
@@ -163,6 +163,51 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
         "on with what is read: the unread cards and appraisals are recorded as a limit of the "
         "review, and the hypotheses and their set do not wait for them",
     }
+
+
+def cell_yield(ws: Workspace) -> list[dict[str, Any]]:
+    """What each round added to each cell of the question, from the screening: for a cell, the
+    records kept for it by the round that found them, the studies placed in the map so far, and
+    its last round's addition. A final row holds the records kept for a purpose with no cell and
+    the ones excluded as outside the question. Counts only: whether a cell is thin, or the search
+    has enough, is the agent's judgement."""
+    protocol = ws.get("protocol") or {}
+    round_of = {r["record_id"]: r["found_in_round"] for r in ws.get("records") or []}
+    by_cell: dict[str, dict[int, int]] = {}
+    no_cell: dict[int, int] = {}
+    outside = 0
+    for screened in ws.get("screening") or []:
+        if not screened["include"]:
+            outside += screened.get("reason") in ("wrong_exposure", "wrong_outcome")
+            continue
+        cells, _ = kept_for(screened)
+        found = round_of.get(screened["record_id"], 1)
+        for cell in cells or [""]:
+            target = by_cell.setdefault(cell, {}) if cell else no_cell
+            target[found] = target.get(found, 0) + 1
+    placed = {
+        f"{c['exposure']} x {c['outcome']}": c["study_count"]
+        for c in (ws.get("evidence_map") or {}).get("cells") or []
+    }
+    last = max((r for r in round_of.values()), default=1)
+    rows = [
+        {
+            "cell": f"{e['key']} x {o['key']}",
+            "kept_by_round": dict(sorted(by_cell.get(f"{e['key']} x {o['key']}", {}).items())),
+            "added_last_round": by_cell.get(f"{e['key']} x {o['key']}", {}).get(last, 0),
+            **({"studies_placed": placed[f"{e['key']} x {o['key']}"]} if placed else {}),
+        }
+        for e in protocol.get("exposures") or []
+        for o in protocol.get("outcomes") or []
+    ]
+    rows.append(
+        {
+            "cell": "kept for a purpose, no cell",
+            "kept_by_round": dict(sorted(no_cell.items())),
+            "excluded_as_outside_the_question": outside,
+        }
+    )
+    return rows
 
 
 _SHOWN_REASONS = 3
@@ -338,6 +383,7 @@ def _review_round(
             **({"map_mismatch": mismatch} if mismatch else {}),
             **done,
             "prisma": ws.get("prisma"),
+            "cell_yield": cell_yield(ws),
         }
         if current:
             result["map"] = [
@@ -354,6 +400,9 @@ def _review_round(
             verdict = stopping(ws)
             result["stopping_rule"] = {
                 "met": verdict.ok,
+                # an unmet rule that only informs opens no repair task: another round, or
+                # going on to the hypotheses, is the agent's judgement
+                "informs_only": verdict.not_applicable,
                 "reason": verdict.reason,
                 "another_round_possible": not limit(ws),
             }

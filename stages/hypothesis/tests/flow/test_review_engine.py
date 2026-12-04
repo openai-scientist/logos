@@ -367,6 +367,8 @@ class ScriptedReview:
                     "include": include,
                     "score": score,
                     "reason": reason,
+                    # an included record names the cell it bears on
+                    "cells": [shown["cells"][0]["id"]] if include else [],
                 }
             )
         return {"decisions": decisions}

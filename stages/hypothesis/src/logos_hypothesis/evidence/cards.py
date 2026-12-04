@@ -39,6 +39,7 @@ from .models import (
     QuoteSupport,
     Record,
     Screening,
+    kept_for,
 )
 from .support import check_card, store_support
 
@@ -109,6 +110,10 @@ Rules, all checked by code:
   value matches the direction and the words of the quote. For a ratio, a value above 1 is positive
   and a value below 1 is negative.
 - An abstract with no effect gives an empty effects list.
+- When the task has kept_for, it says why the study is in the review: the cells it bears on, or a
+  purpose (a mechanism, a rival explanation, a method) when it bears on no cell. Fill the card
+  from the abstract as usual; for a study kept for a purpose, theory is where the mechanism it
+  opens is recorded, and effects holds only a result that fits a pair.
 
 {RULE} A quote never contains a marker."""
 
@@ -362,9 +367,16 @@ def _card_task(
     nonce: str,
     units: list[dict[str, str]] | None = None,
     sections: str | None = None,
+    kept: tuple[list[str], str] | None = None,
 ) -> dict[str, Any]:
+    cells, purpose = kept or ([], "")
     return {
         **({"table_columns": units} if units else {}),
+        **(
+            {"kept_for": {"cells": cells, **({"purpose": purpose} if purpose else {})}}
+            if cells or purpose
+            else {}
+        ),
         "title": frame(record.title, nonce),
         "abstract": frame(record.abstract, nonce),
         **({"full_text_sections": frame(sections, nonce)} if sections else {}),
@@ -391,6 +403,8 @@ def _build(card_id: str, record_id: str, draft: CardDraft, sections: str | None)
 NO_OA_URL = "no_open_access_address"
 HOST_NOT_ALLOWED = "host_not_allowed"
 NOT_READ = "not_readable_or_failed"
+#: The record was kept for a purpose and bears on no cell, so the deep reading was not spent on it.
+NO_CELL = "no_cell_so_abstract_only"
 
 
 async def _read_full_text(ctx: Any, record: Record) -> tuple[str | None, str]:
@@ -437,6 +451,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         wanted = [r for r in included if r not in have]
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
+    kept_by_record = {s["record_id"]: kept_for(s) for s in ws.get("screening") or []}
     read: dict[str, str] = {}  # the full-text sections of the records whose card used them
     unread: dict[str, str] = {}  # why the card of a record was read from its abstract
 
@@ -446,7 +461,14 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         if record is None:
             return "the record is not stored"
         card_id = f"card-{record_id}"
-        sections, why_not = await _read_full_text(ctx, record)
+        kept = kept_by_record.get(record_id, ([], ""))
+        # The full text is read for a record that bears on a cell of the question, where a
+        # number from the methods and results can matter. One kept for a mechanism, a rival or a
+        # method is read from its abstract: that is a stated limit of its card, not a hidden one.
+        if kept[0] or not (kept[1] and ctx.settings.read_full_text):
+            sections, why_not = await _read_full_text(ctx, record)
+        else:
+            sections, why_not = None, NO_CELL
         source = f"{record.abstract}\n\n{sections}" if sections else record.abstract
 
         def check(draft: CardDraft, trace: Any) -> list[str]:
@@ -464,6 +486,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
                 nonce_for(ctx, f"extract-{record_id}"),
                 _column_units(ws, protocol),
                 sections,
+                kept,
             ),
             finish=Finish(CardDraft, check),
             call_options=reading_options(ctx),

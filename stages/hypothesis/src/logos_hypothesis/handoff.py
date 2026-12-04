@@ -68,6 +68,8 @@ from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
     build_prisma,
     failed_sources,
+    not_searched,
+    source_cost,
     unsent_sources,
 )
 from logos_hypothesis.hypotheses import (
@@ -537,8 +539,11 @@ def review_restrictions(ws: Workspace) -> list[str]:
     external = failed_sources(log, rate_limited=True)
     unsent = unsent_sources(log)
     limited = {s: len(external.get(s, [])) - len(unsent.get(s, [])) for s in hits}
+    never = not_searched(log)
     searched = [
-        f"{source} returned {hits[source]} records for {queries[source]} queries"
+        f"{source} was not searched ({never[source]}): what it holds is missing from the review"
+        if source in never
+        else f"{source} returned {hits[source]} records for {queries[source]} queries"
         + (f", {len(failed[source])} of them failed" if source in failed else "")
         + (
             f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {limited[source]} "
@@ -575,6 +580,9 @@ def review_restrictions(ws: Workspace) -> list[str]:
         restrictions.append(
             "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
         )
+    restrictions.extend(
+        f"Search cost by cell: {line}." for line in source_cost(ws.get("protocol") or {}, log)
+    )
     if unnamed:
         restrictions.append("Searched but not named in the protocol: " + ", ".join(unnamed) + ".")
     designs = Counter(str(a["design"]) for a in ws.get("appraisals") or [])
@@ -644,6 +652,10 @@ def review_method(ws: Workspace) -> ReviewMethod:
         f"{source} did not answer every query ({error}), so what it holds is missing"
         for source, error in sorted(failed.items())
     ]
+    not_done.extend(
+        f"{source} was not searched ({why}), so what it holds is missing"
+        for source, why in sorted(not_searched(log).items())
+    )
     if screeners == 1:
         not_done.append(limit_line("one_screener"))
     rounds_run = max((e["round"] for e in log), default=0)
