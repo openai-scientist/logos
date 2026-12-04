@@ -80,9 +80,12 @@ _SCAN_SUMMARY = (
     "the columns of given (a column that carries the effect of another, or is part of the "
     "outcome's definition, loses its association once that other is given). treat_as_missing "
     "reads a value as an empty cell in this scan only, to test whether a 0 or a code is a "
-    "missing value: nothing is changed or recorded. A column that may confound the question "
+    "missing value: nothing is changed. A column that may confound the question "
     "relates to both the exposure and the outcome, so scan the same columns once with the "
-    "exposure as target and once with the outcome. Code computes every number and the firewall "
+    "exposure as target and once with the outcome. When a scan shows what a later stage should "
+    "know, put its column in keep with why it matters and what is uncertain: code stores it as a "
+    "research lead with the numbers of this scan (add given to a keep to store the relation with "
+    "other columns held fixed). Code computes every number and the firewall "
     "that guards each answer holds aggregates only, never a row; no confirmation row is read."
 )
 _SCAN_EXAMPLE = (
@@ -92,6 +95,18 @@ _SCAN_EXAMPLE = (
 _SCAN_MOST = 20
 _READS = Literal["association", "balance", "collinearity", "distribution", "missingness", "partial"]
 _WHAT_IF = "what_if"
+
+
+class LeadNote(BaseModel):
+    column: str
+    why: str = Field(min_length=1, max_length=400, description="Why it matters for the question.")
+    uncertainty: str = Field(min_length=1, max_length=400, description="What is not known.")
+    given: list[str] = Field(
+        default_factory=list,
+        max_length=_SCAN_MOST,
+        description="Columns to hold fixed: code computes the relation of the column with the "
+        "target given them and stores it next to the plain relation.",
+    )
 
 
 class ScanRelationsArgs(BaseModel):
@@ -111,17 +126,11 @@ class ScanRelationsArgs(BaseModel):
         default_factory=dict,
         description="Per column, the values this scan reads as empty cells.",
     )
-
-
-class LeadNote(BaseModel):
-    column: str
-    why: str = Field(min_length=1, max_length=400, description="Why it matters for the question.")
-    uncertainty: str = Field(min_length=1, max_length=400, description="What is not known.")
-    given: list[str] = Field(
+    keep: list[LeadNote] = Field(
         default_factory=list,
-        max_length=_SCAN_MOST,
-        description="Columns to hold fixed: code computes the relation of the column with the "
-        "target given them and stores it next to the plain relation.",
+        max_length=_MOST,
+        description="Columns of this scan to keep as research leads for the stages after this "
+        "one: for each, why it matters and what is uncertain. Code computes its numbers.",
     )
 
 
@@ -310,8 +319,9 @@ def _scan_calls(ws: Workspace, args: ScanRelationsArgs, kinds: dict[str, str]) -
 
 _HAND_OVER = (
     "A scan only informs you. What you saw reaches the stages after this one only when you record "
-    "it: record_leads(target, leads=[{column, why, uncertainty}]) names the columns that matter, "
-    "and code recomputes each relation with its noise bar. Recording none is a valid answer."
+    "it: name the columns that matter in keep=[{column, why, uncertainty}] of a scan (or later in "
+    "record_leads), and code stores each relation with its noise bar. Recording none is a valid "
+    "answer."
 )
 _HAND_OVER_OPEN = (
     " The case is open and its outcome may still await the researcher: that does not stop you. "
@@ -325,6 +335,17 @@ def _recordable(ws: Workspace, target: str) -> bool:
     return _enabled(ws) is None and not any(
         lead.get("target") == target for lead in current_leads(ws)
     )
+
+
+def _keep_from_scan(ctx: RunContext, ws: Workspace, args: ScanRelationsArgs) -> dict[str, Any]:
+    """What a scan keeps as leads: the columns it names in ``keep``, stored by the same path as
+    ``record_leads`` with the numbers code computes on the exploration rows. A keep that cannot be
+    stored is reported next to the scan, which has answered all the same."""
+    if not args.keep:
+        return {}
+    if outside := [n.column for n in args.keep if n.column not in args.columns]:
+        return {"error": f"keep names columns this scan did not read: {', '.join(outside)}"}
+    return _store_leads(ctx, ws, RecordLeadsArgs(target=args.target, leads=args.keep))
 
 
 def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
@@ -348,9 +369,11 @@ def _scan_relations(ctx: RunContext, raw: Any) -> dict[str, Any]:
         what_if(ws, args.treat_as_missing),
         (ws.get("split") or {}).get("mask_digest"),  # a changed table never redraws the rows
     )
+    kept = _keep_from_scan(ctx, ws, args)
     return accepted(
         rows="exploration",
         **({"read_as": notes} if notes else {}),
+        **({"kept": kept} if kept else {}),
         **(
             {"to_hand_over": _HAND_OVER + (_HAND_OVER_OPEN if is_exploring(ws) else "")}
             if _recordable(ws, args.target)
@@ -499,7 +522,12 @@ def _given_reads(
 
 def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, RecordLeadsArgs) else RecordLeadsArgs.model_validate(raw)
-    ws = current_workspace()
+    return _store_leads(ctx, current_workspace(), args)
+
+
+def _store_leads(ctx: RunContext, ws: Workspace, args: RecordLeadsArgs) -> dict[str, Any]:
+    """Compute the numbers of the named leads and merge them into the stored ones by (target,
+    column): the one path of ``record_leads`` and of a scan that keeps columns as leads."""
     kinds = _kinds(ws)
     if why_not := _refusal(ws, args, kinds):
         return refuse(why_not)
@@ -656,8 +684,10 @@ def lead_tools() -> list[HarnessTool]:
                 describe(_SCAN_SUMMARY, (), [_SCAN_EXAMPLE]),
                 ScanRelationsArgs,
                 _scan_relations,
+                mutates=True,
             ),
             SCAN_RELATIONS.name,
+            writes=(LEADS,),
         ),
         HarnessTool(
             Tool(

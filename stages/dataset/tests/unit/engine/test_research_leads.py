@@ -259,3 +259,36 @@ def test_a_later_call_for_a_target_keeps_its_other_leads_and_a_lead_carries_its_
     held = handoff.build_snapshot(ws).model_dump(mode="json").get("leads", [])
     assert sorted(lead["column"] for lead in held) == ["Education", "YearsCode"]
     assert "given" not in next(lead for lead in held if lead["column"] == "YearsCode")
+
+
+def test_a_lead_kept_on_a_scan_reaches_the_snapshot_like_a_recorded_one(tmp_path):
+    ctx, ws = prepared(tmp_path, settings={"outcome_tasks": True})
+    mapped(ctx, ws)
+    read = call(
+        ctx,
+        ws,
+        "scan_relations",
+        target="JobSat",
+        columns=["YearsCode"],
+        reads=["association", "partial"],
+        given=["Education"],
+        keep=[{"column": "YearsCode", "given": ["Education"], **NOTE}],
+    )
+    assert "error" not in read and read["kept"]["recorded"] == 1, read
+    assert "to_hand_over" not in read
+    # a later keep of another column merges with the first by (target, column)
+    more = call(
+        ctx,
+        ws,
+        "scan_relations",
+        target="JobSat",
+        columns=["Education"],
+        keep=[{"column": "Education", **NOTE}],
+    )
+    assert more["kept"]["recorded"] == 1, more
+    leads = handoff.build_snapshot(ws).model_dump(mode="json")["leads"]
+    assert [lead["column"] for lead in leads] == ["YearsCode", "Education"]
+    lead = leads[0]
+    assert lead["call"]["op"] == "lead_scan" and lead["why"] == NOTE["why"]
+    assert 0 <= lead["p_value"] <= 1 and lead["n"] > 0 and lead["other_end"] == "RemoteWork"
+    assert lead["given"] == ["Education"] and lead["given_call"]["op"] == "partial_association"
