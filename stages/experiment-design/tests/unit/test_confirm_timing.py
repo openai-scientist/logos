@@ -656,4 +656,5 @@ def test_an_open_order_of_an_exposure_and_its_outcome_is_asked_as_a_line_of_the_
     result = call(ctx, ws, "confirm_timing")
 
     assert "error" not in result, result
-    assert any("RemoteWork before JobSat" in str(question) for question in ctx.asked)
+    assert any("RemoteWork" in str(q) and "JobSat" in str(q) for q in ctx.asked)
+

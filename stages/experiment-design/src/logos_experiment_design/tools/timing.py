@@ -141,7 +141,7 @@ SHOWN = 12
 #: The words read from a researcher's typed reply, by column: ``[word, quote]``.
 TYPED = "timing_typed_reply"
 #: The sentence that asks the order of each exposure and its outcome.
-ORDER_SENTENCE = "Did each exposure come before its outcome?"
+ORDER_SENTENCE = "Was each outcome recorded before or after its exposure?"
 
 
 class TimingArgs(BaseModel):
