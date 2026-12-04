@@ -1,7 +1,7 @@
 import pytest
-from logos_contract.actions import CATALOGUE, ActionType
+from logos_contract.actions import CATALOGUE, ActionType, PermissionPolicy, Presence, Preset
 
-from logos_engine.harness import Actor, InboxKind, Outcome
+from logos_engine.harness import ActionPipeline, Actor, InboxKind, Outcome
 from logos_engine.testing.gate import answered
 
 
@@ -33,6 +33,19 @@ async def test_guard_refusal_is_logged_without_running(pipeline):
     out = await pipeline.submit(_action("read_compute"), {"rows": True}, Actor.agent, _mark(ran))
     assert out is Outcome.refused and ran == []
     assert pipeline.entries()[-1].reason == "rows never leave"
+
+
+async def test_autopilot_selects_a_set_and_still_queues_the_lock(ctx, ws):
+    policy = PermissionPolicy(presets={"toy": Preset.autopilot}, presence=Presence.away)
+    pipeline = ActionPipeline(ctx, ws, policy, "toy", [], lambda: None)
+    selected = []
+    selection = await pipeline.submit(
+        CATALOGUE["hypothesis.select_set"], {}, Actor.agent, _mark(selected)
+    )
+    lock = await pipeline.submit(CATALOGUE["experiment_design.lock_plan"], {}, Actor.agent, _noop)
+    assert (selection, lock) == (Outcome.done, Outcome.queued)
+    assert selected == [1]
+    assert [entry.action for entry in pipeline.inbox()] == ["experiment_design.lock_plan"]
 
 
 async def test_present_must_ask_runs_only_on_approval(pipeline, ctx):

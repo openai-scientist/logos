@@ -27,6 +27,7 @@ from logos_contract.handoff_dataset import TIME_TIERS, Claim, Confirmation, Meas
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
 from logos_engine.answering import under_answer
+from logos_engine.ask_text import with_background
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
@@ -1203,6 +1204,8 @@ add_words(
         _TIME_ACCEPT_LABEL: "Chấp nhận tất cả",
         _TIME_ACCEPT_WHAT: "Mọi thời điểm được nêu đều được xác nhận là của bạn cùng một lúc.",
         _TIME_LEAVE_LABEL: "Giữ làm đề xuất",
+        "Timing unknown": "Chưa rõ thời điểm",
+        "Need the source documentation": "Cần tài liệu nguồn",
         _TIME_LEAVE_WHAT: (
             "Không xác nhận gì; giai đoạn thiết kế chỉ hỏi các cột mà kế hoạch của nó cần."
         ),
@@ -1334,81 +1337,112 @@ def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
 def ask_measurement_timing(
     ctx: RunContext,
     ws: Workspace,
-    reference: str,
-    columns: dict[str, Claim],
+    comparisons: dict[str, dict[str, Claim]],
     said: str,
-) -> MeasurementTiming:
-    """Keep a timing question anchored to its own comparison while the research question is open."""
+) -> list[MeasurementTiming]:
+    """Ask the outstanding comparisons together and store each relative to its reference."""
     held = [MeasurementTiming.model_validate(item) for item in ws.get(MEASUREMENT_TIMING) or []]
     present = policy_for(ctx.request).presence is not Presence.away
-    for prior in reversed(held):
-        if (
-            prior.reference == reference
-            and prior.columns.keys() == columns.keys()
-            and prior.question == said
-            and (prior.asked or not present)
-            and all(c.status == "unknown" or c == prior.columns[n] for n, c in columns.items())
-        ):
-            return prior
+    found: dict[str, MeasurementTiming] = {}
+    for reference, columns in comparisons.items():
+        for prior in reversed(held):
+            if (
+                prior.reference == reference
+                and columns.keys() <= prior.columns.keys()
+                and (prior.asked or not present)
+                and all(c.status == "unknown" or c == prior.columns[n] for n, c in columns.items())
+            ):
+                found[reference] = prior
+                break
+    pending = {ref: cols for ref, cols in comparisons.items() if ref not in found}
+    if not pending:
+        return [found[ref] for ref in comparisons]
 
+    grouped = len(pending) > 1
+    names = {
+        (f"{column} @ {reference}" if grouped else column): (reference, column)
+        for reference, columns in pending.items()
+        for column in columns
+    }
     answer = None
     if present:
+        pairs = "\n".join(
+            f"- {reference}: {', '.join(columns)}" for reference, columns in pending.items()
+        )
         prompt = (
-            f"When were {', '.join(columns)} recorded relative to "
-            f"{reference}? Use Other to enter one line per column: column: before, concurrent, "
+            "When were these columns recorded relative to each reference?\n"
+            f"{pairs}\nUse Other to enter one line per comparison: "
+            f"{'column @ reference' if grouped else 'column'}: before, concurrent, "
             "after or unknown."
         )
+        if grouped and getattr(ctx, "language", "en") == "vi":
+            prompt = (
+                "Các cột dưới đây được ghi lúc nào so với từng cột mốc?\n"
+                f"{pairs}\nChọn Khác và nhập mỗi so sánh trên một dòng theo mẫu "
+                "cột @ cột_mốc: trước, cùng lúc, sau hoặc chưa rõ."
+            )
         options = [
             AskOption(id="timing_unknown", label="Timing unknown"),
             AskOption(id="timing_needs_documentation", label="Need the source documentation"),
         ]
         evidence = "\n".join(
-            f'{name}: "{claim.evidence.quote}" ({claim.evidence.locator})'
-            for name, claim in columns.items()
-            if claim.evidence is not None
+            f'{name}: "{evidence.quote}" ({evidence.locator})'
+            for name, (reference, column) in names.items()
+            if (evidence := pending[reference][column].evidence) is not None
         )
         background = "\n".join(part for part in (prompt, evidence) if part)
-        answer = ctx.ask(
-            agent_question(said, background)
+        question = (
+            with_background("\n\n".join(filter(None, (prompt, said))), evidence)
+            if grouped
+            else agent_question(said, background)
             if said
             else agent_question(prompt, evidence)
             if evidence
-            else prompt,
+            else prompt
+        )
+        answer = ctx.ask(
+            question,
             options,
             options[0].id,
             _TIME_WHY,
             header=TIME_HEADER,
             action=TIME_ACTION,
             counted=False,
-            **agent_words(ws, said, background),
+            **({"preserve_prompt": True} if grouped else agent_words(ws, said, background)),
         )
     answers = {}
     if answer is not None and answer.by == "researcher":
-        answers, echoes = _typed_times(answer.text, set(columns))
+        answers, echoes = _typed_times(answer.text, set(names))
         for line in echoes:
             ws.note_decided(line)
         if answer.option_id == "timing_unknown":
-            answers = dict.fromkeys(columns, "unknown")
+            answers = dict.fromkeys(names, "unknown")
+    updated = {reference: dict(columns) for reference, columns in pending.items()}
     for name, tier in answers.items():
-        columns[name] = (
+        reference, column = names[name]
+        updated[reference][column] = (
             Claim(source="researcher", status="unknown")
             if tier == "unknown"
             else Claim(source="researcher", status="confirmed", value=tier)
         )
     ref = answer.ref("timing") if answer is not None and answers else None
-    timing = MeasurementTiming(
-        reference=reference,
-        columns=columns,
-        asked=answer is not None and (answer.by == "researcher" or bool(answer.gate_id)),
-        question=said,
-        answer_ref=ref,
-    )
-    entries = [item.model_dump(mode="json") for item in [*held, timing]]
+    timings = [
+        MeasurementTiming(
+            reference=reference,
+            columns=columns,
+            asked=answer is not None and (answer.by == "researcher" or bool(answer.gate_id)),
+            question=said,
+            answer_ref=ref,
+        )
+        for reference, columns in updated.items()
+    ]
+    entries = [item.model_dump(mode="json") for item in [*held, *timings]]
     if ref:
         put(ws, MEASUREMENT_TIMING, entries, Actor.user, answer_ref=ref)
     else:
         put(ws, MEASUREMENT_TIMING, entries, Actor.agent)
-    return timing
+    found.update((timing.reference, timing) for timing in timings)
+    return [found[ref] for ref in comparisons]
 
 
 def ask_timing(ctx: Any, ws: Workspace, said: str = "", chosen: tuple[str, ...] = ()) -> None:

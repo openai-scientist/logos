@@ -93,12 +93,6 @@ def harness_spec() -> HarnessSpec:
         reviewers=[METHODOLOGIST],
         statements=statement_frame,
         system_prompt=WORKBENCH_PROMPT,
-        # with the outcome task the agent asks as often as its own questions allow (ask_limit)
-        system_prompt_for=lambda ws: (
-            WORKBENCH_PROMPT.replace("; a stage has few such questions", "")
-            if ws.get("design_outcome_task")
-            else WORKBENCH_PROMPT
-        ),
         keep_findings_as_risks=lambda ws: True,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),

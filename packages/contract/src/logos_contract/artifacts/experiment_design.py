@@ -88,6 +88,7 @@ class Transform(_Strict):
     variables: list[str] = Field(min_length=1)
     levels: list[str] = Field(default_factory=list)  # collapse and binarize
     into: str | None = None  # name of the derived variable
+    scores: dict[str, float] = Field(default_factory=dict, exclude_if=lambda scores: not scores)
 
     @model_validator(mode="after")
     def pair_names_its_output(self) -> Self:
@@ -95,6 +96,8 @@ class Transform(_Strict):
             raise ValueError(f"a {self.kind} transform needs two variables and an into name")
         if self.kind in PAIR_KINDS and self.into in self.variables:
             raise ValueError(f"a {self.kind} transform writes a new column, not one it reads")
+        if self.scores and (self.kind != "scale_mean" or len(self.variables) != 1 or not self.into):
+            raise ValueError("scores need a scale_mean transform with one input and an output")
         return self
 
 

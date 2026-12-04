@@ -39,6 +39,32 @@ def test_open_timing_keeps_a_reference_and_only_a_researcher_answer_is_confirmed
     assert not snapshot.question_map and snapshot.timeline.columns["WorkExp"].status == "unknown"
 
 
+def test_one_timing_answer_carries_several_comparisons_into_the_snapshot(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other",
+        label="Other",
+        text="WorkExp @ RemoteWork: before\nJobSat @ WorkExp: after",
+        by="researcher",
+    )
+    found = call(
+        ctx,
+        ws,
+        "confirm_timing",
+        comparisons=[
+            {"reference": "RemoteWork", "columns": ["WorkExp", "JobSat"]},
+            {"reference": "WorkExp", "columns": ["JobSat"]},
+        ],
+    )
+    assert found.get("ok")
+    timeline = build_snapshot(ws).timeline
+    first, second = timeline.measurement_timing
+    assert first.answer_ref == second.answer_ref
+    assert timeline.precedes("WorkExp", "RemoteWork")
+    assert timeline.precedes("WorkExp", "JobSat")
+    assert timeline.relative_time("JobSat", "RemoteWork") is None
+
+
 def _top(ws):
     """A bound that only the largest pay fails, so a rule on it can cut and a model may state it."""
     pay = next(v for v in ws.get("data_card")["variables"] if v["name"] == "Pay")

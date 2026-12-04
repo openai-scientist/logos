@@ -420,7 +420,9 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     named = {
-        v for h in ws.get("hypotheses") for v in (*h["exposure"], *h["outcome"], *h["covariates"])
+        v
+        for h in ws.get("hypotheses")
+        for v in (*h["exposure"], *h["outcome"], *h["covariates"], *h.get("stratifiers", []))
     }
     body = ws.get("snapshot")["dictionary"]
     put(

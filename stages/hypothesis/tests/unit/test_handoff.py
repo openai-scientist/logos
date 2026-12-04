@@ -709,6 +709,22 @@ def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column
     assert _unstated_conditioning(ws, left_out)  # the sentence names Age, the fields do not
     assert _unstated_conditioning(ws, stated) == ""  # positive control: the field holds it
 
+    separate = workspace({**SNAPSHOT, "dictionary": [*SNAPSHOT["dictionary"], {"column": "OrgSize"}]})
+    stratified = args(
+        statement="The relationship of remote work and satisfaction varies across OrgSize.",
+        variables={
+            "exposure": ["RemoteWork"],
+            "outcome": ["JobSat"],
+            "covariates": ["Age"],
+            "stratifiers": ["OrgSize"],
+        },
+    )
+    made = record_hypothesis(separate, stratified)
+    assert made.get("id") == "H1", made
+    entry = build_hypothesis_set(selected(separate, ["H1"], "H1")).hypotheses[0]
+    assert entry.model_dump()["stratifiers"] == ["OrgSize"]
+    assert entry.covariates == ["Age"]
+
 
 def test_a_round_says_per_hypothesis_which_cards_it_added_and_nothing_when_it_added_none():
     from logos_hypothesis.evidence.round_synthesis import round_synthesis

@@ -467,6 +467,7 @@ class HypothesisEntry(ContractModel):
     exposure: list[str] = Field(default_factory=list)
     outcome: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
+    stratifiers: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"] | None = None
     constructs: list[str] = Field(default_factory=list)
     confounders: list[dict[str, Any]] = Field(default_factory=list)

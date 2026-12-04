@@ -130,7 +130,9 @@ def test_an_order_an_agent_assumed_in_an_auto_run_stands_as_its_own_not_the_rese
     assert confirmations.confirmed_orders(ws) == {"PayBand": BRACKETS}
     assert _ceiling(ws) == "association"
     # no answer of the researcher is recorded; the order is kept apart as the run's assumption
-    assert handoff.build_snapshot(ws).confirmations == []
+    snapshot = handoff.build_snapshot(ws)
+    assert snapshot.confirmations == []
+    assert next(r["measure"] for r in snapshot.dictionary if r["column"] == "PayBand") == "ordinal"
     (assumed,) = confirmations.recorded(ws)["assumed"]
     assert (assumed["kind"], assumed["column"]) == ("column_order", "PayBand")
 

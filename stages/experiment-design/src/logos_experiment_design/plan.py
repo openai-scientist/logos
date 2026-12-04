@@ -488,6 +488,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "claim_key": h["claim_key"],
         "statement": h["statement"],
         "claim_type": h["claim_type"],
+        **({"stratifiers": h["stratifiers"]} if h.get("stratifiers") else {}),
         "role": "primary" if h["primary"] else "secondary",
         "contribution_type": h["contribution_type"],
         # absent when no card covers the claim, so such a plan keeps its hash

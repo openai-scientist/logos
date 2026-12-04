@@ -246,10 +246,9 @@ class ProposeArgs(BaseModel):
     card_ids: list[str] = Field(default_factory=list, description="Cards of that cell it rests on.")
     variables: HypothesisVariables = Field(
         description="Dataset columns for the exposure and the outcome, and in covariates the "
-        "columns the claim itself is conditional on: the ones it adjusts for, stratifies by or "
-        'holds fixed (a claim "within age bands" names the age band column). They go to the '
-        "design stage as part of the claim. The design stage picks its own adjustment set and "
-        "records any column of yours it does not use."
+        "columns the claim adjusts for or holds fixed. Use stratifiers for columns that define "
+        "subgroups whose effects the claim compares or estimates separately. Both go to the design "
+        "stage as part of the claim."
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
@@ -879,7 +878,11 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     dictionary = snapshot_view.dictionary(snapshot) if snapshot is not None else {}
     if snapshot is not None:
         variables = h["variables"]
-        named = {c for key in ("exposure", "outcome", "covariates") for c in variables[key]}
+        named = {
+            c
+            for key in ("exposure", "outcome", "covariates", "stratifiers")
+            for c in variables.get(key, [])
+        }
         if unknown := sorted(named - set(dictionary)):
             problems.append(f"these variables are not in the dataset dictionary: {unknown}")
         problems += _after_outcome(h, dictionary, Timeline.of_snapshot(snapshot))
@@ -1375,6 +1378,7 @@ def _unstated_conditioning(ws: Workspace, args: ProposeArgs) -> str:
         *variables.exposure,
         *variables.outcome,
         *variables.covariates,
+        *variables.stratifiers,
         *(c.column for c in args.confounders if c.column),
     }
     text = " ".join([args.statement, *args.draft_estimand.model_dump().values()])
@@ -1385,9 +1389,10 @@ def _unstated_conditioning(ws: Workspace, args: ProposeArgs) -> str:
         return ""
     return (
         f"your statement or estimand names {left_out}, which none of variables.exposure, "
-        "variables.outcome, variables.covariates or the confounders holds. The hand-off carries "
+        "variables.outcome, variables.covariates, variables.stratifiers or the confounders holds. "
+        "The hand-off carries "
         "those fields, not the sentence: if the claim is conditional on such a column, propose "
-        "again on the same columns with it in variables.covariates; otherwise ignore this note."
+        "again with it in variables.covariates or variables.stratifiers as appropriate."
     )
 
 
@@ -2044,12 +2049,6 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     return {"ok": True, "ids": ids, "primary": args.primary}
 
 
-def _keep_auto_selection(ctx: RunContext, args: SelectArgs) -> dict[str, Any] | None:
-    if ctx.mode == InteractionMode.auto:
-        return _select_set(ctx, args)
-    return None
-
-
 SET_HANDED_LINE = "Hypothesis set handed over, not approved: {ids}; primary: {primary}."
 add_templates(
     "vi",
@@ -2176,8 +2175,9 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "pair of columns: proposing again on the columns of your own hypothesis revises it under "
         "the same id (after a review finding or evidence against it); the researcher's own "
         "hypothesis is never replaced. Name in "
-        "variables.covariates every column the statement says the claim is conditional on (an "
-        "adjustment, a stratifier, a held-fixed column): the hand-off carries them, and the "
+        "variables.covariates every column the statement adjusts for or holds fixed, and in "
+        "variables.stratifiers every column it uses for separate subgroup effects. The hand-off "
+        "carries both, and the "
         "design stage chooses its own set and records those it does not use. A column that a "
         "confirmed tier puts after the outcome is refused as a covariate.",
         ProposeArgs,
@@ -2237,7 +2237,5 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         HarnessTool(propose, PROPOSE.name),
         HarnessTool(prior_art, CHECK_PRIOR_ART.name),
         HarnessTool(support, JUDGE_PRIOR_SUPPORT.name),
-        HarnessTool(
-            select, SELECT_SET, describe=describe_selection, when_queued=_keep_auto_selection
-        ),
+        HarnessTool(select, SELECT_SET, describe=describe_selection),
     ]

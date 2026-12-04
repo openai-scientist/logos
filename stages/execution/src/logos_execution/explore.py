@@ -54,7 +54,7 @@ from logos_execution.tree import (
 )
 from logos_execution.workspace import (
     all_rows_chosen,
-    card_for,
+    card_for_program,
     held,
     hypothesis_of,
     limits_of,
@@ -146,7 +146,7 @@ def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     hypothesis = _hypothesis(ws, node["hypothesis_id"])
     program = IndexedExperiment.model_validate(node["program"] or hypothesis["program"])
     found = held(ctx, ws)
-    card = card_for(ctx, ws, node["hypothesis_id"], list(program.covariates))
+    card = card_for_program(ctx, ws, node["hypothesis_id"], program)
     keep = part_rows(found.labels, tree.state(ws)["rows"]["part"])
     result = program_result(
         program,

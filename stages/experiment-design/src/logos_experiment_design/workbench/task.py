@@ -34,7 +34,7 @@ Weigh, for each hypothesis, and act where it helps this question:
 An open gap is a limit the plan states, not a defect to remove: act on the ones worth it and say \
 why you leave the others. When a part stays as code built it after you weighed another, record \
 that with keep_design. When a decision is the researcher's and no tool of yours asks it, put your \
-own question with ask_researcher; a stage has few of them. If your tools cannot finish, call \
+own question with ask_researcher. If your tools cannot finish, call \
 cannot_repair with the reason, then finish."""
 
 

@@ -132,6 +132,9 @@ def test_an_answer_the_agent_picks_in_an_auto_run_is_followed_as_its_own_assumpt
     }
     row = next(r for r in handoff.build_snapshot(ws).dictionary if r["column"] == "YearsCodePro")
     assert row["measure"] == "ordinal" and row["order_coding"]["status"] == orders.ASSUMED
+    card = handoff.build_data_card(ws)
+    variable = next(v for v in card["variables"] if v["name"] == "YearsCodePro")
+    assert variable["measure"] == row["measure"]
 
 
 @pytest.mark.parametrize(

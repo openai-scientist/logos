@@ -49,7 +49,7 @@ def ask_researcher(
     feeds: tuple[str, ...] = (),
     *,
     suggestion_last: bool = True,
-    counted: bool = False,
+    agent_written: bool = False,
 ) -> Answer:
     """Put a question of a tool to the researcher, in the tool's own call, and return the answer.
 
@@ -57,14 +57,13 @@ def ask_researcher(
     checked against the frame of a question first, it waits its turn at the gate, and the work
     that reads the objects it ``feeds`` waits while it is open. A question that breaks a rule is
     never asked: ``QuestionRefused`` says why, and the tool gives the reason back to the agent.
-    A question code puts is never counted against the agent's own questions (the lock waits for
-    it); ``counted`` marks a question in the agent's own words, which is.
+    ``agent_written`` checks the agent's own wording against the facts held by the workspace.
 
     With the setting off the question is asked as it was before the frame existed: the options
     carry no description and, when ``suggestion_last`` is set, the suggestion stands last."""
     if getattr(ctx.settings, "question_checks", True):
         return ask_question(
-            ctx, Question(key, build, kept_by_the_tool, feeds=feeds, counted=counted)
+            ctx, Question(key, build, kept_by_the_tool, feeds=feeds, agent_written=agent_written)
         )
     ask = build(current_workspace())
     if ask is None:
@@ -77,7 +76,7 @@ def ask_researcher(
         options,
         ask.recommended,
         ask.why,
-        counted=counted,
+        counted=False,
         sealed=ask.sealed,
         action=ask.action,
     )

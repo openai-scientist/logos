@@ -108,7 +108,10 @@ class LockArgs(BaseModel):
         description="Your reading of the design for the researcher, in the language of the run: "
         "what it compares, what it adjusts for and why, which explanations it can tell apart "
         "and which it cannot, and what limits it. Write a number only as {{ref}}. Shown in the "
-        "lock question under the plan, as your reading.",
+        "opening of the lock question, as your reading. When the researcher's last reply does "
+        "not fit the current hypotheses, quote the relevant words, explain why using the "
+        "current IDs and exposures, propose a tentative reading, and ask one clarifying "
+        "question. Do not change a different hypothesis on an assumed intention.",
     )
     scope: Literal["narrow", "wide", "free"] = Field(
         default="wide",
@@ -592,6 +595,7 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
     chosen = choices.choice_lines(ws)
     foreseen = outlook.lines(ws)
     parts = [
+        "\n".join([say("agent_reading", lang), reading]) if reading else "",
         # what code computed on the exploration rows leads: the researcher reads the same numbers
         facts.head(ws).rstrip(),
         # the open decision leads: the foreseen claim, then each premise it rests on
@@ -606,7 +610,6 @@ def workbench_question_words(ws: Workspace, explanation: str) -> str:
         "\n".join(own_question_lines(ws)),
         "\n".join(say("set_aside", lang, line=line) for line in set_aside_words(ws)),
         "\n".join(power_lines(ws)),
-        "\n".join([say("agent_reading", lang), reading]) if reading else "",
         "\n".join(carried_lines(ws)),
         "\n".join([say("gaps_head", lang), *[f"- {g}" for g in gaps]]) if gaps else "",
         "\n".join(capped_lines(ws)),
@@ -660,7 +663,10 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
     hypotheses = hypotheses_of(ws)
     rows = exploration_rows(ws)
     lang = ws.ctx.language
-    lines = [say("locks_first", lang), say("directions_head", lang)]
+    lines = [say("locks_first", lang)]
+    if reading := explanation.strip():
+        lines.append(say("agent_reading_line", lang, text=reading))
+    lines.append(say("directions_head", lang))
     lines.extend(risks.risk_lines(ws))
     for h in hypotheses[:_GATE_HYPOTHESES]:
         hid = h["id"]
@@ -694,8 +700,6 @@ def direction_words(ws: Workspace, explanation: str = "") -> str:
         lines += [f"- {g}" for g in gaps[:_GATE_LIMITS]]
         if len(gaps) > _GATE_LIMITS:
             lines.append(say("more_in_report", lang, n=len(gaps) - _GATE_LIMITS))
-    if reading := explanation.strip():
-        lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
     return "\n".join(lines)
 
 
@@ -822,6 +826,9 @@ def confirm_words(ws: Workspace, explanation: str = "", again: str = "") -> str:
         # a spent partition already says what the researcher chooses, and no lock is offered
         *([] if _spent_for_lock(ws) else [say("you_decide", lang)]),
     ]
+    if reading := explanation.strip():
+        lines.append(say("agent_reading_line", lang, text=reading))
+    lines.extend(teach_back.lines(ws))
     lines.extend(code_gate_lines(ws))
     lines.extend(risks.risk_lines(ws))
     if again:
@@ -850,8 +857,6 @@ def confirm_words(ws: Workspace, explanation: str = "", again: str = "") -> str:
         lines.extend([say("main_limits", lang), *(f"- {g}" for g in gaps[:_GATE_LIMITS])])
         if len(gaps) > _GATE_LIMITS:
             lines.append(say("more_in_report", lang, n=len(gaps) - _GATE_LIMITS))
-    if reading := explanation.strip():
-        lines.append(say("agent_reading_line", lang, text=_clip(reading, 1200)))
     lines.append(say("lock_note", lang))
     return "\n".join(lines)
 
@@ -938,14 +943,14 @@ def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     said = folded.without_lines(said)
     if said and (named := ledger.object_to(ws, said)):
         # a reply that approves and names a record to change is a change request, not a lock
-        return refuse(change_asked(named))
+        return {**refuse(change_asked(named)), "clarification": _clarification(ws, answer_text())}
     if not said and not exploring(ws):
         return refuse(TEACH_BACK_MISSING)
     if said and not exploring(ws):
         # the sentence is the researcher's: it is set against the plan, never rewritten or parsed
         refusal, compared = teach_back.settle(ctx, ws, said)
         if refusal:
-            return refuse(refusal)
+            return {**refuse(refusal), "clarification": _clarification(ws, answer_text())}
         put(ws, "teach_back", {"text": said, "by": LOCKED_BY, **compared}, Actor.agent)
     risks.record_gaps(ws)
     risks.record_missing(ws)
@@ -1011,11 +1016,29 @@ def record_objection(ctx: RunContext, _args: Any, text: str) -> dict[str, Any] |
     told[WORDS_LEFT] = left
     if left and (named := ledger.object_to(ws, left)):
         told["objected"] = named
+    if left:
+        told["clarification"] = _clarification(ws, text)
         told["next"] = (
-            "the researcher objects to these records in their own words; choose each part "
-            "again with its tool, and the record of the new choice is theirs"
+            "Read the researcher's exact words against the current hypotheses and record IDs. "
+            "Apply a requested change with its tool when it fits. If it does not fit, explain "
+            "why with the relevant words and current IDs, propose a tentative reading, and "
+            "ask one clarifying question in lock_plan.explanation or ask_researcher. Say when "
+            "you cannot infer a reading. Keep the plan until they clarify; do not repeat the "
+            "same lock question without answering their words."
         )
     return told
+
+
+def _clarification(ws: Workspace, words: str) -> dict[str, Any]:
+    """The reply and current plan identities the agent needs to reason about its applicability."""
+    return {
+        "researcher_words": words,
+        "hypotheses": [
+            {"id": h["id"], "exposure": h["exposure"], "outcome": h["outcome"]}
+            for h in hypotheses_of(ws)
+        ],
+        **lock_records(None),
+    }
 
 
 OBJECT = "object"

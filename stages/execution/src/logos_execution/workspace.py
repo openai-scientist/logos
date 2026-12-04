@@ -26,7 +26,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_contract.artifacts import DataCard
+from logos_contract.artifacts import DataCard, IndexedExperiment
 from logos_contract.data_content import content_sha256
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock, SplitKind
 from logos_engine import RunContext
@@ -404,3 +404,11 @@ def card_for(ctx: RunContext, ws: Workspace, hid: str, columns: list[str]) -> Da
             log_event(ws, release)
     found.extended[hid, wanted] = card
     return card
+
+
+def card_for_program(
+    ctx: RunContext, ws: Workspace, hid: str, program: IndexedExperiment
+) -> DataCard:
+    """Extend the rehearsal card with columns that determine the program's model or rows."""
+    columns = [*program.covariates, *program.complete_on, *(f.variable for f in program.population)]
+    return card_for(ctx, ws, hid, columns)

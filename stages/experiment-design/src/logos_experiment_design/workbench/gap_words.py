@@ -253,8 +253,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "cùng các cột",
     ),
     "student_forecast_missing": (
-        "{hid}: no forecast from the student before the lock",
-        "{hid}: học sinh chưa dự đoán trước khi khóa",
+        "{hid}: no forecast from the researcher before the lock",
+        "{hid}: nhà nghiên cứu chưa dự đoán trước khi khóa",
     ),
     "comparison_not_asked": (
         "nobody asked the researcher whom to compare with whom, so the comparison is the "
@@ -392,7 +392,7 @@ KIND_LABELS = {
     "protocol_missing": "thiếu quy trình",
     "negative_control_none": "không có đối chứng âm",
     "external_validation_none": "không có nguồn kiểm chứng",
-    "student_forecast_missing": "thiếu dự đoán của học sinh",
+    "student_forecast_missing": "thiếu dự đoán của nhà nghiên cứu",
     "question_not_asked": "câu hỏi chưa được hỏi",
     "robustness_not_done": "chưa làm độ vững",
     "forecasts_not_done": "chưa ghi dự đoán",

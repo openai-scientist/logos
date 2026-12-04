@@ -196,7 +196,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The researcher answers; the agent acts on the answer with its tools, and the "
         "lock question shows the question and the answer.",
         risk="A question can lean on the agent's suggestion; it comes first and is marked, the "
-        "numbers it shows come from a release, and a stage has few such questions.",
+        "numbers it shows come from a release.",
         otherwise="The agent decides with its tools and says in the lock explanation what the "
         "researcher should decide.",
         header="Own question",

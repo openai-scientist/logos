@@ -99,6 +99,10 @@ def _transform_words(item: dict[str, Any]) -> str:
     )
     if item.get("levels"):
         text += t("transform_levels", levels=", ".join(item["levels"]))
+    if scores := item.get("scores"):
+        text += t(
+            "transform_levels", levels=", ".join(f"{label} = {v:g}" for label, v in scores.items())
+        )
     if item.get("into"):
         text += t("transform_into", into=item["into"])
     return text

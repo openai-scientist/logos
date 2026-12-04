@@ -203,6 +203,8 @@ def _card(ws: Workspace) -> DataCard:
             continue
         # the dictionary owns the role: a model's role on the card counts for nothing
         v.role = _CARD_ROLE.get(row.get("role"), "none")
+        if row.get("measure") == "ordinal" and v.measure != "ordinal":
+            v.measure, v.measure_source = "ordinal", "code"
         if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
             v.description = row["meaning"]
             described.add(v.name)
@@ -427,18 +429,24 @@ def _verdict_of(
 
 
 def _with_kind(
-    row: dict[str, Any], held: dict[str, dict[str, Any]], coded: dict[str, Any]
+    row: dict[str, Any],
+    held: dict[str, dict[str, Any]],
+    coded: dict[str, Any],
+    standing: dict[str, list[str]],
 ) -> dict[str, Any]:
     """The row with the kind a model named for its column, once code found that it fits, and the
     coding of its ordered labels with its status and range."""
-    record = held.get(row["column"]) or {}
+    column = row["column"]
+    record = held.get(column) or {}
     found = {**row, "semantic_type": record["kind"]} if record.get("fit") else dict(row)
-    if row["column"] in coded:
-        entry = coded[row["column"]]
+    if column in standing and row.get("type") == "string":
+        found["measure"] = "ordinal"
+    if (entry := coded.get(column)) and (
+        not orders.in_force(entry)
+        or [item["label"] for item in entry["labels"]] == standing.get(column)
+    ):
         low, high = orders.value_range(entry)
         found["order_coding"] = {**entry, "range": {"min": low, "max": high}}
-        if orders.in_force(entry) and row.get("type") != "numeric":
-            found["measure"] = "ordinal"  # the labels stand as ordered levels, as the coding says
     return found
 
 
@@ -665,12 +673,13 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     ]
     pairs = pair_fitness_of(ws)
     profile = table_profile.published(ws, split_inputs(ws))
+    coded, standing = orders.encodings(ws), confirmations.confirmed_orders(ws)
     snapshot = {
         "id": SNAPSHOT_ID,
         "version": 1,
         "sources": sources,
         "dictionary": [
-            _with_kind(_published_row(r, records), kinds_of, orders.encodings(ws))
+            _with_kind(_published_row(r, records), kinds_of, coded, standing)
             for r in dictionary_of(ws)
         ],
         "cleaning_recipe": {

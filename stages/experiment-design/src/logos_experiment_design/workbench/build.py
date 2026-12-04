@@ -462,7 +462,7 @@ def _choice(
     contrast: Any,
     covs: list[str],
     event: str | None = None,
-    per_step: bool = False,
+    per_step: dict[str, Any] | None = None,
     words: bool = False,
     rest: bool = False,
 ) -> dict[str, Any]:
@@ -489,7 +489,7 @@ def _choice(
         ]
         choice["outcome"] = f"{outcome}_score"
     if per_step:
-        choice["transforms"] = [*choice.get("transforms", []), programs.per_step(exposure)]
+        choice["transforms"] = [*choice.get("transforms", []), per_step]
     if isinstance(contrast, list):
         choice["reference_level"] = contrast[0]
         if family in {f.value for f in families.TWO_LEVEL_EXPOSURE}:
@@ -513,7 +513,11 @@ def _program(
     exposure, outcome = ends
     if rows is not None and len(rows["filter"].get("levels") or []) == 1:
         covs = [c for c in covs if c != rows["filter"]["variable"]]
-    per_step = contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
+    per_step = (
+        programs.per_step(ws, exposure)
+        if contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
+        else None
+    )
 
     def choice() -> dict[str, Any]:
         # an outcome of whole-number levels is read as numbers as it stands; only word labels

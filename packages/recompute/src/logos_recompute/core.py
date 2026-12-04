@@ -601,9 +601,15 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
     if kind in ("scale_sum", "scale_mean"):
         if not into:
             raise Unproven(f"the {kind} transform names no output column")
-        parts = pd.concat([_numeric(cols[n], n) for n in names], axis=1)
-        total = parts.sum(axis=1, skipna=False)
-        cols[into] = total / len(names) if kind == "scale_mean" else total
+        if scores := t.get("scores"):
+            aliases = {_alias(label): score for label, score in scores.items()}
+            if any(aliases[_alias(label)] != score for label, score in scores.items()):
+                raise Unproven("the ordered score labels collapse to conflicting numeric aliases")
+            cols[into] = cols[names[0]].map(aliases)
+        else:
+            parts = pd.concat([_numeric(cols[n], n) for n in names], axis=1)
+            total = parts.sum(axis=1, skipna=False)
+            cols[into] = total / len(names) if kind == "scale_mean" else total
     elif kind in _PAIR_KINDS:
         if not into or len(names) != 2:
             raise Unproven(f"the {kind} transform needs two columns and an output name")

@@ -108,6 +108,48 @@ def test_an_ordered_exposure_of_several_levels_is_read_per_step_over_every_row(t
     assert form is not None and form.value["contrast"] == "per unit"
 
 
+def test_an_ordered_text_exposure_pins_its_scores_in_the_main_and_fork(tmp_path):
+    body = world.set_dict()
+    h2 = body["hypotheses"][1]
+    h2["exposure"] = ["OrgSize"]
+    h2["variables"] = [
+        "OrgSize",
+        *[v for v in h2["variables"] if v not in ("RemoteWork", "OrgSize")],
+    ]
+    h2["covariates"] = [v for v in h2["covariates"] if v != "OrgSize"]
+    h2["stratifiers"] = ["WorkExp"]
+    snapshot = _snapshot(measures={"OrgSize": "ordinal"})
+    scores = {"Small": 1.0, "Medium": 2.0, "Large": 4.0}
+    row = next(v for v in snapshot["dictionary"] if v["column"] == "OrgSize")
+    row["order_coding"] = {
+        "status": "assumed",
+        "labels": [{"label": label, "value": score} for label, score in scores.items()],
+    }
+    pick = {hid: "linear_regression" for hid in ("H1", "H2", "H3")}
+    ctx, ws, _ = _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick)
+    assert ws.get("estimands")["H2"]["exposure"]["contrast"] == "per unit"
+    forked = world.call(
+        ctx,
+        ws,
+        "set_fork",
+        hypothesis_id="H2",
+        name="experienced workers",
+        family="linear_regression",
+        population=[{"variable": "WorkExp", "min": 10}],
+        change="Use workers with more experience.",
+        reason="Experience could change how company size relates to compensation.",
+    )
+    assert forked.get("ok"), forked
+    with bound_workspace(ws):
+        plan = assemble(ws)
+    planned = next(h for h in plan.hypotheses if h["id"] == "H2")
+    assert planned["stratifiers"] == ["WorkExp"]
+    assert planned["program"]["transforms"][-1]["scores"] == scores
+    fork = next(f for f in plan.robustness["H2"]["forks"] if f["name"] == "experienced workers")
+    assert fork["program"]["transforms"][-1]["scores"] == scores
+    assert ws.get(state.FIRST_ANSWERS)["H2"]["n_used"] > 0
+
+
 def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
     _, ws, _ = _built(tmp_path)
     answers = ws.get(state.FIRST_ANSWERS)

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.handoff_decisions import Decision
+from pydantic import BaseModel
 
 from logos_engine.harness import (
     Actor,
@@ -21,13 +22,14 @@ from logos_engine.harness import (
 from logos_engine.harness.actions import DecisionEntry, Outcome
 from logos_engine.harness.review import Revision
 from logos_engine.harness.stage_review import pass_words
-from logos_engine.testing import EngineHarness, FakeLLMFactory
+from logos_engine.testing import EngineHarness, FakeLLMFactory, tool_reply
 from logos_engine.testing.backoff import Backoff
 
 from .toy_engine import (
     GOOD_REPLIES,
     STUBBORN_REPLIES,
     TOY,
+    TOY_SPEC_PRELUDE_ONLY,
     TOY_WITH_REVIEW,
     published,
     set_greeting_tool,
@@ -186,6 +188,58 @@ async def test_the_summary_of_the_stage_shows_in_the_question_and_only_a_researc
     tmp, spec = _with_summary(tmp_path / "away", accepted=lambda ws: silent.append("yes"))
     await _run(tmp, spec, [], policy={"presets": {"toy": "milestones"}, "presence": "away"})
     assert silent == []  # no researcher, nothing accepted
+
+
+@pytest.mark.parametrize("own_account", [False, True])
+async def test_stage_review_gate_keeps_every_grounded_point_before_acceptance(
+    tmp_path, own_account
+):
+    class ReviewSettings(BaseModel):
+        outcome_tasks: bool = False
+
+    points = [
+        f"{name}: " + "The table leaves this limitation open for the researcher to consider. " * 4
+        for name in (
+            "population",
+            "exposure",
+            "outcome",
+            "timing",
+            "missingness",
+            "measurement",
+            "confounding",
+            "selection",
+            "precision",
+            "generalisability",
+            "replication",
+        )
+    ]
+    spec = to_engine_spec(
+        replace(
+            TOY_SPEC_PRELUDE_ONLY,
+            settings_model=ReviewSettings,
+            stage_review=True,
+            stage_review_summary=lambda ws: points,
+        )
+    )
+    factory = FakeLLMFactory(
+        tool_replies={
+            "stage": [tool_reply(("finish", {"account": "The greeting is ready for your review."}))]
+        }
+    )
+    async with EngineHarness(
+        spec, tmp_path, client_factory=factory, settings={"outcome_tasks": own_account}
+    ) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        gate = await _next_gate(h, run_id)
+        assert [line[2:] for line in gate["prompt"].splitlines() if line.startswith("- ")] == points
+        assert [option["option_id"] for option in gate["options"]] == [
+            "approve",
+            "send_back",
+            "other",
+        ]
+        response = await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
+        assert response.status_code == 200, response.text
+        await _finish(h, run_id)
 
 
 @pytest.mark.parametrize(

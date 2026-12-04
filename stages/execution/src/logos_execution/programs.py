@@ -36,6 +36,7 @@ from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
     card_for,
+    card_for_program,
     held,
     limits_of,
     listing,
@@ -227,10 +228,8 @@ def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperime
         if why := main_again(plan, mapping(ws, "dry_runs"), slot):
             raise NotDerived(why)
         program = IndexedExperiment.model_validate(slot.program)
-        card = card_for(ctx, ws, slot.hypothesis_id, [])
         try:
-            # a comparison fork may adjust for columns the hypothesis's own release left out
-            return program, card_for(ctx, ws, slot.hypothesis_id, list(program.covariates))
+            return program, card_for_program(ctx, ws, slot.hypothesis_id, program)
         except DataUnavailable as error:
             raise NotDerived(f"{slot.entry_id} was not derived: {error}") from None
     if slot.kind != NEGATIVE_CONTROL:

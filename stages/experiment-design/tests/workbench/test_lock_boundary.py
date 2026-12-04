@@ -112,6 +112,7 @@ def test_a_fix_marks_the_finding_on_that_part_changed(tmp_path, kind):
     }
     with bound_workspace(ws):
         assert decisions.attach_review(ws, [finding], ledger.STAGE)
+
         def states() -> list[str]:
             settled = decisions.follow_changes(ledger.records(ws))
             return [c.state for r in settled if r.kind == kind for c in r.challenges]
@@ -160,14 +161,16 @@ def test_a_chosen_code_finding_has_its_own_record_and_can_stay_exploratory(tmp_p
         for i, evidence in enumerate(("fit.params['RemoteWork']", "JobSat ~ C(RemoteWork) + Age")):
             assert decisions.attach_review(
                 ws,
-                [{
-                    "verification": "confirmed",
-                    "severity": "major",
-                    "anchor": "plan.hypotheses[0].chosen_analyses[0]",
-                    "evidence": evidence,
-                    "failure_scenario": f"wrong contrast {i}",
-                    "record_id": rid,
-                }],
+                [
+                    {
+                        "verification": "confirmed",
+                        "severity": "major",
+                        "anchor": "plan.hypotheses[0].chosen_analyses[0]",
+                        "evidence": evidence,
+                        "failure_scenario": f"wrong contrast {i}",
+                        "record_id": rid,
+                    }
+                ],
                 ledger.STAGE,
             )
         programs = mapping(ws, "programs")
@@ -189,9 +192,10 @@ def test_a_chosen_code_finding_has_its_own_record_and_can_stay_exploratory(tmp_p
         primary = next(h for h in sealed.hypotheses if h["id"] == "H1")
         assert not primary.get("chosen_analyses")
         assert ("chosen_exploration_only", subject) in _gaps(ws)
-        assert {
-            g["field"] for g in sealed.open_gaps if g["kind"] == "review_finding_open"
-        } == {rid, f"{rid}.{open_[1][1].id}"}
+        assert {g["field"] for g in sealed.open_gaps if g["kind"] == "review_finding_open"} == {
+            rid,
+            f"{rid}.{open_[1][1].id}",
+        }
 
 
 def test_the_lock_question_shows_what_the_own_code_of_a_chosen_finding_returns(tmp_path):
@@ -443,6 +447,17 @@ def test_the_first_round_locks_on_an_approval_with_no_sentence_and_the_second_do
     reads exploration rows only, locks a direction on the researcher's approval alone."""
     ctx, ws = world.world(tmp_path)
     world.build(ctx, ws)
+    from logos_experiment_design.tools.lock import record_objection
+
+    said = "exposure_form:H1#1: I meant more maintenance_hours, not two levels."
+    with bound_workspace(ws):
+        reply = record_objection(ctx, None, said)
+    context = reply["clarification"]
+    assert context["researcher_words"] == said
+    assert context["hypotheses"][0]["id"] == "H1"
+    assert context["hypotheses"][0]["exposure"] == ["RemoteWork"]
+    assert any(r["id"] == "exposure_form:H1#1" for r in context["records"])
+    assert ws.get("lock") is None and ws.get("teach_back_check") is None
     assert world.lock(ctx, ws, said="").get("ok") and ws.get("lock") is not None
     (tmp_path / "second").mkdir()
     ctx2, ws2 = _missing_parts(tmp_path / "second")

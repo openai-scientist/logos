@@ -23,6 +23,7 @@ import pandas as pd
 from logos_analysis.program import golden
 from logos_analysis.twin import draw_twin, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot, Forecast, Lock
+from logos_contract.artifacts import RowFilter
 from logos_contract.base import InteractionMode
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, UnsealRequest, UnsealResult
 from logos_contract.handoff import content_hash
@@ -295,6 +296,7 @@ def build(
     masked: bool = False,
     h1_covariates: tuple[str, ...] = ("age",),
     h1_complete_on_site: bool = False,
+    h1_fork_site: str | None = None,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -390,6 +392,15 @@ def build(
             rows="confirmation",
         ),
     }
+    if h1_fork_site is not None:
+        forks["H1"] = forks["H1"].model_copy(
+            update={
+                "population": [
+                    *forks["H1"].population,
+                    RowFilter(variable="site", levels=[h1_fork_site]),
+                ]
+            }
+        )
     comparisons: dict[str, dict[str, Any]] = {}
     if masked:
         for hid, exposure, outcome, column, adjusted in (

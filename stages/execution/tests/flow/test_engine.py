@@ -525,6 +525,25 @@ def test_a_node_whose_registry_fit_did_not_converge_is_not_offered_for_confirmat
             assert node["reason_code"] == f"unusable_estimate:{bad_check}"
 
 
+def test_the_locked_fork_runs_its_stratum_on_confirmation_rows(tmp_path):
+    from logos_tables.split import CONFIRMATION
+
+    from logos_execution import programs
+    from logos_execution.workspace import plan_of
+
+    made = world.build(tmp_path, h1_fork_site="s")
+    ctx, ws = world.prepared(made)
+    plan = plan_of(ws)
+    main = programs.slot_of(plan, "H1-main")
+    fork = programs.slot_of(plan, "H1-fork-1")
+    inside = (made.labels == CONFIRMATION) & (made.frame["site"] == "s")
+    main_result = programs.compute(ctx, ws, main)
+    result = programs.compute(ctx, ws, fork)
+    assert 0 < inside.sum() < main_result["estimate"]["n_used"]
+    assert result["estimate"]["n_used"] == inside.sum()
+    assert result["second_path"]["status"] == "equal", result["second_path"]
+
+
 def test_an_explore_round_runs_a_named_comparison_of_the_plan_beside_the_main_result(tmp_path):
     """A fork the plan holds runs on the same exploration rows as the main program, joins the tree
     as a sensitivity node under the main node with an estimate, and counts in the adjusted p; a
