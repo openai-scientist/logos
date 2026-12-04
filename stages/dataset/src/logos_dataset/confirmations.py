@@ -843,7 +843,11 @@ def codes_open(ws: Workspace) -> list[dict[str, Any]]:
 
 def _code_facts(items: list[dict[str, Any]]) -> str:
     """The facts of the codes as fields, one line each: the column, the value and its rows."""
-    return "\n".join(f"{i['column']} = {i['value']} | {i['n_rows']} rows" for i in items)
+    return "\n".join(
+        f"{i['column']} = {i['value']} | "
+        + (f"{i['n_rows']} rows" if i["n_rows"] is not None else "few rows (count withheld)")
+        for i in items
+    )
 
 
 def _codes_options(each: bool = False) -> list[AskOption]:
@@ -944,9 +948,12 @@ def _ask_codes(
     return answer is not None and (answer.by == "researcher" or bool(answer.gate_id))
 
 
-def named_code_items(ws: Workspace, counted: dict[tuple[str, str], int]) -> list[dict[str, Any]]:
+def named_code_items(
+    ws: Workspace, counted: dict[tuple[str, str], int | None]
+) -> list[dict[str, Any]]:
     """The values the agent named that no screening flagged, as items of the same card: each
-    ``(column, value)`` with the rows that hold it (``counted``), not asked or answered before."""
+    ``(column, value)`` with the rows that hold it (``counted``; None when the count is below the
+    floor of a cell and withheld), not asked or answered before."""
     asked = set(recorded(ws)["asked"])
     said = {
         (a.column, str(v))
@@ -957,7 +964,7 @@ def named_code_items(ws: Workspace, counted: dict[tuple[str, str], int]) -> list
     return [
         {"anomaly_id": f"named:{column}:{value}", "column": column, "value": value, "n_rows": n}
         for (column, value), n in counted.items()
-        if n and (column, value) not in said and f"{CODE_KIND}:{column}:{value}" not in asked
+        if (column, value) not in said and f"{CODE_KIND}:{column}:{value}" not in asked
     ]
 
 

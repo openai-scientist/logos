@@ -703,6 +703,11 @@ async def _publish_findings(
     if ws.get(REVIEWERS_FAILED) and not error:
         error = "The independent review did not receive every answer."
     round_no = max(int(review.get("rounds") or 1), 1)
+    # ``passed`` of the wire follows blocking findings only; a major finding nobody resolved is
+    # not a pass, so the event says so in its error field and names how many stay open
+    open_major = sum(1 for f in findings if f.severity is Severity.major and f.open)
+    if open_major and not error:
+        error = f"{open_major} major finding(s) of the review are still open at hand-off"
     if error and not findings:
         ctx.review_completed(round_no, False, None, error)
         return

@@ -71,12 +71,12 @@ _RULES = (
 )
 
 _PROSE = """\
-A university student reading {name} was asked to decide something and typed a question instead. \
-Answer the question the way a patient supervisor would, in plain {name}, in two or three \
+A researcher reading {name} was asked to decide something and typed a question instead. \
+Answer the question in a professional, neutral tone, in plain {name}, in two or three \
 sentences, then stop: the decision is asked again right after your answer.
 - Use the question, its background and the options you are given; if they do not say, say that \
 they do not, and do not guess.
-- Never decide for the student and never say which option to pick unless the question marks one \
+- Never decide for the researcher and never say which option to pick unless the question marks one \
 as recommended.
 - Explain a statistical term in a few words the first time you use it."""
 

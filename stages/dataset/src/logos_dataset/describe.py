@@ -180,12 +180,12 @@ def _one_of(key: str, allowed: tuple[str, ...]) -> Callable[[Item], str | None]:
 
 
 def whole_numbers(v: dict[str, Any]) -> bool:
-    """A single numeric column whose measure the profile read by code as ordinal or count: its
-    values are whole numbers, and only their meaning says which they are."""
+    """A single numeric column whose measure code read from the values alone: code only proposes
+    it, and the meaning of the column says what the numbers are."""
     return (
         v["type"] == "numeric"
         and v["kind"] == "single"
-        and v["measure"] in ("ordinal", "count")
+        and v["measure"] in WHOLE_NUMBER_MEASURES
         and v.get("measure_source") == "code"
     )
 
@@ -277,8 +277,8 @@ FIELD_RULES: tuple[tuple[str, ToolRule], ...] = (
         "measure",
         ToolRule(
             "Propose measure ordinal only for a text variable that is nominal, single, and has no "
-            "many_levels flag. For a numeric column of whole numbers whose measure code read "
-            "(ordinal or count), send the measure its meaning gives: ordinal for an ordered "
+            "many_levels flag. For a numeric column whose measure code read from the values "
+            "(a proposal), send the measure its meaning gives: ordinal for an ordered "
             "scale of labels, count for a count or amount, scale for a score in points within "
             "bounds (a 0 to 20 grade), nominal for codes with no order, "
             f"with measure_reason (at most {MAX_MEASURE_REASON} characters) when it differs.",
@@ -651,13 +651,19 @@ def describe_batches(
         record_batch(answer, data, names, log)
 
 
+def not_described(name: str) -> str:
+    """The gap of a column the model gave no description: one per column, so a column described
+    later, by the model or by the agent's own reading, drops exactly its own."""
+    return f"describe: {name}: not described"
+
+
 def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) -> None:
     """What a model answered for the batch ``names``: the fields it gave go into ``data`` and the
     ``log``; an answer that did not pass is a gap."""
     by_name = {v["name"]: v for v in data["variables"]}
     label = f"describe {names[0]}..{names[-1]}"
     if result is None:  # the call ran out of time
-        log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
+        log.gaps.extend(not_described(n) for n in names)
         return
     for problems in result.trace.rejections:
         if errors := repair_errors(problems):
@@ -670,11 +676,11 @@ def record_batch(result: Any, data: dict[str, Any], names: list[str], log: Log) 
             log.gaps.extend(f"describe: {n}: {'; '.join(result.problems)}" for n in names)
             return
         if not earlier:
-            log.gaps.append(f"describe: variables {names[0]}..{names[-1]} not described")
+            log.gaps.extend(not_described(n) for n in names)
             return
         items, dropped = _merged(earlier, [], {})
         answer = BatchAnswer(reply={}, items=items, dropped=dropped)
-        log.gaps.extend(f"describe: {name}: not described" for name in names if name not in earlier)
+        log.gaps.extend(not_described(name) for name in names if name not in earlier)
     else:
         log.replies.append({"call": label, "reply": answer.reply})
     proposed: dict[str, list[str]] = {}

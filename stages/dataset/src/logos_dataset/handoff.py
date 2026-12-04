@@ -33,6 +33,7 @@ from logos_dataset import (
     card_lines,
     confirmations,
     consequences,
+    describe,
     ida_summary,
     impact,
     kinds,
@@ -88,6 +89,8 @@ from logos_dataset.workspace import (
 )
 
 SNAPSHOT_ID = "dataset-snapshot"
+#: The source mark of a label that is the dictionary's meaning, by the mark of that meaning.
+_LABEL_FROM = {"model": "llm", "codebook": "codebook", "file": "file", "researcher": "researcher"}
 _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "filter": "input"}
 #: Counts that can be small. The snapshot shows none of them between 1 and ``min_cell - 1``.
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
@@ -193,6 +196,7 @@ def _card(ws: Workspace) -> DataCard:
     card.split = _run_split(ws)
     snapshot = build_snapshot(ws)
     rows = {r["column"]: r for r in snapshot.dictionary}
+    described: set[str] = set()
     for v in card.variables:
         row = rows.get(v.name)
         if row is None:
@@ -201,6 +205,12 @@ def _card(ws: Workspace) -> DataCard:
         v.role = _CARD_ROLE.get(row.get("role"), "none")
         if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
             v.description = row["meaning"]
+            described.add(v.name)
+            if not v.label:  # a column with no label of the file or the model shows its meaning
+                v.label = row["meaning"][: describe.MAX_LABEL].strip()
+                v.label_source = _LABEL_FROM.get(
+                    (row.get("source_marks") or {}).get("meaning") or "code", "code"
+                )
     placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
         f"dictionary: {column}: no place on the timeline"
@@ -234,7 +244,9 @@ def _card(ws: Workspace) -> DataCard:
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
     card.sensitive = marks_of(ws)
-    card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
+    # a column the dictionary now describes is no longer one the model left undescribed
+    gone = {describe.not_described(n) for n in described}
+    card.gaps = [g for g in dict.fromkeys([*card.gaps, *gaps]) if g not in gone]
     for entry in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(entry)
         if access not in card.access:
@@ -664,9 +676,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             "plan_requirements": ws.get("plan_requirements") or [],
         },
         "question_map": rows,
-        "question_reading": ws.get("question_reading") or (
-            {} if (ws.get("intent") or {}).get("objective") else None
-        ),
+        "question_reading": ws.get("question_reading")
+        or ({} if (ws.get("intent") or {}).get("objective") else None),
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": [

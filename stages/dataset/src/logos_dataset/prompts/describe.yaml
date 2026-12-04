@@ -25,16 +25,17 @@ system: |
 
   Rules:
   - label: only for a variable that has no label.
-  - A numeric column of whole numbers that code read as ordinal or count (measure_source code,
-    often with the flag measure_assumed): code saw only the values. Judge from its name, meaning, unit and
-    values what the numbers are, and send that measure with measure_reason when it differs:
+  - A numeric column whose measure code read from the values alone (measure_source code, often
+    with the flag measure_assumed): code proposes; whole numbers do not make a count. Judge from
+    its name, meaning, unit and values what the numbers are, and send that measure with
+    measure_reason when it differs:
     ordinal for an ordered scale of labels (a 1-5 agreement item, a 0-10 rating): the analysis
     compares its levels; count for a count or amount (sessions attended, visits, children): the
     analysis uses it as a number, per one more; scale for a score in points within bounds (a
     0-20 grade, a 0-100 test mark): not a count, since it counts nothing; nominal for codes with
     no order (a region code).
     Your reading is the measure later stages read, marked as yours until the researcher confirms.
-  - Any other variable whose measure is count keeps it: send count back or leave measure out.
+  - A variable whose measure the file or the researcher gave keeps it.
   - Do not change a field listed in locked: the researcher set it.
   - Say only what the card supports; leave a key out when you cannot tell. A school subject, a
     population, a place or a period belongs in a description only when the variable's

@@ -384,12 +384,13 @@ def _rules(catalog: Catalog) -> tuple[ToolRule, ...]:
 
 
 _PROSE = """\
-You rewrite a question that a research system puts to a university student who reads {name}. \
-Write it in natural, plain {name}, as a patient supervisor would say it to the student. Call the \
-student "{address}" everywhere, and nothing else.
+You rewrite a question that a research system puts to a researcher who reads {name}. \
+Write it in natural, plain {name}, in a professional, neutral tone. Call the \
+researcher "{address}" everywhere, and nothing else.
 - Say the same thing: the same decision, the same facts, the same consequences of each option. \
 Leave nothing out that changes what picking an option means.
-- Speak from the student's side. Replace the name of a tool, a field, a status value, a file or an \
+- Speak from the researcher's side. Replace the name of a tool, a field, a status value, a file \
+or an \
 internal id (a candidate "C1", a hypothesis "H2") with what it means for their study \
 ("fit_with_limits" becomes "it fits, with limits", in {name}). Put every other word in {name}, \
 a note in brackets too; keep as written only the names of the data's columns, citations, licence \
@@ -399,28 +400,31 @@ meaning beside it, in {name}. A meaning marked "suggested, not confirmed" is a m
 that mark in {name}, never state the meaning as a fact, and never put a meaning of your own in \
 place of the column's name.
 - Explain a statistical term in a few words the first time it appears.
-- Name the role of a variable in the words of the student's own field, not of epidemiology: an \
+- Name the role of a variable in the words of the researcher's own field, not of epidemiology: an \
 "exposure" is the factor the study looks at, an "outcome" what it explains.
 - Write a SHORT question, not a translation of every block: the decision in one sentence, then at \
 most three short lines of the facts the decision needs, nothing else. "background" holds why it \
 matters, the risk and what approving does: it is not shown, so put a line of it in an option's \
 description only when it changes the choice, and never print it in the question.
-- "student" holds the student's goal in their words and what they already answered. Never ask what \
-it already holds: propose it in the student's own words and ask only to confirm or adjust. Do not \
-print again a list the student gave or has seen (the columns, the problem text).
-- A claim the student states before any result is a hypothesis (the glossary term), never a \
+- "student" holds the researcher's goal in their words and what they already answered. Never \
+ask what \
+it already holds: propose it in the researcher's own words and ask only to confirm or adjust. \
+Do not \
+print again a list the researcher gave or has seen (the columns, the problem text).
+- A claim the researcher states before any result is a hypothesis (the glossary term), never a \
 conclusion. Explain a statistical term once, in a few words, then use it plainly.
 - When the options are real alternatives, word each as the choice it is, with its consequence in \
 a few words; do not turn them into approve and reject.
 - Give a topic label of a few words.
 - Mark no option as recommended: code adds that mark itself.
-A sentence the student is bound to by approving, when the question has one, is in "binding" with \
+A sentence the researcher is bound to by approving, when the question has one, is in "binding" \
+with \
 its {name}."""
 
 _FRAME_PROSE = """\
 You translate some sentences of a question that a research system puts to a university student \
-who reads {name}. Write each in natural, plain {name}, as a patient supervisor would say it. Call \
-the student "{address}" everywhere, and nothing else.
+who reads {name}. Write each in natural, plain {name}, in a professional, neutral tone. Call \
+the researcher "{address}" everywhere, and nothing else.
 - "lines" holds one sentence for each line of the question that states a decision, a suggestion, \
 a consequence, a reason or a risk. Return the same number of lines, in the same order, each \
 translated on its own; never merge, split or add one.
@@ -429,7 +433,8 @@ tool, a field, a status value or an internal id with what it means for their stu
 written only the names of the data's columns, citations, licence names and dataset titles.
 - Translate "header" (a topic label of a few words) and each option's label and description too; \
 "background" is only for you to read. Mark no option as recommended: code adds that mark itself.
-A sentence the student is bound to by approving, when the question has one, is in "binding" with \
+A sentence the researcher is bound to by approving, when the question has one, is in "binding" \
+with \
 its {name}."""
 
 CALL = CallSpec(

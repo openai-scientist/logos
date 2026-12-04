@@ -123,11 +123,13 @@ def test_an_answer_the_agent_picks_in_an_auto_run_confirms_nothing(first):
 
 
 @pytest.mark.parametrize(
-    ("value", "above", "shown"),
-    [("7", 0, True), ("7", 1, False), ("99", 0, False)],
+    ("value", "above", "asked", "count_shown"),
+    [("7", 0, True, True), ("7", 1, True, False), ("99", 0, False, False)],
     ids=["held_at_min_cell", "held_below_min_cell", "held_by_none"],
 )
-def test_a_named_code_held_by_few_rows_is_not_shown_with_its_count(tmp_path, value, above, shown):
+def test_a_named_code_held_by_few_rows_is_asked_without_its_count(
+    tmp_path, value, above, asked, count_shown
+):
     from logos_dataset.tools import confirm
     from logos_dataset.workspace import limits_of
     from tests.support import mapped
@@ -144,11 +146,32 @@ def test_a_named_code_held_by_few_rows_is_not_shown_with_its_count(tmp_path, val
     ctx.ask = asker
     found = call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": value}])
     texts = " ".join(card["question"] for card in asker.cards)
-    # a refused value leaves no card; a shown one names the count that reaches the floor
-    assert ("error" not in found) is shown
-    assert (f"{held} rows" in texts) is shown
-    if not shown:
-        assert asker.cards == [] and str(held) not in str(found)
+    # a value below the floor is still asked, its count withheld; one no row holds is refused
+    # with its reason
+    assert ("error" not in found) is asked and bool(asker.cards) is asked
+    assert (f"{held} rows" in texts) is count_shown
+    assert str(held) not in texts or count_shown
+    if not asked:
+        assert "no exploration row holds" in found["error"]
+
+
+def test_one_value_that_cannot_be_asked_does_not_stop_the_others(tmp_path):
+    from tests.support import mapped
+
+    ctx, ws = prepared(tmp_path, settings={"min_cell": 1})
+    mapped(ctx, ws)
+    asker = Asker(confirmations.CODE_KEEP)
+    ctx.ask = asker
+    found = call(
+        ctx,
+        ws,
+        "confirm_codes",
+        values=[{"column": "JobSat", "value": "7"}, {"column": "NoSuchColumn", "value": "0"}],
+    )
+    assert "error" not in found and found["rejected"] == {
+        "NoSuchColumn = 0": "not a column of the question"
+    }
+    assert found["asked"] == ["JobSat = 7"] and len(asker.cards) == 1
 
 
 @pytest.mark.parametrize("exploring", [True, False], ids=["open_case", "fixed_question"])
