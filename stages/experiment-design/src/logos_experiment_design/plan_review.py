@@ -252,9 +252,10 @@ def _sesoi(ws: Workspace, hid: str) -> dict[str, Any]:
         "value": rule.get("sesoi"),
         "unit": rule.get("sesoi_unit") or rule.get("metric"),
         "direction": rule.get("direction"),
-        "set_by": "researcher" if kind == "researcher" else ("code" if kind else "agent"),
+        "set_by": rule.get("sesoi_set_by")
+        or ("researcher" if kind == "researcher" else ("code" if kind else "agent")),
         "source_kind": kind,
-        "source": rule.get("sesoi_source"),
+        "source": rule.get("sesoi_reason") or rule.get("sesoi_source"),
     }
 
 
