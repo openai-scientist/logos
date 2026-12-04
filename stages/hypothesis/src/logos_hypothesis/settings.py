@@ -87,14 +87,6 @@ class HypothesisSettings(BaseModel):
         """The rounds the review may run: ``brief_search_rounds`` for a brief."""
         return self.brief_search_rounds if self.review_depth == "brief" else self.max_search_rounds
 
-    #: A search round after the first starts only while the stage has spent at most this share of
-    #: its token cap, and screening, the first round's too, starts no new batch past it: what is
-    #: screened stays and the other records are counted as not screened. The cards, the map and
-    #: the hypotheses still need the rest. Past it the stopping rule is a gap of the review. The
-    #: default is calibrated on a live run: screening cost about 650 tokens a record, so about 650
-    #: records cost about 430 thousand tokens, on top of about 340 thousand the stage spends
-    #: before them; the steps after the search took about 760 thousand of a two-million cap.
-    search_budget_share: float = Field(1.0, gt=0, le=1)
     #: A review with at most this many records has every record screened by two screeners; a
     #: larger one has every fifth record screened by two, and by all when the agreement is low.
     screening_dual_limit: int = Field(300, ge=0)

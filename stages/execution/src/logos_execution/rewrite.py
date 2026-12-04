@@ -250,7 +250,7 @@ def second_computation(ctx: RunContext, ws: Workspace, node_id: str) -> None:
             finish=Finish(Ended, _problems(ws, node_id)),
             limits=AgentLimits(
                 max_turns=settings.second_agent_max_turns,
-                max_tokens=max(1, min(settings.second_agent_max_tokens, ctx.budget.remaining)),
+                max_tokens=max(1, ctx.budget.remaining),
             ),
         )
         stopped = result.stopped

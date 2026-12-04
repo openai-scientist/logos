@@ -37,7 +37,7 @@ class NotScreenedReason(StrEnum):
     #: The round already screened ``max_screened_per_round`` records: the top hits of every
     #: query came first.
     round_cap = "round_cap"
-    #: The stage had spent ``search_budget_share`` of its tokens, so screening stopped.
+    #: The run's token budget left no room for another batch, so screening stopped.
     budget = "budget"
 
 

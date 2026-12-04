@@ -22,6 +22,7 @@ class ExperimentDesignSettings(BaseModel):
     bias_tolerance: float = Field(0.1, ge=0)  # largest mean bias, as a share of the planted effect
     big_factor: int = Field(10, ge=1)  # rows of the big twin that finds the planted strength
     max_rows: int = Field(200_000, ge=1)  # most rows of the big twin
+    # a technical limit on the compute of one diagnosis (a simulation), not on the model budget
     diagnosis_seconds: float = Field(600, gt=0)  # time cap of the diagnosis of one hypothesis
     golden_seed: int = 20251027  # seed of the twin whose program output is fixed as golden output
     twin_tv_max: float = Field(

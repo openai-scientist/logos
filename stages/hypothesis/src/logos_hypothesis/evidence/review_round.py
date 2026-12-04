@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import BudgetExhausted, StageCapReached, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.clock import remaining_repair_reason
@@ -240,6 +240,17 @@ def _review_round(
     search = _run_search(literature)
 
     async def run(ctx: RunContext, args: ReviewRoundArgs) -> dict[str, Any]:
+        try:
+            return await review(ctx, args)
+        except (BudgetExhausted, StageCapReached) as stop:
+            # the run's token budget ended the round: what it stored stays, and the stage states
+            # that the reading was cut short, so the limit is not lost when the stage ends
+            ws = current_workspace()
+            if ws.get("protocol") is not None:
+                _cut_short(ws, {}, f"the token budget ran out ({type(stop).__name__})")
+            raise
+
+    async def review(ctx: RunContext, args: ReviewRoundArgs) -> dict[str, Any]:
         ws = current_workspace()
         protocol = ws.get("protocol")
         if protocol is None or not protocol.get("locked"):

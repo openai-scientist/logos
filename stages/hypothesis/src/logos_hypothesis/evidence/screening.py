@@ -13,7 +13,7 @@ is never included, and is kept as not read in full.
 
 Code picks the records a search round screens: at most ``max_screened_per_round``, taken in turn
 from the queries, each in its sources' rank order, so every exposure x outcome pair gets its top
-hits. Screening stops by code once the stage has spent ``search_budget_share`` of its tokens; what
+hits. Screening stops by code when the run's token budget leaves no room for another batch; what
 is screened stays. Every record left out is counted in the PRISMA flow as not screened, with its
 reason, and is a gap of the review. Published stopping rules for prioritised screening (the SAFE
 procedure, Boetje and van de Schoot 2024, and the heuristics ASReview users apply: a fixed number
@@ -61,7 +61,7 @@ from .models import (
     ScreeningDecision,
 )
 from .search import beating as _beating
-from .search import build_prisma, over_search_budget
+from .search import build_prisma
 
 SCREEN = ActionType(name="hypothesis.screen", group=ActionGroup.content_judgment)
 #: The activity event of the screening's progress: one each time a batch of records is stored, and
@@ -590,7 +590,6 @@ async def _screen(
     title_ids = {r.record_id for r in titled}
     target = ctx.settings.screening_kappa_target
     limit = ctx.settings.screening_dual_limit
-    share = ctx.settings.search_budget_share
     single = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth) == "brief"
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
@@ -737,7 +736,7 @@ async def _screen(
         async with gate:
             if over_budget:
                 return
-            if remaining_repair_reason() or over_search_budget(ctx, share):
+            if remaining_repair_reason():
                 over_budget = True
                 return
             running += 1
@@ -803,7 +802,7 @@ async def _screen(
         result["next"] = backlog_hint(result["not_screened_beyond_round_cap"], cap)
     if stopped:
         result["stopped"] = (
-            f"the stage spent more than {share:.0%} of its tokens, so screening stopped: "
+            "the run's token budget left no room for another batch, so screening stopped: "
             f"{len(added)} records are screened and kept, {len(stopped)} are counted as not "
             "screened, a gap of the review. Go on to the cards with the screened records."
         )
@@ -970,7 +969,7 @@ def not_screened_gaps(ws: Workspace) -> list[str]:
         )
     if over_budget:
         parts.append(
-            f"{over_budget} because the stage had spent its search share of tokens, so screening "
+            f"{over_budget} because the run's token budget left no room for more, so screening "
             "stopped and kept what it had screened"
         )
     total = len(ws.get("records") or [])

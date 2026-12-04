@@ -319,7 +319,6 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "max_search_rounds": ctx.settings.search_rounds(),
             "source_retries": ctx.settings.source_retries,
             "review_depth": ctx.settings.review_depth,
-            "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
             "outcome_tasks": ctx.settings.outcome_tasks,
         },
@@ -390,7 +389,6 @@ def _stopping(ws: Workspace) -> CheckResult:
             limits.get("saturation_k", defaults.saturation_k),
             limits.get("min_screened", defaults.min_screened),
             limits.get("max_search_rounds", defaults.max_search_rounds),
-            limits.get("search_budget_share", defaults.search_budget_share),
         )
     )
     reached = _stopping_limit(ws)
@@ -412,7 +410,6 @@ def _stopping_limit(ws: Workspace) -> str:
     return search_limit(
         ws,
         limits.get("max_search_rounds", defaults.max_search_rounds),
-        limits.get("search_budget_share", defaults.search_budget_share),
     )
 
 

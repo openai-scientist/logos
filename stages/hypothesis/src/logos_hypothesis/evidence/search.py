@@ -400,22 +400,13 @@ def check_search_log(ws: Workspace) -> CheckResult:
     return CheckResult(True)
 
 
-def over_search_budget(ctx: Any, share: float) -> bool:
-    """True when the stage has spent more than ``share`` of its token cap: no further search
-    round starts, because the steps after the search need the rest."""
-    budget = ctx.budget
-    return budget.used > share * budget.limit
-
-
-def search_limit(ws: Workspace, max_rounds: int | None, budget_share: float | None = None) -> str:
+def search_limit(ws: Workspace, max_rounds: int | None) -> str:
     """The limit that keeps any further search round from running, in plain words; empty while a
-    round can still run. The search stops after ``max_rounds`` rounds, and a round after the
-    first does not start once the stage has spent more than ``budget_share`` of its tokens."""
+    round can still run. The search stops after ``max_rounds`` rounds; the run's token budget is
+    the only other ceiling and ends the stage itself."""
     rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
     if max_rounds is not None and rounds_run >= max_rounds:
         return f"the search ran its limit of {max_rounds} rounds"
-    if rounds_run and budget_share is not None and over_search_budget(ws.ctx, budget_share):
-        return f"the stage spent more than {budget_share:.0%} of its tokens, so no round runs"
     return ""
 
 
@@ -424,19 +415,17 @@ def check_stopping(
     k: int,
     min_screened: int = 0,
     max_rounds: int | None = None,
-    budget_share: float | None = None,
 ) -> CheckResult:
     """Green when at least ``min_screened`` records are screened, at least two rounds were
     answered, and the last answered round added fewer than ``k`` records that were screened in.
     A round in which no source answered does not count: it found nothing, and its empty result
-    is not a sign that the search is complete. After ``max_rounds`` rounds, or once the stage has
-    spent ``budget_share`` of its tokens, no round can run, and an unmet rule says so: it is a gap
-    of the review."""
+    is not a sign that the search is complete. After ``max_rounds`` rounds no round can run, and an
+    unmet rule says so: it is a gap of the review."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
     rounds_run = max(entry["round"] for entry in log)
-    reached = search_limit(ws, max_rounds, budget_share)
+    reached = search_limit(ws, max_rounds)
     capped = bool(reached)
     limit = f"; {reached}" if reached else ""
     answered = sorted({entry["round"] for entry in log if not entry.get("error")})
@@ -761,13 +750,6 @@ def _run_search(
         if round_number > cap + (1 if retry else 0):
             return {
                 "error": f"the search has run its limit of {cap} rounds; code records the "
-                "stopping item as a gap of the review, so go on with the records you have"
-            }
-        share = ctx.settings.search_budget_share
-        if round_number > 1 and over_search_budget(ctx, share):
-            return {
-                "error": f"the stage has spent more than {share:.0%} of its tokens, so no further "
-                "search round starts: the steps after the search need the rest. Code records the "
                 "stopping item as a gap of the review, so go on with the records you have"
             }
         sources = sorted({s for named in asked.values() for s in named})

@@ -1115,7 +1115,6 @@ async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_
             "review_depth": "systematic",
             "screening_batch": 2,
             "screening_concurrency": 1,
-            "search_budget_share": 0.5,
         },
     )
     async with h:
@@ -1217,7 +1216,7 @@ async def cards_read_before_a_cut(
     monkeypatch.setitem(
         SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
     )
-    model = CostlyFirstCard(70_000)
+    model = CostlyFirstCard(100_000)
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
         build_spec(kit),
@@ -1284,7 +1283,6 @@ def budget_harness(tmp_path: Path, model: ScriptedReview) -> EngineHarness:
             "review_depth": "systematic",
             "screening_batch": 2,
             "screening_concurrency": 1,
-            "search_budget_share": 0.5,
         },
     )
 
