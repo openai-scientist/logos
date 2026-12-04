@@ -170,6 +170,23 @@ class DatasetReviewStatus(ContractModel):
     gaps: dict[str, str] = Field(min_length=1)
 
 
+class ResearcherAnswer(ContractModel):
+    """One question a stage put to the researcher at a gate and what they answered, carried whole
+    to the later stages: the question as the gate showed it, the labels of its options, the id of
+    the option they chose (an "unknown" answer is an answer) and the words they typed. A later
+    stage asks the same thing again only on a contradiction it states; ``gate_id`` is where the
+    answer was given."""
+
+    stage: str = Field(min_length=1)
+    #: The action the question was put for, when it was put for one.
+    action: str = Field(default="", exclude_if=lambda value: not value)
+    gate_id: str = Field(default="", exclude_if=lambda value: not value)
+    asked: str = Field(min_length=1)
+    options: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    chosen: str = Field(default="", exclude_if=lambda value: not value)
+    typed: str = Field(default="", exclude_if=lambda value: not value)
+
+
 class DatasetSnapshot(HandoffObject):
     # A snapshot saved before its retired fields went keeps them in its dump, so the hash its lock
     # pinned still holds; any other unknown field is refused.
@@ -246,6 +263,14 @@ class DatasetSnapshot(HandoffObject):
     #: The research ledger the next stage starts from (``LedgerEntry``). Left out when empty, for
     #: the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Every answer the researcher gave at a gate of the stage, the "unknown" ones too, so a later
+    #: stage does not put the same question again. Left out when empty, for the same reason.
+    researcher_answers: list[ResearcherAnswer] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The whole list of points the researcher was shown at the end of the stage, one line each,
+    #: not the few the gate had room for. Left out when empty, for the same reason.
+    review_points: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:
@@ -467,6 +492,7 @@ class HypothesisEntry(ContractModel):
     exposure: list[str] = Field(default_factory=list)
     outcome: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
+    stratifiers: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"] | None = None
     constructs: list[str] = Field(default_factory=list)
     confounders: list[dict[str, Any]] = Field(default_factory=list)

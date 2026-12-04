@@ -95,6 +95,35 @@ async def test_finish_ok_after_a_search():
     }
 
 
+@pytest.mark.parametrize("cap", [None, 8])
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_reads_use_the_budget_unless_a_caller_limits_the_turn(cap, parallel):
+    ctx = StubCtx(
+        [
+            tool_reply(
+                *(("search", {"query": f"missing-{i}"}) for i in range(8)),
+                ("search", {"query": "sleep"}),
+            ),
+            tool_reply(("finish", {"ids": ["p1"] if cap is None else []})),
+        ]
+    )
+    limits = AgentLimits() if cap is None else AgentLimits(max_calls_per_turn=cap)
+    result = await run_agent(
+        ctx,
+        "picker",
+        role="stage",
+        system="s",
+        task="read",
+        tools=[Tool("search", "search titles", Q, search, read_only=True)],
+        finish=FINISH,
+        limits=limits,
+        parallel_reads=parallel,
+    )
+    assert result.stopped == "finished"
+    assert result.output.ids == (["p1"] if cap is None else [])
+    assert result.trace.seen("papers") == ({"p1", "p3"} if cap is None else set())
+
+
 async def test_finish_with_problems_then_retry_ok():
     ctx = StubCtx(
         [

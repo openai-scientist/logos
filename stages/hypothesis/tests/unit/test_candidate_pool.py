@@ -78,15 +78,16 @@ def test_a_data_row_with_every_candidate_left_is_red_with_the_reason_and_asks_fo
         ("empty-hypotheses", True),
     ],
 )
-def test_only_the_claims_task_a_question_or_code_may_propose_or_select(unit, refused):
-    guard = candidates.claims_only("hypothesis_set")
-    for name in (PROPOSE.name, SELECT_SET):
-        token = current_unit.set(unit)
-        try:
-            said = guard(ActionType(name=name, group=PROPOSE.group), {})
-        finally:
-            current_unit.reset(token)
-        assert bool(said) is refused
+def test_the_set_is_selected_only_in_the_claims_task_a_question_or_code(unit, refused):
+    guard = candidates.selection_only("hypothesis_set")
+    token = current_unit.set(unit)
+    try:
+        said = guard(ActionType(name=SELECT_SET, group=PROPOSE.group), {})
+        proposed = guard(ActionType(name=PROPOSE.name, group=PROPOSE.group), {})
+    finally:
+        current_unit.reset(token)
+    assert bool(said) is refused
+    assert proposed is None  # a hypothesis is proposed or revised in any task, the review's too
 
 
 def test_a_chosen_gap_with_no_card_is_proposed_from_the_pool_and_the_pinned_question():

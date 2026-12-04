@@ -127,6 +127,21 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         otherwise="The plan says no smallest effect that matters was set.",
         header="Margin",
     ),
+    "experiment_design.set_margin": Checkpoint(
+        idea=(
+            "A difference can be real and still too small to matter. The smallest effect of "
+            "interest is the size below which a reader would not act (Lakens, 2017)."
+        ),
+        decides="Set the smallest effect that matters of each hypothesis, as the agent's proposal.",
+        why="The result is read against that size. The agent grounds it in the scale of the "
+        "outcome, the field's convention or the literature, never in an estimate.",
+        if_approved="Each size is recorded as the agent's, with its reason, and the design is "
+        "built again. You read all of them at the lock and change any one there.",
+        risk="A size you would not choose reads a different verdict; change it at the lock, or say "
+        "you do not know and the result is read at each size the plan lists.",
+        otherwise="The plan says no smallest effect that matters was set.",
+        header="Margin",
+    ),
     "experiment_design.set_comparison": Checkpoint(
         idea=(
             "The sign of a difference between two groups depends on which group is subtracted "
@@ -196,7 +211,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The researcher answers; the agent acts on the answer with its tools, and the "
         "lock question shows the question and the answer.",
         risk="A question can lean on the agent's suggestion; it comes first and is marked, the "
-        "numbers it shows come from a release, and a stage has few such questions.",
+        "numbers it shows come from a release.",
         otherwise="The agent decides with its tools and says in the lock explanation what the "
         "researcher should decide.",
         header="Own question",
@@ -230,6 +245,22 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "result, and none replaces the plan's.",
         otherwise="The plan carries the comparison designs code adds.",
         header="Extra design",
+    ),
+    "experiment_design.set_forks": Checkpoint(
+        idea=(
+            "A result that holds under another reasonable design is sturdier than one that holds "
+            "under one design only."
+        ),
+        decides="Add, change or remove several comparison designs in one step, each with its "
+        "own result.",
+        why="It shows how much the result rests on one choice of the design, for every "
+        "hypothesis at once.",
+        if_approved="Each design is kept as set_fork keeps one; a design that is refused leaves "
+        "the others. The execution stage runs them beside the designs of the plan.",
+        risk="Many designs invite picking the one that agrees; each is in the plan before any "
+        "result, and none replaces the plan's.",
+        otherwise="The plan carries the comparison designs code adds.",
+        header="Extra designs",
     ),
     "experiment_design.try_adjustment": Checkpoint(
         idea=(

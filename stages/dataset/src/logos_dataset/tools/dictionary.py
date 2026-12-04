@@ -852,6 +852,7 @@ def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str
     new["reasons"] = {k: v for k, v in reasons.items() if v}
     if args.meaning is not None:
         new["key_confirmed"] = False  # a new meaning is confirmed again
+        new["key_assumed"] = False
     if args.measure is not None:
         new["measure_reason"] = args.reason.strip()
     if args.unit_quote:

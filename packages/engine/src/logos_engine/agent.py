@@ -180,8 +180,10 @@ class AgentLimits:
     #: progress.
     max_turns: int | None = 12
     max_tokens: int = 150_000
-    max_calls_per_turn: int = 8
-    max_result_chars: int = 12_000
+    #: An optional operational limit; tokens, context and time already bound the default run.
+    max_calls_per_turn: int | None = None
+    #: None when the tool itself paginates its records, including batched reads.
+    max_result_chars: int | None = 12_000
     #: Provider attempts of the whole task, retries included (None: only each call's own retry
     #: limit). A call is sent with no more attempts than are left.
     max_attempts: int | None = None
@@ -1423,7 +1425,7 @@ class _Agent[T: BaseModel]:
         started = time.monotonic()
         tool = self.by_name.get(call.name)
         cause, error, where = "", "", ""
-        if index >= self.limits.max_calls_per_turn:
+        if self.limits.max_calls_per_turn is not None and index >= self.limits.max_calls_per_turn:
             result, ok = (
                 {"error": f"at most {self.limits.max_calls_per_turn} calls per turn"},
                 False,
@@ -1535,7 +1537,13 @@ class _Agent[T: BaseModel]:
             summary=_short(result),
             observed=observed.values,
             chars=len(text),
-            content=self._shown(call, ok, rules.cap_result(text, self.limits.max_result_chars)),
+            content=self._shown(
+                call,
+                ok,
+                text
+                if self.limits.max_result_chars is None
+                else rules.cap_result(text, self.limits.max_result_chars),
+            ),
             latency_ms=round((time.monotonic() - started) * 1000),
         )
         self._write(record)
@@ -1592,7 +1600,10 @@ class _Agent[T: BaseModel]:
             or not tool.read_only
             or call.name == self.finish_name
             or self.text_answer
-            or index >= self.limits.max_calls_per_turn
+            or (
+                self.limits.max_calls_per_turn is not None
+                and index >= self.limits.max_calls_per_turn
+            )
         ):
             return None
         try:

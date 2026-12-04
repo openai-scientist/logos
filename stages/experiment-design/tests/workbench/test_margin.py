@@ -166,7 +166,8 @@ def test_the_plan_power_curve_uses_the_exposure_fit_after_refreshing_the_cohort(
         assert before["assumptions"]["r2_x_covariates"] == 0
         rules = mapping(ws, "decision_rules")
         put(
-            ws, "decision_rules",
+            ws,
+            "decision_rules",
             {**rules, "H1": {**rules["H1"], "sesoi_range": points, "power_curve": before}},
             Actor.code,
         )
@@ -187,3 +188,59 @@ def test_the_plan_power_curve_uses_the_exposure_fit_after_refreshing_the_cohort(
     assert curve["points"][0]["power"] == pytest.approx(expected)
     assert curve["points"][0]["power"] < before["points"][0]["power"]
     assert updated_curve["points"][0]["power"] > curve["points"][0]["power"]
+
+
+def test_the_agent_sets_every_margin_in_one_call_as_its_own_and_the_researcher_outranks_it(
+    tmp_path,
+):
+    from logos_engine.harness import Actor, bound_workspace
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.workbench import state
+    from logos_experiment_design.workspace import mapping
+    from tests.support import world
+
+    ctx, ws = world.world(tmp_path)
+    world.build(ctx, ws)
+    ids = [h["id"] for h in ws.get("hypotheses")]
+    copied = -0.2345
+    ws.put(
+        state.FIRST_ANSWERS,
+        {**(ws.get(state.FIRST_ANSWERS) or {}), "H1": {"estimate": copied}},
+        Actor.code,
+    )
+    # the size of the estimate the exploration rows gave is refused, for that entry only
+    out = world.call(
+        ctx,
+        ws,
+        "set_margin",
+        proposals=[
+            {"hypothesis_id": "H1", "source": "own", "value": abs(copied), "reason": "x" * 25}
+        ],
+    )
+    assert "exploration rows" in out["results"][0]["error"]
+    with bound_workspace(ws):
+        assert ledger.margin_in_force(ws, "H1") is None
+    proposals = [
+        {"hypothesis_id": hid, "source": "own", "value": 0.37, "reason": "a reader would act on it"}
+        for hid in ids
+    ]
+    out = world.call(ctx, ws, "set_margin", proposals=proposals)
+    assert [r["decided_by"] for r in out["results"]] == ["agent"] * len(ids)
+    assert ctx.asked == []  # no question was put to the researcher
+    with bound_workspace(ws):
+        rules = mapping(ws, "decision_rules")
+        for hid in ids:
+            held = ledger.margin_in_force(ws, hid)
+            assert held is not None and held.by == "agent" and held.reason
+            assert rules[hid]["sesoi_source_kind"] == "agent"
+            assert rules[hid]["sesoi_state"] == "not_asked"  # no answer of theirs stands
+            assert not [g for g in state.gaps_of(ws) if g["kind"] == "sesoi_not_set"]
+    # the researcher's answer outranks the proposal and a later proposal leaves it
+    world.margin(ctx, ws, "H1", "1")
+    again = world.call(ctx, ws, "set_margin", proposals=proposals[:1])
+    assert again["results"][0]["kept"] == "the researcher's answer"
+    with bound_workspace(ws):
+        held = ledger.margin_in_force(ws, "H1")
+        assert held is not None and held.by == "researcher" and held.value == 1.0
+        assert mapping(ws, "decision_rules")["H1"]["sesoi_source_kind"] == "researcher"

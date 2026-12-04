@@ -99,6 +99,10 @@ def _transform_words(item: dict[str, Any]) -> str:
     )
     if item.get("levels"):
         text += t("transform_levels", levels=", ".join(item["levels"]))
+    if scores := item.get("scores"):
+        text += t(
+            "transform_levels", levels=", ".join(f"{label} = {v:g}" for label, v in scores.items())
+        )
     if item.get("into"):
         text += t("transform_into", into=item["into"])
     return text
@@ -269,7 +273,9 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
         *(
             [
                 t(
-                    "d_unconfirmed_convention"
+                    "d_unconfirmed_agent"
+                    if rule.get("sesoi_source_kind") == "agent"
+                    else "d_unconfirmed_convention"
                     if rule.get("sesoi_source_kind") == "convention"
                     else "d_unconfirmed_scale",
                     v=fmt(rule.get("sesoi")),
@@ -750,7 +756,7 @@ def _render_sap(plan: AnalysisPlan) -> str:
     rows: list[list[Any]] = []
     for item in _hypotheses(plan):
         diagnosis = _diagnosis(plan, item["id"]) or {}
-        split = diagnosis.get("split") or {}
+        split = diagnosis.get("split") or plan.design_diagnosis.get("split") or {}
         rows.append(
             [
                 item["id"],

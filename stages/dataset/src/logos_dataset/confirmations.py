@@ -27,6 +27,7 @@ from logos_contract.handoff_dataset import TIME_TIERS, Claim, Confirmation, Meas
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
 from logos_engine.answering import under_answer
+from logos_engine.ask_text import with_background
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
@@ -136,6 +137,7 @@ def key_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and meaning
             and row.get("source_marks", {}).get("meaning") == "model"
             and not row.get("key_confirmed")
+            and not row.get("key_assumed")
         ):
             found.append(
                 {
@@ -344,6 +346,47 @@ def _finish_card(ws: Workspace, left: list[dict[str, Any]], answer: Any, now: st
             for item in left:
                 _apply(ws, item, answer)
             _record(ws, left, now, earlier=False, answer=answer)
+    elif answer.option_id == KEEP_ALL and answer.by == "agent":
+        # an auto run published "Keep all" as an assumption: the stage follows it, and says it is
+        # the run's assumption, not an answer of the researcher
+        for item in left:
+            _assume(ws, item)
+        _note_assumed(ws, left, now)
+
+
+def _assume(ws: Workspace, item: dict[str, Any]) -> None:
+    """What an assumed "keep" does for one suggestion: the reading stands in the stage's own state
+    and stays marked as not confirmed. Nothing is written in the researcher's name, and no value of
+    the table changes."""
+    if item["kind"] == "na_word":
+        held = next(
+            (
+                a
+                for a, cols in words.open_words(ws)
+                if a["levels"] == [item["answer"]["word"]] and item["column"] in cols
+            ),
+            None,
+        )
+        if held is not None:
+            words.close_columns(ws, held, [item["column"]], confirmed=False)
+    elif item["kind"] == "key_meaning":
+        rows = [
+            {**row, "key_assumed": True} if row["column"] == item["column"] else row
+            for row in dictionary_of(ws)
+        ]
+        put(ws, "dictionary", rows, Actor.code)
+    else:
+        orders.assume(ws, item["column"])
+
+
+def _note_assumed(ws: Workspace, items: list[dict[str, Any]], at: str) -> None:
+    """Keep the readings an auto run assumed apart from the answers of the researcher: a later run
+    on the same file never reuses them as an answer."""
+    held = recorded(ws)
+    new = [
+        {"kind": i["kind"], "column": i["column"], "answer": i["answer"], "at": at} for i in items
+    ]
+    put(ws, OBJECT, {**held, "assumed": [*held.get("assumed", []), *new]}, Actor.code)
 
 
 @dataclass
@@ -376,7 +419,7 @@ def apply_early(ws: Workspace, early: Early) -> None:
     """Write what ``ask_early`` gathered: the reused answers, then each card as it was answered."""
     if not early.reused and not early.cards:
         return
-    kept = any(a.option_id == KEEP_ALL and a.by == "researcher" for _, a in early.cards)
+    kept = any(a.option_id == KEEP_ALL and a.by in ("researcher", "agent") for _, a in early.cards)
     if early.reused or kept:
         # an answer applied here changes what a screening reads; a card left to its own question
         # writes only that it was asked, which no screening reads
@@ -403,6 +446,11 @@ def lines(ws: Workspace) -> list[str]:
         run = f" (run {a.from_run_id})" if a.from_run_id else ""
         where = f"confirmed at an earlier run on the same file{run}, {a.at}" if a.earlier else a.at
         out.append(f"- {a.kind.replace('_', ' ')} of {a.column}: {where}")
+    out += [
+        f"- {a['kind'].replace('_', ' ')} of {a['column']}: kept as an assumption of an auto run, "
+        f"{a['at']}; the researcher has not confirmed it"
+        for a in recorded(ws).get("assumed", [])
+    ]
     return out
 
 
@@ -432,9 +480,12 @@ def confirmed_orders(ws: Workspace) -> dict[str, list[str]]:
     coded = {
         column: [x["label"] for x in entry["labels"]]
         for column, entry in orders.encodings(ws).items()
-        if entry["status"] == "confirmed"
+        if orders.in_force(entry)
     }
     found = dict(coded)  # a coding confirmed with no record of the answer still counts
+    for a in recorded(ws).get("assumed", []):  # an auto run kept this order as an assumption
+        if a["kind"] == ORDER_KIND:
+            found[a["column"]] = list(a["answer"]["labels"])
     for a in recorded(ws)["answers"]:  # in the order they were given
         column, answer = a["column"], a["answer"]
         if a["kind"] == "order_coding" and column in coded:
@@ -563,6 +614,14 @@ def ask_orders(ctx: Any, ws: Workspace) -> None:
                 # an agent's answer in an auto run was assumed by the engine itself
                 why = "the researcher is away" if answer is None else "the answer named no order"
                 ctx.assume(question, [o.label for o in options], options[1].label, why)
+            elif kept is None and answer.option_id == ORDER_YES:
+                # an auto run published "Yes, in this order" as its assumption: the order stands
+                # as the run's, marked as not confirmed
+                _note_assumed(
+                    ws,
+                    [{"kind": ORDER_KIND, "column": column, "answer": {"labels": labels}}],
+                    at,
+                )
         held = recorded(ws)
         asked = [*held["asked"], f"{ORDER_KIND}:{column}"]
         put(ws, OBJECT, {**held, "asked": asked}, Actor.code)
@@ -1121,6 +1180,14 @@ _TIME_WHY = (
     "only you know how and when each column was recorded; the design stage reads your "
     "answer instead of asking each column again"
 )
+_RELATIVE_ASK = "When were these columns recorded relative to each reference?"
+_RELATIVE_FORMAT = (
+    "Use Other to enter one line per comparison: column: before, concurrent, after or unknown."
+)
+_RELATIVE_FORMAT_GROUPED = (
+    "Use Other to enter one line per comparison: column @ reference: before, concurrent, "
+    "after or unknown."
+)
 _TIME_ACCEPT_LABEL = "Accept all"
 _TIME_ACCEPT_WHAT = "Every time shown is confirmed as yours at once."
 _TIME_LEAVE_LABEL = "Leave them as proposals"
@@ -1129,6 +1196,15 @@ _TIME_LEAVE_WHAT = "Nothing is confirmed; the design stage asks only the columns
 add_words(
     "vi",
     phrases={
+        _RELATIVE_ASK: "Các cột dưới đây được ghi lúc nào so với từng cột mốc?",
+        _RELATIVE_FORMAT: (
+            "Chọn Khác và nhập mỗi so sánh trên một dòng theo mẫu cột: trước, cùng lúc, sau "
+            "hoặc chưa rõ."
+        ),
+        _RELATIVE_FORMAT_GROUPED: (
+            "Chọn Khác và nhập mỗi so sánh trên một dòng theo mẫu cột @ cột_mốc: trước, cùng "
+            "lúc, sau hoặc chưa rõ."
+        ),
         _OWED_OPTIONS["after"][0]: "Sau yếu tố nghiên cứu",
         _OWED_OPTIONS["before"][0]: "Trước yếu tố nghiên cứu",
         _OWED_OPTIONS["after"][1]: "Xác nhận thời điểm của kết quả là của bạn.",
@@ -1145,6 +1221,8 @@ add_words(
         _TIME_ACCEPT_LABEL: "Chấp nhận tất cả",
         _TIME_ACCEPT_WHAT: "Mọi thời điểm được nêu đều được xác nhận là của bạn cùng một lúc.",
         _TIME_LEAVE_LABEL: "Giữ làm đề xuất",
+        "Timing unknown": "Chưa rõ thời điểm",
+        "Need the source documentation": "Cần tài liệu nguồn",
         _TIME_LEAVE_WHAT: (
             "Không xác nhận gì; giai đoạn thiết kế chỉ hỏi các cột mà kế hoạch của nó cần."
         ),
@@ -1276,81 +1354,103 @@ def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
 def ask_measurement_timing(
     ctx: RunContext,
     ws: Workspace,
-    reference: str,
-    columns: dict[str, Claim],
+    comparisons: dict[str, dict[str, Claim]],
     said: str,
-) -> MeasurementTiming:
-    """Keep a timing question anchored to its own comparison while the research question is open."""
+) -> list[MeasurementTiming]:
+    """Ask the outstanding comparisons together and store each relative to its reference."""
     held = [MeasurementTiming.model_validate(item) for item in ws.get(MEASUREMENT_TIMING) or []]
     present = policy_for(ctx.request).presence is not Presence.away
-    for prior in reversed(held):
-        if (
-            prior.reference == reference
-            and prior.columns.keys() == columns.keys()
-            and prior.question == said
-            and (prior.asked or not present)
-            and all(c.status == "unknown" or c == prior.columns[n] for n, c in columns.items())
-        ):
-            return prior
+    found: dict[str, MeasurementTiming] = {}
+    for reference, columns in comparisons.items():
+        for prior in reversed(held):
+            if (
+                prior.reference == reference
+                and columns.keys() <= prior.columns.keys()
+                and (prior.asked or not present)
+                and all(c.status == "unknown" or c == prior.columns[n] for n, c in columns.items())
+            ):
+                found[reference] = prior
+                break
+    pending = {ref: cols for ref, cols in comparisons.items() if ref not in found}
+    if not pending:
+        return [found[ref] for ref in comparisons]
 
+    grouped = len(pending) > 1
+    names = {
+        (f"{column} @ {reference}" if grouped else column): (reference, column)
+        for reference, columns in pending.items()
+        for column in columns
+    }
     answer = None
     if present:
+        pairs = "\n".join(
+            f"- {reference}: {', '.join(columns)}" for reference, columns in pending.items()
+        )
         prompt = (
-            f"When were {', '.join(columns)} recorded relative to "
-            f"{reference}? Use Other to enter one line per column: column: before, concurrent, "
-            "after or unknown."
+            f"{_RELATIVE_ASK}\n{pairs}\n{_RELATIVE_FORMAT_GROUPED if grouped else _RELATIVE_FORMAT}"
         )
         options = [
             AskOption(id="timing_unknown", label="Timing unknown"),
             AskOption(id="timing_needs_documentation", label="Need the source documentation"),
         ]
         evidence = "\n".join(
-            f'{name}: "{claim.evidence.quote}" ({claim.evidence.locator})'
-            for name, claim in columns.items()
-            if claim.evidence is not None
+            f'{name}: "{evidence.quote}" ({evidence.locator})'
+            for name, (reference, column) in names.items()
+            if (evidence := pending[reference][column].evidence) is not None
         )
         background = "\n".join(part for part in (prompt, evidence) if part)
-        answer = ctx.ask(
-            agent_question(said, background)
+        question = (
+            with_background("\n\n".join(filter(None, (prompt, said))), evidence)
+            if grouped
+            else agent_question(said, background)
             if said
             else agent_question(prompt, evidence)
             if evidence
-            else prompt,
+            else prompt
+        )
+        answer = ctx.ask(
+            question,
             options,
             options[0].id,
             _TIME_WHY,
             header=TIME_HEADER,
             action=TIME_ACTION,
             counted=False,
-            **agent_words(ws, said, background),
+            **({"preserve_prompt": True} if grouped else agent_words(ws, said, background)),
         )
     answers = {}
     if answer is not None and answer.by == "researcher":
-        answers, echoes = _typed_times(answer.text, set(columns))
+        answers, echoes = _typed_times(answer.text, set(names))
         for line in echoes:
             ws.note_decided(line)
         if answer.option_id == "timing_unknown":
-            answers = dict.fromkeys(columns, "unknown")
+            answers = dict.fromkeys(names, "unknown")
+    updated = {reference: dict(columns) for reference, columns in pending.items()}
     for name, tier in answers.items():
-        columns[name] = (
+        reference, column = names[name]
+        updated[reference][column] = (
             Claim(source="researcher", status="unknown")
             if tier == "unknown"
             else Claim(source="researcher", status="confirmed", value=tier)
         )
     ref = answer.ref("timing") if answer is not None and answers else None
-    timing = MeasurementTiming(
-        reference=reference,
-        columns=columns,
-        asked=answer is not None and (answer.by == "researcher" or bool(answer.gate_id)),
-        question=said,
-        answer_ref=ref,
-    )
-    entries = [item.model_dump(mode="json") for item in [*held, timing]]
+    timings = [
+        MeasurementTiming(
+            reference=reference,
+            columns=columns,
+            asked=answer is not None and (answer.by == "researcher" or bool(answer.gate_id)),
+            question=said,
+            answer_ref=ref,
+        )
+        for reference, columns in updated.items()
+    ]
+    entries = [item.model_dump(mode="json") for item in [*held, *timings]]
     if ref:
         put(ws, MEASUREMENT_TIMING, entries, Actor.user, answer_ref=ref)
     else:
         put(ws, MEASUREMENT_TIMING, entries, Actor.agent)
-    return timing
+    found.update((timing.reference, timing) for timing in timings)
+    return [found[ref] for ref in comparisons]
 
 
 def ask_timing(ctx: Any, ws: Workspace, said: str = "", chosen: tuple[str, ...] = ()) -> None:

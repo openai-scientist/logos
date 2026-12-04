@@ -742,7 +742,13 @@ def _entry(
     """One hypothesis of the set; its prediction, mechanism and confounders are the records in
     force."""
     variables = h["variables"]
-    columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
+    stratifiers = list(variables.get("stratifiers") or [])
+    columns = [
+        *variables["exposure"],
+        *variables["outcome"],
+        *variables["covariates"],
+        *stratifiers,
+    ]
     cited = [c for c in cards if c["card_id"] in h["card_ids"]]
     prediction = ledger.value_of(records, DIRECTION, h["id"], h["prediction"])
     return HypothesisEntry(
@@ -757,6 +763,7 @@ def _entry(
         exposure=list(variables["exposure"]),
         outcome=list(variables["outcome"]),
         covariates=list(variables["covariates"]),
+        stratifiers=stratifiers,
         prediction=prediction,
         constructs=[c["concept"] for c in h["constructs"]],
         construct_fit=[dict(c) for c in h["constructs"]] or None,

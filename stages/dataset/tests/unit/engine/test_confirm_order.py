@@ -121,13 +121,20 @@ def test_a_proposed_order_that_decides_a_ceiling_is_asked_and_a_confirmed_order_
     assert any("column order of PayBand" in line for line in confirmations.lines(ws))
 
 
-def test_an_answer_an_agent_gave_in_an_auto_run_confirms_nothing(state):
+def test_an_order_an_agent_assumed_in_an_auto_run_stands_as_its_own_not_the_researchers(state):
     ctx, ws = state
     ctx.ask = Researcher(confirmations.ORDER_YES, by="agent")
     confirmations.settle(ctx, ws)
     confirmations.settle(ctx, ws)
-    assert len(ctx.ask.cards) == 1  # asked once even though nothing was confirmed
-    assert confirmations.confirmed_orders(ws) == {} and _ceiling(ws) == "descriptive"
+    assert len(ctx.ask.cards) == 1  # asked once
+    assert confirmations.confirmed_orders(ws) == {"PayBand": BRACKETS}
+    assert _ceiling(ws) == "association"
+    # no answer of the researcher is recorded; the order is kept apart as the run's assumption
+    snapshot = handoff.build_snapshot(ws)
+    assert snapshot.confirmations == []
+    assert next(r["measure"] for r in snapshot.dictionary if r["column"] == "PayBand") == "ordinal"
+    (assumed,) = confirmations.recorded(ws)["assumed"]
+    assert (assumed["kind"], assumed["column"]) == ("column_order", "PayBand")
 
 
 def test_a_researcher_who_is_away_is_not_asked_and_the_labels_stay_unordered(state):

@@ -656,4 +656,42 @@ def test_an_open_order_of_an_exposure_and_its_outcome_is_asked_as_a_line_of_the_
     result = call(ctx, ws, "confirm_timing")
 
     assert "error" not in result, result
-    assert any("RemoteWork before JobSat" in str(question) for question in ctx.asked)
+    assert any("RemoteWork" in str(q) and "JobSat" in str(q) for q in ctx.asked)
+
+
+def test_an_order_the_researcher_told_the_data_stage_they_cannot_tell_is_not_asked_again(at_timing):
+    """The data stage asked the order of the pair against a reference and the researcher answered
+    "unknown": the timeline of the hand-off holds it, so the design stage lists the order as a
+    stated limit and puts no line for it."""
+    from logos_engine.harness import bound_workspace
+
+    from logos_experiment_design.timing import (
+        cannot_place_orders,
+        open_orders,
+        order_key,
+        ranked_columns,
+    )
+    from logos_experiment_design.workspace import hypothesis_of
+
+    ctx, ws = at_timing
+    with bound_workspace(ws):
+        hypothesis = hypothesis_of(ws, "H1")
+        exposure, outcome = hypothesis["exposure"][0], hypothesis["outcome"][0]
+    line = order_key(exposure, outcome)
+    world.open_timeline(ws, exposure, outcome)
+    with bound_workspace(ws):
+        # positive control: with no answer of the data stage the order is a line of the question
+        assert line in {item.column for item in ranked_columns(ws)}
+
+    told = {"source": "researcher", "status": "unknown"}
+    inquiry = {"reference": exposure, "columns": {outcome: told}, "asked": True}
+
+    def hold(snapshot):
+        timeline = {**snapshot["timeline"], "measurement_timing": [inquiry]}
+        return {**snapshot, "timeline": timeline}
+
+    ws.update("snapshot", hold, Actor.code)
+    with bound_workspace(ws):
+        assert line in cannot_place_orders(ws)
+        assert line in {item.column for item in open_orders(ws)}  # still open: a stated limit
+        assert line not in {item.column for item in ranked_columns(ws)}

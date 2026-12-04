@@ -334,6 +334,7 @@ class ActionPipeline:
         answer: Answer | None = None,
         options: Sequence[AskOption] | None = None,
         data: dict[str, Any] | None = None,
+        preserve_prompt: bool = False,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
@@ -407,7 +408,7 @@ class ActionPipeline:
                 question = self._question(
                     action, args, text, asking=True, notes=notes, options=shown
                 )
-                if header and self._reword is not None:
+                if header and self._reword is not None and not preserve_prompt:
                     worded, shown = await self._reword(question, shown, header)
                     if worded != question:
                         self._reworded[action.name] = question
@@ -433,6 +434,7 @@ class ActionPipeline:
                     **({"header": header} if header else {}),
                     **({"data": data} if data else {}),
                     **({"yours": True} if self._yours(action) else {}),
+                    **({"preserve_prompt": True} if preserve_prompt else {}),
                     action=action.name,
                 )
             finally:

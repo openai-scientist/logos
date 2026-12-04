@@ -504,6 +504,7 @@ class RunContext:
         self._asker: Asker | None = None
         self._presenter: Presenter = AsWritten()
         self._own_columns: Callable[[], list[str]] | None = None
+        self._ask_context: Callable[[], dict[str, Any]] | None = None
         self._ask_close: Callable[[], None] | None = None
         #: The id of the gate the last answered ask was put through; the runner sets it.
         self.last_gate_id = ""
@@ -559,6 +560,15 @@ class RunContext:
         """Harness steps: where a stage that builds the data's description reads the column names
         it holds in its own workspace, which no input of the run carries."""
         self._own_columns = names
+
+    def bind_ask_context(self, context: Callable[[], dict[str, Any]] | None) -> None:
+        """Harness steps: where the answer to a question the researcher types at a gate reads what
+        the stage holds beyond that one question (its plan and its hypotheses)."""
+        self._ask_context = context
+
+    def ask_context(self) -> dict[str, Any]:
+        """The plan and hypotheses the stage binds; empty when it binds none."""
+        return {} if self._ask_context is None else dict(self._ask_context())
 
     def own_columns(self) -> list[str]:
         """The column names the stage holds in its workspace; empty when it binds none."""
@@ -1094,6 +1104,7 @@ class RunContext:
         yours: bool = False,
         held: Sequence[str] | None = None,
         as_written: bool = False,
+        preserve_prompt: bool = False,
         cite_ids: Collection[str] = (),
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
@@ -1111,6 +1122,7 @@ class RunContext:
                 yours=yours,
                 held=held,
                 as_written=as_written,
+                preserve_prompt=preserve_prompt,
                 cite_ids=cite_ids,
             )
         )
@@ -1160,6 +1172,7 @@ class RunContext:
         yours: bool = False,
         held: Sequence[str] | None = None,
         as_written: bool = False,
+        preserve_prompt: bool = False,
         cite_ids: Collection[str] = (),
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
@@ -1173,6 +1186,9 @@ class RunContext:
         ``header`` is a short topic label the researcher sees above the question; ``data`` is
         what the gate carries beside the words (``Gate.data``); ``action`` names what the
         question decides (``Gate.action``).
+
+        ``preserve_prompt`` keeps every line of a code-built review visible. Only catalog
+        translations apply, with no model rewrite or display length limit.
 
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
@@ -1243,6 +1259,7 @@ class RunContext:
                         action,
                         yours,
                         as_written,
+                        preserve_prompt,
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
@@ -1288,6 +1305,7 @@ class RunContext:
         action: str = "",
         yours: bool = False,
         as_written: bool = False,
+        preserve_prompt: bool = False,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -1312,17 +1330,22 @@ class RunContext:
         # the writer of the prompt reads the background and the agent's own reason; neither is
         # shown, both stay in the event and the stored question
         # words the agent wrote in the run's language go out as written: nothing rewrites them
+        presenter = self._presenter
+        if preserve_prompt:
+            from .i18n import presenter_for  # noqa: PLC0415 - i18n imports the context types
+
+            presenter = presenter_for(self.language)
         shown = (
             Shown(body, [*options, OTHER_OPTION], header)
             if as_written
-            else await self._presenter.present(
+            else await presenter.present(
                 self, body, options, "\n".join(x for x in (background, why) if x), header
             )
         )
         more = self._engine_key not in NO_ASK_MORE
         reply = ""
         for round_ in range(ASK_MORE_ROUNDS + 1):
-            prompt = self._prompt_of(shown.prompt, yours, reply)
+            prompt = self._prompt_of(shown.prompt, yours, reply, preserve_prompt=preserve_prompt)
             # the option that types an answer also takes a question: it says so
             offered = [self._typing(o) if more else o for o in shown.options]
             given = await self._asker(
@@ -1369,7 +1392,9 @@ class RunContext:
             update={"label": gate(TYPE_OR_ASK_LABEL), "description": gate(TYPE_OR_ASK_DOES)}
         )
 
-    def _prompt_of(self, prompt: str, yours: bool, reply: str) -> str:
+    def _prompt_of(
+        self, prompt: str, yours: bool, reply: str, *, preserve_prompt: bool = False
+    ) -> str:
         """What the gate shows: the prompt within ``ASK_MAX_CHARS``, the mark of a decision that is
         the researcher's alone, and the answer to the question they just asked."""
         gate = self._presenter.gate
@@ -1377,7 +1402,11 @@ class RunContext:
         if reply:
             tail.append(reply)
         room = ASK_MAX_CHARS - sum(len(x) + 2 for x in tail)
-        head = capped(without_repeated_why(prompt), room, gate(IN_REPORT))
+        head = (
+            prompt
+            if preserve_prompt
+            else capped(without_repeated_why(prompt), room, gate(IN_REPORT))
+        )
         return "\n\n".join([head, *tail])
 
     async def _answer_more(

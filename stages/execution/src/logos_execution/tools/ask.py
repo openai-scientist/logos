@@ -80,6 +80,25 @@ def _problems(ws: Workspace, args: AskArgs) -> list[str]:
     return found
 
 
+def _plain(value: Any) -> bool:
+    return isinstance(value, str | int | float | bool) or (
+        isinstance(value, list) and all(isinstance(x, str) for x in value)
+    )
+
+
+def ask_context(ws: Workspace) -> dict[str, Any]:
+    """What an answer to a question the researcher types at a gate may read besides the question:
+    every hypothesis of the locked plan with the facts it states (its id, statement, method and
+    design columns), not only the one asked."""
+    plan = ws.get("plan") or {}
+    return {
+        "hypotheses": [
+            {k: v for k, v in h.items() if v not in (None, "", []) and _plain(v)}
+            for h in plan.get("hypotheses") or []
+        ]
+    }
+
+
 def ask_researcher_tool(ws: Workspace) -> Tool[Any]:
     def run(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
         if problems := _problems(ws, args):

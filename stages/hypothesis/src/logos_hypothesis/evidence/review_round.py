@@ -40,6 +40,7 @@ from logos_hypothesis.evidence.evidence_map import (
     thin_cells,
 )
 from logos_hypothesis.evidence.models import REVIEW_LIMIT, kept_for
+from logos_hypothesis.evidence.round_synthesis import round_synthesis
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
 from logos_hypothesis.evidence.search import RunSearchArgs, _run_search
 from logos_hypothesis.literature.models import LiteraturePort
@@ -75,6 +76,12 @@ class ReviewRoundArgs(BaseModel):
         min_length=1,
         description="Why this round: what the last round or the evidence map showed, in a plain "
         "sentence with no number.",
+    )
+    serves: list[str] = Field(
+        default_factory=list,
+        description="What this round is for: the ids of the hypotheses it could support, refute "
+        "or adjust (H1), or a mechanism or rival in words when it explores outside the "
+        "hypotheses you hold. The result then says what changed for each hypothesis.",
     )
     priority: list[str] = Field(
         default_factory=list,
@@ -142,6 +149,7 @@ def _cut_short(
     why: str,
     args: ReviewRoundArgs,
     before: dict[str, set[str]],
+    cards_before: set[str] | None = None,
 ) -> dict[str, Any]:
     """The result of a round that stopped before its cards and appraisals were done: what is
     stored stays, and the limit is recorded for the stage to state."""
@@ -180,6 +188,7 @@ def _cut_short(
         "next": "If more reading would change a hypothesis, use extract or deep with a reason "
         "for each record. The unfinished reading is recorded as a limit.",
         "cell_yield": cell_yield(ws, before),
+        "synthesis": round_synthesis(ws, before, cards_before or set(), args.serves),
     }
 
 
@@ -291,8 +300,9 @@ def _review_round(
             for s in ws.get("screening") or []
             if s["include"]
         }
+        cards_before = {c["card_id"] for c in ws.get("cards") or []}
         try:
-            return await review(ctx, args, before)
+            return await review(ctx, args, before, cards_before)
         except (BudgetExhausted, StageCapReached) as stop:
             # the run's token budget ended the round: what it stored stays, and the stage states
             # that the reading was cut short, so the limit is not lost when the stage ends
@@ -306,12 +316,17 @@ def _review_round(
                     else {}
                 )
                 _cut_short(
-                    ws, done, f"the token budget ran out ({type(stop).__name__})", args, before
+                    ws,
+                    done,
+                    f"the token budget ran out ({type(stop).__name__})",
+                    args,
+                    before,
+                    cards_before,
                 )
             raise
 
     async def review(
-        ctx: RunContext, args: ReviewRoundArgs, before: dict[str, set[str]]
+        ctx: RunContext, args: ReviewRoundArgs, before: dict[str, set[str]], cards_before: set[str]
     ) -> dict[str, Any]:
         ws = current_workspace()
         protocol = ws.get("protocol")
@@ -331,7 +346,7 @@ def _review_round(
 
         if args.queries or not ws.get("search_log"):
             if why := _room():
-                return _cut_short(ws, done, why, args, before)
+                return _cut_short(ws, done, why, args, before, cards_before)
             found = await search(
                 ctx, RunSearchArgs(queries=args.queries or protocol["search_strings"])
             )
@@ -351,7 +366,7 @@ def _review_round(
 
         screen_now = args.screen is not None or screening_pending(ws)
         if (screen_now or args.backlog) and (why := _room()):
-            return _cut_short(ws, done, why, args, before)
+            return _cut_short(ws, done, why, args, before, cards_before)
         if screen_now:
             found = await _screen(ctx, ScreenArgs(), literature, selected=args.screen)
             if stop := halted("screening", found):
@@ -445,7 +460,7 @@ def _review_round(
                 "failed_cards": sum(len(f["card_ids"]) for f in failed_batches),
             }
         if cut:
-            return _cut_short(ws, done, cut, args, before)
+            return _cut_short(ws, done, cut, args, before, cards_before)
         if ws.get(REVIEW_LIMIT):
             ws.put(REVIEW_LIMIT, {}, Actor.code)
 
@@ -459,8 +474,16 @@ def _review_round(
             **done,
             "prisma": ws.get("prisma"),
             "cell_yield": cell_yield(ws, before),
+            "synthesis": round_synthesis(ws, before, cards_before, args.serves),
             "included_without_card": len(records_without_card(ws)),
         }
+        if not ws.get("hypotheses"):
+            result["next"] = (
+                "Use propose_hypothesis for a provisional direction, mechanism or rival grounded "
+                "in the question, table evidence or cards you hold. Use basis question or theory "
+                "while the map and gap choice are open. Use the draft to decide which records "
+                "or search could change it."
+            )
         if current:
             result["map"] = [
                 {"exposure": c["exposure"], "outcome": c["outcome"], "studies": c["study_count"]}
@@ -495,13 +518,18 @@ def review_tools(
         "term for a concept is a protocol amendment you write and lock first, and each query "
         "runs once per source. The result holds counts and coverage gaps; it "
         "never leaves a round half done without saying where it stopped. Once the evidence map "
-        "has its outcome_sides, the round rebuilds the map. You choose the queries of "
-        "the next round, and when the review has enough or "
-        "cannot get more. Give priority, record ids you choose, to have those records read first "
+        "has its outcome_sides, the round rebuilds the map. Use the first synthesis to draft "
+        "hypotheses with propose_hypothesis. Choose further queries or readings for what they "
+        "could change. Give priority, record ids you choose, to have those records read first "
         "when the stage budget may cut the reading short. Use extract or deep with a kind and a "
         "reason for each card. Use screen to read a focused subset when more screening could "
         "change a direction, mechanism, rival or strength of a hypothesis. Unscreened and "
-        "unextracted records remain available and are counted in the hand-off.",
+        "unextracted records remain available and are counted in the hand-off. Name in serves the "
+        "hypotheses or the mechanism the round is for. The result holds a synthesis: per cell "
+        "the studies, their directions and mechanisms and the records the round kept, and per "
+        "hypothesis the new cards on its cell and columns with their directions and its rivals, "
+        "so you read what changed and not the raw screening; read_object with keys gives any "
+        "card or record in full.",
         ReviewRoundArgs,
         _review_round(literature, stopping),
         mutates=True,

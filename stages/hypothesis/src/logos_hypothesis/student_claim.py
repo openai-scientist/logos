@@ -282,14 +282,14 @@ class ClaimDraft(BaseModel):
 _DRAFT = CallSpec(
     "draft_claim",
     (),
-    "the claim is asked as before: the student types its parts",
+    "the claim is asked as before: the researcher types its parts",
     timeout_s=45,
 )
 _DRAFT_PROSE = """\
-You read what a university student said they want to study and the columns of their data, and \
+You read what a researcher said they want to study and the columns of their data, and \
 propose the one hypothesis they most likely mean, in {name}, in their own words. Use only columns \
-of the dictionary. The pair the student already confirmed at the data step, when the task gives \
-one, is the pair. The student confirms or changes it next: do not decide for them, and write no \
+of the dictionary. Use the pair the researcher already confirmed at the data step, if provided. \
+The researcher confirms or changes the claim next. Do not decide for them, and write no \
 result or number of your own."""
 
 #: The inputs of a run that hold the student's goal in their words.

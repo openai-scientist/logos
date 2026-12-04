@@ -10,13 +10,14 @@ a limit the plan states, not a defect to remove."""
 from __future__ import annotations
 
 from logos_contract.handoff_decisions import MARGIN
+from logos_engine import carried
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
-from logos_experiment_design.workbench import choices, facts
+from logos_experiment_design.workbench import choices, context, facts
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workspace import exploring
+from logos_experiment_design.workspace import exploring, mapping
 
 #: The most gap lines a task shows; the object "workbench_gaps" holds them all.
 _SHOWN = 12
@@ -30,11 +31,12 @@ Weigh, for each hypothesis, and act where it helps this question:
 - what the design adjusts for and why, and what stays unadjusted;
 - what could explain the relation instead: a negative control, a comparison design of your own;
 - what would show the design is wrong;
-- the form of the exposure: a level code read as a number is one slope per level.
+- the form of the exposure: a level code read as a number is one slope per level;
+- the smallest effect that matters: propose it for every hypothesis with set_margin.
 An open gap is a limit the plan states, not a defect to remove: act on the ones worth it and say \
 why you leave the others. When a part stays as code built it after you weighed another, record \
 that with keep_design. When a decision is the researcher's and no tool of yours asks it, put your \
-own question with ask_researcher; a stage has few of them. If your tools cannot finish, call \
+own question with ask_researcher. If your tools cannot finish, call \
 cannot_repair with the reason, then finish."""
 
 
@@ -68,7 +70,7 @@ def _open(ws: Workspace) -> dict[str, str]:
                 found[f"margin {hid}"] = f"the threshold question for {hid} has no answer yet"
             else:
                 found[f"margin {hid}"] = (
-                    f"nobody asked about a practical threshold for {hid} (ask_margin asks)"
+                    f"no smallest effect that matters is set for {hid} (set_margin proposes it)"
                 )
         if gap["kind"] == "population_not_filtered" and (
             unmet := choices.not_filtered(ws, gap["field"])
@@ -123,11 +125,11 @@ changes the answer, compare the candidate causes on the same eligible rows where
 Use timing and measurement to distinguish common causes from consequences, and carry material \
 uncertainties about support or coding into the design. Explain what would settle an open rival.
 
-Use the records to propose a grounded direction. Ask for missing facts or practical thresholds \
-that matter in words the researcher can answer before seeing estimates. An unknown threshold \
-stays unset. Explain the design and its strongest limit before asking the researcher to lock. \
-If the design is ready, you can finish and code puts the lock question. If it cannot be built, \
-call cannot_repair with the reason, then finish."""
+Use the records to propose a grounded direction. Propose the smallest effect that matters of \
+every hypothesis yourself with set_margin, before any estimate is shared; ask the researcher only \
+a fact you cannot know that would change the analysis. Explain the design and its strongest limit \
+before asking the researcher to lock. If the design is ready, you can finish and code puts the \
+lock question. If it cannot be built, call cannot_repair with the reason, then finish."""
 
 
 DESIGN_TASK = """\
@@ -153,4 +155,12 @@ def lock_task(ws: Workspace) -> str:
     lines = open_lines(ws)
     task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
     open_now = "\n".join(lines) if lines else "- nothing"
-    return facts.head(ws) + task + "\nWhat is open now:\n" + open_now + "\n"
+    return (
+        carried.block(mapping(ws, "snapshot"), ws.ctx.language)
+        + facts.head(ws)
+        + context.head(ws)
+        + task
+        + "\nWhat is open now:\n"
+        + open_now
+        + "\n"
+    )

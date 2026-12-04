@@ -21,6 +21,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.questions import owed
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import earlier, gaps, hypotheses, ledger, snapshot_view, time_order
@@ -79,7 +80,8 @@ _REASON_CHARS = 400
 class ProposeArgs(BaseModel):
     ids: list[str] = Field(
         default_factory=list,
-        description="The ids of the gaps you propose, from the ranked gaps. May be "
+        description="The ids of the gaps you propose, from the ranked gaps of the object "
+        "gap_candidates (its ranked list, G1 first). May be "
         "empty only when every gap is kept whatever you say (the student's own claim).",
     )
     reason: str = Field(
@@ -301,6 +303,16 @@ async def _decide(
         # and the researcher can still name it with the ids
         options = [_PROPOSED, *(o for o in options if not (asked and o.id == TOP))]
         recommended, default = PROPOSAL, list(proposal[0])
+    if owed(ctx) and ws is not None:
+        # nothing here is a fact only the researcher knows or one of their own decisions: the
+        # agent's proposal stands as the agent's, with its reason, and they can change it in the
+        # note at the end of the stage or by naming the gaps they want
+        ws.note_decided(
+            f"Gaps chosen: {', '.join(default)}"
+            + (f", because {proposal[1]}" if proposal and proposal[1] else "")
+            + ". To change them, name the gaps you want in your note."
+        )
+        return default, False, "code"
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "Which gaps does the researcher choose?",
@@ -360,7 +372,9 @@ def _typed_ids(text: str, ranked: list[dict[str, Any]]) -> list[str]:
 def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
     protocol = Protocol.model_validate(ws.get("protocol"))
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
-    members = [c for c in ws.get("cards") or [] if c["card_id"] in gap["card_ids"]]
+    pair_cards = set(gap["card_ids"])
+    concept_only = set(gap.get("concept_only_card_ids") or [])
+    members = [c for c in ws.get("cards") or [] if c["card_id"] in (pair_cards | concept_only)]
     concepts = [
         *(c for c in protocol.exposures if c.key == gap["exposure"]),
         *(c for c in protocol.outcomes if c.key == gap["outcome"]),
@@ -379,6 +393,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
         "cards": [
             {
                 "card_id": c["card_id"],
+                "placement": "column_pair" if c["card_id"] in pair_cards else "concept_pair",
                 "title": frame(titles.get(c["record_id"], ""), nonce),
                 "effects": [
                     {k: e.get(k) for k in ("exposure", "outcome", "direction", "value", "measure")}
@@ -414,7 +429,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
 async def _explain(ctx: RunContext, ws: Workspace, gap: dict[str, Any]) -> dict[str, Any]:
     """The six sentences of one gap and the findings of their checks: four from code, two from one
     model call. A check that still fails after one retry stays as a finding."""
-    card_ids = list(gap["card_ids"])
+    card_ids = [*gap["card_ids"], *(gap.get("concept_only_card_ids") or [])]
     built = gaps.built_sentences(gap)
 
     def sentence_problems(answer: _Anatomy) -> list[str]:
@@ -569,12 +584,12 @@ def gap_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 TOOL,
-                "Propose the gaps to work on, with the reason: ids from the ranked gaps and a "
-                "plain reason with no number. The "
+                "Propose the gaps to work on, with the reason: ids from the ranked gaps (the "
+                "object gap_candidates) and a plain reason with no number. The "
                 "researcher is asked and may keep your proposal, change it or send other ids; "
                 "when they do not answer, your proposal stands. Then each chosen gap is "
-                "explained in six sentences. The gap of the student's own claim is always "
-                "included.",
+                "explained in six sentences (the object gap_anatomy). The gap of the student's "
+                "own claim is always included.",
                 ProposeArgs,
                 _propose,
                 mutates=True,
