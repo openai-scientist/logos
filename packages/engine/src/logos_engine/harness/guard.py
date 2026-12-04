@@ -143,7 +143,11 @@ def _field(finding: HarnessFinding, object_name: str) -> str:
 
 def _why(result: Any) -> str:
     error = getattr(result, "error", None)
-    return f"{type(error).__name__}: {str(error)[:200]}" if error else "no readable answer"
+    if error:
+        return f"{type(error).__name__}: {str(error)[:200]}"
+    if result.metrics.get("truncated_replies"):
+        return "the model hit its output limit and did not return a complete review"
+    return "no readable answer"
 
 
 def _record_failure(ws: Workspace, name: str, why: str) -> None:
@@ -350,11 +354,9 @@ def object_guard(
             # a reviewer that gave no answer did not review: recorded, never a clean review
             if outage_as_gap and isinstance(result.error, CallDeadline):
                 raise result.error
-            reason = (
-                narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
-                if outage_as_gap
-                else _why(result)
-            )
+            reason = _why(result)
+            if outage_as_gap and not result.error and not result.metrics.get("truncated_replies"):
+                reason = narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
             _record_failure(ws, name, reason)
             return []
         return [

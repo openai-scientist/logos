@@ -32,7 +32,9 @@ DUTY = (
     "hypothesis (review_facts lists them); a review that included few or no studies "
     "(review_facts counts them) and stopped without changing its search terms by concept (a "
     "protocol version of 1 shows no amendment). The last two are advice to the researcher: report "
-    "them at most as minor."
+    "them at most as minor. Read source records by card id when the finding depends on what the "
+    "paper says. Return distinct findings with the exact quote and one concise reason and fix "
+    "each. Where the evidence supports the claim, move to the next candidate."
 )
 
 
@@ -53,7 +55,12 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
         if (cell["exposure"], cell["outcome"]) in pairs
         for c in cell["card_ids"]
     }
-    cards = [c for c in cards_with_support(ws) if c["card_id"] in cited | of_cells]
+    relevant = cited | of_cells
+    cards = [
+        {k: v for k, v in c.items() if v and v != {"value": None, "quote": None}}
+        for c in cards_with_support(ws)
+        if c["card_id"] in relevant
+    ]
     cards.sort(key=lambda c: c["card_id"] not in cited)
     return {
         "candidates": hypotheses_view(ws, candidates),
@@ -69,7 +76,7 @@ def facts(ws: Workspace, candidates: list[dict[str, Any]]) -> dict[str, Any]:
     protocol = ws.get("protocol") or {}
     held = ws.get("rivals") or {}
     return {
-        "included_studies": len(ws.get("cards") or []),
+        "included_studies": sum(s["include"] for s in ws.get("screening") or []),
         "protocol_version": protocol.get("version", 0),
         "search_strings": len(protocol.get("search_strings") or []),
         "rivals_without_prediction": [
@@ -106,4 +113,5 @@ SKEPTIC = object_guard(
     max_chars=MAX_CHARS,
     records=readable,
     addresses=ledger.held,
+    outage_as_gap=True,
 )

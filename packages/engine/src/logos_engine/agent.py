@@ -96,7 +96,11 @@ _DONE_KINDS = {
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
 _REQUEST_OPTIONS = (
-    "response_format", "temperature", "max_tokens", "max_output_tokens", "reasoning_effort"
+    "response_format",
+    "temperature",
+    "max_tokens",
+    "max_output_tokens",
+    "reasoning_effort",
 )
 
 
@@ -920,9 +924,20 @@ class _Fold:
             calls = [ToolCall(f"answer-{record['turn']}", self.finish_name, reply.content)]
         s.open = _Turn(record["turn"], reply, calls, over, record.get("projected_prompt"))
         if not calls and not over:
-            s.messages.append(
-                {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
-            )
+            if reply.finish_reason == "length":
+                self._reject([_CUT])
+                s.messages.append({"role": "user", "content": _rejected_text([_CUT])})
+            else:
+                s.messages.append(
+                    {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
+                )
+
+    def _reject(self, problems: list[str]) -> None:
+        s = self.s
+        s.rejections += 1
+        s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
+        s.last_problems = problems
+        s.trace.rejections.append(problems)
 
     def _compact(self, record: dict[str, Any]) -> None:
         self.close_turn()
@@ -966,10 +981,7 @@ class _Fold:
                 s.accepted = record.get("output")
                 return  # an accepted answer ends the agent: no tool message
             problems = list(record.get("problems") or [])
-            s.rejections += 1
-            s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
-            s.last_problems = problems
-            s.trace.rejections.append(problems)
+            self._reject(problems)
             if self.text_answer:  # no tool call to answer: the problems go back as a user turn
                 s.messages.append({"role": "user", "content": record["content"]})
                 return
@@ -1422,6 +1434,8 @@ class _Agent[T: BaseModel]:
             cause = "undetermined"
         else:
             try:
+                if call.name == self.finish_name and turn.reply.finish_reason == "length":
+                    raise _CutReply(_CUT)
                 try:
                     if self.finish.from_text is not None:  # the text-answer mode
                         args = self.finish.from_text(str(call.arguments))
