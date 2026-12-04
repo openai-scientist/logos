@@ -157,10 +157,11 @@ def _in_level(
 
 
 def _state_level_limit(ws: Workspace) -> None:
-    state = tree.state(ws)
-    if LEVEL_LIMIT not in state["limits"]:
-        state["limits"].append(LEVEL_LIMIT)
-        tree.save(ws, state)
+    with ws.exclusive():
+        state = tree.state(ws)
+        if LEVEL_LIMIT not in state["limits"]:
+            state["limits"].append(LEVEL_LIMIT)
+            tree.save(ws, state)
 
 
 def _level(
