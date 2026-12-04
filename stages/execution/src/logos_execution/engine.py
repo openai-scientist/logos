@@ -58,6 +58,7 @@ from logos_execution import (
     assembly,
     explore,
     investigation,
+    investigators,
     judging,
     names,
     programs,
@@ -72,9 +73,11 @@ from logos_execution.tools.acceptance import ACCEPT_CLAIM
 from logos_execution.tools.choose import KEY as CHOICE_KEY
 from logos_execution.tools.common import words_refusal
 from logos_execution.tools.unseal import UNSEAL
-from logos_execution.workspace import plan_of, sealed
+from logos_execution.workspace import plan_of, put, sealed
 
 ENGINE_KEY = names.ENGINE_KEY
+#: The workspace object that holds what each hypothesis's investigator wrote (a parallel round).
+NOTES = "investigator_notes"
 SESSION = "investigate"
 AGENT = "engineer"
 
@@ -223,7 +226,7 @@ def _prelude(ctx: RunContext, ws: Workspace) -> None:
         step(ctx, ws)
 
 
-def _task(ctx: RunContext, ws: Workspace) -> str:
+def _task(ctx: RunContext, ws: Workspace, notes: dict[str, str] | None = None) -> str:
     language = NAMES.get(ctx.language, ctx.language)
     instructions = (
         "This is an explore round. Start from the facts below, then follow the evidence on the "
@@ -239,10 +242,35 @@ def _task(ctx: RunContext, ws: Workspace) -> str:
             head = "\n\n" + investigation.task_head(ws)
         except Exception:  # noqa: BLE001 - facts that cannot be read leave the task without them
             head = ""
-    return f"The language of the run is {language}. The plan names {ids}. {instructions}{head}"
+    heard = ""
+    if notes:
+        lines = "\n".join(f"- {hid}: {note}" for hid, note in notes.items())
+        heard = (
+            "\n\nAn investigator of each hypothesis has already run its planned program and "
+            "comparisons and followed the evidence on the exploration rows; the tree holds every "
+            "analysis. Their notes:\n" + lines + "\nYou consolidate: compare what crosses "
+            "hypotheses, follow up what the notes leave open, ask the researcher once and propose "
+            "the findings."
+        )
+    answer = f"The language of the run is {language}. The plan names {ids}. {instructions}"
+    return answer + head + heard
 
 
-async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:
+async def _investigators(ctx: RunContext, ws: Workspace, clock: StageClock) -> dict[str, str]:
+    """The notes of the hypotheses' investigators. They are kept in the workspace, so a rerun hands
+    the Engineer the task it had."""
+    kept = ws.get(NOTES)
+    if kept is not None:
+        return dict(kept)
+    ids = investigators.wanted(ctx, ws)
+    notes = await investigators.investigate(ctx, ws, clock, SYSTEM_PROMPT, ids) if ids else {}
+    put(ws, NOTES, notes)
+    return notes
+
+
+async def _investigate(
+    ctx: RunContext, ws: Workspace, clock: StageClock, notes: dict[str, str]
+) -> tuple[SessionEnd, Any]:
     """The session of the agent and how it ended; a pause or a provider outage propagates."""
     window = ctx.settings.context_window_tokens
     try:
@@ -252,7 +280,7 @@ async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tup
             key=AGENT,
             role="stage",
             system=SYSTEM_PROMPT,
-            task=_task(ctx, ws),
+            task=_task(ctx, ws, notes),
             frame_results=True,
             tools=session_tools(ws),
             finish=Finish(Ended, finish_problems(ws)),
@@ -292,7 +320,8 @@ async def run_session(ctx: RunContext) -> StepResult:
         journal.save()
     # a run cut after the unseal and before the judging finishes the judging here
     await asyncio.to_thread(judging.finish_derivation, ctx, ws)
-    end, result = await _investigate(ctx, ws, clock)
+    notes = await _investigators(ctx, ws, clock)
+    end, result = await _investigate(ctx, ws, clock, notes)
     state.active_s = clock.active_s()
     journal.save()
     await asyncio.to_thread(judging.finish_derivation, ctx, ws)
@@ -300,7 +329,7 @@ async def run_session(ctx: RunContext) -> StepResult:
         explore.end_tree(ws, f"the session ended: {end.reason}")
     elif tree.explore_round(ws) and end.reason == assembly.DONE:
         explore.state_stop(ws, end.note)
-    trace = trace_of(ctx, AGENT)
+    trace = investigators.merged_trace(ctx, trace_of(ctx, AGENT), list(notes))
     if trace is not None:
         ctx.write(names.TRACE_FILE, trace.model_dump(mode="json"))
     return await asyncio.to_thread(assembly.assemble, ctx, ws, end)
@@ -313,7 +342,11 @@ def explore_open(ws: Workspace) -> bool:
 
 
 class _Settings(ExecutionSettings, HarnessSettings):
-    """The settings of a run: the stage's own and those every engine takes."""
+    """The settings of a run: the stage's own and those every engine takes. ``concurrency`` is how
+    many hypotheses an explore round investigates at once (1: the Engineer alone). The sandbox
+    holds two jobs and the model client eight calls, so three keeps both below their limit."""
+
+    concurrency: int = Field(3, ge=1, le=8)
 
 
 def build_spec() -> EngineSpec:
