@@ -1180,6 +1180,14 @@ _TIME_WHY = (
     "only you know how and when each column was recorded; the design stage reads your "
     "answer instead of asking each column again"
 )
+_RELATIVE_ASK = "When were these columns recorded relative to each reference?"
+_RELATIVE_FORMAT = (
+    "Use Other to enter one line per comparison: column: before, concurrent, after or unknown."
+)
+_RELATIVE_FORMAT_GROUPED = (
+    "Use Other to enter one line per comparison: column @ reference: before, concurrent, "
+    "after or unknown."
+)
 _TIME_ACCEPT_LABEL = "Accept all"
 _TIME_ACCEPT_WHAT = "Every time shown is confirmed as yours at once."
 _TIME_LEAVE_LABEL = "Leave them as proposals"
@@ -1188,6 +1196,15 @@ _TIME_LEAVE_WHAT = "Nothing is confirmed; the design stage asks only the columns
 add_words(
     "vi",
     phrases={
+        _RELATIVE_ASK: "Các cột dưới đây được ghi lúc nào so với từng cột mốc?",
+        _RELATIVE_FORMAT: (
+            "Chọn Khác và nhập mỗi so sánh trên một dòng theo mẫu cột: trước, cùng lúc, sau "
+            "hoặc chưa rõ."
+        ),
+        _RELATIVE_FORMAT_GROUPED: (
+            "Chọn Khác và nhập mỗi so sánh trên một dòng theo mẫu cột @ cột_mốc: trước, cùng "
+            "lúc, sau hoặc chưa rõ."
+        ),
         _OWED_OPTIONS["after"][0]: "Sau yếu tố nghiên cứu",
         _OWED_OPTIONS["before"][0]: "Trước yếu tố nghiên cứu",
         _OWED_OPTIONS["after"][1]: "Xác nhận thời điểm của kết quả là của bạn.",
@@ -1370,17 +1387,8 @@ def ask_measurement_timing(
             f"- {reference}: {', '.join(columns)}" for reference, columns in pending.items()
         )
         prompt = (
-            "When were these columns recorded relative to each reference?\n"
-            f"{pairs}\nUse Other to enter one line per comparison: "
-            f"{'column @ reference' if grouped else 'column'}: before, concurrent, "
-            "after or unknown."
+            f"{_RELATIVE_ASK}\n{pairs}\n{_RELATIVE_FORMAT_GROUPED if grouped else _RELATIVE_FORMAT}"
         )
-        if grouped and getattr(ctx, "language", "en") == "vi":
-            prompt = (
-                "Các cột dưới đây được ghi lúc nào so với từng cột mốc?\n"
-                f"{pairs}\nChọn Khác và nhập mỗi so sánh trên một dòng theo mẫu "
-                "cột @ cột_mốc: trước, cùng lúc, sau hoặc chưa rõ."
-            )
         options = [
             AskOption(id="timing_unknown", label="Timing unknown"),
             AskOption(id="timing_needs_documentation", label="Need the source documentation"),
