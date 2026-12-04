@@ -19,6 +19,17 @@ _NEXT_STEP = {
 }
 
 
+#: The effect measures that cannot be negative: a hypothesis of a difference has no sign to name.
+_NO_SIGN = frozenset({"eta_squared", "epsilon_squared", "cramers_v"})
+
+
+def _either(rule: dict[str, Any]) -> str:
+    """What a hypothesis of a difference with no side predicted says of the sign of its measure."""
+    if rule.get("metric") in _NO_SIGN:
+        return "the hypothesis predicts a difference, and this measure has no sign"
+    return "the hypothesis predicts a difference of either sign"
+
+
 def _ref(hid: str, field: str) -> str:
     return "{{ref:" + f"{hid}.{field}" + "}}"
 
@@ -92,7 +103,7 @@ def _equivalence_rows(
 
 
 def _no_margin_rows(
-    hid: str, lead: str, exploratory: bool, direction: str, adjusted: str
+    hid: str, lead: str, exploratory: bool, direction: str, adjusted: str, either: str
 ) -> list[dict[str, Any]]:
     """The table of a hypothesis whose plan sets no smallest effect that matters. The test can
     say a direction and nothing about size, so ``trivial`` and ``equivalent`` never hold, and the
@@ -102,11 +113,7 @@ def _no_margin_rows(
     estimate, interval, p_value = _ref(hid, "estimate"), _ref(hid, "interval"), _ref(hid, "p_value")
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
     opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
-    sign_clause = (
-        f"the sign is {predicted} as predicted"
-        if opposite
-        else "the hypothesis predicts a difference of either sign"
-    )
+    sign_clause = f"the sign is {predicted} as predicted" if opposite else either
     no_margin = (
         " The plan set no smallest effect that matters, so this says the direction and not "
         "whether the difference is large enough to matter."
@@ -132,8 +139,7 @@ def _no_margin_rows(
             "verdict": "contradicted",
             "condition": never,
             "statement": (
-                f"{lead}This verdict does not apply: the hypothesis predicts a difference of "
-                "either sign, so no sign can contradict it."
+                f"{lead}This verdict does not apply: {either}, so no sign can contradict it."
             ),
         }
     )
@@ -260,18 +266,14 @@ def interpretation(
         else ""
     )
     if rule.get("sesoi") is None:
-        return _no_margin_rows(hid, lead, exploratory, direction, adjusted)
+        return _no_margin_rows(hid, lead, exploratory, direction, adjusted, _either(rule))
     if direction == "≈ 0":
         return _equivalence_rows(hid, lead, exploratory, margin_kind, thing)
     predicted = {"> 0": "positive", "< 0": "negative"}.get(direction, "either")
     opposite = {"positive": "negative", "negative": "positive"}.get(predicted)
 
     supported_step = NextStepKind.replicate if exploratory else _NEXT_STEP["supported"]
-    sign_clause = (
-        f"the sign is {predicted} as predicted"
-        if opposite
-        else "the hypothesis predicts a difference of either sign"
-    )
+    sign_clause = f"the sign is {predicted} as predicted" if opposite else _either(rule)
     rows: list[dict[str, Any]] = [
         {
             "verdict": "supported",
@@ -309,8 +311,7 @@ def interpretation(
             "verdict": "contradicted",
             "condition": {"never": True},
             "statement": (
-                f"{lead}This verdict does not apply: the hypothesis predicts a difference of "
-                "either sign, so no sign can contradict it."
+                f"{lead}This verdict does not apply: {_either(rule)}, so no sign can contradict it."
             ),
         }
     else:
