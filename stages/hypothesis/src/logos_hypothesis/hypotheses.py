@@ -395,15 +395,20 @@ def _cell(ws: Workspace, exposure: str, outcome: str) -> MapCell | None:
 def map_label(ws: Workspace, h: dict[str, Any]) -> MapLabel | None:
     """Where the hypothesis sits on the evidence map, from its cell: no cell, a cell with no study,
     or a cell with studies. For a cell with studies the agent's judgement of them decides:
-    ``supported`` gives ``supported_prior`` and any other judgement gives ``contested``. Without a
+    ``supported`` gives ``supported_prior`` and any other judgement gives ``contested``, unless the
+    cell holds no study: then nothing disagrees and the label is ``no_prior``. Without a
     judgement, studies that disagree or do not share the prediction give ``contested``, and
     studies that agree give no label: a count never says the prior work supports the claim. A
     label only."""
     judged = (ws.get(PRIOR_SUPPORT) or {}).get(h["id"])
     if judged and judged.get("judgement"):
         # the agent's judgement of the cards it cites stands wherever they sit on the map
+        if judged["judgement"] == "supported":
+            return MapLabel.supported_prior
+        held = _cell(ws, h["exposure"], h["outcome"])
+        # a cell with no study has none that disagree: the judgement is of related cards only
         return (
-            MapLabel.supported_prior if judged["judgement"] == "supported" else MapLabel.contested
+            MapLabel.no_prior if held is not None and not held.study_count else MapLabel.contested
         )
     cell = _cell(ws, h["exposure"], h["outcome"])
     if cell is None:
