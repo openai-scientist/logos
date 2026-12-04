@@ -729,18 +729,54 @@ def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column
 def test_a_round_says_per_hypothesis_which_cards_it_added_and_nothing_when_it_added_none():
     from logos_hypothesis.evidence.round_synthesis import round_synthesis
 
-    ws = _agreeing_mismatched()
-    added = round_synthesis(ws, {}, set(), ["H1"])
+    ws = workspace()
+    cards = ws.get("cards")
+    ws.put("evidence_map", None, Actor.code)
+    ws.put("cards", cards[:1], Actor.code)
+    first = round_synthesis(ws, {}, set(), [])
+    first_card = next(c["new_cards"][0]["card_id"] for c in first["cells"] if c.get("new_cards"))
+    proposed = record_hypothesis(
+        ws,
+        args(basis="theory", mechanism="Autonomy improves satisfaction.", card_ids=[first_card]),
+    )
+    assert proposed["id"] == "H1"
+    ws.put("cards", cards, Actor.code)
+    added = round_synthesis(ws, {}, {first_card}, ["H1"])
     row = added["hypotheses"][0]
     assert (row["id"], row["named_by_this_round"], row["new_cards_on_its_cell"]) == (
         "H1",
         True,
-        ["card-p-1"],
+        ["card-p-2"],
     )
     assert sum(row["new_directions"].values()) == 1
     assert {c["cell"] for c in added["cells"] if c.get("new_cards")} == {"remote x satisfaction"}
-    quiet = round_synthesis(ws, {}, {"card-p-1"}, [])["hypotheses"][0]
+    quiet = round_synthesis(ws, {}, {"card-p-1", "card-p-2"}, [])["hypotheses"][0]
     assert (quiet["named_by_this_round"], quiet["new_cards_on_its_cell"]) == (False, [])  # control
+    ws.put(
+        "quote_support",
+        [{"card_id": "card-p-1", "effects": [{"effect": 1, "verdict": "no"}]}],
+        Actor.code,
+    )
+    checked = round_synthesis(ws, {}, {"card-p-2"}, ["H1"])
+    assert checked["hypotheses"][0]["new_cards_on_its_cell"] == []
+    assert [c["card_id"] for c in checked["new_cards_without_placed_effect"]] == ["card-p-1"]
+    with bound_workspace(ws):
+        judged = _judge_support(
+            None,
+            SupportArgs(
+                hypothesis_id="H1",
+                judgement="mixed",
+                reason="The two readings do not establish the proposed mechanism.",
+                card_ids=[first_card, "card-p-2"],
+            ),
+        )
+    assert judged["prior_study"] == "cited"
+    entry = _entry(ws)
+    assert (entry.origin, entry.prediction) == ("literature", "> 0")
+    assert (entry.prior_support.judgement, entry.prior_support.cited_card_ids) == (
+        "mixed",
+        [first_card, "card-p-2"],
+    )
 
 
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():

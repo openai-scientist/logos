@@ -1,12 +1,9 @@
 """The hypothesis engine: a rapid review on the common stage harness. Read this file to know the
 whole flow.
 
-    protocol -> search -> screen -> extract cards -> appraise -> evidence map -> choose gaps
-                                                         (brief: what the field says of each pair)
-                                                                                   |
-                                                                              hypotheses
-                                                                                   |
-                                                                            select the set
+    protocol -> first search and screening -> draft hypotheses
+                                              <-> focused rounds, evidence map and brief
+                                           choose gaps and refine hypotheses -> select the set
 
 Code runs the prelude (the question, the dataset snapshot and a one-call draft of the protocol);
 the agent then drives the review and the hypotheses with the tools of ``evidence/`` and
@@ -195,19 +192,17 @@ HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/
 
 SYSTEM_PROMPT = """\
 You turn the researcher's question and the evidence into hypotheses worth testing. You drive the
-work yourself with your tools: write and lock the review protocol, run the rounds of the review,
-build the evidence map, write the brief, propose the gaps to work on, propose the hypotheses with
-their rivals and select the set. Each step reads what the one before it wrote. A round is one
-call, review_round: code sends the queries, screens, extracts the cards you request and appraises,
-and reports counts and gaps. Use extract or deep with a scientific reason for each selected
-record. You choose the queries of each round, from the
-protocol's terms (a new term is an amendment), and when to stop. Code checks the work and says in
-contract_status what it still lacks; your tools say why they refuse: fix that reason. When no tool
-of yours can repair an item, call cannot_repair with the reason; the researcher sees it. Each
-review_round result holds a
-synthesis per cell and per hypothesis (the new cards, their directions and mechanisms, the
-rivals): read it before you page the screening, and read cards and records in full with
-read_object and keys only for a stated reason. A thin
+work yourself with your tools. Start with the locked protocol and one review_round. Use its
+synthesis and the table's evidence to propose provisional hypotheses in the review task, even
+while the map, brief and gap choice are open. When the first round only screened records, draft
+from the question and available dataset grounds and use the retained records to plan which
+predictions or mechanisms to investigate. Cite only cards you actually hold. A later round can
+revise a draft or introduce a different hypothesis. Give each round a scientific purpose and
+use extract or deep with a reason for each selected record. The synthesis gives changes per cell
+and per hypothesis. Read cards and records in full with read_object and keys when the decision
+depends on their wording. If an item is unclear, contract_status gives its current checks.
+When no tool of yours can repair an item, call cannot_repair with the reason; the researcher
+sees it. A thin
 cell can suggest a synonym, a mechanism, or an indirect relation worth searching. You may carry
 the gap forward when another search or reading is unlikely to change the hypotheses. In
 a task for an outcome, name the item.
@@ -300,9 +295,9 @@ What you must keep:
   is proposed with propose_hypothesis and the request's id, never added as a rival; only when
   propose_hypothesis refuses it for the columns of an earlier claim of theirs is it their rival.
   When the researcher rejects the set and asks to change an answer code used (their claim
-  or their gaps), call ask_again with that topic. A column that is in no concept has no cell: amend
-  the protocol, lock it and run the review again before the selection is approved; in a task
-  that has no tool for the protocol and after approval, propose with basis question or theory.
+  or their gaps), call ask_again with that topic. For a claim outside the map, propose with basis
+  question or theory. Amend and lock the protocol when a changed construct, term or eligibility
+  criterion is needed for a search that could change the study.
 
 Finish when the item or the outcome you were given is met: an outcome is met when each of its
 items is green or not applicable. A red search_log or a failed source does not stop a task for
@@ -506,15 +501,14 @@ def _claims_task(ws: Workspace) -> str:
 
 
 def _review_task(ws: Workspace) -> str:
-    """After the first search, let the agent judge which evidence would change its hypotheses."""
+    """Give a resumed review its scientific goal once there is search evidence to work from."""
     if not (ws.get("limits") or {}).get("outcome_tasks") or not ws.get("search_log"):
         return ""
     return (
-        "Gather the grounds the hypotheses need: the literature serves them and is not a goal of "
-        "its own, and the hypotheses start early. Write and lock the protocol, run review_round, "
-        "and read its synthesis: the studies per cell, their directions and mechanisms, what the "
-        "round added. After the first round write draft hypotheses with propose_hypothesis, "
-        "from what the table asks and what the cards say; a draft is yours to revise. Each "
+        "Develop draft hypotheses and their grounds together. Write and lock the protocol and "
+        "run a first review_round. Then use propose_hypothesis with the available grounds: the "
+        "question, dataset evidence and any cards. The protocol, map and gap choice can develop "
+        "around those drafts. Use each round's synthesis to decide what would change a draft. Each "
         "later round names in serves the hypothesis it could support, refute or adjust, or the "
         "mechanism it explores outside them, and its synthesis says what changed for each "
         "hypothesis. Search further only while a round can still change what you would "
@@ -534,8 +528,8 @@ def _review_task(ws: Workspace) -> str:
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
-        "a locked protocol, documented search coverage, screened records, appraised cards, "
-        "the evidence map and, in a brief, what the field says of each pair",
+        "draft hypotheses from the first review_round, then refine them through focused reading "
+        "and searches, with the map, brief and remaining gaps available for choosing what to test",
         task=_review_task,
         # a hypothesis may be drafted while the review runs; only the set waits for the evidence
         withheld=("select_set",),

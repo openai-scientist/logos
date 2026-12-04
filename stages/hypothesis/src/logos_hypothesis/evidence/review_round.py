@@ -477,6 +477,13 @@ def _review_round(
             "synthesis": round_synthesis(ws, before, cards_before, args.serves),
             "included_without_card": len(records_without_card(ws)),
         }
+        if not ws.get("hypotheses"):
+            result["next"] = (
+                "Use propose_hypothesis for a provisional direction, mechanism or rival grounded "
+                "in the question, table evidence or cards you hold. Use basis question or theory "
+                "while the map and gap choice are open. Use the draft to decide which records "
+                "or search could change it."
+            )
         if current:
             result["map"] = [
                 {"exposure": c["exposure"], "outcome": c["outcome"], "studies": c["study_count"]}
@@ -511,9 +518,9 @@ def review_tools(
         "term for a concept is a protocol amendment you write and lock first, and each query "
         "runs once per source. The result holds counts and coverage gaps; it "
         "never leaves a round half done without saying where it stopped. Once the evidence map "
-        "has its outcome_sides, the round rebuilds the map. You choose the queries of "
-        "the next round, and when the review has enough or "
-        "cannot get more. Give priority, record ids you choose, to have those records read first "
+        "has its outcome_sides, the round rebuilds the map. Use the first synthesis to draft "
+        "hypotheses with propose_hypothesis. Choose further queries or readings for what they "
+        "could change. Give priority, record ids you choose, to have those records read first "
         "when the stage budget may cut the reading short. Use extract or deep with a kind and a "
         "reason for each card. Use screen to read a focused subset when more screening could "
         "change a direction, mechanism, rival or strength of a hypothesis. Unscreened and "

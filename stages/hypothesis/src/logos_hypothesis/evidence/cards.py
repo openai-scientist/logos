@@ -27,7 +27,7 @@ from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
-from . import concept, fulltext
+from . import concept, construct, fulltext
 from .findings import source_of
 from .models import (
     Card,
@@ -77,7 +77,9 @@ Rules, all checked by code:
   change a number.
 - effects lists each reported result of an exposure on an outcome. exposure is a key of a concept
   of kind "exposure" and outcome a key of a concept of kind "outcome" in the task; use no other
-  key. Skip a result that fits no pair.
+  key. Use the task's constructs, including a neighbouring measure or intervention when the study
+  supports a bridge to that pair. Record the study's own measures and quote so the concept check
+  can judge the bridge. An exact match to a table column is unnecessary for a concept effect.
 - Each effect has a measure (for example "odds ratio", "mean difference", "correlation"), a
   direction, and a quote copied from the abstract.
 - direction says what happens to the outcome as the study measured it when the exposure rises or
@@ -110,9 +112,9 @@ Rules, all checked by code:
   and a value below 1 is negative.
 - An abstract with no effect gives an empty effects list.
 - When the task has kept_for, it says why the study is in the review: the cells it bears on, or a
-  purpose (a mechanism, a rival explanation, a method) when it bears on no cell. Fill the card
-  from the abstract as usual; for a study kept for a purpose, theory is where the mechanism it
-  opens is recorded, and effects holds only a result that fits a pair.
+  purpose (a mechanism, a rival explanation, a method). Use those cells as leads and look for
+  reported results on any pair in the task, even if screening kept the paper for another purpose.
+  Record a mechanism the study names in theory. A theory alone supplies no effect.
 
 {RULE} A quote never contains a marker."""
 
@@ -399,6 +401,7 @@ def _card_task(
         "abstract": frame(record.abstract, nonce),
         **({"full_text_sections": frame(sections, nonce)} if sections else {}),
         "review_population": protocol.peco.population,
+        "constructs": construct.definition(protocol),
         "concepts": [
             {
                 "key": c.key,

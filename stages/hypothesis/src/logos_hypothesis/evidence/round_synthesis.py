@@ -8,6 +8,8 @@ from typing import Any
 
 from logos_engine.harness import Workspace
 
+from logos_hypothesis.evidence.concept import CONCEPT_MATCH
+from logos_hypothesis.evidence.evidence_map import refuted_effects
 from logos_hypothesis.evidence.models import Effect, kept_for
 
 _TITLE_CHARS = 110
@@ -109,7 +111,18 @@ def round_synthesis(
     kept before the call to the cells it was kept for; ``cards_before`` holds the cards then."""
     protocol = ws.get("protocol") or {}
     titles = {r["record_id"]: r.get("title", "") for r in ws.get("records") or []}
-    cards = ws.get("cards") or []
+    excluded = refuted_effects(ws.get("quote_support"), ws.get(CONCEPT_MATCH))
+    cards = [
+        {
+            **card,
+            "effects": [
+                effect
+                for n, effect in enumerate(card.get("effects") or [], start=1)
+                if (card["card_id"], n) not in excluded
+            ],
+        }
+        for card in ws.get("cards") or []
+    ]
     new = [c for c in cards if c["card_id"] not in cards_before]
     have_card = {c["record_id"] for c in cards}
     cells: dict[str, dict[str, Any]] = {}
@@ -176,6 +189,7 @@ def round_synthesis(
         ],
         "hypotheses": _hypothesis_rows(ws, new, serves),
         "new_cards": len(new),
+        "new_cards_without_placed_effect": [_card_line(c, []) for c in new if not c["effects"]],
         "read_on_demand": "read_object name cards or records with keys for the full text; the "
         "screening object holds every decision",
     }

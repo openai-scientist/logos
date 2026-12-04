@@ -159,8 +159,8 @@ _CODE_CALLS = 3  # calls one item makes by code before its agent task
 _EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
 _RULES = (
     "The reason, the value and the contract status below are current when this task starts. "
-    "Read an object when its value is cut or the repair needs another one, and call "
-    "contract_status after a change to see what is still red. The answer is "
+    "Read an object when the repair needs its details. Use contract_status when you need to "
+    "resolve uncertainty about what is still red. The answer is "
     "accepted only when the item's check passes. If your tools cannot repair it, call "
     "cannot_repair with the reason, then finish.\n"
 )
@@ -168,9 +168,9 @@ _OUTCOME_RULES = (
     "The rows below are feedback on what is still missing or wrong in the work, not the goal: the "
     "goal is the one above. Choose the order and the method, and change any object of the "
     "outcome when the work needs it, including one whose row is green. The reasons, the values "
-    "and the contract status are current when this task starts. Read an object when its value is "
-    "cut or the work needs another one, and call contract_status after a change to see what the "
-    "checks say. The outcome counts as met only when every row is green or not applicable, "
+    "and the contract status are current when this task starts. Read objects whose details you "
+    "need and use contract_status when you need to resolve uncertainty about a check. "
+    "The outcome counts as met only when every row is green or not applicable, "
     "except a row that still waits for an unmet row, or when code has a call ready for a red "
     "row: finish then, and code makes that call, not you. If your tools cannot meet a row, "
     "call cannot_repair with that row and the reason, then finish.\n"
@@ -178,8 +178,8 @@ _OUTCOME_RULES = (
 _GOAL_RULES = (
     "The rows below are feedback on the work, not a list of tasks: choose the order, the method "
     "and what is worth doing. The reasons, the values and the contract status are current when "
-    "this task starts. Read an object when its value is cut or the work needs another one, "
-    "and call contract_status after a change to see what the checks say. "
+    "this task starts. Use the tool results to continue the work. Read objects whose details "
+    "you need and use contract_status when you need to resolve uncertainty about a check. "
     "Finish when you judge the work done. A row without a boundary that is still red then stays "
     "a stated limit of the study, with the check's reason: say in your finish note why you left "
     "it. A row with a boundary must be met, or given up with cannot_repair and the reason.\n"
