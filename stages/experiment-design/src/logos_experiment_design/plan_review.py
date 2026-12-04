@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_contract.handoff_decisions import MARGIN
+from logos_contract.handoff_decisions import FORK, MARGIN, in_force
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, Field
 
@@ -148,6 +148,15 @@ def _estimates(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     return found
 
 
+def _fork_by(ws: Workspace, hid: str, fork: Mapping[str, Any]) -> str:
+    """Who decided the fork: the researcher when their record of it stands, else who gave it its
+    purpose."""
+    held = in_force(ledger.records(ws), FORK, f"{hid}:{fork['name']}")
+    if held is not None and held.by == "researcher":
+        return "researcher"
+    return str(fork.get("purpose_by") or "agent")
+
+
 def _decisions(ws: Workspace) -> list[Decision]:
     """Every record of the plan in force, then the parts that are no record."""
     sources = {r.id: list(r.evidence_refs) for r in ledger.records(ws)}
@@ -177,9 +186,11 @@ def _decisions(ws: Workspace) -> list[Decision]:
                     kind="fork",
                     subject=hid,
                     value=fork.get("change"),
-                    by=str(fork.get("purpose_by") or "agent"),
+                    by=_fork_by(ws, hid, fork),
                     reason=str(chosen.get("reason") or fork.get("reason") or ""),
                     status="proposed",
+                    editable=True,
+                    change_by="agent_rebuilds",
                 )
             )
         control = entry.get("negative_control") or {}
@@ -193,6 +204,8 @@ def _decisions(ws: Workspace) -> list[Decision]:
                     by="agent",
                     reason=str(control.get("reason") or control.get("none_reason") or ""),
                     status="proposed",
+                    editable=True,
+                    change_by="agent_rebuilds",
                 )
             )
     return found
