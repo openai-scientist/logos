@@ -218,7 +218,10 @@ staff chose, or that say nothing of how it was assigned, are no assignment item.
 - prior_look: the words say the researcher has already seen data or results of this file: an \
 earlier run or analysis on it (also one named only by an id) and what it found or showed, a \
 table, a chart or an average of its rows. Quote the words that say what was seen. \
-Words that say they have seen nothing of it are no prior_look item.
+Words that say they have seen nothing of it are no prior_look item. Words about a finding of \
+this study's own run that the run showed them on its exploration rows (a finding they chose to \
+confirm, an estimate of the exploration step) are no prior_look item: the run shows these by \
+design, before the confirmation rows are touched.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
 no unclear item.
