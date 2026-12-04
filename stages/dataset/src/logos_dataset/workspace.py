@@ -649,7 +649,10 @@ def stated_limits(ws: Workspace) -> list[str]:
     suspected = _zero_code_columns(ws.get(NAMED_SUSPECT_CODES) or [])
     return (
         limits
-        + [ZEROS_RAISED.format(column=c) for c in zeros_raised(ws)]
+        + [
+            (ZEROS_NOT_KNOWN if c in _zeros_not_known(ws) else ZEROS_RAISED).format(column=c)
+            for c in zeros_raised(ws)
+        ]
         + [
             (ZEROS_SUSPECTED if c in suspected else ZEROS_UNASSESSED).format(column=c)
             for c in zeros_unassessed(ws)
@@ -664,6 +667,10 @@ ZEROS_UNASSESSED = (
 ZEROS_RAISED = (
     "{column}: whether the 0s of this column are real values or stand for a measure nobody took "
     "was put to the researcher and is not answered; the 0s stay in the table, read both ways"
+)
+ZEROS_NOT_KNOWN = (
+    "{column}: whether the 0s of this column are real values or stand for a measure nobody took "
+    "was put to the researcher, who said it is not known; the 0s stay in the table, read both ways"
 )
 ZEROS_SUSPECTED = (
     "{column}: the agent flagged 0 as a possible missing code; its meaning remains unknown and "
@@ -692,6 +699,11 @@ def _zeros_read(ws: Workspace) -> set[str]:
 def _zeros_asked(ws: Workspace) -> set[str]:
     """The columns whose 0 was put to the researcher as a suspect code."""
     return _zero_code_columns((ws.get("confirmations") or {}).get("asked") or [])
+
+
+def _zeros_not_known(ws: Workspace) -> set[str]:
+    """The columns whose 0 the researcher answered "not known"."""
+    return _zero_code_columns((ws.get("confirmations") or {}).get("not_known") or [])
 
 
 def _zero_code_columns(keys: list[str]) -> set[str]:
