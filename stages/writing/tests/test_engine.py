@@ -1209,9 +1209,9 @@ async def test_a_fact_the_record_lacks_goes_to_the_authors_and_the_section_is_st
         await h.stop()
 
 
-def test_a_writing_run_may_use_more_tokens_than_the_engines_common_default(tmp_path):
+def test_a_writing_run_has_no_stage_cap_unless_one_is_set(tmp_path):
     settings = build_spec(tmp_path / "runs").parse_settings({})
-    assert settings.stage_max_tokens == 20_000_000
+    assert settings.stage_max_tokens == 0
     assert (
         build_spec(tmp_path / "runs").parse_settings({"stage_max_tokens": 9}).stage_max_tokens == 9
     )

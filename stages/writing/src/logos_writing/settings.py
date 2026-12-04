@@ -7,11 +7,11 @@ from pydantic import BaseModel, Field
 
 
 class WritingSettings(BaseModel):
-    #: The most tokens one writing run may use. The desk, two readers for every part of the
-    #: paper, their adjudication, each revision and the verifier with its canaries use about 4
-    #: million by the first revision alone, so the cap leaves room for every round and the last
-    #: checks never run short; the run's own budget may still be smaller.
-    stage_max_tokens: int = Field(default=20_000_000, gt=0)
+    #: No stage cap (0): the run's budget is the only ceiling. The desk, two readers for every
+    #: part of the paper, their adjudication, each revision and the verifier with its canaries
+    #: use about 4 million by the first revision alone; a cap that ended a round early would
+    #: leave the last checks undone.
+    stage_max_tokens: int = Field(default=0, ge=0)
     #: The journal profile the paper follows; "generic" until the journal stages supply one.
     journal_profile: Literal["generic"] = "generic"
     #: The one spelling the printed paper uses; names, marks and ids keep their own.
