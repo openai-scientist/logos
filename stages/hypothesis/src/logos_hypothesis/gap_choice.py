@@ -361,7 +361,9 @@ def _typed_ids(text: str, ranked: list[dict[str, Any]]) -> list[str]:
 def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
     protocol = Protocol.model_validate(ws.get("protocol"))
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
-    members = [c for c in ws.get("cards") or [] if c["card_id"] in gap["card_ids"]]
+    pair_cards = set(gap["card_ids"])
+    concept_only = set(gap.get("concept_only_card_ids") or [])
+    members = [c for c in ws.get("cards") or [] if c["card_id"] in (pair_cards | concept_only)]
     concepts = [
         *(c for c in protocol.exposures if c.key == gap["exposure"]),
         *(c for c in protocol.outcomes if c.key == gap["outcome"]),
@@ -380,6 +382,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
         "cards": [
             {
                 "card_id": c["card_id"],
+                "placement": "column_pair" if c["card_id"] in pair_cards else "concept_pair",
                 "title": frame(titles.get(c["record_id"], ""), nonce),
                 "effects": [
                     {k: e.get(k) for k in ("exposure", "outcome", "direction", "value", "measure")}
@@ -415,7 +418,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
 async def _explain(ctx: RunContext, ws: Workspace, gap: dict[str, Any]) -> dict[str, Any]:
     """The six sentences of one gap and the findings of their checks: four from code, two from one
     model call. A check that still fails after one retry stays as a finding."""
-    card_ids = list(gap["card_ids"])
+    card_ids = [*gap["card_ids"], *(gap.get("concept_only_card_ids") or [])]
     built = gaps.built_sentences(gap)
 
     def sentence_problems(answer: _Anatomy) -> list[str]:

@@ -103,6 +103,8 @@ def candidates(
         for pair in pairs:
             columns = (pair.exposure_column, pair.outcome_column) if pair else None
             view = pair_view(cell, pair) if pair else cell
+            pair_cards = set(view.card_ids)
+            concept_only = [card_id for card_id in cell.card_ids if card_id not in pair_cards]
             student = of_student and (
                 student_columns is None or columns is None or columns == student_columns
             )
@@ -131,7 +133,7 @@ def candidates(
                     "kind": contribution_type(view).value,
                     **(
                         {"not_read": why}
-                        if not view.study_count and (why := not_read(view))
+                        if not view.study_count and not concept_only and (why := not_read(view))
                         else {}
                     ),
                     "studies": view.study_count,
@@ -141,6 +143,7 @@ def candidates(
                     "magnitude_shape": GapType.magnitude_shape in view.gaps,
                     "student": student,
                     "card_ids": list(view.card_ids),
+                    **({"concept_only_card_ids": concept_only} if concept_only else {}),
                 }
             )
     found.sort(
@@ -173,6 +176,8 @@ def line(gap: dict[str, Any]) -> str:
     """One gap for the question, from its stored fields."""
     studies = f"{gap['studies']} stud{'y' if gap['studies'] == 1 else 'ies'}"
     text = f"- {gap['id']}: {gap['label']}; {studies}; {kind_words(gap)}."
+    if concept_only := gap.get("concept_only_card_ids"):
+        text += f" The broader concept pair has {len(concept_only)} additional study card(s)."
     if words := _feasibility_words(gap):
         text += f" {words}"
     if reasons := gap.get("reasons"):
@@ -270,6 +275,12 @@ def check_selected_gaps(ws: Workspace) -> CheckResult:
 def _known(gap: dict[str, Any]) -> str:
     studies = gap["studies"]
     if not studies:
+        if concept_only := gap.get("concept_only_card_ids"):
+            cards = ", ".join(concept_only[:_CITED_CARDS])
+            return (
+                f"The broader concept pair has placed cards ({cards}); the exact column "
+                "pair has no matched study."
+            )
         return f"No included study reports {gap['label']}."
     counts = gap.get("directions") or {}
     return (
