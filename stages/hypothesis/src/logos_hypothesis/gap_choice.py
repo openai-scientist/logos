@@ -21,6 +21,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.questions import owed
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import earlier, gaps, hypotheses, ledger, snapshot_view, time_order
@@ -302,6 +303,16 @@ async def _decide(
         # and the researcher can still name it with the ids
         options = [_PROPOSED, *(o for o in options if not (asked and o.id == TOP))]
         recommended, default = PROPOSAL, list(proposal[0])
+    if owed(ctx) and ws is not None:
+        # nothing here is a fact only the researcher knows or one of their own decisions: the
+        # agent's proposal stands as the agent's, with its reason, and they can change it in the
+        # note at the end of the stage or by naming the gaps they want
+        ws.note_decided(
+            f"Gaps chosen: {', '.join(default)}"
+            + (f", because {proposal[1]}" if proposal and proposal[1] else "")
+            + ". To change them, name the gaps you want in your note."
+        )
+        return default, False, "code"
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "Which gaps does the researcher choose?",
