@@ -458,6 +458,12 @@ def falling_is_good(ws: Workspace, h: dict[str, Any]) -> bool:
     return cell is not None and cell.falling_is_good
 
 
+def direction_unclear(ws: Workspace, h: dict[str, Any]) -> bool:
+    """Whether the cell of the hypothesis has no agreed good side for its outcome."""
+    cell = _cell(ws, h["exposure"], h["outcome"])
+    return cell is not None and cell.direction_unclear
+
+
 def _names(text: str, column: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(column)}(?!\w)", text) is not None
 

@@ -77,6 +77,7 @@ from logos_hypothesis.evidence.search import (
 from logos_hypothesis.hypotheses import (
     EXPLORATION_SCANS,
     EXPOSURE_LISTING,
+    direction_unclear,
     falling_is_good,
     handed_over,
     map_label,
@@ -774,7 +775,12 @@ def _entry(
             ws,
             h,
             literature_summary(
-                cited, h["exposure"], h["outcome"], prediction, falling_is_good(ws, h)
+                cited,
+                h["exposure"],
+                h["outcome"],
+                prediction,
+                falling_is_good(ws, h),
+                direction_unclear(ws, h),
             )
             if cited
             else None,

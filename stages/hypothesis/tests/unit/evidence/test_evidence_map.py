@@ -298,3 +298,22 @@ def test_the_certainty_ceiling_equals_the_hand_scored_cell(
 ):
     cell = _cell_of(directions, risks, design)
     assert cell.certainty == level and len(cell.certainty_reasons) == reasons
+
+
+def test_a_cell_whose_outcome_side_the_agent_cannot_name_claims_no_share_in_a_direction():
+    cards = [card("c1", [effect("remote", "satisfaction", "negative", outcome_good="down")])]
+    appraisals = [appraisal("c1", Design.cohort)]
+    for sides, unclear in (({}, False), ({"satisfaction": "neither"}, True)):
+        built = build_map(PROTOCOL, cards, appraisals, None, outcome_sides=sides)
+        cell = cell_of(built, "remote", "satisfaction")
+        assert cell.direction_unclear is unclear
+        assert cell.falling_is_good is not unclear
+        shown = literature_summary(
+            [c.model_dump(mode="json") for c in cards],
+            "remote",
+            "satisfaction",
+            "> 0",
+            cell.falling_is_good,
+            cell.direction_unclear,
+        )
+        assert (shown["share_in_planned_direction"] is None) is unclear
