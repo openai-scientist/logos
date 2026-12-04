@@ -176,3 +176,16 @@ def test_a_hypothesis_on_a_cell_the_researcher_did_not_choose_is_refused():
         assert refused["error"].startswith("the cell remote x satisfaction is not a gap")
         assert "propose on one of: size x satisfaction" in refused["error"]
         assert record_hypothesis(ws, proposal("size", "OrgSize"))["id"] == "H1"
+
+
+def test_a_gap_keeps_its_id_when_the_map_is_built_again_and_the_order_changes():
+    ws = workspace()
+    first = gaps.candidates(ws)["ranked"]
+    assert len(first) >= 2
+    # an earlier build ranked the same cells the other way round
+    earlier = [{**g, "id": other["id"]} for g, other in zip(first, first[::-1], strict=True)]
+    ws.put(gaps.CANDIDATES, {"ranked": earlier, "left_out": []}, Actor.code)
+    again = gaps.candidates(ws)["ranked"]
+    assert {g["id"]: (g["exposure"], g["outcome"]) for g in again} == {
+        g["id"]: (g["exposure"], g["outcome"]) for g in earlier
+    }
