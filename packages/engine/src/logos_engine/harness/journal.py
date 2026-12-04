@@ -2,15 +2,17 @@
 inbox. It is saved after every change, so a step that runs again after a pause, a crash or a
 restart continues from it instead of redoing finished work."""
 
+import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..store import RunStore, write_atomic
 from .actions import DecisionEntry, InboxItem
-from .contract import ItemStatus
+from .contract import ItemState, ItemStatus
 from .host import HarnessHost
 
 STATE = "harness"  # the name the step saves its state under
@@ -130,16 +132,61 @@ def _put_name(seq: int) -> str:
     return f"{STATE}-put{seq}"
 
 
-def _read_versions(ctx: HarnessHost, state: HarnessState) -> bool:
+def _read_versions(load: Callable, state: HarnessState) -> bool:
     """Fill ``state.versions`` from the first ``state.put_seq`` version files; False when one is
     missing or unreadable (the state then cannot be trusted, as with an unreadable state file)."""
     versions: dict[str, list[Any]] = {}
     for seq in range(1, state.put_seq + 1):
-        row = ctx.load_step_state(_put_name(seq))
+        row = load(_put_name(seq))
         if row is None or "name" not in row:
             return False
         versions.setdefault(row["name"], []).append(row.get("value"))
     state.versions = versions
+    return True
+
+
+def new_pass(state: HarnessState) -> HarnessState:
+    """Keep the workspace and completed decisions. A new run has its own attempts and gates."""
+    status = {
+        key: item.model_copy(
+            update={"spent_tokens": 0}
+            | ({"state": ItemState.red} if item.state is ItemState.needs_you else {})
+        )
+        for key, item in state.status.items()
+    }
+    return state.model_copy(
+        update={
+            "status": status,
+            "allowance": None,
+            "attempts": {},
+            "spent": {},
+            "pending": None,
+            "waiting": {},
+            "limited": {},
+            "inbox": [],
+            "later": {},
+            "cannot_repair": "",
+            "review": None,
+            "stage_review": None,
+            "active_s": 0.0,
+        }
+    )
+
+
+def recover_checkpoint(prior: RunStore, current: RunStore, step: str) -> bool:
+    """Seed a rerun from a complete journal checkpoint, with a fresh action and agent pass."""
+    saved = prior.load_step_state(step, STATE)
+    if saved is None:
+        return False
+    state = HarnessState.model_validate(saved)
+    if "versions" not in saved and not _read_versions(
+        lambda name: prior.load_step_state(step, name), state
+    ):
+        return False
+    if not state.versions:
+        return False
+    data = new_pass(state).model_dump(mode="json")
+    write_atomic(current.agent_state_path(step, STATE), json.dumps(data).encode("utf-8"))
     return True
 
 
@@ -181,7 +228,7 @@ class Journal:
         in_files = False
         if saved is not None:
             state = HarnessState.model_validate(saved)
-            in_files = "versions" not in saved and _read_versions(ctx, state)
+            in_files = "versions" not in saved and _read_versions(ctx.load_step_state, state)
             if not in_files and "versions" not in saved:
                 state = None
         if state is None:

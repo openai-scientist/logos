@@ -68,6 +68,7 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "provider_unavailable": "The model service is not answering; waiting {wait} s, then the "
         "run goes on (pause {pauses} of {limit}).",
         "run_reused": "Continuing from the earlier run: {count} finished step(s) are reused.",
+        "run_reused_checkpoint": "Continuing from the earlier run's saved workspace ({step}).",
         "run_revising": "Revising from the earlier run: {count} finished step(s) are reused and "
         "{findings} remark(s) are to be addressed.",
         "run_revising_workspace": "Revising from the earlier run: its workspace of {count} "
@@ -152,6 +153,7 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "provider_unavailable": "Dịch vụ mô hình tạm không phản hồi; chờ {wait} giây rồi chạy "
         "tiếp (lần chờ {pauses}/{limit}).",
         "run_reused": "Tiếp tục từ lần chạy trước: dùng lại {count} bước đã xong.",
+        "run_reused_checkpoint": "Tiếp tục từ workspace đã lưu của lần chạy trước ({step}).",
         "run_revising": "Sửa lại từ lần chạy trước: dùng lại {count} bước đã xong, còn {findings} "
         "nhận xét cần xử lý.",
         "run_revising_workspace": "Sửa lại từ lần chạy trước: dùng lại không gian làm việc "

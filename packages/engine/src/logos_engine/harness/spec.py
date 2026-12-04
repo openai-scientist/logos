@@ -36,7 +36,7 @@ from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
 from .derive import Derivations, Derive, check_derives
 from .guard import no_fix
-from .journal import SNAPSHOT, HarnessState, Journal
+from .journal import SNAPSHOT, HarnessState, Journal, new_pass, recover_checkpoint
 from .loop import (
     BUILTIN_TOOLS,
     LIMITS,
@@ -590,28 +590,7 @@ def resumed_state(ctx: RunContext, h: HarnessSpec) -> HarnessState | None:
     state = HarnessState.model_validate(prior.read_json(step, SNAPSHOT))
     if not _ended_without_handoff(state, h.engine_key):
         return None
-    status = {
-        key: s.model_copy(
-            update={"spent_tokens": 0}
-            | ({"state": ItemState.red} if s.state is ItemState.needs_you else {})
-        )
-        for key, s in state.status.items()
-    }
-    return state.model_copy(
-        update={
-            "status": status,
-            "allowance": None,
-            "attempts": {},
-            "spent": {},
-            "pending": None,
-            "waiting": {},
-            "limited": {},
-            "cannot_repair": "",
-            "review": None,
-            "stage_review": None,
-            "active_s": 0.0,
-        }
-    )
+    return new_pass(state)
 
 
 def _refused_gaps(state: HarnessState) -> list[str]:
@@ -1195,6 +1174,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # a stage that names its hand-off can be revised: the work step goes on from the
         # workspace of the run that ended without it (``resumed_state``)
         revise_entry=WORK if h.handoff_items else None,
+        recover_checkpoint=recover_checkpoint,
         reads_from_previous=h.reads_from_previous,
         activity_types=[
             f"{key}.item",

@@ -7,7 +7,6 @@ import functools
 import inspect
 import json
 import logging
-import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
@@ -1431,8 +1430,7 @@ class RunContext:
         return claim(self._keys, self._keys_lock, key)
 
     def _agent_state_path(self, agent: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key
-        return self._store.step_dir(self.step_key) / f"agent-{safe}.json"
+        return self._store.agent_state_path(self.step_key, agent)
 
     @property
     def asks_used(self) -> int:
@@ -1453,11 +1451,7 @@ class RunContext:
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts
         from it instead of calling the model again. A back edge's archive deletes it."""
-        try:
-            state = json.loads(self._agent_state_path(name).read_bytes())
-        except (OSError, ValueError):
-            return None
-        return state if isinstance(state, dict) else None
+        return self._store.load_step_state(self.step_key, name)
 
     def checkpoint(self) -> None:
         """Call between slow units of work: raises when the run is paused or cancelled."""

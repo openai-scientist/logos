@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 if TYPE_CHECKING:
     from .context import RunContext
+    from .store import RunStore
 
 OutputValue = bytes | str | dict[str, Any] | list[Any]
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -156,6 +157,8 @@ class EngineSpec:
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
     reuse_prior: Callable[[Path, Path, str, str], None] | None = None
+    # Recover this engine's durable state of the first unfinished step of a compatible rerun.
+    recover_checkpoint: Callable[[RunStore, RunStore, str], bool] | None = None
     # The step a revision run (``inputs.revision``) restarts at: the steps before it are reused from
     # the prior run, although the feedback differs. None: a revision gets no special reuse.
     revise_entry: str | None = None
