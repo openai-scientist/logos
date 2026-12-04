@@ -22,8 +22,8 @@ async def _noop():
 
 async def test_away_must_ask_queues_and_does_not_run(pipeline_away):
     ran: list = []
-    select = CATALOGUE["hypothesis.select_set"]
-    out = await pipeline_away.submit(select, {}, Actor.agent, _mark(ran))
+    lock = CATALOGUE["experiment_design.lock_plan"]
+    out = await pipeline_away.submit(lock, {}, Actor.agent, _mark(ran))
     assert out is Outcome.queued and ran == []
     assert pipeline_away.inbox()[0].kind is InboxKind.question
 
