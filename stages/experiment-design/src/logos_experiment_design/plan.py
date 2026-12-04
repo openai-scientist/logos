@@ -59,6 +59,7 @@ from logos_experiment_design.workbench.choices import (
     not_filtered,
 )
 from logos_experiment_design.workspace import (
+    ALL_ROWS,
     aside_of,
     dated_before,
     diagnosis_alpha,
@@ -72,11 +73,13 @@ from logos_experiment_design.workspace import (
     label_limits_of,
     limits_of,
     mapping,
+    part_rows,
     prior_knowledge_of,
     row_mode_of,
     seen_limits,
     sensitivity_requests_of,
     split_choice_of,
+    split_kind,
     timeline_of,
     validation_sources_of,
     variables_of,
@@ -804,6 +807,14 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
     return {
         "releases": [{k: r[k] for k in RELEASE_KEYS} for r in ws.get("releases") or []],
         "hypotheses": found,
+        # the split is the run's, not a hypothesis's: a hypothesis with no diagnosis still keeps
+        # the confirmation part, so the plan's table reads it here
+        "split": {
+            "kind": (kind := split_kind(ws)),
+            "n_confirmation": None
+            if kind in ("none", ALL_ROWS)
+            else part_rows(ws, "confirmation", complete=True),
+        },
         # how far the first round tries directions (narrow, wide or free), as the researcher
         # approved it; the execution stage reads it for the tree of that round
         **({"explore_scope": scope} if scope and exploring(ws) else {}),

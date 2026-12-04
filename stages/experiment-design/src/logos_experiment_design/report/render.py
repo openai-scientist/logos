@@ -754,7 +754,7 @@ def _render_sap(plan: AnalysisPlan) -> str:
     rows: list[list[Any]] = []
     for item in _hypotheses(plan):
         diagnosis = _diagnosis(plan, item["id"]) or {}
-        split = diagnosis.get("split") or {}
+        split = diagnosis.get("split") or plan.design_diagnosis.get("split") or {}
         rows.append(
             [
                 item["id"],

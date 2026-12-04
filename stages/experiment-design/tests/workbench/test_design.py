@@ -217,6 +217,26 @@ def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_d
     assert set(release["rows"]["parts"]) == {"exploration", "reserve"}
 
 
+def test_a_hypothesis_with_no_diagnosis_keeps_the_runs_confirmation_rows_in_the_plan(tmp_path):
+    from logos_experiment_design.report.render import render_sap
+    from logos_experiment_design.workspace import part_rows
+
+    _, ws, _ = _built(tmp_path)
+    with bound_workspace(ws):
+        plan = assemble(ws)
+        n = part_rows(ws, "confirmation", complete=True)
+    hid = plan.hypotheses[0]["id"]
+    diagnosed = plan.design_diagnosis
+    undiagnosed = plan.model_copy(update={"design_diagnosis": {**diagnosed, "hypotheses": {}}})
+
+    def cells(p):
+        row = next(r for r in render_sap(p).splitlines() if r.startswith(f"| {hid} |"))
+        return [c.strip() for c in row.strip("|").split("|")]
+
+    assert n and diagnosed["split"]["n_confirmation"] == n
+    assert cells(undiagnosed)[3] == str(n)
+
+
 def test_confirmation_projection_keeps_the_complete_case_fraction(tmp_path):
     from logos_experiment_design.workbench.outlook import projected
 
