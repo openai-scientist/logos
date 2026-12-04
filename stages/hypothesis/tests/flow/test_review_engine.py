@@ -1325,6 +1325,68 @@ async def test_positive_control_before_the_approval_with_budget_left_the_protoco
         ]
 
 
+async def test_a_draft_hypothesis_comes_before_the_second_round_which_names_it(
+    tmp_path, monkeypatch
+):
+    """A draft is proposed in the review task, the next round says which hypothesis it serves, the
+    revision keeps the earlier version, and a judgement cites cards outside the claim's own cell."""
+    revised = {
+        **H1,
+        "statement": "Remote developers are somewhat more satisfied.",
+        "changed_because": "the second round added no study that points the other way",
+    }
+    outside = {"H1": card_id(TITLES[2]), "H2": card_id(TITLES[0])}  # the other claim's cell
+    judged = [
+        ("H1", "unsupported", "the pay study does not bear on satisfaction"),
+        ("H2", "mixed", "only the satisfaction study speaks to the mechanism"),
+    ]
+    monkeypatch.setitem(
+        SCRIPT,
+        "search_log",
+        [
+            [("review_round", FIRST_ROUND)],
+            [("propose_hypothesis", H1)],
+            [("review_round", {"serves": ["H1"], "queries": [ROUND_2], "reason": REASON})],
+            [("propose_hypothesis", revised)],
+            [("propose_hypothesis", H2)],
+            [
+                (
+                    "judge_prior_support",
+                    {
+                        "hypothesis_id": hid,
+                        "judgement": judgement,
+                        "reason": reason,
+                        "card_ids": [outside[hid]],
+                    },
+                )
+                for hid, judgement, reason in judged
+            ],
+            [("read_object", {"name": "cards", "keys": list(outside.values())})],
+        ],
+    )
+    h, _ = await start(tmp_path)
+    async with h:
+        await run_light(h)
+        calls = [
+            (e.payload["tool"], e.payload["ok"])
+            for e in h.platform.of_type("hypothesis.agent.tool")
+        ]
+        draft = calls.index(("propose_hypothesis", True))
+        rounds = [i for i, (tool, ok) in enumerate(calls) if tool == "review_round" and ok]
+        assert rounds[0] < draft < rounds[1]
+        assert ("read_object", True) in calls
+        assert all(ok for tool, ok in calls if tool == "judge_prior_support")
+        kept = workspace_object(h, "hypothesis_history")
+        assert [(v["id"], v["version"], v["replaced_because"]) for v in kept] == [
+            ("H1", 1, revised["changed_because"])
+        ]
+        said = workspace_object(h, "prior_support")
+        assert {k: (v["judgement"], v["card_ids"]) for k, v in said.items()} == {
+            "H1": ("unsupported", [outside["H1"]]),
+            "H2": ("mixed", [outside["H2"]]),
+        }
+
+
 async def test_a_stage_past_its_time_limit_ends_on_its_best_output_and_names_the_limit(
     tmp_path, monkeypatch
 ):

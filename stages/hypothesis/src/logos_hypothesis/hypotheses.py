@@ -97,6 +97,8 @@ JUDGE_PRIOR_SUPPORT = ActionType(
 #: The agent's judgement of the prior work of each hypothesis: ``{id: {judgement, reason,
 #: card_ids}}``. The map label ``supported_prior`` is set only by a judgement of ``supported``.
 PRIOR_SUPPORT = "prior_support"
+#: The versions a hypothesis had before the agent revised it, with what changed it.
+HISTORY = "hypothesis_history"
 SELECT_SET = "hypothesis.select_set"
 SELECT_SET_TOOL = "select_set"
 #: The origin of the claim the student stated before the review. No step drops it.
@@ -262,6 +264,12 @@ class ProposeArgs(BaseModel):
         "each with its parts. None is required; name only one whose parts you can state.",
     )
     constructs: list[Construct] = Field(default_factory=list)
+    changed_because: str = Field(
+        default="",
+        description="When this proposal revises your own hypothesis on the same columns: what "
+        "changed it (a round's finding, a card, a rival), in one or two sentences. The earlier "
+        "version stays in the object hypothesis_history with this reason.",
+    )
     request_id: str = Field(
         default="",
         description="The id of the researcher's open request that asks for this hypothesis. The "
@@ -1284,6 +1292,23 @@ def record_hypothesis(
     found = _hypotheses(ws)
     revised = any(_is_revised(h, stored) for h in found)
     if revised:
+        before = next(h for h in found if _is_revised(h, stored))
+        ws.update(
+            HISTORY,
+            lambda held: [
+                *(held or []),
+                {
+                    "id": before["id"],
+                    "version": 1 + sum(1 for r in held or [] if r["id"] == before["id"]),
+                    "statement": before["statement"],
+                    "prediction": before["prediction"],
+                    "mechanism": before.get("mechanism"),
+                    "card_ids": list(before["card_ids"]),
+                    "replaced_because": " ".join(args.changed_because.split()),
+                },
+            ],
+            actor,
+        )
         ws.put(
             "hypotheses",
             [stored if _is_revised(h, stored) else h for h in found],
