@@ -386,3 +386,25 @@ def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path,
     # a reused answer names no gate of this run and no words of theirs, so it is not recorded as
     # the researcher's; with another file nothing was reused and the card was asked again
     assert record.by != "researcher"
+
+
+def test_a_reference_given_beside_comparisons_is_asked_on_the_same_card(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    cards = []
+
+    def ask(question, *args, **kwargs):
+        cards.append(question)
+        return Answer(option_id="timing_unknown", label="x", text="", by="researcher")
+
+    ctx.ask = ask
+    found = call(
+        ctx,
+        ws,
+        "confirm_timing",
+        reference="RemoteWork",
+        columns=["WorkExp"],
+        comparisons=[{"reference": "WorkExp", "columns": ["JobSat"]}],
+    )
+    assert found.get("ok") and len(cards) == 1
+    asked = {t.reference: set(t.columns) for t in build_snapshot(ws).timeline.measurement_timing}
+    assert asked == {"RemoteWork": {"WorkExp"}, "WorkExp": {"JobSat"}}

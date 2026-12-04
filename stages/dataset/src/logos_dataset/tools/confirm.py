@@ -251,7 +251,10 @@ def _open_timing(ctx: RunContext, ws: Workspace, args: TimingArgs) -> dict[str, 
         return said
     groups: dict[str, dict[str, Claim]] = {}
     rejected: dict[str, str] = {}
-    for comparison in args.comparisons or [args]:
+    # a reference, columns or readings given beside ``comparisons`` are one more comparison, asked
+    # on the same card, never dropped
+    own = not args.comparisons or args.reference is not None or args.columns or args.readings
+    for comparison in [*args.comparisons, *([args] if own else [])]:
         reference = comparison.reference or outcome_column(ws)
         if reference is None:
             rejected["reference"] = "name a measured column as the timing reference"
