@@ -370,18 +370,20 @@ def robust_anchor(found: dict[str, Any], hid: str, settings: Any) -> dict[str, A
 
 
 def best_nodes(ws: Workspace) -> list[dict[str, Any]]:
-    """The best node of each hypothesis of the tree and the rule that ranked it, in hypothesis
-    order: ``{hypothesis_id, node_id, rule}``. A hypothesis no node of which has a held-out fit
-    has no best node: its ``node_id`` is None and its rule is ``no_held_out_fit``."""
+    """Held-out rankings for prediction hypotheses, with the rule that ranked each node."""
     found, settings = state(ws), limits_of(ws)
     out = []
-    for hid in sorted({n["hypothesis_id"] for n in found["nodes"] if n["hypothesis_id"]}):
+    for hid in sorted(_predictions(ws).intersection(n["hypothesis_id"] for n in found["nodes"])):
         chosen = best_choice(found, hid, settings)
         if chosen is not None and chosen[1] == HELD_OUT_FIT:
             out.append({"hypothesis_id": hid, "node_id": chosen[0]["node_id"], "rule": chosen[1]})
         else:
             out.append({"hypothesis_id": hid, "node_id": None, "rule": NO_FIT})
     return out
+
+
+def _predictions(ws: Workspace) -> set[str]:
+    return {h["id"] for h in plan_of(ws).hypotheses if h.get("claim_type") == "prediction"}
 
 
 def _debug_children(found: dict[str, Any], node: dict[str, Any]) -> list[dict[str, Any]]:
@@ -412,7 +414,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
     )
     best = {
         hid: (b[0]["node_id"], b[1])
-        for hid in {n["hypothesis_id"] for n in nodes if n["hypothesis_id"]}
+        for hid in _predictions(ws)
         if (b := best_choice(found, hid, settings)) is not None
     }
     out = []
@@ -438,8 +440,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                     reason = "baseline"
                 elif ranked:  # a held-out loss ranks prediction, not the estimand: it stays kept
                     reason = f"outranked:{top[0]}"
-                else:  # no node has a held-out fit to rank by: no best node, and the line says so
-                    held = _held_back_by(node, settings)
+                elif not has_fit(node, settings):
                     held = _held_back_by(node, settings)
                     reason = f"{OUTSIDE_BOUNDS}:{held}" if held else NO_FIT
             elif node["stage"] == ROBUST:
