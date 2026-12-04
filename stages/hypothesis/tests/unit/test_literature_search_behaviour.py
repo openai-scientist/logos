@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import time
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from logos_hypothesis.literature.models import Paper
+from logos_hypothesis.literature.search import FileCache, MultiSourceSearch, ProviderError
+
+
+def _paper(title: str, doi: str = "10.1000/a", *, year: int = 2020, citations: int = 0) -> Paper:
+    return Paper(
+        paper_id="",
+        title=title,
+        doi=doi,
+        abstract=f"Abstract for {title}",
+        year=year,
+        citation_count=citations,
+    )
+
+
+class _Provider:
+    name = "demo"
+
+    def __init__(self, papers: list[Paper] | None = None, error: Exception | None = None):
+        self.papers = papers or []
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def search(self, query: str, **kwargs: Any) -> list[Paper]:
+        self.calls.append({"query": query, **kwargs})
+        if self.error:
+            raise self.error
+        return self.papers
+
+
+class _LookupProvider(_Provider):
+    def __init__(self, papers: list[Paper] | None = None, *, batch: bool = False):
+        super().__init__(papers)
+        self.lookup_calls: list[Any] = []
+        if batch:
+            self.LOOKUP_BATCH = 2
+
+    async def lookup(self, doi: str) -> list[Paper]:
+        self.lookup_calls.append(doi)
+        return [p for p in self.papers if p.doi == doi]
+
+    async def lookup_many(self, dois: list[str]) -> list[Paper]:
+        self.lookup_calls.append(list(dois))
+        return [p for p in self.papers if p.doi in dois]
+
+
+@pytest.mark.asyncio
+async def test_file_cache_round_trips_papers_and_ignores_bad_or_stale_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cache = FileCache(tmp_path)
+    paper = _paper("Cached")
+    cache.put("demo", " Query ", 5, 2010, [paper], date(2020, 1, 2))
+    assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2))[0].title == "Cached"
+    assert cache.get("demo", "different", 5, 2010) is None
+    path = cache._path("demo", "query", 5, 2010, date(2020, 1, 2))
+    path.write_text("not json", encoding="utf-8")
+    assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2)) is None
+    cache.put("demo", "query", 5, 2010, [paper])
+    now = time.time()
+    monkeypatch.setattr("logos_hypothesis.literature.search.time.time", lambda: now + 31 * 86400)
+    assert cache.get("demo", "query", 5, 2010) is None
+
+
+@pytest.mark.asyncio
+async def test_search_runs_queries_filters_future_papers_and_deduplicates_titles():
+    provider = _Provider(
+        [
+            _paper("Older", "10.1000/old", year=2019, citations=1),
+            _paper("Newer", "10.1000/new", year=2022, citations=5),
+            _paper("Newer", "10.1000/new", year=2022, citations=5),
+        ]
+    )
+    search = MultiSourceSearch([provider], inter_query_delay=0, published_before=date(2020, 12, 31))
+    report = await search.search(["q"], limit=3, year_min=2010)
+    assert [p.title for p in report.papers] == ["Older"]
+    assert report.per_query == {"q": {"demo": 1}}
+    assert provider.calls[0]["published_before"] == date(2020, 12, 31)
+
+
+@pytest.mark.asyncio
+async def test_provider_failures_are_recorded_and_cached_results_are_served(tmp_path: Path):
+    cache = FileCache(tmp_path)
+    paper = _paper("Cached")
+    cache.put("demo", "q", 1, 0, [paper])
+    provider = _Provider(error=ProviderError("service down"))
+    search = MultiSourceSearch([provider], inter_query_delay=0, cache=cache)
+    report = await search.search(["q"], limit=1)
+    assert [p.title for p in report.papers] == ["Cached"]
+    assert report.per_source["demo"].served_from_cache == 1
+    assert report.per_source["demo"].errors == ["'q': service down"]
+
+
+@pytest.mark.asyncio
+async def test_search_records_unexpected_provider_errors_without_raising():
+    provider = _Provider(error=ValueError("bad payload"))
+    report = await MultiSourceSearch([provider], inter_query_delay=0).search(["q"], limit=1)
+    assert report.papers == []
+    assert report.per_source["demo"].errors == ["'q': unexpected ValueError"]
+
+
+@pytest.mark.asyncio
+async def test_lookup_uses_batch_provider_then_falls_back_to_a_single_doi_provider():
+    batch = _LookupProvider([_paper("Found one", "10.1000/one")], batch=True)
+    single = _LookupProvider([_paper("Found two", "10.1000/two")])
+    sleeps: list[float] = []
+
+    async def no_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    search = MultiSourceSearch([batch, single], inter_query_delay=0.1, sleep=no_sleep)
+    report = await search.lookup(["10.1000/one", "10.1000/two", "10.1000/missing"])
+    assert [p.title for p in report.papers] == ["Found one", "Found two"]
+    assert batch.lookup_calls == [["10.1000/one", "10.1000/two"], ["10.1000/missing"]]
+    assert single.lookup_calls == ["10.1000/two", "10.1000/missing"]
+    assert sleeps == [0.1, 0.1, 0.1]
+
+
+@pytest.mark.asyncio
+async def test_skipped_provider_and_source_selection_are_reported_without_requests():
+    skipped = _Provider([_paper("Never asked")])
+    active = _Provider([_paper("Asked")])
+    active.name = "active"
+    search = MultiSourceSearch([skipped, active], inter_query_delay=0, skipped=["demo"])
+    report = await search.search(["q1", "q2"], limit=1, sources={"q1": ["demo"], "q2": ["demo"]})
+    assert report.papers == []
+    assert report.per_source["demo"].errors == ["skipped, no key"]
+    assert skipped.calls == [] and active.calls == []
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_is_recorded_once_when_lookup_stops_asking():
+    provider = _LookupProvider([_paper("Found", "10.1000/one")])
+    provider.breaker = type("Breaker", (), {"blocks": True})()
+    search = MultiSourceSearch([provider], inter_query_delay=0)
+    report = await search.lookup(["10.1000/one", "10.1000/two"])
+    assert report.papers == []
+    assert report.per_source["demo"].errors == ["not asked: circuit breaker open"]
