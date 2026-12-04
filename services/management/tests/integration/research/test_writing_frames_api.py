@@ -199,6 +199,18 @@ async def test_wb107_a_run_keeps_the_frame_its_writing_started_on(tmp_path):
         assert again.json()["error"]["code"] == "WRITING_FRAME_LOCKED"
 
 
+async def test_a_stage_that_ran_before_any_frame_leaves_the_frame_open(tmp_path):
+    async with _env(tmp_path) as (h, client, session, project, fake, _):
+        await _enable(h, session)
+        h.flow_fakes["experiment_design"].capabilities.input_schemas.append(
+            PLATFORM_WRITING_BANK_FRAME
+        )
+        run = await _start(h, client, session, project)
+        response = await _confirm(client, session, project, run)
+        assert response.status_code == 200, response.text
+        assert fake.requests, "the waiting writing started"
+
+
 async def test_without_a_bank_the_writing_starts_at_once_on_the_generic_profile(tmp_path):
     async with _env(tmp_path, configured=False) as (h, client, session, project, fake, _):
         run = await _start(h, client, session, project)
