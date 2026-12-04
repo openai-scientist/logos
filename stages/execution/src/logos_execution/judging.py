@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_analysis.finding import computation_state
+from logos_analysis.planned_power import planned_power
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
@@ -18,6 +19,7 @@ from logos_analysis.verdict import direction_of
 from logos_contract.artifacts import AnalysisFamily, program_claim_key
 from logos_contract.envelope import UnsealResult
 from logos_engine import RunContext
+from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
 from logos_execution import branches, handoff, names, programs, rivals, search
@@ -30,7 +32,12 @@ from logos_execution.data.missingness import (
 from logos_execution.data.results import program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.data.validation import validation_program
-from logos_execution.report.assessment import second_path_differs, second_path_unproven
+from logos_execution.figure_sets import describe_figure_sets
+from logos_execution.report.assessment import (
+    second_path_differs,
+    second_path_unproven,
+    with_layers,
+)
 from logos_execution.report.certainty_words import cell_key
 from logos_execution.report.claims import (
     assumption_notes,
@@ -38,6 +45,7 @@ from logos_execution.report.claims import (
     ceiling_of,
     data_limits,
     failed_musts,
+    with_declared_prior,
 )
 from logos_execution.report.evalue import COMMON_OUTCOME, Contrast, confounding_evalue
 from logos_execution.report.grade import (
@@ -47,6 +55,7 @@ from logos_execution.report.grade import (
     identification,
     identification_reason,
     imprecision_reason,
+    limiting_codes,
 )
 from logos_execution.report.judge import (
     ADJUSTMENT_DEPENDENT,
@@ -265,7 +274,11 @@ def _label_unconfirmed(plan: Any, hid: str) -> bool:
     """True when the main program of ``hid`` adjusts for covariates and the plan leaves their
     timing label unconfirmed."""
     covariates = (hypothesis_of(plan, hid) or {}).get("program", {}).get("covariates")
-    return bool(covariates) and (plan.robustness.get(hid) or {}).get("timing_confirmed") is False
+    entry = plan.robustness.get(hid) or {}
+    # a timing the researcher answered but the plan does not follow leaves the label unconfirmed
+    return bool(covariates) and (
+        entry.get("timing_confirmed") is False or bool(entry.get("timing_plan_differs"))
+    )
 
 
 def _timing_fork_disagrees(
@@ -354,9 +367,11 @@ def judge_results(
     ]
     validations = [fork_verdict(plan, r) for r in results.values() if r.get("kind") == "validation"]
     snapshot = snapshot_of(ws)
-    limits = data_limits(snapshot, plan)
+    declared_plan = with_declared_prior(plan, of_workspace(ws, plan.decisions))
     unmet = {
-        v["hypothesis_id"]: failed_musts(snapshot, hypothesis_of(plan, v["hypothesis_id"]) or {})
+        v["hypothesis_id"]: failed_musts(
+            snapshot, hypothesis_of(declared_plan, v["hypothesis_id"]) or {}
+        )
         for v in verdicts
     }
     raised: dict[str, list[str]] = {}
@@ -412,6 +427,12 @@ def judge_results(
     for verdict in verdicts:
         if verdict["hypothesis_id"] in realised:
             verdict["realised_power"] = realised[verdict["hypothesis_id"]]
+    held = {h["id"]: h for h in plan.hypotheses}
+    for verdict in verdicts:
+        # the power the plan computed at the smallest effect of interest and its type M error: a
+        # fact beside the verdict, which it never changes
+        if found := planned_power(held.get(verdict["hypothesis_id"]) or {}):
+            verdict["planned_power"] = found
     for verdict in verdicts:
         # one decision over the table's step, the flags, the failed requirements and the premises
         # the claim turns on: the rule the claim assessment applies (``judge_claim``)
@@ -439,10 +460,35 @@ def judge_results(
             scale=None if contrast is None else contrast.scale,
             rare=rare,
         )
-        verdict["identification"] = identification(verdict["confounding_sensitivity"])
+        verdict["identification"] = identification(
+            verdict["confounding_sensitivity"], result.get("estimate"), result.get("se_method")
+        )
         if ceiling := ceiling_of(plan, verdict["hypothesis_id"]):
             verdict["claim_ceiling"] = ceiling
+    evalues = {}
+    for hypothesis in plan.hypotheses:
+        result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        evalues[hypothesis["id"]] = confounding_evalue(
+            result.get("estimate"),
+            result.get("outcome_sd"),
+            hypothesis["claim_type"],
+            (contrasts or {}).get(hypothesis["id"]),
+            hypothesis["program"].get("family"),
+        )
     mains = {v["experiment_id"] for v in verdicts}
+    # the assessment the bundle will publish: its codes that cap the claim bear on the grade too
+    assessments = {
+        v["experiment_id"]: v["assessment"]
+        for v in with_layers(
+            declared_plan,
+            [*verdicts, *forks, *validations],
+            results,
+            [],  # a deviation or a stop changes the run status, not the codes read here
+            [],
+            evalues,
+        )
+        if v["experiment_id"] in mains and "assessment" in v
+    }
     grades: dict[str, Any] = {}
     for verdict in [*verdicts, *forks, *validations]:
         hypothesis = hypothesis_of(plan, verdict["hypothesis_id"]) or {}
@@ -474,7 +520,9 @@ def judge_results(
             if verdict["experiment_id"] in mains
             else (),
             notes=[
-                *limits,
+                *data_limits(
+                    snapshot, plan, [(hypothesis.get("program") or {}, result.get("estimate"))]
+                ),
                 *assumption_notes(snapshot, hypothesis),
                 *_assumed(plan, verdict, forks),
                 *ceiling_notes(hypothesis.get("claim_type", ""), verdict.get("claim_ceiling")),
@@ -493,21 +541,14 @@ def judge_results(
             }
             or None,
             weaknesses=weaknesses,
+            claim_codes=limiting_codes(
+                assessments.get(verdict["experiment_id"]) or {}, hypothesis.get("claim_type", "")
+            ),
         )
         if margin is not None:
             verdict["certainty_cell"] = cell_key(
                 grades[verdict["experiment_id"]]["grade"], margin, rule["sesoi"]
             )
-    evalues = {}
-    for hypothesis in plan.hypotheses:
-        result = results.get(hypothesis["program"]["experiment_id"]) or {}
-        evalues[hypothesis["id"]] = confounding_evalue(
-            result.get("estimate"),
-            result.get("outcome_sd"),
-            hypothesis["claim_type"],
-            (contrasts or {}).get(hypothesis["id"]),
-            hypothesis["program"].get("family"),
-        )
     put(ws, "verdicts", [*verdicts, *forks, *validations])
     put(ws, "flags", raised)
     put(ws, "grades", grades)
@@ -621,8 +662,9 @@ def derive(ctx: RunContext, ws: Workspace) -> None:
     if ws.get("replicator") is None:
         rerun(ctx, ws)
     if ws.get(rivals.KEY) is None:
-        rivals.run_rival_tests(ctx, ws)
+        rivals.run_rival_tests(ws)
     describe_exposure_groups(ctx, ws)
+    describe_figure_sets(ctx, ws)
 
 
 def finish_derivation(ctx: RunContext, ws: Workspace) -> None:

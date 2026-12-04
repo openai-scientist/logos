@@ -1,0 +1,5 @@
+{
+  "column": "pregnancies",
+  "min_cell": 5,
+  "rule": "small_exposure_level"
+}

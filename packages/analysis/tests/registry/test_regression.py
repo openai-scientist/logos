@@ -202,6 +202,43 @@ def test_a_balanced_factorial_design_has_no_variance_inflation(factors, replicat
     assert check.bad is False
 
 
+def test_the_fitted_design_says_how_each_variable_entered_and_matches_its_columns():
+    from logos_contract.artifacts import AnalysisFamily
+
+    from logos_analysis.registry.regression import fitted_design
+
+    analysis = _analysis("linear_numeric")
+    entries = fitted_design(analysis, AnalysisFamily.linear_regression)
+    (numeric,) = [e for e in entries if e["variable"] == "c1"]
+    (indicators,) = [e for e in entries if e["variable"] == "c2"]
+    assert [e["role"] for e in entries][0] == "exposure"
+    assert numeric == {
+        "role": "covariate", "variable": "c1", "entry": "numeric", "levels": [], "reference": None,
+    }  # fmt: skip
+    assert indicators["entry"] == "indicators"
+    assert (indicators["reference"], indicators["levels"]) == ("u", ["v", "w"])
+    # the entries are the columns the model was fitted on
+    columns = list(_design(analysis).x.columns)
+    assert [f"cov:c2={level}" for level in indicators["levels"]] == [
+        c for c in columns if c.startswith("cov:c2=")
+    ]
+    assert "cov:c1" in columns
+    # a two-level exposure enters against the reference level of the row
+    binary = fitted_design(_analysis("linear_binary"), AnalysisFamily.linear_regression)
+    assert (binary[0]["entry"], binary[0]["reference"]) == ("indicators", "ctl")
+    # positive control: the card's order of levels moves the reference
+    moved = _with_frame(analysis, analysis.frame)
+    moved = Analysis(
+        row=moved.row, frame=moved.frame, levels={"c2": ["w", "v", "u"]}, seed=moved.seed
+    )
+    shifted = [
+        e for e in fitted_design(moved, AnalysisFamily.linear_regression) if e["variable"] == "c2"
+    ]
+    assert shifted[0]["reference"] == "w"
+    # a family that fits no design has none
+    assert fitted_design(analysis, AnalysisFamily.mean_difference) is None
+
+
 def test_the_indicator_columns_are_those_get_dummies_gives():
     from types import SimpleNamespace
 

@@ -1,6 +1,8 @@
 """One token budget tree: run -> stage -> task/agent.
 
-Tokens are input + output (cached input is part of input). A budget never refuses a call by itself:
+Tokens are the fresh input plus the output: input the provider served from its cache is not
+charged here (``Usage`` keeps it apart), and tokens the provider did not report are not charged
+at all (``Usage.assumed`` counts them). A budget never refuses a call by itself:
 ``charge`` only counts. The caller checks ``exhausted`` before it starts the next call, so a call
 that starts with one token left still runs and the next one sees the exhausted budget.
 """
@@ -50,9 +52,11 @@ class TokenBudget:
         cls, stage_max_tokens: int, run_tokens: int, *, name: str = "stage"
     ) -> TokenBudget:
         """The root of a stage run: the smaller of the stage cap and the tokens the run has left.
-        ``binding`` says which one that is (a tie goes to the run)."""
-        binding: Binding = "run" if run_tokens <= stage_max_tokens else "stage"
-        return cls(min(stage_max_tokens, run_tokens), name=name, binding=binding)
+        ``binding`` says which one that is (a tie goes to the run). A stage cap of 0 sets none:
+        the run's tokens are the only ceiling, and the run pauses when they are used up."""
+        if stage_max_tokens <= 0 or run_tokens <= stage_max_tokens:
+            return cls(run_tokens, name=name, binding="run")
+        return cls(stage_max_tokens, name=name, binding="stage")
 
     @property
     def binding(self) -> Binding:
@@ -78,14 +82,15 @@ class TokenBudget:
         ancestors already hold them (the stage's persisted usage)."""
         return TokenBudget(cap, name=name, parent=self, used=used)
 
-    def charge(self, tokens: int) -> None:
-        """Count ``tokens`` here and in every ancestor."""
+    def charge(self, tokens: int, *, ancestors: bool = True) -> None:
+        """Count ``tokens`` here and in every ancestor; ``ancestors=False`` counts them here
+        only (the spend of work another budget of the tree already holds)."""
         amount = max(0, int(tokens))
         node: TokenBudget | None = self
         while node is not None:
             with node._lock:
                 node._used += amount
-            node = node.parent
+            node = node.parent if ancestors else None
 
     @property
     def used(self) -> int:

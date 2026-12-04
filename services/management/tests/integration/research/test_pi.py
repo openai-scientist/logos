@@ -1,13 +1,15 @@
 """The AI PI in the Platform: charter, routing by authority, applying, overriding."""
 
 import json
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
-from logos_contract import ConsultationResult, TokenUsage
+from logos_contract import Anchor, ConsultationResult, Finding, ReviewFindings, TokenUsage
 from sqlalchemy import select
 
 from management.research import explorations, orchestrator
+from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal
 from management.research.models import (
     ExplorationNote,
@@ -17,7 +19,7 @@ from management.research.models import (
     StageDecision,
     StageRun,
 )
-from management.research.pi import apply
+from management.research.pi import apply, context
 from management.research.pi.service import flush_consultations, request_consultation
 from tests.helpers.identity import login
 from tests.helpers.pi_env import (
@@ -379,12 +381,40 @@ async def _design_outcome(env):
     return outcome
 
 
+async def test_the_pi_is_not_offered_a_rerun_of_a_stage_that_already_opened_its_results(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        outcome = await _design_outcome(env)
+        stage_id = UUID(outcome.situation.stage_run_id)
+
+        async def targets():
+            async with env.harness.factory() as db:
+                stage = await db.get(StageRun, stage_id)
+                run = await db.get(ResearchRun, env.run_id)
+                found, _ = await context.outcome_options(db, env.harness.app.state, run, stage)
+            return found
+
+        assert await targets() == ["hypothesis", "experiment_design"]
+        async with env.harness.factory() as db:
+            now = datetime.now(UTC)
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=env.run_id,
+                    lock_id="analysis-lock",
+                    unsealed_at=now,
+                    last_confirmatory_at=now,
+                    approved_by="user",
+                )
+            )
+            await db.commit()
+        assert await targets() == ["hypothesis"]  # an earlier stage can still be repaired
+
+
 async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path):
     async with pi_env(tmp_path, "auto") as env:
         outcome = await _design_outcome(env)
         assert {a.action: a.targets for a in outcome.allowed} == {
             "accept": [],
-            "send_back": ["hypothesis"],
+            "send_back": ["hypothesis", "experiment_design"],
         }
         await env.pi.respond(
             outcome,
@@ -403,6 +433,61 @@ async def test_auto_pi_sends_the_stage_back_with_the_result_as_evidence(tmp_path
             ("experiment_design", [published])
         ]
         assert len(await env.rows(StageRun, StageRun.stage_key == "hypothesis")) == 2
+
+
+async def test_auto_pi_sends_a_stage_back_to_itself_to_repair_its_own_plan(tmp_path):
+    async with pi_env(tmp_path, "auto") as env:
+        review = ReviewFindings(
+            round=1,
+            reviewed_artifact_id="x",
+            reviewer_model="review",
+            findings=[
+                Finding(
+                    finding_id=finding_id,
+                    anchor=Anchor(locator=locator),
+                    severity="major",
+                    issue=issue,
+                    author="reviewer",
+                )
+                for finding_id, locator, issue in (
+                    ("F1-1", "plan:margin", "No smallest effect of interest"),
+                    ("F1-2", "plan:power", "Power not stated"),
+                )
+            ],
+            passed=True,
+        )
+        env.fakes["experiment_design"].script_findings = review
+        outcome = await _design_outcome(env)
+        await env.pi.respond(
+            outcome,
+            decided(
+                outcome,
+                {
+                    "action": "send_back",
+                    "target_stage_key": "experiment_design",
+                    "note": "State the smallest effect of interest",
+                },
+                handoff=["Repair the margin the reviewer flagged in F1-1"],
+            ),
+        )
+        (decision,) = await env.rows(StageDecision, StageDecision.action == "send_back")
+        assert decision.actor == "pi"
+        assert decision.payload["target_stage_key"] == "experiment_design"
+        assert decision.payload["mode"] == "revise"
+        rows = await env.rows(StageRun, StageRun.stage_key == "experiment_design")
+        assert len(rows) == 2
+        assert len(await env.rows(StageRun, StageRun.stage_key == "hypothesis")) == 1
+        (started,) = await env.events("iteration.started")
+        assert started.payload["target_stage_key"] == "experiment_design"
+        assert started.payload["mode"] == "revise"
+        sent = env.fakes["experiment_design"].requests[-1].inputs
+        assert sent.revision is True
+        (feedback,) = sent.feedback
+        assert feedback.note.startswith("State the smallest effect of interest")
+        # Only the finding the decision names reaches the revision, in the reviewer's words.
+        assert [(f.anchor.locator, f.issue, f.author) for f in feedback.findings] == [
+            ("plan:margin", "No smallest effect of interest", "pi")
+        ]
 
 
 async def test_auto_pi_send_back_to_an_undeclared_stage_is_refused(tmp_path):

@@ -4,15 +4,14 @@
 with the target power at the given group sizes (noncentral t, as ``independent_pooled_t`` does
 for the sample size). ``power_two_groups`` gives the power of that test at a raw effect and a
 standard deviation for the given group sizes. ``correlation_mde`` solves the smallest |r| a test of
-zero correlation detects, by the Fisher z approximation of ``logos_analysis.detectable``, which the
+zero correlation detects, by the Fisher z approximation of ``logos_tables.power``, which the
 hypothesis stage uses too. None assesses whether the plan is valid.
 """
 
 import hashlib
 import json
-import math
 
-from logos_analysis.detectable import correlation_mde
+from logos_tables.power import correlation_mde, two_sample_t_mde, two_sample_t_power
 
 from logos_experiment_design.science.models import CalculationRequest, CalculationResult
 
@@ -43,38 +42,18 @@ def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
     return not reasons
 
 
-def _pooled_t_power(d: float, n1: int, n2: int, alpha: float, two_sided: bool) -> float:
-    """The power of the pooled two-sample t test at the standardized difference ``d``."""
-    from scipy.stats import nct, t  # lazy: scipy dominates import time
-
-    df = n1 + n2 - 2
-    critical = float(t.isf(alpha / (2 if two_sided else 1), df))
-    nc = d / math.sqrt(1 / n1 + 1 / n2)
-    # scipy returns nan at a very large noncentrality: the upper tail is then 1, the lower 0
-    upper = nct.sf(critical, df, nc)
-    lower = nct.cdf(-critical, df, nc) if two_sided else 0.0
-    return float((1.0 if math.isnan(upper) else upper) + (0.0 if math.isnan(lower) else lower))
-
-
 def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
-    from scipy.optimize import brentq  # lazy: scipy dominates import time
-
     n1, n2 = request.n_groups
     two_sided = request.sidedness == "two_sided"
-
-    def power(d: float) -> float:
-        return _pooled_t_power(d, n1, n2, request.alpha, two_sided)
-
-    if power(0.0) >= request.target_power:
+    try:
+        mde = two_sample_t_mde(n1, n2, request.alpha, request.target_power, two_sided)
+    except ValueError as exc:
+        result.reasons.append(str(exc))
+        return
+    if mde is None:
         result.reasons.append("target power must exceed alpha")
         return
-    high = 1.0
-    while power(high) < request.target_power:
-        high *= 2
-        if high > 1e6:
-            result.reasons.append("target power is unattainable at the stated sample")
-            return
-    result.mde = float(brentq(lambda d: power(d) - request.target_power, 0.0, high, xtol=1e-10))
+    result.mde = mde
     result.df = n1 + n2 - 2
     result.normalized_inputs = {"n1": float(n1), "n2": float(n2), "alpha": request.alpha}
     result.assumptions = [
@@ -87,7 +66,7 @@ def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
 def _power(request: CalculationRequest, result: CalculationResult) -> None:
     n1, n2 = request.n_groups
     effect, sd = request.effect.value, request.sd.value
-    result.power = _pooled_t_power(
+    result.power = two_sample_t_power(
         effect / sd, n1, n2, request.alpha, request.sidedness == "two_sided"
     )
     result.df = n1 + n2 - 2

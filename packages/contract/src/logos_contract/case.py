@@ -49,8 +49,11 @@ class Intent(ContractModel):
 class Problem(ContractModel):
     text: str = Field(min_length=TEXT_MIN, max_length=TEXT_MAX)
     #: researcher: typed by the researcher (also when refined at the dataset gate);
-    #: dataset_proposed: a question the dataset stage proposed and that was chosen.
-    source: Literal["researcher", "dataset_proposed"] = "researcher"
+    #: dataset_proposed: a question the dataset stage proposed and that was chosen;
+    #: hypothesis_proposed: a question the hypothesis stage formed and pinned in its set.
+    source: Literal["researcher", "dataset_proposed", "hypothesis_proposed"] = "researcher"
+    #: The researcher's submission before an approved refinement.
+    original_text: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Reference(ContractModel):
@@ -145,7 +148,7 @@ class ResearchCase(ContractModel):
         exploring = self.intent.kind == IntentKind.explore_dataset
         if exploring and self.dataset_version_id is None:
             raise ValueError("intent explore_dataset requires a dataset")
-        if self.problem is None and (not exploring or self.status == "settled"):
+        if self.problem is None and not exploring:
             raise ValueError("the problem is required unless the intent is explore_dataset")
         if any(len(item) > ITEM_MAX or not item.strip() for item in self.constraints):
             raise ValueError(f"each constraint has 1..{ITEM_MAX} characters")

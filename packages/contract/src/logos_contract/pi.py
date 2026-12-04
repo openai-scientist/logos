@@ -190,6 +190,25 @@ class Obligation(ContractModel):
     checked_by: str | None = None
 
 
+class ObligationCheck(ContractModel):
+    """The PI's reading of one obligation against the artifacts of the stage it targets."""
+
+    obligation_id: str
+    status: Literal["controlled", "unresolved"]
+    #: Where in the stage's artifacts the risk is controlled; required with ``controlled``.
+    locator: str | None = None
+    #: Why it is not controlled and what the reader must know; required with ``unresolved``.
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def validate_check(self) -> Self:
+        if self.status == "controlled" and not (self.locator or "").strip():
+            raise ValueError("controlled requires locator")
+        if self.status == "unresolved" and not (self.note or "").strip():
+            raise ValueError("unresolved requires note")
+        return self
+
+
 class DirectiveApplied(ContractModel):
     entry_id: str
     how: str
@@ -308,6 +327,8 @@ class PIDecision(ContractModel):
     question: str | None = None
     #: Gate answer parameters, sent as ``GateAnswer.params`` (for example ``dropped`` ids).
     params: dict[str, list[str]] = Field(default_factory=dict)
+    #: A reading of the obligations that target the consulted stage.
+    obligation_checks: list[ObligationCheck] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_decision(self) -> Self:

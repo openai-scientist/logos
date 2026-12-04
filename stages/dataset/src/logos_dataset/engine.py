@@ -18,8 +18,8 @@ on the workspace (``items.py``), and the run ends when none is red or the budget
 is still open is published as a gap. ``handoff.py`` builds the published files: the data card
 (primary: the runner and the later stages read it), its Markdown and the dataset snapshot with
 its findings, timeline, pair fitness and sensitivity requests; ``story.py`` builds the story of
-the run; and, when the run explores the dataset and a question is chosen, ``handoff.py`` builds
-the brief with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
+the run; and, when the run explores the dataset, ``handoff.py`` builds the brief of candidate
+questions with its Markdown; and, when the run searched public data, ``tools/public.py`` builds
 the candidates or the data suggestions.
 """
 
@@ -30,6 +30,7 @@ from importlib import metadata
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET
+from logos_contract.actions import Presence
 from logos_engine import EngineSpec
 from logos_engine.context import RunContext
 from logos_engine.framing import RULE
@@ -45,11 +46,14 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 from logos_engine.harness.derive import Derive
+from logos_engine.harness.permissions import policy_for
 
 from logos_dataset import (
+    card_lines,
     confirmations,
     consequences,
     dating,
+    derived,
     describe,
     documents,
     gaps,
@@ -61,7 +65,6 @@ from logos_dataset import (
     method_notes,
     names,
     orders,
-    plain,
     progress,
     propose,
     story,
@@ -74,13 +77,14 @@ from logos_dataset.items import dictionary_call
 from logos_dataset.prelude import PRELUDE_UNITS
 from logos_dataset.review import AUDITOR, OBJECT, reviewed
 from logos_dataset.settings import DatasetSettings
-from logos_dataset.tools import ACTIONS, confirm, dataset_tools, provenance_words, roles
+from logos_dataset.tools import ACTIONS, confirm, dataset_tools, leads, provenance_words, roles
+from logos_dataset.tools.cleaning import ANSWER_WORD, CONFIRM_RULE
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.provenance import _decide as decide_provenance
 from logos_dataset.tools.public import SHOWN
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import AGENT_VIEWS
+from logos_dataset.workspace import AGENT_VIEWS, limits_of, stated_limits
 
 #: The workspace object the review before a not_fit verdict's acceptance is keyed on: the card
 #: the snapshot the reviewer reads is built from.
@@ -100,7 +104,11 @@ row: you see names, labels, types, value counts and the aggregates your tools re
 between 1 and min_cell minus 1, and a count that would give one back by subtraction, is never shown.
 
 Your goal: the data card says, for each part of the question, what the data holds and where it
-falls short, and every limit is stated. Choose the order of the work yourself. contract_status
+falls short, and every limit is stated. Investigate before you record: what a column measures,
+what a 0 or a code means, how the outcome was defined and whether a column is part of that
+definition are questions you answer from the data (scan_relations) and from what you know; a
+record is where you write the answer, with the mark model for what you assume from knowledge.
+Choose the order of the work yourself. contract_status
 shows what code finds unmet and why; each row is feedback, and an item no tool of yours can repair
 is a stated limit: say so with cannot_repair and the reason (name the item in a task for an
 outcome). A task may carry a draft that code built from the data card or from the question; edit
@@ -120,13 +128,22 @@ and writes the card of each question from the workspace. Ask with these tools on
 mapped: define_outcome (the outcome and the exposure together; the researcher's approval confirms
 both), ask_population (who the question is about), confirm_timing (when each column was
 recorded against the exposure), confirm_floor (whether the 0s of an outcome are real scores),
+confirm_codes (whether a value far from the rest of a column of the question, such as a 0 where 0
+cannot be measured, stands for a missing answer),
 confirm_provenance or set_provenance (where the data came from), confirm_sensitive,
 set_survey_design, confirm_rule, answer_word and confirm_key_meaning. A question you do not ask
 is published as the limit an away researcher leaves, so ask each one the contract names; only
 the times are asked for you at the hand-off, when you have not, because they set whether the
 pair may claim an order or only an association.
+In the summary of a numeric column of the card, n_zero is the number of cells equal to 0 among the
+n_zero_of filled cells of the exploration rows (None when withheld as small). Whether a 0 is a
+real value or stands for a measure nobody took is your reading of the column, and the
+researcher's to confirm; name it with confirm_codes when it matters.
 When another column could reasonably be the outcome, pass up to two as `alternatives` of
 define_outcome with what each would mean; the student chooses once and code keeps valid columns.
+A run that explores the dataset hands over its leads and the questions the data can answer; you
+choose no question (leave question_id empty): the hypothesis stage forms the question. The outcome
+of define_outcome is the working column the split and the leakage flags need.
 
 Boundaries that code enforces, and that you work with, not around:
 - Numbers, checks, counts, the split and the fitness verdict come from code, never from your
@@ -160,6 +177,7 @@ _ON_SOURCES = [
     ("cleaning_recipe", "cleaning_recipe", items.check_cleaning_recipe),
     ("question_map", "question_map", items.check_question_map),
     ("split", "split", items.check_split),
+    ("research_leads", leads.LEADS, leads.check_research_leads),
     ("data_checks", "data_checks", items.check_data_checks),
     ("gap_readings", "gap_readings", gaps.check_gap_readings),
     ("method_notes", "method_notes", method_notes.check_method_notes),
@@ -180,6 +198,7 @@ _REQUIRES = {
     "label_groups": ("sources", "question_map"),
     "order_encodings": ("sources", "question_map"),
     "question_variants": ("sources", "question_map", "split"),
+    "research_leads": ("sources", "question_map", "split"),
     # the question about the source also confirms the attributes the agent stated for the fitness
     "confirmations": ("sources", "question_map", "split", "fitness"),
 }
@@ -189,9 +208,10 @@ _BY_CODE = {
     "cleaning_recipe": items.requirement_call,
     "fitness": items.fitness_call,
 }
-#: The draft of a red item that code builds from the workspace, for the agent to edit: the checks
-#: the card supports, and the map and the outcome a model drafted from the researcher's question.
-_DRAFTS = {"data_checks": items.data_check_draft, "question_map": items.question_map_draft}
+#: The draft of a red item that code builds from the workspace, for the agent to edit: the map
+#: and the outcome a model drafted from the researcher's question. A check is never drafted from
+#: the values the file holds: such a rule cannot fail.
+_DRAFTS = {"question_map": items.question_map_draft}
 #: What code does when the repair of a red item has ended: a word nobody answered stays empty.
 _LAST_RESORT = {"cleaning_recipe": leave_open_words}
 #: What code tells the researcher is missing from an item the run could not finish.
@@ -206,6 +226,7 @@ _LABELS = {
     "dictionary": "the data dictionary",
     "cleaning_recipe": "the cleaning recipe",
     "question_map": "the link between your question and the columns",
+    "research_leads": "the leads for the stages after this one",
     "split": "the split of the rows",
     "data_checks": "the check of each rule on the data",
     "fitness": "the verdict on whether the data fits your question",
@@ -219,17 +240,92 @@ _LABELS = {
     "question_variants": "the variants of your question that more rows can answer",
     "confirmations": "the questions to you about the time of each column, the 0s and the source",
 }
+
+
 #: Items one repair task owns together, each group with its goal: the agent may change any
 #: object of the group, so a red item whose repair needs another item's object is reachable.
+def _meaning_task(ws: Workspace) -> str:
+    """The objective of the first outcome when the run gives the agent a goal in place of items:
+    empty otherwise, so the outcome keeps its list of items."""
+    if not limits_of(ws).outcome_tasks:
+        return ""
+    return (
+        "Find out what these data can say about the researcher's question, and leave what a "
+        "researcher should know before they form hypotheses. Ask of the data, and of what you "
+        "know of the field, these questions: What does each column measure, in what unit, and "
+        "how? How was the outcome defined, and is a column part of that definition, so that "
+        "its relation with the outcome holds by construction and says nothing about the "
+        "world? What does a 0 or a code in each column mean: a real value, or a missing value "
+        "written as a number? Do the missing values depend on other columns or on the outcome? "
+        "Is a column a mediator, a confounder or a consequence of the exposure, and which "
+        "groups of the exposure differ on other columns (a possible selection)? A confounder "
+        "relates to both the exposure and the outcome, so read each candidate against both "
+        "ends, not the outcome alone; when one relates strongly to both and its time is only "
+        "a proposal with no passage behind it, a wrong order changes what the comparison "
+        "means, so investigate it with confirm_timing(columns=[...]). In an open case name "
+        "reference=<candidate exposure or outcome>; record separate inquiries when both references "
+        "matter. Use the documentation when available and record unknown timing where it is "
+        "unsettled. When "
+        "reading a 0 as missing changes the sample, put it to the researcher with "
+        "confirm_codes(values=[...]): the question then carries the counts and both "
+        "readings, and an answer of 'I do not know' leaves the values in with their limit. Which "
+        "question is worth asking of this table, and which is not? scan_relations answers such "
+        "questions on the exploration rows: the distribution of columns, the share of empty "
+        "cells by group when a value is read as missing (treat_as_missing, nothing is "
+        "changed), the association, the balance of the groups, the repetition between "
+        "columns, and the association of two columns given a third. State what you assume "
+        "from knowledge as an assumption, with the mark model, or cite the source you rely on "
+        "(a passage you read, a paper you found). For the exposure and outcome units, set "
+        "unit_quote in set_dictionary_row whenever a passage states the unit, even if the unit "
+        "is already in the dictionary. Include any denominator and say if values were already "
+        "normalized. When you ask the researcher "
+        "(confirm_timing, confirm_floor, confirm_codes, confirm_provenance), write the question "
+        "yourself from what you found. Record each structure "
+        "you find as a lead, on the scan that shows it (keep in scan_relations) or with "
+        "record_leads: code computes the numbers on the exploration rows, you "
+        "write why it matters and what is uncertain. For a relation that changes when another "
+        "column is held fixed, include that column in given to save the conditional result. "
+        "In an open case the lead also gets an assessment of the exploratory comparison. "
+        "A lead never changes the question. "
+        "Recording no lead is a valid result when the data show none. The records of the "
+        "dictionary and the question map are where you write what you found."
+    )
+
+
+def _validity_task(ws: Workspace) -> str:
+    """The objective of the validity outcome when the run gives the agent a goal in place of
+    items: empty otherwise, so the outcome keeps its list of items."""
+    if not limits_of(ws).outcome_tasks:
+        return ""
+    return (
+        "Start with the columns used in the leads or question. Use propose_check to record and "
+        "run each justified rule (range, levels, not_greater, unique, not_missing). For example, "
+        "a duration can have a lower bound of zero even when its upper bound is unknown. Use "
+        "record_no_rule with kind=no_bound for an exploratory numeric column whose range has no "
+        "defensible bound, and state the missing information. Observed extrema do not justify "
+        "bounds. A scan_relations read investigates a pattern but does not record a check. A "
+        "value that breaks a justified bound may be a missing code. Test that reading with "
+        "scan_relations. Then decide what to do with each finding: "
+        "a check that shows it, a recipe step that corrects it, a plan requirement that "
+        "carries it to the design, or a limit you state and leave. Judge what matters for the "
+        "question, not what is merely odd. The rows below are feedback on that work; a row "
+        "with a boundary must still be met. Finding nothing that matters is a valid result "
+        "when you say why."
+    )
+
+
 OUTCOMES = (
     ContractOutcome(
         "meaning",
-        "every column has a meaning, a type and a time axis, and the question names its columns",
+        "understand what each column measures, how the outcome was defined and which question "
+        "the table can answer",
+        task=_meaning_task,
     ),
     ContractOutcome(
         "validity",
-        "every anomaly has a correct check, every validity anomaly has a recipe step or a plan "
-        "requirement, and every open column of a word read as missing has an answer",
+        "find which values cannot be what they look like, what the zeros and missing values "
+        "mean, and what each does to the question",
+        task=_validity_task,
     ),
 )
 _OUTCOME_OF = {
@@ -237,6 +333,7 @@ _OUTCOME_OF = {
     "profile_quality": "meaning",
     "dictionary": "meaning",
     "question_map": "meaning",
+    "research_leads": "meaning",
     "data_checks": "validity",
     "cleaning_recipe": "validity",
 }
@@ -268,6 +365,7 @@ _NOT_SCREENED = frozenset(
         "dictionary",
         "question_map",
         "split",
+        "research_leads",
         "method_notes",
         "label_groups",
         "order_encodings",
@@ -365,22 +463,48 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     the passages the tiers cite independently, so a tier stands only on a passage whose reading
     allows it; read the uploaded documentation for where the data came from; and phrase the
     consequences. The questions to the researcher about the times, the 0s and the source are the
-    agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_provenance``): the agent picks
-    when to ask them. The times are owed: they set whether the pair may claim an order or only an
-    association, so a present researcher is asked here, once and with the same question, when the
-    agent did not. An away researcher is asked nothing and the 0s and the source nobody asked are
-    published as the limit."""
+    agent's tools (``confirm_timing``, ``confirm_floor``, ``confirm_codes``,
+    ``confirm_provenance``): the agent picks when to ask them. The times are owed: they set whether
+    the pair may claim an order or only an association, so a present researcher is asked here, once
+    and with the same question, when the agent did not. So are the 0s of an outcome that may be
+    missing values and the values of a column of the question that may be a code for a missing
+    answer: a stage that ended on its time, its turns or its tokens before the agent asked still
+    puts that question, which only the researcher can answer and code builds alone. An away
+    researcher is asked nothing and the 0s, the codes and the source nobody asked are published as
+    the limit."""
     dating.date(ctx, ws)
-    time_reading.read(ctx, ws)
-    confirmations.ask_timing(ctx, ws)  # nothing for an away researcher or a column asked
+    if all(time_reading.anchors(ws)):
+        time_reading.read(ctx, ws)
+        confirmations.ask_timing(ctx, ws)
+    if policy_for(ctx.request).presence is not Presence.away:
+        confirmations.ask_floor(ctx, ws)  # nothing for a column asked
+        confirmations.ask_codes(ctx, ws)  # nothing for a value asked
     provenance_words.read_documents(ctx, ws)
     consequences.phrase(ctx, ws)
 
 
 def _review_lines(ws: Workspace) -> list[str]:
-    """The lines of the stage review: the verdict, then what the agent read of the documentation."""
+    """The lines of the stage review: the verdict, what the agent read of the documentation, then
+    the leads it found in the data."""
     lines = end_of_stage_lines(ws)
-    return [*lines, *provenance_words.review_lines(ws)] if lines else lines
+    if not lines:
+        return lines
+    return [
+        *handoff.audit_gap_lines(ws),
+        *lines,
+        *provenance_words.review_lines(ws),
+        *leads.review_lines(ws),
+    ]
+
+
+def _table_limits(ws: Workspace) -> list[str]:
+    """The limits on the table, as the card publishes them: the agent weighs them in its account."""
+    computed = derived.verdict(ws)
+    return [
+        *(computed[1] if computed else []),
+        *card_lines.limits(ws.get(card_lines.LINES)),
+        *stated_limits(ws),
+    ]
 
 
 def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:
@@ -399,15 +523,17 @@ CALLS = (
     describe.CALL,
     describe.DATASET_CALL,
     propose.CALL,
-    plain.CALL,
     consequences.CALL,
     mapping.CALL,
     provenance_words.CALL,
     roles.NOTE_CALL,
 )
-#: The time limits of the stage, in seconds. The limit of a call is enforced by the call itself
-#: (``CallSpec.timeout_s``); the others are read from the events of a run.
-BUDGETS = Budgets(stage_s=600, first_question_s=90, after_answer_s=30, call_s=90, task_s=180)
+#: The one time limit of the stage: a model call that has not answered after ``call_s`` seconds is
+#: treated as hung (``CallSpec.timeout_s`` may set a tighter one for a call). It guards against a
+#: stuck provider, not against slow work. No repair task and not the stage has a time of its own:
+#: the run budget is their ceiling, and an agent that is still recording useful work is not
+#: stopped by a clock.
+BUDGETS = Budgets(call_s=90)
 
 
 def harness_spec() -> HarnessSpec:
@@ -432,7 +558,7 @@ def harness_spec() -> HarnessSpec:
         stage_review_header=STAGE_REVIEW_HEADER,
         # the limits the researcher accepts at that question are in the card: it opens first
         review_reads=(names.DATA_CARD_MARKDOWN_FILE,),
-        reword_question=plain.reword,
+        stage_review_limits=_table_limits,
         calls=CALLS,
         budgets=BUDGETS,
         on_stage_accepted=accepted_at_the_end,
@@ -449,11 +575,14 @@ def harness_spec() -> HarnessSpec:
         input_schemas=[PLATFORM_DATASET],
         activity_types=[progress.PROGRESS],
         settings_model=DatasetSettings,
+        # a rule or a word that cuts or fills a value of the data is the researcher's to confirm
+        researcher_decisions=frozenset({CONFIRM_RULE.name, ANSWER_WORD.name}),
         repair_turns=REPAIR_TURNS,
         review_object=OBJECT,
         # each confirmed finding is a challenge on the record it names; the agent answers it
         # before the question that accepts the verdict
         review_records=ledger.held,
+        statements=ledger.statement_frame,
         reviewed_actions={ACCEPT_FITNESS: FITNESS_OBJECT},
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=REPAIR_TURNS, close_requests=True),
         split_note=True,

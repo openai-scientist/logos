@@ -13,27 +13,27 @@ from typing import Any
 
 from logos_contract.artifacts import (
     AccessRecord,
-    Chosen,
     DataCard,
     DatasetBrief,
     Question,
     Split,
     SurveyDesign,
 )
+from logos_contract.disclosure import disclose
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
-from logos_contract.language import DEFAULT_LANGUAGE
 from logos_engine import StepError, research_ledger
-from logos_engine.harness import Workspace
+from logos_engine.harness import REVIEWERS_FAILED, Workspace, review_failure_lines
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
-from logos_tables.split import split_seed
+from logos_tables.split import split_copy_rule, split_seed
 
 from logos_dataset import (
     card_lines,
     confirmations,
     consequences,
+    describe,
     ida_summary,
     impact,
     kinds,
@@ -51,6 +51,7 @@ from logos_dataset.card import render_markdown, without_small_changes
 from logos_dataset.card_words import in_language
 from logos_dataset.data.fitness import limit_records
 from logos_dataset.derived import (
+    bounds_from_data,
     cleaned_card,
     pair_fitness_of,
     sensitivity_requests,
@@ -64,13 +65,14 @@ from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
 from logos_dataset.tools.fitness import signal_not_fit
-from logos_dataset.tools.provenance import DOCS_READ
+from logos_dataset.tools.provenance import DOCS_READ, PROVENANCE_ASKED
 from logos_dataset.tools.public import search_gaps, search_record
 from logos_dataset.workspace import (
     DESIGN_FLAGS,
     PRIMARY,
     anomalies_of,
     card_shown,
+    current_leads,
     dictionary_of,
     findings_of,
     is_exploring,
@@ -79,18 +81,22 @@ from logos_dataset.workspace import (
     population_counts,
     published_split,
     question_rows,
+    seeks_research_question,
     sources_of,
+    stated_limits,
     survey_answers,
     survey_design,
 )
 
 SNAPSHOT_ID = "dataset-snapshot"
+#: The source mark of a label that is the dictionary's meaning, by the mark of that meaning.
+_LABEL_FROM = {"model": "llm", "codebook": "codebook", "file": "file", "researcher": "researcher"}
 _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "filter": "input"}
 #: Counts that can be small. The snapshot shows none of them between 1 and ``min_cell - 1``.
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
 #: What of a dictionary row stays in the workspace: the timeline publishes the time order, and the
 #: decisions publish who read each attribute and why.
-_WORKING_FIELDS = ("time_axis", "time_claim", "source_marks", "reasons")
+_WORKING_FIELDS = ("time_axis", "time_claim", "unit_claim", "source_marks", "reasons")
 #: The fields of a dictionary row whose source a later stage may need: the snapshot row carries
 #: ``origin``, the source mark of each (code, model, file, codebook or researcher).
 _ORIGIN_FIELDS = ("type", "meaning", "unit", "role", "measure")
@@ -162,6 +168,7 @@ def _run_split(ws: Workspace) -> Split | None:
     return Split(
         method=stored["method"],
         unit_column=stored.get("unit_column"),
+        copy_rule=split_copy_rule(stored),
         seed=split_seed(sha),
         exploration_fraction=stored["fractions"].get("exploration", 0.0),
         n_exploration=published["parts"].get("exploration", 0),
@@ -189,6 +196,7 @@ def _card(ws: Workspace) -> DataCard:
     card.split = _run_split(ws)
     snapshot = build_snapshot(ws)
     rows = {r["column"]: r for r in snapshot.dictionary}
+    described: set[str] = set()
     for v in card.variables:
         row = rows.get(v.name)
         if row is None:
@@ -197,6 +205,12 @@ def _card(ws: Workspace) -> DataCard:
         v.role = _CARD_ROLE.get(row.get("role"), "none")
         if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
             v.description = row["meaning"]
+            described.add(v.name)
+            if not v.label:  # a column with no label of the file or the model shows its meaning
+                v.label = row["meaning"][: describe.MAX_LABEL].strip()
+                v.label_source = _LABEL_FROM.get(
+                    (row.get("source_marks") or {}).get("meaning") or "code", "code"
+                )
     placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
         f"dictionary: {column}: no place on the timeline"
@@ -230,7 +244,9 @@ def _card(ws: Workspace) -> DataCard:
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
     card.sensitive = marks_of(ws)
-    card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
+    # a column the dictionary now describes is no longer one the model left undescribed
+    gone = {describe.not_described(n) for n in described}
+    card.gaps = [g for g in dict.fromkeys([*card.gaps, *gaps]) if g not in gone]
     for entry in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(entry)
         if access not in card.access:
@@ -297,8 +313,7 @@ def _accepted(
 
 def build_data_card_markdown(ws: Workspace) -> str:
     """The card as text, with its fixed words in the language the run is read in."""
-    language = str((ws.get("intent") or {}).get("language") or DEFAULT_LANGUAGE)
-    return in_language(_data_card_text(ws), language)
+    return in_language(_data_card_text(ws), ws.ctx.language)
 
 
 def _data_card_text(ws: Workspace) -> str:
@@ -366,7 +381,12 @@ def _scrub(node: Any, min_cell: int) -> Any:
 def _data_checks(ws: Workspace) -> list[dict]:
     stored = ws.get("data_checks") or {"checks": [], "runs": {}}
     listed: list[dict[str, Any]] = [
-        {**c, "run": stored["runs"].get(c["id"])} for c in stored["checks"]
+        {
+            **c,
+            "run": stored["runs"].get(c["id"]),
+            **({"bound_from_data": taken} if (taken := bounds_from_data(ws, c)) else {}),
+        }
+        for c in stored["checks"]
     ]
     listed += [
         {
@@ -374,6 +394,7 @@ def _data_checks(ws: Workspace) -> list[dict]:
             "kind": w["kind"],
             "columns": w["columns"],
             "reason": w["reason"],
+            **({"source_mark": "model"} if w["kind"] == "no_bound" else {}),
         }
         for w in ws.get("check_waivers") or []
     ]
@@ -435,7 +456,7 @@ def _covered_rows(rows: list[dict[str, Any]], records: list[Decision]) -> list[d
 
 #: The limits of data the author provided: how the package says where it came from, and the one
 #: statement it cannot make for the author. Neither is a question.
-_BY_AUTHOR = "source: the data were provided by the author"
+_SOURCE_NOT_STATED = "source: the researcher did not state where the data came from"
 _ETHICS_TO_COME = "ethics/consent statement: to be provided by the author"
 
 
@@ -451,38 +472,42 @@ def _read_for_upload(ws: Workspace) -> tuple[dict[str, str], dict[str, str]]:
 
 
 def _origin(records: list[Decision], ws: Workspace) -> dict[str, Any]:
-    """Where the data came from, each part as the researcher's record in force states it. Data
-    the researcher uploaded is their own by origin: nothing is asked about its source; what the
-    documentation states of it is a proposal with its quote; the parts a published dataset has
-    (citation, DOI, address, licence, release) that nothing states are none by nature; and
-    whatever the researcher said of the source in their own words stands over all of that."""
+    """Where the data came from, each part as the researcher's record in force states it. An upload
+    is a way the file arrived, not a statement of where the data came from: the kind of data stays
+    unstated until the documentation proposes a published source (a DOI, a citation, an address or
+    a licence), when it is proposed as published with that passage; the parts a published dataset
+    has are then the documentation's proposals, and none of them reads as none by nature, which
+    belongs to data the researcher said is unpublished. Whatever the researcher said of the source
+    in their own words stands over all of that."""
     parts = dict.fromkeys(r.subject for r in records if r.kind == ORIGIN_PART)
     found = {p: ledger.in_force(records, ORIGIN_PART, p) for p in parts}
     given = {p: r.value for p, r in found.items() if r is not None}
     if "data_kind" in given or not uploaded(ws):
-        return record.origin_of(given or None)
-    kind = "own_unpublished"
+        # the data are the author's own only when the researcher said so
+        by_author = {"provided_by": "author"} if given.get("data_kind") == "own_unpublished" else {}
+        return {**record.origin_of(given or None), **by_author}
     read, quotes = _read_for_upload(ws)
     proposed = {p: v for p, v in read.items() if p not in given and p in record.FIELDS}
-    stated = {*given, *proposed}
-    nothing = [
-        name for name in (*record.NO_VALUE_UNPUBLISHED, *record.NO_VALUE_OWN) if name not in stated
-    ]
+    published = next((p for p in record.PUBLISHED_PARTS if p in proposed), None)
     own = {
         **given,
         **proposed,
-        "data_kind": kind,
-        record.STATE_PREFIX + "data_kind": "proposed",
+        **(
+            {"data_kind": "published", record.STATE_PREFIX + "data_kind": "proposed"}
+            if published
+            else {}
+        ),
         **{record.STATE_PREFIX + p: "proposed" for p in proposed},
-        **{name: record.NONE_BY_NATURE[kind] for name in nothing},
-        **{record.STATE_PREFIX + name: "none_by_nature" for name in nothing},
     }
     origin = record.origin_of(own)
-    extra = [_BY_AUTHOR] + ([] if "ethics" in stated else [_ETHICS_TO_COME])
+    extra = [] if published else [_SOURCE_NOT_STATED]
+    extra += [] if published or "ethics" in {*given, *proposed} else [_ETHICS_TO_COME]
     return {
         **origin,
-        "provided_by": "author",
-        "quotes": {p: q for p, q in quotes.items() if p in proposed},
+        "quotes": {
+            **{p: q for p, q in quotes.items() if p in proposed},
+            **({"data_kind": quotes[published]} if published and published in quotes else {}),
+        },
         # what the documentation said of a part the researcher then stated in their own words
         "superseded": {p: q for p, q in quotes.items() if p in given},
         "limits": [*origin["limits"], *extra],
@@ -569,6 +594,28 @@ def _findings_as_answered(ws: Workspace) -> list[dict[str, Any]]:
     return [with_zero_answer(f, said.get((f["columns"] or [""])[0])) for f in findings_of(ws)]
 
 
+def _audit_gaps(ws: Workspace) -> dict[str, str]:
+    gaps = dict(ws.get(REVIEWERS_FAILED) or {})
+    if reason := ws.review_stop_reason():
+        gaps["Dataset"] = reason
+    return gaps
+
+
+def audit_gap_lines(ws: Workspace) -> list[str]:
+    return review_failure_lines(ws.ctx, _audit_gaps(ws))
+
+
+def _working_outcome(ws: Workspace) -> dict[str, str] | None:
+    """The outcome an open case explored, and whether the researcher or the agent stands behind
+    it; nothing in a closed case, whose outcome the question map holds, before one is named, or
+    once the researcher refused it."""
+    held = ws.get("outcome") or {}
+    if not is_exploring(ws) or not held.get("column") or held.get("status") == "rejected":
+        return None
+    by = "researcher" if held.get("status") == "approved" else "agent"
+    return {"column": held["column"], "by": by}
+
+
 def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     min_cell = limits_of(ws).min_cell
     records = ledger.held(ws)
@@ -584,7 +631,12 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     )
     computed = verdict(ws)
     accepted = _accepted(ws, computed) is not None
-    origin = _origin(records, ws)
+    origin = {
+        **_origin(records, ws),
+        # whether the question of where the data came from was put to the researcher: an origin
+        # not stated after "put" was left unanswered, after "not_put" it was never asked
+        "question": "put" if (ws.get(PROVENANCE_ASKED) or {}).get("asked") else "not_put",
+    }
     sources = [
         {
             **s,
@@ -624,11 +676,24 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             "plan_requirements": ws.get("plan_requirements") or [],
         },
         "question_map": rows,
+        "question_reading": ws.get("question_reading")
+        or ({} if (ws.get("intent") or {}).get("objective") else None),
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": [
             *(computed[1] if computed else []),
             *card_lines.limits(ws.get(card_lines.LINES)),
+            *stated_limits(ws),
+            *ledger.review_limits(ws),
+            *audit_gap_lines(ws),
+            *(
+                [
+                    "Some leads were computed before the current split or cleaning recipe and "
+                    "need to be recomputed."
+                ]
+                if len(current_leads(ws)) < len(ws.get("research_leads") or [])
+                else []
+            ),
         ],
         "limit_records": [
             r.model_dump(mode="json", exclude_none=True)
@@ -644,6 +709,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "data_checks": _data_checks(ws),
         "sensitive_columns": ledger.sensitive_columns(records),
         "findings": _findings_as_answered(ws),
+        "leads": current_leads(ws),
+        "working_outcome": _working_outcome(ws),
         "sensitivity_requests": [r.model_dump(mode="json") for r in sensitivity_requests(ws)],
         "pair_fitness": [p.model_dump(mode="json") for p in pairs],
         "confirmations": [c.model_dump(mode="json") for c in confirmations.snapshot(ws)],
@@ -656,6 +723,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "public_search": search_record(ws),
         "decisions": [r.model_dump(mode="json") for r in records],
     }
+    if failed := _audit_gaps(ws):
+        snapshot["dataset_review"] = {"review_complete": False, "gaps": failed}
     snapshot["ledger"] = research_ledger.carry(ws, snapshot["limit_records"])
     return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
 
@@ -664,18 +733,17 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
 
 
 def _brief(ws: Workspace) -> DatasetBrief | None:
-    """The brief of an explore_dataset run whose question is chosen; no other run has one."""
-    outcome, doc = ws.get("outcome"), ws.get("questions")
-    if not is_exploring(ws) or not outcome or not doc:
+    """The candidate questions of an open case, for the hypothesis stage to consider."""
+    doc = ws.get("questions")
+    if not seeks_research_question(ws) or not doc:
         return None
-    chosen = next((q for q in doc["questions"] if q["id"] == outcome.get("question_id")), None)
-    if chosen is None:
-        return None
+    # the card goes up as the disclosure rule leaves it, and the brief names those bytes
+    published = disclose(encode(build_data_card(ws)), "application/json", limits_of(ws).min_cell)
     return DatasetBrief(
-        data_card_sha256=sha256(encode(build_data_card(ws))),
+        data_card_sha256=sha256(published.data),
         questions=[Question.model_validate(q) for q in doc["questions"]],
-        chosen=Chosen(question_id=chosen["id"], text=chosen["text"], source="proposed"),
         domains=list((ws.get("intent") or {}).get("domains", [])),
+        working_outcome=_working_outcome(ws),
     )
 
 

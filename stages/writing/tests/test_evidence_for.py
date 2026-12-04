@@ -46,6 +46,9 @@ def test_only_the_literature_of_the_held_hypotheses_is_read():
     assert [f.card_id for f in kept.findings] == ["c-found"]
     # every card a kept gap cites is kept: no dangling citation
     assert {cid for g in kept.gaps for cid in g.card_ids} <= {c.card_id for c in kept.cards}
+    # an indirect study the record places beside a held pair is read, though no hypothesis cites it
+    kept = evidence_for(EVIDENCE, {"H1"}, {"c-pool"})
+    assert "c-pool" in [c.card_id for c in kept.cards]
 
 
 def test_with_no_held_hypothesis_the_literature_is_taken_whole():

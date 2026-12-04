@@ -23,7 +23,8 @@ def policy_for(request: RunCreateRequest) -> PermissionPolicy:
     researcher is away."""
     if request.permission_policy is not None:
         if request.interaction_mode is InteractionMode.auto:
-            # auto mode opens no gate, so an ask would apply the agent's own pick as the reply
+            # Ordinary questions fall back to the agent's choice. Researcher decisions use gates
+            # regardless of presence.
             return request.permission_policy.model_copy(update={"presence": Presence.away})
         return request.permission_policy
     if request.interaction_mode is InteractionMode.light:

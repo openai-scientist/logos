@@ -105,8 +105,12 @@ def allocation_snapshot(arms: list[int] | None) -> dict:
 def planned(power: float | None, needed: float | None = 0.8) -> dict:
     hypothesis = {
         "id": "H1",
-        "split_choice": {"power": power},
-        "decision_rule": {"mde_power": needed},
+        "decision_rule": {
+            "mde_power": needed,
+            "power_curve": {"alpha": 0.05, "points": [{"id": "p", "value": 1.0, "power": power}]}
+            if power is not None
+            else None,
+        },
     }
     return {"hypotheses": [hypothesis]}
 

@@ -24,6 +24,8 @@ from logos_hypothesis.evidence.search import (
     build_prisma,
     coverage_line,
     failed_sources,
+    not_searched,
+    not_searched_line,
     source_causes,
     unsent_sources,
 )
@@ -66,17 +68,22 @@ def _source_lines(log: list[dict[str, Any]]) -> list[str]:
     mistaken for a source with nothing to say."""
     unsent = unsent_sources(log)
     causes = source_causes(log)
+    never = not_searched(log)
     failed = []
     for source, queries in sorted(failed_sources(log).items()):
         sent = len(queries) - len(unsent.get(source, []))
         failed.append((source, len(queries), sent, len(unsent.get(source, [])), causes[source]))
+    lines = [
+        f"{not_searched_line(source, why)}; what it holds is missing from the review."
+        for source, why in sorted(never.items())
+    ]
     if not failed:
-        return []
+        return lines
     # one line for every failed source, each with its first real cause, not the breaker's last error
     cases = "; ".join(
         f"{s} ({n} queries: {a} asked, {u} not sent): {c}" for s, n, a, u, c in failed
     )
-    return [f"Sources that failed, so what they hold is missing: {cases}."]
+    return [*lines, f"Failed sources: {cases}."]
 
 
 _COVERAGE = re.compile(
@@ -117,10 +124,10 @@ add_words("vi", anchored=[(_COVERAGE, _coverage_vi)])
 #: The counts line of the search, as ``(English source, Vietnamese)``: the different records
 #: first, then what the sources returned and how many of those were repeats.
 _SEARCHED = (
-    "Searched {unique} different records ({identified} search results, {duplicates} duplicates) "
-    "(sources: {sources}; rounds: {rounds}); included {included}.",
-    "Đã tìm {unique} tài liệu khác nhau ({identified} kết quả tìm, {duplicates} trùng) "
-    "(số nguồn: {sources}; số vòng: {rounds}); đã đưa vào {included}.",
+    "Records: {unique} different; search results: {identified}; duplicates: {duplicates}; "
+    "sources: {sources}; rounds: {rounds}; included: {included}.",
+    "Tài liệu: {unique} khác nhau; kết quả tìm: {identified}; trùng: {duplicates}; "
+    "số nguồn: {sources}; số vòng: {rounds}; đã đưa vào: {included}.",
 )
 add_templates("vi", [_SEARCHED])
 
@@ -164,7 +171,7 @@ def review_lines(ws: Workspace) -> list[str]:
         shown = _author(record) + (f" ({detail})" if detail else "")
         by_status.setdefault(_status(card, counted, related), []).append(shown)
     if cards:
-        lines.append("Included papers; the country and the findings of each are in its card:")
+        lines.append("Included papers:")
     lines += [
         f"- {status} ({len(papers)}): {'; '.join(papers)}" for status, papers in by_status.items()
     ]

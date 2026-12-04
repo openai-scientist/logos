@@ -55,13 +55,13 @@ from logos_engine.harness.tool_rules import (
     observation,
     violations,
 )
+from logos_engine.i18n import bind_sentence
 from logos_engine.publish import PlatformClosed, PlatformError
 from logos_tables.reading import TableError
 from pydantic import BaseModel, Field
 
 from logos_dataset import names
 from logos_dataset.case import read_case
-from logos_dataset.plain import CONFIRMS_TERMS
 from logos_dataset.prelude import Planned, read_sources
 from logos_dataset.tools import data_source
 from logos_dataset.tools.common import enum_of, on, refuse
@@ -71,6 +71,19 @@ from logos_dataset.workspace import (
     put,
     question_rows,
     sources_of,
+)
+
+#: The sentence that makes approving an import the researcher's statement about the dataset's
+#: terms: the import sends it as theirs, so the question always carries it.
+CONFIRMS_TERMS = (
+    "Approving records that you read these terms and that they allow the Platform to keep a copy "
+    "of the file."
+)
+bind_sentence(
+    "vi",
+    CONFIRMS_TERMS,
+    "Khi chọn Đồng ý, bạn xác nhận rằng mình đã đọc các điều khoản này và chúng cho phép Platform "
+    "giữ một bản sao của tệp.",
 )
 
 SEARCH_PUBLIC_DATA = ActionType(name="dataset.search_public_data", group=ActionGroup.read_compute)

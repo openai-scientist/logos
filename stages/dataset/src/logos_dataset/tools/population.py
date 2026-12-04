@@ -18,9 +18,10 @@ from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observ
 from pydantic import BaseModel
 
 from logos_dataset import population
+from logos_dataset.checkpoints import CHECKPOINTS
 from logos_dataset.population_ask import ABOUT_ALL as _ABOUT_ALL  # noqa: F401
 from logos_dataset.population_ask import ABOUT_THEM as _ABOUT_THEM  # noqa: F401
-from logos_dataset.population_ask import ACTION, HEADER, ask_args, chosen
+from logos_dataset.population_ask import ACTION, ask_args, chosen
 from logos_dataset.tools.question import record_population
 
 ASK_POPULATION = ActionType(name=ACTION, group=ActionGroup.read_compute)
@@ -60,7 +61,12 @@ async def _ask_population(ctx: RunContext, args: AskPopulationArgs) -> dict[str,
     assert offered is not None
     answer = None
     if policy_for(ctx.request).presence is not Presence.away:
-        answer = await ctx.ask_async(*ask_args(ws, offered), counted=False, header=HEADER)
+        answer = await ctx.ask_async(
+            *ask_args(ws, offered, ctx.language),
+            counted=False,
+            header=CHECKPOINTS[ACTION].in_language(ctx.language).header,
+            action=ACTION,
+        )
     record = chosen(ctx, ws, offered, answer)
     # recording runs table jobs that wait on the run's event loop, so it leaves the loop's thread
     await asyncio.to_thread(record_population, ctx, ws, record)

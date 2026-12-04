@@ -8,6 +8,8 @@ from logos_contract.handoff import ContributionType
 from logos_hypothesis.evidence.evidence_map import (
     build_map,
     contribution_type,
+    indirect_card_ids,
+    indirect_cards,
     literature_summary,
     placed_effects,
     prior_effect_range,
@@ -135,6 +137,32 @@ def test_a_card_judged_another_construct_stays_related_and_counts_in_no_vote():
     assert cell.related_card_ids == ["c6"]  # c7's quote does not support its claim: not related
 
 
+def test_an_indirect_effect_is_placed_with_its_label_and_lowers_the_certainty():
+    cards = [
+        card("c8", [effect("remote", "satisfaction", "positive")]),
+        card("c9", [effect("remote", "satisfaction", "positive")]),
+        card("c10", [effect("remote", "satisfaction", "negative")]),
+    ]
+    concepts = [_judged("c8", "indirect"), _judged("c9", "indirect"), _judged("c10", "same")]
+    cell = cell_of(
+        build_map(
+            PROTOCOL,
+            placed_effects(cards, None, concepts),
+            [appraisal(i, Design.cohort) for i in ("c8", "c9", "c10")],
+            None,
+            indirect=indirect_cards(cards, None, concepts),
+        ),
+        "remote",
+        "satisfaction",
+    )
+    assert sorted(cell.card_ids) == ["c10", "c8", "c9"]
+    assert cell.study_count == 3 and cell.related_card_ids == []
+    assert cell.indirect_card_ids == ["c8", "c9"]
+    assert any(r.startswith("indirectness") for r in cell.certainty_reasons)
+    # the effect range names the cards as indirect
+    assert indirect_card_ids(None, concepts) == {"c8", "c9"}
+
+
 def _log(*entries: tuple[str, str, str], hits: int = 5, limit: int = 20) -> list[dict[str, Any]]:
     return [
         {"round": 1, "query": query, "source": source, "error": error, "hits": hits, "limit": limit}
@@ -191,7 +219,16 @@ def test_the_prior_effect_range_is_the_numbers_the_cited_cards_quote_in_one_meas
         "low": 0.12,
         "high": 0.30,
         "card_ids": ["c1", "c2"],
+        "smallest": {"value": 0.12, "card_id": "c1", "indirect": False},
     }
+    # the smallest effect keeps the id and the standing of its own card, not of the first card
+    swapped = [_numbered("c1", 0.30), _numbered("c2", 0.12)]
+    for indirect, own in (({"c2"}, True), ({"c1"}, False)):
+        flagged = prior_effect_range(
+            swapped, ["c1", "c2"], "remote", "satisfaction", indirect_ids=indirect
+        )
+        assert flagged is not None and flagged["indirect"] is False
+        assert flagged["smallest"] == {"value": 0.12, "card_id": "c2", "indirect": own}
 
 
 def _directed(card_id: str, direction: str, exposure: str = "remote") -> dict[str, Any]:

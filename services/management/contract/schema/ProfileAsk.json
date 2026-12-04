@@ -145,6 +145,32 @@
           ],
           "title": "N Valid"
         },
+        "n_zero": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero"
+        },
+        "n_zero_of": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero Of"
+        },
         "p25": {
           "anyOf": [
             {
@@ -180,6 +206,18 @@
           ],
           "default": null,
           "title": "Sd"
+        },
+        "statistics_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statistics Scope"
         }
       },
       "required": [

@@ -12,7 +12,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import answer_findings, ledger
+from logos_experiment_design import answer_findings, derived, ledger
 from logos_experiment_design.families import EFFECT_MEASURES
 from logos_experiment_design.problem_words import say
 from logos_experiment_design.programs import ordered_numbers
@@ -23,7 +23,6 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     mapping,
     put,
-    variables_of,
     word_labels,
 )
 
@@ -163,7 +162,7 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
         return [say("estimand_none", hid=hid)]
     if hypothesis is None:
         return [say("not_a_hypothesis", hid=hid)]
-    known = variables_of(ws)
+    known = derived.known_of(ws)
     found: list[str] = []
     for field in ("population", "summary_measure"):
         if not str(estimand.get(field) or "").strip():
@@ -222,7 +221,9 @@ def estimand_problems(ws: Workspace, hid: str, estimand: dict[str, Any] | None) 
             found.append(say("estimand_variable_empty", hid=hid, role=role))
         elif variable not in known:
             found.append(say("estimand_variable_unknown", hid=hid, role=role, variable=variable))
-        elif variable not in hypothesis[role]:
+        elif variable not in hypothesis[role] and variable != (
+            derived.choice_of(ws, hid) or {}
+        ).get("into"):
             found.append(
                 say(
                     "estimand_variable_other",

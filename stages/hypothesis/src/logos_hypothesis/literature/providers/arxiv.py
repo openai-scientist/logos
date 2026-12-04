@@ -49,6 +49,8 @@ def build_search_query(query: str) -> str:
 
 class ArxivProvider:
     name = "arxiv"
+    #: arXiv asks for one request every three seconds from one connection.
+    concurrency = 1
 
     def __init__(
         self,

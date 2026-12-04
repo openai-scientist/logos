@@ -281,6 +281,22 @@
     "Split": {
       "description": "Rows split once, before anyone looks at relations between variables. A split by unit draws\nonce per unit of ``unit_column``, so no unit has rows in two parts.",
       "properties": {
+        "copy_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "identity",
+                "pattern"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Copy Rule"
+        },
         "exploration_fraction": {
           "exclusiveMaximum": 1,
           "minimum": 0,
@@ -432,6 +448,32 @@
           ],
           "title": "N Valid"
         },
+        "n_zero": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero"
+        },
+        "n_zero_of": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero Of"
+        },
         "p25": {
           "anyOf": [
             {
@@ -467,6 +509,18 @@
           ],
           "default": null,
           "title": "Sd"
+        },
+        "statistics_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statistics Scope"
         }
       },
       "required": [

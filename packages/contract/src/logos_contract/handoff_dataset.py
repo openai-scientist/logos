@@ -52,6 +52,7 @@ __all__ = [
     "TIME_TIERS",
     "Timeline",
     "UNIT_BREAK",
+    "WorkingOutcome",
 ]
 
 ClaimSource = Literal["file", "codebook", "document", "researcher", "code", "model"]
@@ -126,11 +127,24 @@ class Claim(_Fact):
         return self
 
 
+class MeasurementTiming(_Fact):
+    """A timing inquiry with an explicit reference column, independent of the question map."""
+
+    reference: str = Field(min_length=1)
+    columns: dict[str, Claim]
+    asked: bool = False
+    question: str = Field(default="", exclude_if=lambda value: not value)
+    answer_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Timeline(_Fact):
     """When each column was fixed: ``tiers`` from earliest to latest, one tier claim per column."""
 
     tiers: list[str] = Field(min_length=1)
     columns: dict[str, Claim] = Field(default_factory=dict)
+    measurement_timing: list[MeasurementTiming] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _known_tiers(self) -> Self:
@@ -143,11 +157,32 @@ class Timeline(_Fact):
 
     def precedes(self, first: str, second: str) -> bool:
         """Whether ``first`` was fixed before ``second``: true only when both claims are confirmed
-        and the tier of ``first`` is the earlier one."""
+        against a shared timeline, or the researcher confirmed this relative order directly."""
+        relative = self.relative_time(first, second)
+        if (
+            relative is not None
+            and relative.source == "researcher"
+            and relative.status == "confirmed"
+        ):
+            return relative.value == "before"
         a, b = self.columns.get(first), self.columns.get(second)
         if a is None or b is None or a.status != "confirmed" or b.status != "confirmed":
             return False
         return self.tiers.index(str(a.value)) < self.tiers.index(str(b.value))
+
+    def relative_time(self, column: str, reference: str) -> Claim | None:
+        """The latest researcher reading, or a proposal, for this exact comparison."""
+        claims = []
+        reverse = {"before": "after", "after": "before", "concurrent": "concurrent"}
+        for inquiry in self.measurement_timing:
+            if inquiry.reference == reference and column in inquiry.columns:
+                claims.append(inquiry.columns[column])
+            elif inquiry.reference == column and reference in inquiry.columns:
+                claim = inquiry.columns[reference]
+                claims.append(claim.model_copy(update={"value": reverse.get(str(claim.value))}))
+        answered = [claim for claim in claims if claim.source == "researcher"]
+        known = answered or [claim for claim in claims if claim.status == "proposed"]
+        return known[-1] if known else None
 
     def after_any(self, column: str, others: Iterable[str]) -> bool:
         """Whether a confirmed order puts ``column`` after one of ``others``."""
@@ -234,6 +269,8 @@ class PairFitness(_Fact):
     cluster: PairDimension
     generalisation: PairDimension
     claim_ceiling: ClaimCeiling
+    #: A comparison nominated by an exploration lead, with no confirmatory fitness assessment.
+    exploratory_lead_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # the smallest effect the rows that confirm detect for this pair, at the alpha and power of the
     # split, in the unit named by ``mde_unit``; None while no count of the pair's rows is recorded
     mde: float | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -247,7 +284,13 @@ class PairFitness(_Fact):
 
 
 ConfirmationKind = Literal[
-    "na_word", "key_meaning", "order_coding", "column_order", "column_time", "outcome_floor"
+    "na_word",
+    "key_meaning",
+    "order_coding",
+    "column_order",
+    "column_time",
+    "outcome_floor",
+    "suspect_code",
 ]
 
 
@@ -266,12 +309,26 @@ class Confirmation(_Fact):
     #: ``{"status": "not_ordered"}``; for a ``column_time``, ``{"tier": ...}``, one of the tiers
     #: of the timeline or ``unknown``; for an ``outcome_floor``, ``{"status": "keep" | "exclude",
     #: "earlier": [...]}``: whether the 0s of an outcome that an earlier column of its group
-    #: measured above 0 are real scores (keep) or missing values (exclude).
+    #: measured above 0 are real scores (keep) or missing values (exclude); for a ``suspect_code``,
+    #: ``{"values": {"0": "keep" | "missing"}}``: whether each value far from the rest of the
+    #: column, on a column of the question, is a real value or a code for a missing one.
     answer: dict[str, Any] = Field(default_factory=dict)
     sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
     at: str = Field(min_length=1)  # the day it was given, ISO 8601
     #: True when this run reused the answer an earlier run on the same file recorded.
     earlier: bool = False
+    #: The run where the researcher gave the answer, kept on every later reuse of it; None when
+    #: this run asked it or the run is not known.
+    from_run_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class WorkingOutcome(ContractModel):
+    """The column an open case explored as its outcome, and who stands behind it: ``agent`` when the
+    researcher has not answered the question that fixes it, ``researcher`` once they approved it.
+    It is a working choice for exploring, not the question of the study."""
+
+    column: str = Field(min_length=1)
+    by: Literal["agent", "researcher"]
 
 
 class Lead(_Fact):
@@ -283,7 +340,11 @@ class Lead(_Fact):
     id: str = Field(min_length=1)
     kind: Literal["relation"] = "relation"
     label: Literal["exploratory"] = "exploratory"
-    finding_id: str = Field(min_length=1)  # the finding whose column the search started from
+    # the finding whose column the search started from; a lead the agent recorded for the
+    # researcher's question has none
+    finding_id: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     target: str = Field(min_length=1)
     column: str = Field(min_length=1)
     p_value: float = Field(ge=0, le=1)
@@ -291,6 +352,42 @@ class Lead(_Fact):
     n: int = Field(ge=0)  # exploration rows that hold both columns
     candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
     call: dict[str, Any] = Field(default_factory=dict)
+    mask_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    recipe_hash: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The other end of the question's pair (the exposure when ``target`` is the outcome, the
+    #: outcome otherwise) and the column's relation with it, read the same way: a column that
+    #: relates to both ends can confound the comparison. Left out when it could not be read.
+    other_end: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    other_p_value: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    other_noise_bar: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    other_n: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    #: The largest standardised mean difference of the column between the arms of the exposure,
+    #: on the exploration rows: how unevenly this candidate confounder is spread across them.
+    exposure_smd: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    #: The columns held fixed when the agent states the relation holds only given them, and the
+    #: relation of the column with ``target`` given those columns, read on the exploration rows by
+    #: ``given_call`` (the operation ``partial_association``): the share of the variance the given
+    #: columns leave that the column explains, its F-test p value and the rows used.
+    given: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    given_p_value: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    given_partial_r2: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+    given_n: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    given_call: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    given_not_computed: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Why the agent holds it bears on the researcher's question (a possible selection or effect
+    #: modifier), and how far it stands; the numbers above are the computation's, never these words.
+    why: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    uncertainty: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SensitivityRequest(_Fact):

@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from logos_contract.base import PROJECT_VIEWS, ContractModel
-from logos_contract.handoff_decisions import Decision
+from logos_contract.handoff_decisions import Decision, LedgerEntry
 
 __all__ = [
     "ANSWER_KEPT",
@@ -21,8 +21,15 @@ __all__ = [
     "ClaimVerdict",
     "EarlierAnswer",
     "KeptAnswer",
+    "ObjectPin",
+    "PARTITION_SPENT",
+    "PartitionPart",
+    "PartitionState",
+    "PartitionView",
     "ProjectRecordView",
+    "ProjectRequest",
     "ProjectViews",
+    "REQUEST_RAISED",
     "RivalView",
     "SettledPremise",
     "TriedCount",
@@ -40,8 +47,45 @@ RecordKind = Literal[
     "note",
     "proposal",
     "rival",
+    "object",
+    "request",
+    "partition",
 ]
+#: The parts of a dataset file's rows, and the two states a part of the ledger moves through: it is
+#: ``sealed`` when a confirmatory seal fixes it, ``unsealed`` once the results held for it were
+#: opened and the rows are no longer unseen.
+PartitionPart = Literal["exploration", "confirmation", "reserve"]
+PartitionState = Literal["sealed", "unsealed"]
+#: The machine-readable cause of the refusal of a confirmatory seal on a part that is not unseen.
+PARTITION_SPENT = "partition_spent"
+#: Where a request goes: the researcher, or the scope of a stage.
+RequestTarget = Literal["researcher", "dataset", "hypothesis", "experiment_design", "execution"]
+RequestKind = Literal["question", "reopen", "revisit", "change_design", "other"]
+RequestState = Literal["open", "answered", "declined", "superseded"]
 ClaimStatus = Literal["contested", "supported", "not_supported", "unresolved"]
+
+
+class ObjectPin(ContractModel):
+    """An artifact pinned by its id and its hash."""
+
+    artifact_id: str
+    schema_id: str
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+
+
+#: The last part of the activity event ``<engine_key>.request_raised`` a stage sends when it asks
+#: the researcher or another scope for something (``ProjectRequest``).
+REQUEST_RAISED = "request_raised"
+
+
+class ProjectRequest(ContractModel):
+    """What a stage asks of the researcher or of another scope. The Platform records it with the
+    scope of the stage that sent it; it schedules nothing from it."""
+
+    to: RequestTarget
+    kind: RequestKind
+    reasons: list[str] = Field(min_length=1)
+    evidence_refs: list[str] = Field(default_factory=list)
 
 
 class ProjectRecordView(ContractModel):
@@ -83,6 +127,20 @@ class ProjectRecordView(ContractModel):
     word: str | None = None
     #: The columns a rival names.
     columns: list[str] = Field(default_factory=list)
+    #: An ``object`` record: the published artifact (its schema id, id and sha256) and the pins it
+    #: was built on.
+    schema_id: str | None = None
+    artifact_id: str | None = None
+    sha256: str | None = None
+    pins: list[ObjectPin] = Field(default_factory=list)
+    #: A ``request`` record: who asked (``from_scope``), whom (``to``), what kind of request, why,
+    #: what it rests on (record or artifact ids) and where it stands.
+    from_scope: str | None = None
+    to: RequestTarget | None = None
+    request_kind: RequestKind | None = None
+    reasons: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+    request_state: RequestState | None = None
 
 
 #: The last part of the activity event ``<engine_key>.answer_kept`` a stage sends when the
@@ -192,6 +250,20 @@ class ClaimView(ContractModel):
     verdicts: list[ClaimVerdict] = Field(default_factory=list)
 
 
+class PartitionView(ContractModel):
+    """One part of the rows of the viewing run's dataset file, as the partition ledger holds it:
+    ``(snapshot_sha256, rows, part)`` and its state. ``run_ids`` are the runs of the viewing
+    project that unsealed it; ``count`` is every run, of any project, that did."""
+
+    snapshot_sha256: str
+    #: The split mask digest of the rows the part belongs to.
+    rows: str
+    part: PartitionPart
+    state: PartitionState
+    run_ids: list[str] = Field(default_factory=list)
+    count: int = Field(default=0, ge=0)
+
+
 class TriedCount(ContractModel):
     """How many times a procedure was tried on the same snapshot and rows: the project tried
     ledger. A stage reads it to raise the bar for a candidate."""
@@ -236,5 +308,21 @@ class ProjectViews(ContractModel):
     #: The premises the same researcher settled on this run's dataset file in other runs of the
     #: project, the newest per kind and subject; empty while the run has no file.
     premises: list[SettledPremise] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The ledger entries the agent of the viewing stage wrote in earlier tries of the same stage
+    #: in this run (its forks and rival judgements), each with its ``iteration`` and the
+    #: ``sent_back`` finding that ended that try. Never an entry that rests on a confirmatory
+    #: result. A stage reads them as context: it keeps, revises or drops each.
+    earlier_entries: list[LedgerEntry] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The open requests addressed to the viewing scope (or to every scope that reads them).
+    requests: list[ProjectRecordView] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The ledger of the parts of this run's dataset file that a lock fixed or an unseal opened,
+    #: in any project; empty while no part has been sealed.
+    partitions: list[PartitionView] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: Why the views are incomplete, for example when building them failed.
     gaps: list[str] = Field(default_factory=list)

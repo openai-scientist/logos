@@ -45,6 +45,7 @@ from logos_dataset import (
     population_ask,
     progress,
     screen,
+    table_profile,
     tables,
 )
 from logos_dataset.anomalies import (
@@ -56,12 +57,20 @@ from logos_dataset.anomalies import (
 from logos_dataset.card import build_card, split_of
 from logos_dataset.case import earlier_outcome, objective_of, read_case
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
-from logos_dataset.derived import digest
+from logos_dataset.derived import digest, refresh_split
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.reading import read_dataset
 from logos_dataset.sensitive import code_marks
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, anomalies_of, put, put_anomalies
+from logos_dataset.workspace import (
+    LIMIT_FIELDS,
+    PRIMARY,
+    ZERO_COUNTS,
+    anomalies_of,
+    is_exploring,
+    put,
+    put_anomalies,
+)
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
 #: Why the anomalies of measurement were not looked for in some numeric columns.
@@ -109,7 +118,7 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         "intent",
         {
             "kind": case.intent.kind.value,
-            "exploring": case.intent.kind == IntentKind.explore_dataset,
+            "exploring": case.intent.kind == IntentKind.explore_dataset and objective is None,
             "language": ctx.language,
             "intent_text": case.intent.text,
             "objective": objective,
@@ -466,6 +475,14 @@ def _step_documents(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     _read_documents(ctx, ws, held.planned)
 
 
+def _step_open_split(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """An open case has no question map to wait for: its rows are split from the table and its
+    unit, so that a lead is read on exploration rows from the first step. The researcher's
+    outcome, once declared, draws the split again with that column left out of the copies."""
+    if held.done.get(PRIMARY) is not None and is_exploring(ws) and ws.get("split") is None:
+        refresh_split(ctx, ws)
+
+
 def _step_screening(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     if held.screening is not None:
         screening = held.screening
@@ -488,6 +505,7 @@ def read_sources(
     _step_harmonisation(ctx, ws, held)
     _step_documents(ctx, ws, held)
     _step_card_split(ctx, ws, held)
+    _step_open_split(ctx, ws, held)
     _step_screening(ctx, ws, held)
 
 
@@ -955,6 +973,7 @@ _CARD_OBJECTS = (
     "anomalies",
     "findings",
     screen.SKIPPED_CHECKS,
+    screen.READ_CLEAR,
 )
 
 #: The prelude as units of the harness scheduler. The quality answer comes first, because the first
@@ -1018,7 +1037,16 @@ PRELUDE_UNITS = [
         reads=("sources",),
         writes=("harmonisation",),
     ),
-    _unit("screening", _screening, after=("documents", "card_split", "harmonisation")),
+    _unit(
+        "open_split",
+        _job(_step_open_split),
+        after=("documents", "card_split"),
+        reads=("data_card",),
+        writes=("split", "pair_complete", ZERO_COUNTS, table_profile.OBJECT),
+    ),
+    _unit(
+        "screening", _screening, after=("documents", "card_split", "harmonisation", "open_split")
+    ),
     _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
     _unit(
         "population",

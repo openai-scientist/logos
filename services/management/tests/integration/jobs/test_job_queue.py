@@ -16,7 +16,13 @@ ENGINE_KEY = {"X-Service-Key": "test-service-key"}
 RUNNER_KEY = {"X-Service-Key": "runner-service-key-for-tests"}
 CONTENT = b"a,b\n1,2\n"
 SHA = "a" * 64
-RESULT = {"status": "done", "runner_version": "1.0"}
+# the id of the computation and what computed it are kept with the result and polled back whole
+RESULT = {
+    "status": "done",
+    "runner_version": "1.0",
+    "computation_id": "c" * 64,
+    "environment": {"runner_build": "1.0", "python": "3.12.0"},
+}
 REQUEST = {
     "kind": "table",
     "dataset_version_id": "",

@@ -66,7 +66,7 @@ _REGRESSION_REFERENCE = "tests/fixtures/regression_reference.R"
 
 CONTRACTS: dict[AnalysisFamily, MethodContract] = {
     AnalysisFamily.linear_regression: MethodContract(
-        version=5,
+        version=6,
         outcome_levels=("scale",),
         exposure=Exposure(scale=True, two_level=True, many_level=False),
         adjusts=True,
@@ -74,7 +74,7 @@ CONTRACTS: dict[AnalysisFamily, MethodContract] = {
         survey=True,
         needs_fallback=False,
         metric="linear_coefficient",
-        metric_words="the adjusted difference in outcome units",
+        metric_words="the difference in outcome units",
         bounds=None,
         p_kind="symmetric",
         diagnostics=("heteroscedasticity", "vif_above_10", "few_clusters"),

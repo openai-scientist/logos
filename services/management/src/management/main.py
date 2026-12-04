@@ -42,7 +42,9 @@ from management.core.responses import (
 )
 from management.core.sessions import clear_session_cookie
 from management.core.telemetry import emit, set_sink
+from management.datasets.approval import router as dataset_approval_router
 from management.datasets.governance_router import router as data_governance_router
+from management.datasets.personal_columns import router as personal_columns_router
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
 from management.identity.default_admin import ensure_default_admin
@@ -53,6 +55,7 @@ from management.identity.router.session_revocation import router as session_revo
 from management.identity.router.tenants import members_router as tenant_members_router
 from management.identity.router.tenants import router as tenants_router
 from management.identity.router.users import router as users_router
+from management.inbox.router import router as platform_inbox_router
 from management.infra.email_sender import build_email_sender
 from management.infra.file_store import build_file_store
 from management.infra.secret_box import SecretBox
@@ -62,6 +65,9 @@ from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.outbox_router import router as outbox_router
 from management.monitoring.router.admin_log_monitoring import router as admin_log_monitoring_router
 from management.monitoring.router.admin_overview import router as admin_overview_router
+from management.monitoring.router.admin_provider_metrics import (
+    router as admin_provider_metrics_router,
+)
 from management.monitoring.router.admin_usage import router as admin_usage_router
 from management.monitoring.stream import MonitoringHub
 from management.monitoring.webhook import AlertWebhook
@@ -97,6 +103,7 @@ from management.research.router.engine_commands import router as engine_commands
 from management.research.router.internal_engines import router as internal_engines_router
 from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.model_gateway import router as model_gateway_router
+from management.research.router.platform_limits import router as platform_limits_router
 from management.research.router.releases import router as releases_router
 from management.research.router.review_assignments import router as review_assignments_router
 from management.research.router.run_artifacts import router as run_artifacts_router
@@ -146,6 +153,9 @@ v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(dataset_approval_router)
+v1_router.include_router(personal_columns_router)
+v1_router.include_router(platform_inbox_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
@@ -154,11 +164,13 @@ v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_package_router)
 v1_router.include_router(releases_router)
 v1_router.include_router(credits_router)
+v1_router.include_router(platform_limits_router)
 v1_router.include_router(run_stages_router)
 v1_router.include_router(comments_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
+v1_router.include_router(admin_provider_metrics_router)
 v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(outbox_router)
 v1_router.include_router(engine_commands_router)

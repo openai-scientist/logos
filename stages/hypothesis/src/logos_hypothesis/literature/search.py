@@ -35,6 +35,11 @@ logger = logging.getLogger(__name__)
 _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
 #: The error a lookup records once for a provider it did not ask because its breaker is open.
 _BLOCKED = "not asked: circuit breaker open"
+#: The error a query records when its source used the whole wait of a search call: the other
+#: sources are not held for it, and the query is asked again in a later round like a rate limit.
+WAIT_SPENT = (
+    "not answered: the technical safety limit on this source's time in one search call was reached"
+)
 
 
 class Provider(Protocol):
@@ -102,6 +107,7 @@ class MultiSourceSearch:
         published_before: date | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
         skipped: Collection[str] = (),
+        source_wait: float = 0.0,
     ) -> None:
         """``skipped`` names the providers that are not asked (they need a key and have none); a
         query that names one gets an error that says so."""
@@ -114,6 +120,7 @@ class MultiSourceSearch:
         self._sleep = sleep
         self._published_before = published_before
         self._close = close
+        self._source_wait = source_wait
 
     async def aclose(self) -> None:
         """Close the HTTP client this search made; one it was given stays open for its owner."""
@@ -132,28 +139,49 @@ class MultiSourceSearch:
         """``published_before`` (inclusive) keeps papers dated on or before it; it defaults to the
         value the search was built with. ``sources`` names the sources to ask for each query, and
         a source it does not name for a query is not asked and not reported; None asks them all.
-        The sources run side by side, each through the queries in order with the wait between
-        two of its requests; each source keeps its own spacing and breaker, and the answers are
-        put together in query order, so the result is the same as asking them one after another."""
+        The sources run side by side, and a source sends up to its documented number of requests
+        at once (``concurrency``), each source keeping its own spacing and breaker. The answers
+        are put together in query order, so the result is the same as asking one after another.
+        A source that is not asked (``skipped``) is stated once, not once for each string."""
         before = published_before or self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
         answers: dict[tuple[str, str], list[Paper]] = {}
 
         async def ask(provider: Provider) -> None:
-            sent = 0
-            for query in queries:
-                if sources is not None and provider.name not in sources.get(query, ()):
-                    continue
-                if provider.name in self._skipped:
-                    report.per_source[provider.name].errors.append(f"{query!r}: {SKIPPED_NO_KEY}")
-                    answers[(query, provider.name)] = []
-                    continue
-                if sent > 0 and self._delay > 0:
-                    await self._sleep(self._delay)
-                sent += 1
-                answers[(query, provider.name)] = await self._query_provider(
-                    provider, query, limit, year_min, before, report
-                )
+            named = [q for q in queries if sources is None or provider.name in sources.get(q, ())]
+            if not named:
+                return
+            if provider.name in self._skipped:
+                # a source that is not asked is stated once, not once for each string
+                report.per_source[provider.name].errors.append(SKIPPED_NO_KEY)
+                return
+            started = time.monotonic()
+            # Requests of one source go out together up to the number its documentation allows
+            # at once; the provider's own spacing keeps them under its rate, so no pause is
+            # added between two strings here.
+            gate = asyncio.Semaphore(max(1, int(getattr(provider, "concurrency", 1))))
+
+            async def one(query: str) -> None:
+                async with gate:
+                    left = (
+                        self._source_wait - (time.monotonic() - started)
+                        if self._source_wait
+                        else None
+                    )
+                    if left is not None and left <= 0:
+                        report.per_source[provider.name].errors.append(f"{query!r}: {WAIT_SPENT}")
+                        answers[(query, provider.name)] = []
+                        return
+                    try:
+                        answers[(query, provider.name)] = await asyncio.wait_for(
+                            self._query_provider(provider, query, limit, year_min, before, report),
+                            left,
+                        )
+                    except TimeoutError:
+                        report.per_source[provider.name].errors.append(f"{query!r}: {WAIT_SPENT}")
+                        answers[(query, provider.name)] = []
+
+            await asyncio.gather(*(one(q) for q in named))
 
         await asyncio.gather(*(ask(p) for p in self._providers))
         collected: list[Paper] = []
@@ -220,6 +248,53 @@ class MultiSourceSearch:
         if self._cache:
             self._cache.put(name, key, limit, year_min, papers, before)
         return papers
+
+    async def chase(
+        self, seeds: Sequence[tuple[str, str]], directions: Sequence[str], *, limit: int
+    ) -> SearchReport:
+        """The citations of the seeds, a (record id, DOI) each: for every direction
+        (``references`` or ``cited_by``) the papers a source that can follow citations returns.
+        Each request is a query named ``<direction>:<record id>`` in the report, like a search
+        string, so the log and the screening treat the papers as any found by a search."""
+        before = self._published_before
+        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        finders = [
+            p for p in self._providers if hasattr(p, "related") and p.name not in self._skipped
+        ]
+        if not finders:
+            report.per_source[self._providers[0].name].errors.append(
+                "no source of this review can follow citations"
+            )
+        for provider in finders:
+            gate = asyncio.Semaphore(max(1, int(getattr(provider, "concurrency", 1))))
+
+            async def one(
+                record_id: str,
+                doi: str,
+                direction: str,
+                provider: Any = provider,
+                gate: asyncio.Semaphore = gate,
+            ):
+                query = f"{direction}:{record_id}"
+                async with gate:
+                    papers = await self._guarded(
+                        provider.name,
+                        query,
+                        _related(provider, doi, direction, limit),
+                        limit,
+                        0,
+                        before,
+                        report,
+                    )
+                report.per_query.setdefault(query, {})[provider.name] = len(papers)
+                report.ranked.setdefault(query, {})[provider.name] = papers
+                report.papers.extend(papers)
+
+            await asyncio.gather(
+                *(one(r, d, direction) for r, d in seeds for direction in directions)
+            )
+        report.papers = deduplicate([p for p in report.papers if p.title.strip()])
+        return report
 
     async def lookup(self, dois: Sequence[str]) -> SearchReport:
         """The papers with these DOIs. Each DOI is asked of the providers in order until one has
@@ -288,6 +363,15 @@ class MultiSourceSearch:
 def _lookup_call(provider: Any, doi: str) -> Callable[[], Awaitable[list[Paper]]]:
     async def fetch() -> list[Paper]:
         return await provider.lookup(doi)
+
+    return fetch
+
+
+def _related(
+    provider: Any, doi: str, direction: str, limit: int
+) -> Callable[[], Awaitable[list[Paper]]]:
+    async def fetch() -> list[Paper]:
+        return await provider.related(doi, direction, limit)
 
     return fetch
 
@@ -361,4 +445,5 @@ def build_literature(
         published_before=settings.literature_published_before,
         close=None if client is not None else http.aclose,
         skipped=[name for name in KEYED if not (api_keys or {}).get(name)],
+        source_wait=settings.literature_source_wait_sec,
     )

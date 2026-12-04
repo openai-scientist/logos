@@ -8,10 +8,8 @@ reads; ``next_step`` and ``why`` replace a ``write_paper`` next step, strongest 
 order of ``FLAGS``); ``words`` is the line of the report and of the package; ``plain`` is the line
 for a reader who has not met the flag names ("" reuses ``words``).
 
-A negative control outcome that the exposure should not touch is associated with it, so the design
-carries a bias that a new test of the same design would repeat: the plan changes. A fork that
-reaches another verdict shows that the answer depends on an analysis choice; choosing the choice by
-its result would add a path, so the locked plan is tested again on new rows.
+``why`` is the fixed label of the flag that raised the step: what was found, no advice and no
+reasoning about it. The agent's own reading of the step is its finding.
 """
 
 from __future__ import annotations
@@ -40,8 +38,7 @@ FLAGS: dict[WireFlag, Flag] = {
         reason="the negative control outcome is associated with the exposure",
         robustness=True,
         next_step="revise_plan",
-        why="the negative control outcome is associated with the exposure, so the design carries "
-        "a bias that a new test of the same design would repeat",
+        why="the negative control outcome is associated with the exposure",
     ),
     "bad_diagnostic": Flag(
         points=1,
@@ -49,8 +46,7 @@ FLAGS: dict[WireFlag, Flag] = {
         reason="a model diagnostic is bad",
         robustness=True,
         next_step="revise_plan",
-        why="a model diagnostic is bad, so the model of the plan does not fit these data and a new "
-        "test of the same model would repeat the misfit",
+        why="a model diagnostic is bad",
     ),
     # the margin was converted from the scale the researcher stated it in; its reason is the note
     "scales_disagree": Flag(
@@ -59,8 +55,7 @@ FLAGS: dict[WireFlag, Flag] = {
         "the effect differently against the margin",
         next_step="revise_plan",
         why="the margin was stated on one scale and tested on another, and the two place the "
-        "effect differently against it, so the next plan tests the margin on the scale the "
-        "researcher stated it in",
+        "effect differently against it",
         plain="the answer about the size depends on the scale the margin is read on",
     ),
     "not_robust": Flag(
@@ -69,8 +64,7 @@ FLAGS: dict[WireFlag, Flag] = {
         reason="not robust: a robustness fork reaches a different verdict",
         robustness=True,
         next_step="replicate",
-        why="a robustness fork reaches another verdict, so the answer depends on an analysis "
-        "choice that only a new test of the locked plan on new rows can settle",
+        why="a robustness fork reaches another verdict",
         plain="another reasonable analysis reaches a different answer",
     ),
     "permutation_disagrees": Flag(
@@ -78,8 +72,7 @@ FLAGS: dict[WireFlag, Flag] = {
         words="the permutation p value and the model p value disagree",
         reason="the permutation p value and the model p value disagree",
         next_step="replicate",
-        why="the permutation p value and the model p value reach different sides of alpha, so the "
-        "model's p value is not trusted until new rows confirm it",
+        why="the permutation p value and the model p value reach different sides of alpha",
     ),
     # a declared, planned step
     "fallback_used": Flag(points=0, words="a declared fallback was used"),

@@ -7,8 +7,10 @@ Remote work (``group`` b) adds 0.5 to ``y`` and 0.4 to ``z``; in site ``s`` it a
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import inspect
 import itertools
 import json
 from dataclasses import dataclass
@@ -29,6 +31,7 @@ from logos_contract.runs import ArtifactRef, Inputs, PriorUnseal
 from logos_engine import EnvelopeRefused, InputFile
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.store import encode
+from logos_engine.testing.gate import answered
 from logos_tables.ops import OPS
 from logos_tables.split import mask_digest
 
@@ -36,7 +39,7 @@ from logos_execution import names
 from logos_execution.data import lockcheck, tables
 from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
-from logos_execution.tools import engineer_tools
+from logos_execution.tools import session_tools
 from tests.data.builders import program as make_program
 
 N_ROWS = 3000
@@ -290,6 +293,8 @@ def build(
     if_then: list[dict[str, Any]] | None = None,
     power: float = 1.0,
     masked: bool = False,
+    h1_covariates: tuple[str, ...] = ("age",),
+    h1_complete_on_site: bool = False,
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -298,9 +303,12 @@ def build(
     ``MASKED`` and two hypotheses on them: H3, ``dose`` on ``m`` with no adjustment and a
     comparison that adds ``severity``, whose order nobody stated; H4, ``hours`` on ``r`` adjusted
     for ``need``, whose order an agent stated, and a comparison that takes it out; H5, ``dose``
-    on ``m`` on rows no row matches, so it computes no estimate."""
+    on ``m`` on rows no row matches, so it computes no estimate. With ``h1_complete_on_site``,
+    every seventh row lacks the site and H1 requires a known site to include a row."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra, masked=masked)
+    if h1_complete_on_site:
+        frame.loc[frame.index % 7 == 0, "site"] = None
     dictionary = [*DICTIONARY, *(MASKED if masked else [])]
     primary_csv = frame.to_csv(index=False).encode()
     validation_csv = validation_frame(extra=extra).to_csv(index=False).encode()
@@ -350,7 +358,11 @@ def build(
 
     mains = {
         "H1": make_program(
-            "H1-main", covariates=["age"], hypothesis_ids=["H1"], rows="confirmation"
+            "H1-main",
+            covariates=list(h1_covariates),
+            complete_on=["site"] if h1_complete_on_site else [],
+            hypothesis_ids=["H1"],
+            rows="confirmation",
         ),
         "H2": make_program(
             "H2-main",
@@ -434,8 +446,13 @@ def build(
             "columns": [
                 {"name": exposure, "kind": kind, "levels": [], "missing": []},
                 *(
-                    {"name": c, "kind": "numeric", "levels": [], "missing": []}
-                    for c in (*covariates, main.outcome[0])
+                    {
+                        "name": c,
+                        "kind": "categorical" if c == "site" else "numeric",
+                        "levels": [],
+                        "missing": [],
+                    }
+                    for c in dict.fromkeys([*covariates, *main.complete_on, *main.outcome])
                 ),
             ],
             "related": [exposure, *covariates],
@@ -689,6 +706,10 @@ class StubCtx:
         self.run_id = f"stub-run-{next(self._runs)}"
         self.settings = ExecutionSettings(**{**FAST, **(settings or {})})
         self.params: dict[str, Any] = params or {}
+        self.asked: list[dict[str, Any]] = []
+        self.reply: tuple[str, str] = ("researcher", "approve")
+        #: What the researcher types with their answer.
+        self.said = ""
         self.inputs = inputs
         self.files: dict[str, bytes] = {}
         self.events: list[dict[str, Any]] = []
@@ -727,6 +748,22 @@ class StubCtx:
     def unseal_blocking(self, request: UnsealRequest) -> UnsealResult:
         return self.platform.unseal(request)
 
+    def ask(self, question: str, options: list[Any], recommended: str, why: str, **more: Any):
+        """The researcher's answer to a question: ``self.reply`` is ``(who, option id)``."""
+        # The engine's own bound on a question's options (``RunContext.ask_async``).
+        ids = [o.id for o in options]
+        if not 2 <= len(ids) <= 3 or len(set(ids)) != len(ids) or "other" in ids:
+            raise ValueError(f"options out of the engine's bound: {ids}")
+        if recommended not in ids:
+            raise ValueError("recommended must be the id of one of the options")
+        self.asked.append({"question": question, "options": options, **more})
+        who, option_id = self.reply
+        label = next(o.label for o in options if o.id == option_id)
+        gate_id = f"ask_user-{len(self.asked)}" if who == "researcher" else ""
+        return answered(
+            self, option_id=option_id, label=label, text=self.said, by=who, gate_id=gate_id
+        )
+
 
 def prepared(
     world: World,
@@ -747,10 +784,10 @@ def prepared(
 
 
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
-    """Run the tool ``name`` on the workspace, as the agent loop does without the pipeline."""
-    held = next(t for t in engineer_tools() if t.tool.name == name)
-    with bound_workspace(ws):
-        return held.tool.run(ctx, held.tool.args(**args))  # type: ignore[operator, misc]
+    """Run the tool ``name`` of the session on the workspace, as the agent does."""
+    held = next(t for t in session_tools(ws) if t.name == name)
+    found = held.run(ctx, held.args(**args))  # type: ignore[operator, misc]
+    return asyncio.run(found) if inspect.iscoroutine(found) else found  # an async tool is awaited
 
 
 def keys(value: Any):

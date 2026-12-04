@@ -6,8 +6,9 @@ causes in force. One question lists every third column whose role is not the res
 conflicts first (two readings that disagree, a role the parts leave open, a role that a rival of
 another kind contradicts), each with what the records say of it and the sources they rest on. The
 researcher confirms the roles as they stand, or types their own words, which are read and recorded
-through the stage's statement frame. Only a researcher's answer writes a record: an away
-researcher or an auto run records nothing. The question is asked once."""
+through the stage's statement frame. Only a researcher's answer writes a record in their name: with
+an away researcher, an auto run or no answer the roles stay the agent's proposals, as the agent's
+records. The question is asked once."""
 
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ from logos_contract.actions import ActionGroup, ActionType, Presence
 from logos_contract.handoff import RivalKind
 from logos_contract.handoff_decisions import COVARIATE_ROLE, DERIVED_ROLES, Decision, role_subject
 from logos_engine import Tool, statements
-from logos_engine.context import AskOption, RunContext
+from logos_engine.answering import OptionSets
+from logos_engine.context import Answer, AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.permissions import policy_for
 from pydantic import BaseModel
@@ -131,8 +133,9 @@ def question(found: list[dict[str, Any]]) -> str:
     )
 
 
-def _confirm(ws: Workspace, found: list[dict[str, Any]]) -> list[str]:
-    """Record the researcher's confirmation of each role that has no conflict; the refusals."""
+def _confirm(ws: Workspace, found: list[dict[str, Any]], answer: Answer) -> list[str]:
+    """Record the researcher's confirmation of each role that has no conflict, on their answer;
+    the refusals, and the roles their answer did not allow as theirs."""
     refused = []
     for row in found:
         record: Decision = row["record"]
@@ -146,7 +149,11 @@ def _confirm(ws: Workspace, found: list[dict[str, Any]]) -> list[str]:
             by="researcher",
             reason=f"the researcher confirmed it: {record.reason}".strip(": "),
             evidence_refs=[*record.evidence_refs, _KEY],
+            answer=answer,
         )
+        made = ledger.in_force(ledger.held(ws), COVARIATE_ROLE, row["subject"])
+        if why is None and made is not None and made.by != "researcher":
+            why = made.reason
         refused += [why] if why else []
     return refused
 
@@ -167,13 +174,14 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     options = [
         AskOption(
             id=LEAVE,
-            label="Leave them: record nothing",
-            description="the roles stay proposals; the design adjusts only for what you confirmed",
+            label="Leave them as the agent's proposals",
+            description="nothing is recorded in your name; the roles stay the agent's proposals",
         ),
         AskOption(
             id=CONFIRM,
             label="Confirm the roles without a conflict as mine",
             description="each is recorded as your decision, with the sources it rests on",
+            sets=[OptionSets(kind=COVARIATE_ROLE)],
         ),
     ]
     if policy_for(ctx.request).presence is Presence.away:
@@ -189,14 +197,14 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     told: dict[str, Any] = {"asked": True, "recorded": False}
     if answer.by == "researcher":
         if answer.option_id == CONFIRM:
-            told["refused"] = _confirm(ws, found)
+            told["refused"] = _confirm(ws, found, answer)
             told["recorded"] = True
         elif answer.text.strip():
             told |= await asyncio.to_thread(_take, ctx, ws, answer.text.strip())
     ws.put(
         ASKED,
         {"rows": [r["subject"] for r in found], "by": answer.by},
-        Actor.user if answer.by == "researcher" else Actor.code,
+        Actor.code,  # that the question was put is code's note; their decision is the records
     )
     return told
 

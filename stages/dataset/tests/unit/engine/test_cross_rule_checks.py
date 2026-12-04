@@ -10,9 +10,10 @@ from tests.support import as_researcher, call, mapped, prepared
 
 SKIP_ID = "cross:not_asked:Employment+RemoteWork"
 def _with_two_answers_of_the_unemployed() -> bytes:
-    """The unemployed (every fifth row) skip RemoteWork; two of them answered it anyway."""
+    """The unemployed (every fifth row) skip RemoteWork; one of them answered it anyway (the rule
+    is searched on the exploration rows, where one in 69 stays under the limit and two do not)."""
     frame = pair.primary_frame()
-    unemployed = frame.index[frame["Employment"] == "Not employed"][:2]
+    unemployed = frame.index[frame["Employment"] == "Not employed"][:1]
     frame.loc[unemployed, "RemoteWork"] = "Remote"
     return frame.to_csv(index=False).encode("utf-8")
 

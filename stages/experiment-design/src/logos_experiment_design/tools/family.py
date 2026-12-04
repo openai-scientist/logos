@@ -13,6 +13,7 @@ from logos_contract.handoff_decisions import (
     parts_words,
 )
 from logos_engine import AskOption, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.harness import Actor, Ask, HarnessTool, QuestionRefused, current_workspace
 from logos_engine.harness.contract import current_unit
@@ -53,6 +54,11 @@ class FamilyArgs(BaseModel):
         description="A family of the menu of this hypothesis (the object 'family_menu' lists each "
         "with its effect measure and its second path)."
     )
+    reason: str = Field(
+        "",
+        description="Why this family fits this outcome, exposure and question, in the run "
+        "language, as the researcher reads it in the plan.",
+    )
 
 
 def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
@@ -66,7 +72,7 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     # the columns the researcher placed before the exposure stay in the adjustment
     kept = tuple((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
     held = dict(ws.get(state.KEY) or {})
-    who = ledger.decider(ws, FAMILY, hid)
+    who = {**ledger.decider(ws, FAMILY, hid), "reason": args.reason.strip()}
     ws.put(
         state.KEY,
         {
@@ -99,8 +105,9 @@ def _gaps(ws: Any, hid: str) -> list[str]:
 
 
 ORDER_PARTS_HELP = (
-    "For each column in covariates whose order with the exposure nobody confirmed (the researcher "
-    "answered unknown, or was not asked): the column name and its role in parts, each with one "
+    "Optional, for a column in covariates whose order with the exposure nobody confirmed (the "
+    "researcher answered unknown, or was not asked): the column name and its role in parts, each "
+    "with one "
     "sentence from how the column is made or when it is recorded, and the ref it is known from or "
     "none when you assume it: can the exposure change it, can the outcome change it, can it "
     "change the exposure, can it change the outcome, and when is it fixed relative to the "
@@ -126,12 +133,6 @@ class TryArgs(BaseModel):
         default_factory=dict,
         description=ORDER_PARTS_HELP,
     )
-
-
-#: The roles a candidate column may be given in set_adjustment: the first two adjust, the others
-#: stay out of the main set.
-ADJUSTING_ROLES = ("confounder", "precision")
-COLUMN_ROLES = (*ADJUSTING_ROLES, "instrument-excluded", "mediator-excluded", "not-related")
 
 
 class ColumnGround(BaseModel):
@@ -205,7 +206,10 @@ def describe_adjustment(args: SetArgs) -> str:
     )
     ws = current_workspace()
     for column, ground in args.roles.items():
-        said += f" {column} is {ground.role}: {ground.reason.strip()}"
+        said += (
+            f" {column} is {ledger.role_words(ws, args.hypothesis_id, column, ground.role)}: "
+            f"{ground.reason.strip()}"
+        )
     given = order_reasons(args.order_parts)
     for column, why in _open_reasons(ws, args.hypothesis_id, columns, given).items():
         said += f" {column} rests on the agent's reason for its order, not confirmed: {why}"
@@ -248,20 +252,22 @@ def _owed_ask(columns: list[str]) -> Ask:
     )
 
 
-def _owed(ctx: RunContext, hid: str, owed: list[str]) -> str | None:
+def _owed(ctx: RunContext, hid: str, owed: list[str]) -> tuple[str | None, str]:
     """The researcher's decision on the common causes of theirs placed before the exposure that
     the set of ``hid`` leaves out: ``ADJUST``, their reason to leave them out, or None when they
-    gave neither (nobody answered, or no reason). The reason is the text they typed, as typed:
-    only "other" carries text."""
+    gave neither (nobody answered, or no reason), with the answer it rests on. The reason is the
+    text they typed, as typed: only "other" carries text."""
     try:
         said = ask_researcher(ctx, f"owed:{hid}:{','.join(owed)}", lambda _: _owed_ask(owed))
     except QuestionRefused:
-        return None
+        return None, ""
     if said.by != "researcher":
-        return None
+        return None, ""
+    ref = said.ref(f"owed:{hid}")
     if said.option_id == ADJUST:
-        return ADJUST
-    return (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
+        return ADJUST, ref
+    typed = (said.text.strip() or None) if said.option_id in (LEAVE_OUT, OTHER_OPTION.id) else None
+    return typed, ref
 
 
 #: The name of the comparison design that holds the agent's set when the main set is the one the
@@ -288,6 +294,7 @@ def _beside_approved(
     held[AGENT_SET_FORK] = {"change": change, "reason": reason.strip(), "overrides": overrides}
     ws.put(state.FORKS, {**(ws.get(state.FORKS) or {}), hid: held}, Actor.code)
     choices.apply_robustness(ws, hid)
+    build.refresh_cohort_diagnosis(ctx, ws, hid)
     return accepted(
         hypothesis_id=hid,
         covariates=(mapping(ws, "programs").get(hid) or {}).get("covariates"),
@@ -303,12 +310,15 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
     if found := violations(ADJUSTMENT_RULES, call_of(ws, args)):
         return observation(found)
+    family = mapping(ws, "programs")[hid]["family"]
+    if reason := build.adjustment_problem(ws, hid, family, columns):
+        return refuse(reason)
     who = ledger.decider(ws, ADJUSTMENT_SET, hid)
     dropped = ledger.left_out_by_researcher(ws, hid)
     if owed := [c for c in ledger.owed_columns(ws, hid) if c not in columns and c not in dropped]:
         # S4: a common cause the researcher placed before the exposure leaves the set only by
         # their decision, with their reason
-        decided = _owed(ctx, hid, owed)
+        decided, ref = _owed(ctx, hid, owed)
         if decided is None:
             return refuse(
                 f"the set leaves out {', '.join(owed)}, which the researcher named a common cause "
@@ -319,8 +329,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
             columns += owed
         else:
             # their leaving out is a record of its own on each column: the set stays the agent's
-            for column in owed:
-                ledger.leave_out(ws, hid, column, decided)
+            with under_answer(ref):
+                for column in owed:
+                    ledger.leave_out(ws, hid, column, decided)
     # a column said to be a step between the exposure and the outcome stays in the set only by the
     # researcher's answer, asked once; one they removed never returns
     columns, refusal = mediated.settle(ctx, ws, hid, columns)
@@ -328,7 +339,8 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         return refuse(refusal)
     if (kept := _beside_approved(ctx, ws, hid, columns, who, args.reason)) is not None:
         return kept
-    family = mapping(ws, "programs")[hid]["family"]
+    if reason := build.adjustment_problem(ws, hid, family, columns):
+        return refuse(reason)
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     stated = _open_reasons(ws, hid, columns, order_reasons(args.order_parts))
@@ -338,9 +350,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         for why in ledger.source_problems(ws, hypothesis, column, args.order_parts[column])
     ]:
         return refuse("; ".join(sources))
-    # the order the parts place before the exposure; a column they place elsewhere, or cannot
-    # place, gets no order of the agent's
-    orders = {c: r for c, r in stated.items() if args.order_parts[c].fixed.answer == "before"}
+    # a column nobody ordered enters on the agent's own reason for it: its parts when it gave
+    # them, else the reason of its role. The order is a premise the plan states, never confirmed
+    open_columns = {
+        c: stated.get(c) or args.roles[c].reason.strip()
+        for c in columns
+        if order_is_open(ws, hid, c) and (c in stated or c in args.roles)
+    }
+    orders = {
+        c: r
+        for c, r in open_columns.items()
+        if c not in args.order_parts or args.order_parts[c].fixed.answer != "after"
+    }
     if why := ledger.order_refusal(ws, orders):
         return refuse(
             f"{why}: the order in force stays, so the set cannot rest on your reason; leave the "
@@ -373,6 +394,10 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     build.build_hypothesis(ctx, ws, hypothesis, family)
     program = mapping(ws, "programs").get(hid) or {}
     left = placed_before_left_out(ws, hid, columns)
+    # a recorded common cause the set leaves out is the chooser's decision, with the reason given
+    # for the column, and the plan states it as a limit
+    causes = ledger.left_out_causes(ws, hid, program.get("covariates") or [])
+    ledger.record_left_out(ws, hid, program.get("covariates") or [], who["by"])
     outcome = (hypothesis.get("outcome") or [""])[0]
     kept_out = {
         c: why
@@ -389,7 +414,18 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         note="the plan now adjusts for exactly these columns; a rival whose column is left "
         "out stays open and the claim says so",
         **({"against_timing": _against_timing(left)} if left else {}),
+        **({"common_cause_left_out": _left_out_words(causes)} if causes else {}),
         **({"outlook": seen["lines"]} if (seen := outlook.outlook(ws, hid)) else {}),
+    )
+
+
+def _left_out_words(causes: dict[str, str]) -> str:
+    """What the plan holds of the recorded common causes the set leaves out."""
+    return (
+        f"{', '.join(causes)} {'is' if len(causes) == 1 else 'are'} recorded as a common cause and "
+        "the set leaves it out: your reason for the column is kept as the decision, and the plan "
+        "states the cause as an open limit. To adjust for it, call set_adjustment again with it "
+        "in covariates."
     )
 
 

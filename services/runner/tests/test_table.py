@@ -406,3 +406,42 @@ def test_before_unseal_a_call_reading_the_outcome_with_the_exposure_is_refused(d
     assert all(a != refused for a in ran.table)
     assert result.table[0]["flags"] is not None and ran.table[0] == result.table[0]
     assert "covariate_screen" in ran.table[2]
+
+
+def _signed(x):
+    return {"abs": abs(x), "negative": x < 0}
+
+
+@pytest.mark.parametrize(
+    ("level", "ones", "mean_shown", "extremes_shown"),
+    [
+        ("standard", 3, False, False),  # 3 of 1000 cells hold 1: the mean gives them back
+        ("standard", 997, False, False),  # and so does what is left of the rows
+        ("standard", 400, True, False),  # positive control: a share of many rows stays
+        ("strict", 400, True, False),  # strict keeps only the mean and sd of a marginal
+    ],
+)
+def test_a_marginal_of_a_binary_column_gives_back_no_small_count_and_no_extreme(
+    level, ones, mean_shown, extremes_shown
+):
+    from logos_runner.disclosure import table_answers
+
+    stats = {
+        k: _signed(v)
+        for k, v in {
+            "mean": ones / 1000,
+            "sd": 0.1,
+            "min": 0.0,
+            "max": 1.0,
+            "p1": 0.0,
+            "p99": 1.0,
+        }.items()
+    }
+    found = [{"marginals": {"y": {"n": 1000, "kind": "numeric", "statistics": stats}}}]
+    (answer,) = table_answers(found, level, 5)
+    shown = answer["marginals"]["y"]["statistics"]
+    assert (shown["mean"] is not None) is mean_shown
+    if level == "strict":
+        assert shown["min"] is None and shown["max"] is None
+    else:  # the tails stand in for the extremes
+        assert shown["min"] == stats["p1"] and shown["max"] == stats["p99"]

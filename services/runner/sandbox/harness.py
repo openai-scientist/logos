@@ -5,8 +5,9 @@ into the scratch folder (a tmpfs) and the result as JSON on stdout. While the bu
 output goes to stderr. The bundle defines ``analyze(frame) -> dict`` with the keys
 in ``ESTIMATE_KEYS``. It runs on the frame, and for the negative control on ``k`` frames whose
 exposure columns are permuted. The result holds the estimate, the control counts and, on a
-failure, only the exception type, the line in the bundle and the phase (and, for an import that
-failed, the name of the module): never a message.
+failure, the exception type, the line in the bundle, the phase and the exception's text (and, for
+an import that failed, the name of the module). The text can hold a value of the data; the runner
+scrubs it before it leaves.
 With ``search`` in the params the harness instead scores the bundle's fit hooks by k-fold
 (``diagnose``) and returns the diagnostics it computed, no estimate.
 
@@ -35,6 +36,7 @@ ESTIMATE_KEYS = ("value", "ci_low", "ci_high", "ci90_low", "ci90_high", "p_value
 UNDECLARED_COLUMN = "undeclared_column"
 BAD_OUTPUT = "BadOutput"
 _TYPE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,60}$")
+_MESSAGE_CHARS = 600
 
 
 class BadOutput(Exception):
@@ -82,6 +84,8 @@ def _error(error: BaseException, bundle: Path, phase: str, frame: pd.DataFrame |
     if not _TYPE_NAME.match(name):
         name = "Error"
     found = {"type": name, "line": _line(error, bundle), "phase": phase}
+    if text := str(error).strip():
+        found["message"] = text[:_MESSAGE_CHARS]
     if isinstance(error, ImportError) and isinstance(error.name, str):
         # the top-level module the import named; the runner keeps it only when it is on its list
         found["module"] = error.name.split(".", 1)[0]
@@ -128,13 +132,17 @@ def _smd_max(frame: pd.DataFrame, skip: list[str], exposed: np.ndarray, p: np.nd
         exposed == 1, 1 / np.clip(p, _WEIGHT_FLOOR, 1), 1 / np.clip(1 - p, _WEIGHT_FLOOR, 1)
     )
     worst = None
+    short = False
     for name in frame.columns:
         if name in skip:
             continue
         x = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float)
         ok = np.isfinite(x)
+        if not ok.any():
+            continue
         treated, control = ok & (exposed == 1), ok & (exposed == 0)
         if treated.sum() < 2 or control.sum() < 2:
+            short = True
             continue
         spread = math.sqrt((np.var(x[treated], ddof=1) + np.var(x[control], ddof=1)) / 2)
         if spread == 0:
@@ -144,19 +152,32 @@ def _smd_max(frame: pd.DataFrame, skip: list[str], exposed: np.ndarray, p: np.nd
             - np.average(x[control], weights=weight[control])
         )
         worst = max(worst or 0.0, gap / spread)
-    return worst
+    return worst, short and worst is None
 
 
-def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
+def _coded_exposure(values: pd.Series) -> np.ndarray | None:
+    """A two-level text exposure as 0/1: the level that sorts first (case-folded) is the
+    reference, 0, and the other is the exposed level, 1; a missing value stays missing. None
+    when the column does not hold exactly two levels."""
+    present = values.dropna().astype(str)
+    levels = sorted(present.unique(), key=lambda s: (s.casefold(), s))
+    if len(levels) != 2:
+        return None
+    coded = np.where(values.isna(), np.nan, (values.astype(str) == levels[1]).astype(float))
+    return coded.astype(float)
+
+
+def diagnose(module, frame: pd.DataFrame, search: dict, bundle: Path | None = None) -> dict:
     """Score the hooks of a bundle by k-fold over ``frame``; every number is computed here, from
     the predictions the hooks gave for rows they were not fitted on.
 
     The bundle defines ``fit_outcome(train) -> model`` and ``predict_outcome(model, test) ->
     array``; with an exposure it also defines ``fit_exposure`` and ``predict_exposure``. A fold
     whose hook raises or returns something that is not one finite number per row is a failure of
-    that fold; the others still count. A held-out exposure probability outside
-    ``search["overlap_bounds"]`` counts as lacking overlap; the bounds come with the run, and
-    the harness holds no default of its own."""
+    that fold; the others still count, and the first such failure is returned as ``fold_error``
+    (its type, its line in ``bundle`` and its text) so the code can be repaired. A held-out
+    exposure probability outside ``search["overlap_bounds"]`` counts as lacking overlap; the
+    bounds come with the run, and the harness holds no default of its own."""
     outcome, exposure, k = search["outcome"], search.get("exposure"), search["folds"]
     hooks = [(module.fit_outcome, module.predict_outcome)]
     if exposure is not None:
@@ -169,6 +190,7 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
     fold = fold_numbers(len(frame), k, search["seed"])
     predicted = [np.full(len(frame), np.nan) for _ in hooks]
     failures = 0
+    fold_error = None
     for number in range(k):
         test = np.flatnonzero(fold == number)
         train = frame.iloc[np.flatnonzero(fold != number)]
@@ -176,8 +198,10 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
             gave = [
                 _predictions(predict, fit(train.copy()), frame.iloc[test]) for fit, predict in hooks
             ]
-        except Exception:  # a fold the hooks cannot fit is counted, not hidden
+        except Exception as error:  # a fold the hooks cannot fit is counted, not hidden
             failures += 1
+            if fold_error is None:
+                fold_error = _error(error, bundle or Path(), "analyze", None)
             continue
         for column, values in zip(predicted, gave, strict=True):
             column[test] = values
@@ -185,11 +209,19 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
     outcome_loss = float(np.mean((y[seen] - predicted[0][seen]) ** 2)) if seen.any() else None
     exposure_loss = overlap = smd = None
     not_applicable: dict[str, str] = {}
+    unresolved: dict[str, str] = {}  # a measure that could apply but has no value, and why
+    measures = ("exposure_cv_loss", "overlap_outside_share", "smd_max")
     if exposure is None:
-        not_applicable["exposure_cv_loss"] = "no_exposure"
-        not_applicable["overlap_outside_share"] = "no_exposure"
-        not_applicable["smd_max"] = "no_exposure"
-    else:
+        for measure in measures:
+            not_applicable[measure] = "no_exposure"
+    elif not np.isfinite(a).any():  # a text exposure: two levels read as 0/1, else not computed
+        a = _coded_exposure(frame[exposure])
+        if a is None:
+            for measure in measures:
+                unresolved[measure] = "exposure_levels"
+        else:
+            binary = True
+    if exposure is not None and a is not None and not unresolved:
         a_hat = predicted[1]
         seen_a = np.isfinite(a_hat) & np.isfinite(a)
         if not binary:  # a continuous exposure has a loss but no overlap and no balance
@@ -204,17 +236,55 @@ def diagnose(module, frame: pd.DataFrame, search: dict) -> dict:
             low, high = search["overlap_bounds"]
             overlap = float(np.mean((a_hat[seen_a] < low) | (a_hat[seen_a] > high)))
             covariates = frame[seen_a].reset_index(drop=True)
-            smd = _smd_max(covariates, [outcome, exposure], hit, a_hat[seen_a])
+            smd, short = _smd_max(covariates, [outcome, exposure], hit, a_hat[seen_a])
             if smd is None:
-                not_applicable["smd_max"] = "no_covariate"
+                if short:
+                    unresolved["smd_max"] = "too_few_rows"
+                else:
+                    not_applicable["smd_max"] = "no_covariate"
+        else:
+            for measure in measures if binary else measures[:1]:
+                unresolved[measure] = "no_fold_scored"
+    if exposure is not None and a is not None:
+        # a value that is not finite is a failed computation, not a number
+        values = {
+            "exposure_cv_loss": exposure_loss,
+            "overlap_outside_share": overlap,
+            "smd_max": smd,
+        }
+        for measure, value in values.items():
+            if value is not None and not math.isfinite(value):
+                values[measure] = None
+                unresolved[measure] = "non_finite"
+        exposure_loss, overlap, smd = values.values()
+    status = {}
+    for measure, value in (
+        ("exposure_cv_loss", exposure_loss),
+        ("overlap_outside_share", overlap),
+        ("smd_max", smd),
+    ):
+        if value is not None:
+            status[measure] = "computed"
+        elif measure in not_applicable:
+            status[measure] = "not_applicable"
+        elif unresolved.get(measure) == "non_finite":
+            status[measure] = "failed"
+        elif unresolved.get(measure) == "too_few_rows":
+            status[measure] = "indeterminate"
+        else:
+            status[measure] = "not_computed"
+            unresolved.setdefault(measure, "no_fold_scored")
     return {
         "outcome_cv_loss": outcome_loss,
         "exposure_cv_loss": exposure_loss,
         "overlap_outside_share": overlap,
         "smd_max": smd,
         "not_applicable": not_applicable,
+        "status": status,
+        "status_reason": unresolved,
         "converged": failures == 0 and outcome_loss is not None,
         "fold_failures": failures,
+        "fold_error": fold_error,
         "folds": k,
     }
 
@@ -246,7 +316,20 @@ def run(data: bytes, scratch: Path) -> dict:
         if search:
             # A search bundle is scored, never run for an estimate: ``analyze`` is not called.
             phase = "analyze"
-            result["diagnostics"] = diagnose(module, frame, search)
+            wanted = ["fit_outcome", "predict_outcome"]
+            if search.get("exposure") is not None:
+                wanted += ["fit_exposure", "predict_exposure"]
+            for hook in wanted:
+                if not hasattr(module, hook):  # named before scoring, so the repair can add it
+                    result["error"] = {
+                        "type": "AttributeError",
+                        "line": None,
+                        "phase": phase,
+                        "hook": hook,
+                    }
+                    break
+            else:
+                result["diagnostics"] = diagnose(module, frame, search, bundle)
             return result
         analyze = module.analyze
         phase = "analyze"

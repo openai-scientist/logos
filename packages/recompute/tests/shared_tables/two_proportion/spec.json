@@ -1,0 +1,24 @@
+{
+  "program": {
+    "family": "two_proportion",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "g"
+    ],
+    "covariates": [],
+    "event_level": "yes",
+    "population": [
+      {
+        "variable": "g",
+        "levels": [
+          "a",
+          "b"
+        ]
+      }
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 65
+}

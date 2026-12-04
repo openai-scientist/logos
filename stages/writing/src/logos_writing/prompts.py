@@ -960,6 +960,10 @@ perspective. When the paper disagrees, name the warrant the two rest on differen
 method (a generalization, an analogy or a sign the source relies on), experience (this case is a
 counterexample, not a special case) or authority (the source gives no evidence on the point);
 when it agrees, the warrant is none.
+A card listed in "indirect_studies" measures a neighbouring construct, not this study's pair: it is
+compared, if at all, as an indirect study (say so in the comparison), its direction is "n/r"
+unless its comparable_as is magnitude or direction, and "level not recorded" is never
+comparable.
 A card planned for a hypothesis takes the finding of it that answers that hypothesis's
 question; a card whose findings answer the questions of two hypotheses is planned for each with
 its own finding. A card with the direction "n/r" is context for the hypothesis, never compared,

@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
+import pytest
 from logos_contract import Gate, Phase
 from pydantic import BaseModel
 
@@ -61,8 +63,9 @@ class Script:
         return self.replies[min(len(self.sent), len(self.replies)) - 1]
 
 
-def spec(run) -> EngineSpec:
+def spec(run, rewrites_gates: bool = False) -> EngineSpec:
     return EngineSpec(
+        rewrites_gates=rewrites_gates,
         engine_key="ask",
         version="1",
         steps=[Step("s0", "S0", Phase.drafting, run)],
@@ -135,17 +138,39 @@ PLAN_DATA = {"records": [{"id": "adjustment_set:H1#1", "kind": "adjustment_set",
 
 
 async def data_step(ctx) -> StepResult:
-    await ctx.ask_async("Lock the plan?", OPTS, "a", "it locks", counted=False, data=PLAN_DATA)
-    await ctx.ask_async("Anything else?", OPTS, "a", "it asks", counted=False)
-    return StepResult(outputs={"out.md": "{}"})
+    lock = await ctx.ask_async(
+        "Lock the plan?",
+        OPTS,
+        "a",
+        "it locks",
+        counted=False,
+        action="ask.commit",
+        data=PLAN_DATA,
+    )
+    ordinary = await ctx.ask_async("Anything else?", OPTS, "a", "it asks", counted=False)
+    return StepResult(outputs={"out.md": json.dumps({"lock": lock.by, "ordinary": ordinary.by})})
 
 
-async def test_the_data_of_a_question_travels_on_its_gate_and_a_question_without_none(tmp_path):
-    async with EngineHarness(spec(data_step), tmp_path / "runs") as h:
-        run_id = await h.create("light")
+@pytest.mark.parametrize("mode", ["light", "auto"])
+async def test_question_data_and_authority_follow_the_action(tmp_path, mode):
+    engine = replace(spec(data_step), researcher_decisions=frozenset({"ask.commit"}))
+    async with EngineHarness(engine, tmp_path / "runs") as h:
+        run_id = await h.create(mode)
         first = await next_gate(h, run_id)
         assert first["data"] == PLAN_DATA
+        assert (await h.state(run_id))["phase"] == "awaiting_researcher"
+        rejected = await h.answer(
+            run_id, first["gate_id"], action="answer", option_id="a", actor="system"
+        )
+        assert rejected.status_code == 422
         await h.answer(run_id, first["gate_id"], action="answer", option_id="a")
+        if mode == "auto":
+            await finished(h, run_id)
+            assert output(h) == {"lock": "researcher", "ordinary": "agent"}
+            (recorded,) = h.platform.of_type("ask.ask_user_answered")
+            assert recorded.payload["by"] == "researcher"
+            assert len(h.platform.of_type("ask.assumption")) == 1
+            return
         second = await next_gate(h, run_id, first["gate_id"])
         assert "data" not in second
         await h.answer(run_id, second["gate_id"], action="answer", option_id="a")
@@ -296,7 +321,7 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
     for language, score, kept in (("vi", "12", True), ("vi", "21", False), ("en", "12", False)):
         script = Script(tool_reply(("finish", _vi(score))))
         runs = tmp_path / f"{language}-{score}"
-        async with EngineHarness(spec(vi_step), runs, client_factory=script) as h:
+        async with EngineHarness(spec(vi_step, True), runs, client_factory=script) as h:
             run_id = await h.create("light", language=language)
             gate = await next_gate(h, run_id)
             words = [gate["prompt"], gate["header"]]
@@ -304,7 +329,8 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             assert ("Trong 346 dòng" in gate["prompt"]) is kept
             assert not any("21" in w for w in words)
             assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
-            assert gate["header"] == ("Ô trống" if kept else "Blanks")
+            # the header has no number: it is judged on its own, apart from the question
+            assert gate["header"] == ("Ô trống" if language == "vi" else "Blanks")
             (opened,) = h.platform.of_type("run.gate_opened")
             drop, keep, _ = Gate.model_validate(opened.payload).options
             assert [f.model_dump() for f in drop.facts] == [f.model_dump() for f in DROP_FACTS]
@@ -318,6 +344,46 @@ async def test_a_vietnamese_question_is_shown_only_when_it_keeps_every_number(tm
             await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
             await finished(h, run_id)
             assert output(h)["option_id"] == "keep"  # bound to the id, not to the words
+
+
+async def test_a_stage_that_does_not_rewrite_makes_no_model_call_for_its_gate(tmp_path):
+    """The question of a stage that writes its own gates reaches the gate with its words and
+    option ids as they are, in a Vietnamese run, and no model call is made for it; the same stage
+    with the rewrite switched on does make the call (positive control)."""
+    for rewrites, calls in ((False, 0), (True, 1)):
+        script = Script(tool_reply(("finish", _vi("12"))))
+        async with EngineHarness(
+            spec(vi_step, rewrites), tmp_path / str(rewrites), client_factory=script
+        ) as h:
+            run_id = await h.create("light", language="vi")
+            gate = await next_gate(h, run_id)
+            assert len(script.sent) == calls
+            assert [o["option_id"] for o in gate["options"]] == ["drop", "keep", "other"]
+            assert ("Trong 346 dòng" in gate["prompt"]) is rewrites
+            await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
+            await finished(h, run_id)
+
+
+async def test_one_line_that_changes_a_number_keeps_the_source_and_the_others_are_shown(tmp_path):
+    """S1 line by line: the option whose description turns 12 into 21 shows its source words, the
+    question and the other option stay translated, and the header over the limit is cut."""
+    reply = _vi("12")
+    reply["options"][0]["description"] = "21 dòng bị bỏ khỏi bảng."
+    reply["header"] = "Các ô trống của điểm thi"
+    script = Script(tool_reply(("finish", reply)))
+    async with EngineHarness(spec(vi_step, True), tmp_path, client_factory=script) as h:
+        run_id = await h.create("light", language="vi")
+        gate = await next_gate(h, run_id)
+        drop, keep, _ = gate["options"]
+        assert "Trong 346 dòng" in gate["prompt"]
+        assert (drop["label"], drop["description"]) == (
+            "Bỏ các dòng",
+            "The 12 rows leave the table.",
+        )
+        assert keep["label"] == "Giữ lại"
+        assert gate["header"] == "Các ô trống"
+        await h.answer(run_id, gate["gate_id"], action="answer", option_id="keep")
+        await finished(h, run_id)
 
 
 # Gate 004 of the student-journey run 2c: the question whose whole rewrite never passed.
@@ -388,7 +454,7 @@ async def test_a_framed_question_whose_rewrite_fails_still_has_its_frame_transla
     for language in ("vi", "en"):
         script = Routed({'"question"': rewrite, '"lines"': said})
         runs = tmp_path / language
-        async with EngineHarness(spec(framed_step), runs, client_factory=script) as h:
+        async with EngineHarness(spec(framed_step, True), runs, client_factory=script) as h:
             run_id = await h.create("light", language=language)
             gate = await next_gate(h, run_id)
             lines = gate["prompt"].split("\n")

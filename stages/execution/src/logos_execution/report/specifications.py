@@ -1,8 +1,7 @@
 """The specifications of each hypothesis as one ordered list, for a figure of how the estimate moves
 with what is adjusted for. Nothing here is computed: each entry is a result the run holds, read
 from where it is kept (the main result, the comparison and robustness designs, the models without
-one covariate that the main result carries, the rival tests after the unseal and the second
-computation) and put in one shape.
+one covariate that the main result carries, and the second computation) and put in one shape.
 
 An entry is ``{id, label, covariates, rows, estimate, interval, role}``; a design that did not
 compute is listed with ``estimate`` None and ``not_computed`` its reason, never left out. The
@@ -20,9 +19,9 @@ from logos_contract.handoff import AnalysisPlan
 SLOT_ID = "specifications"
 CHART_KEY = "specification_list"
 PLAN, NO_ADJUSTMENT, COMPARISON = "plan", "no_adjustment", "comparison"
-FORK, LEFT_OUT_ONE, RIVAL, SECOND = "fork", "left_out_one", "rival_without", "second_computation"
+FORK, LEFT_OUT_ONE, SECOND = "fork", "left_out_one", "second_computation"
 #: The order of the roles in the list.
-ORDER = (PLAN, NO_ADJUSTMENT, COMPARISON, FORK, LEFT_OUT_ONE, RIVAL, SECOND)
+ORDER = (PLAN, NO_ADJUSTMENT, COMPARISON, FORK, LEFT_OUT_ONE, SECOND)
 #: The comparison design that takes every covariate out, as the plan names it.
 _NO_ADJUSTMENT_FORK = "no_adjustment"
 #: The value of every estimate under the null: the metrics of the registry are differences and log
@@ -91,7 +90,6 @@ def hypothesis_specifications(
     plan: AnalysisPlan,
     hypothesis: Mapping[str, Any],
     results: Mapping[str, Mapping[str, Any]],
-    rivals: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any] | None:
     """The specifications of one hypothesis, or None when its main program has no result."""
     hid = hypothesis["id"]
@@ -121,6 +119,7 @@ def hypothesis_specifications(
                 outcome.get("estimate"),
                 outcome.get("not_computed") or ("it was not computed" if not outcome else None),
                 change=fork.get("change"),
+                **({"same_rows": outcome["same_rows"]} if outcome.get("same_rows") else {}),
             )
         )
     have = {frozenset(e["covariates"]) for e in found if e["rows"] is not None}
@@ -146,28 +145,6 @@ def hypothesis_specifications(
             )
         )
         have.add(frozenset(kept))
-    for test in rivals:
-        if (
-            test.get("hypothesis_id") != hid
-            or test.get("analysis") != "rival"
-            or test.get("test") != "without"
-        ):
-            continue
-        covariates = test.get("covariates") or []
-        if frozenset(covariates) in have:
-            continue
-        left = ", ".join((test.get("rival") or {}).get("columns") or [])
-        found.append(
-            _entry(
-                test["experiment_id"],
-                f"the plan without {left}, tested for a rival after the unseal",
-                covariates,
-                RIVAL,
-                (test.get("result") or {}).get("estimate"),
-                (test.get("result") or {}).get("not_computed"),
-            )
-        )
-        have.add(frozenset(covariates))
     if (again := _second(result, main)) is not None:
         found.append(again)
     rule = hypothesis.get("decision_rule") or {}
@@ -185,14 +162,13 @@ def hypothesis_specifications(
 def specification_entries(
     plan: AnalysisPlan,
     results: Mapping[str, Mapping[str, Any]],
-    rivals: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """The entry of ``tables_and_figures`` that carries the specifications of every hypothesis
     that has a main result; none when no hypothesis has one."""
     found = {
         h["id"]: made
         for h in plan.hypotheses
-        if (made := hypothesis_specifications(plan, h, results, rivals)) is not None
+        if (made := hypothesis_specifications(plan, h, results)) is not None
     }
     if not found:
         return []

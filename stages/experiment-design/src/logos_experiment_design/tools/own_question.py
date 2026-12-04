@@ -37,7 +37,7 @@ from logos_engine.spec import EngineBaseSettings
 from pydantic import BaseModel, Field
 
 from logos_experiment_design.tools.common import ask_researcher, refuse, unknown_hypothesis
-from logos_experiment_design.workspace import put, shown_levels
+from logos_experiment_design.workspace import number_free, put, shown_levels
 
 #: The questions the agent put in its own words, each with the answer: a list of dicts.
 OWN_QUESTIONS = "own_questions"
@@ -69,7 +69,11 @@ class OwnQuestionArgs(BaseModel):
         min_length=20,
         description="Why only the researcher can answer it and no tool or object of the plan can.",
     )
-    options: list[OwnOption] = Field(description="Two or three answers; the run adds one to type.")
+    options: list[OwnOption] = Field(
+        min_length=2,
+        max_length=3,
+        description="Two or three answers; the run adds one to type.",
+    )
     recommended: str = Field(description="The id of the option you would pick; it is shown first.")
     released: list[str] = Field(
         default_factory=list,
@@ -96,7 +100,7 @@ def _words(args: OwnQuestionArgs) -> list[str]:
 
 
 def _no_digit(subject: _Asked) -> str | None:
-    if any(c.isdigit() for text in _words(subject.args) for c in text):
+    if not number_free(subject.ws, " ".join(_words(subject.args))).ok:
         return "your words hold a digit"
     return None
 
@@ -176,9 +180,16 @@ def own_ask(ws: Workspace, args: OwnQuestionArgs) -> Ask:
     )
 
 
-def _record(ws: Workspace, entry: dict[str, Any], by_researcher: bool) -> None:
+def _record(ws: Workspace, entry: dict[str, Any], answer: Any | None) -> None:
     held = list(ws.get(OWN_QUESTIONS) or [])
-    put(ws, OWN_QUESTIONS, [*held, entry], Actor.user if by_researcher else Actor.code)
+    by_researcher = answer is not None and answer.by == "researcher"
+    put(
+        ws,
+        OWN_QUESTIONS,
+        [*held, entry],
+        Actor.user if by_researcher else Actor.code,
+        **({"answer": answer} if by_researcher else {}),
+    )
 
 
 def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
@@ -194,7 +205,7 @@ def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
     }
     if policy_for(ctx.request).presence is Presence.away:
         # nobody is there to answer: the agent decides with its tools and the plan says so
-        _record(ws, {**entry, "answer": None, "by": None, "status": "researcher_away"}, False)
+        _record(ws, {**entry, "answer": None, "by": None, "status": "researcher_away"}, None)
         return accepted(
             status="researcher_away",
             note="nobody answered: decide with your tools and say in the lock explanation what "
@@ -215,7 +226,7 @@ def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
             "by": said.by,
             "status": "answered" if by_researcher else "not_answered",
         },
-        by_researcher,
+        said,
     )
     return accepted(
         answer=answer,
@@ -248,8 +259,8 @@ class _Kept:
 
 
 def _kept_digit(subject: _Kept) -> str | None:
-    text = subject.args.considered + subject.args.reason
-    return "your words hold a digit" if any(c.isdigit() for c in text) else None
+    text = f"{subject.args.considered} {subject.args.reason}"
+    return None if number_free(subject.ws, text).ok else "your words hold a digit"
 
 
 KEEP_RULES = [

@@ -4,6 +4,7 @@ import pytest
 from logos_contract import ProfileOptions
 from logos_contract.artifacts import (
     DropRows,
+    MissingCodes,
     RowFilter,
     Summary,
     SurveyDesign,
@@ -13,7 +14,7 @@ from logos_contract.artifacts import (
 )
 from logos_tables.split import exploration_mask, make_split, mask_sha256
 
-from logos_analysis.frame import SplitMismatch, build_analysis, rebuild_split
+from logos_analysis.frame import SplitMismatch, _apply, _Columns, build_analysis, rebuild_split
 from logos_analysis.program import estimate_program
 from logos_analysis.registry import NotComputedError
 from tests.helpers import N_ROWS, experiment, make_card, survey
@@ -162,6 +163,33 @@ def test_scale_mean_and_log_need_numbers(frame, card):
     with pytest.raises(NotComputedError) as caught:
         build_analysis(frame, card, bad, keep_all(), 1)
     assert caught.value.reason == "levels"
+
+
+def test_a_derived_column_is_computed_to_its_formula_and_counts_the_rows_it_cannot_define(
+    frame, card
+):
+    zeroed = frame.assign(age=frame["age"].astype(float))
+    zeroed.loc[[3, 7], "age"] = 0.0
+    rows = {
+        "ratio": lambda a, b: a / b,
+        "difference": lambda a, b: a - b,
+        "product": lambda a, b: a * b,
+    }
+    for kind, formula in rows.items():
+        derive = Transform(kind=kind, variables=["y", "age"], into="derived")
+        steps: list[dict] = []
+        out = build_analysis(
+            zeroed, card, experiment(covariates=["derived"], transforms=[derive]),
+            keep_all(), 1, steps,
+        ).frame  # fmt: skip
+        both = zeroed.loc[out.index]
+        assert np.allclose(out["derived"], formula(both["y"].astype(float), both["age"]))
+        step = next(s for s in steps if s["step"].startswith("derive derived"))
+        assert step["missing"] == {"derived": 2 if kind == "ratio" else 0}
+        if kind == "ratio":
+            assert not {3, 7} & set(out.index)
+    with pytest.raises(ValueError):
+        Transform(kind="ratio", variables=["y"], into="derived")
 
 
 def rare_level_card(merged: bool):
@@ -603,7 +631,7 @@ def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     table = pd.concat([base, again], ignore_index=True)
     made = make_split("ab" * 32, len(table), ProfileOptions(), None, table)
     recorded = card.model_copy(update={"n_rows": len(table), "split": made})
@@ -630,6 +658,26 @@ def test_a_zero_read_as_unmeasured_goes_only_where_an_earlier_column_is_above_ze
     assert {s["step"]: s["rows"] for s in steps}["drop age read as missing"] > len(left)
 
 
+def test_a_code_read_as_missing_leaves_the_cells_of_that_column_and_no_other(frame, card):
+    frame.loc[:29, "age"] = "0"
+    frame.loc[30:39, "y"] = "0"
+    row = experiment(covariates=["age"])
+    base = build_analysis(frame, card, row, keep_all(), 1).frame
+    steps: list[dict] = []
+    read = row.model_copy(
+        update={
+            "missing_codes": [MissingCodes(variable="age", codes=[0.0], source="suspect_code:age")]
+        }
+    )
+    left = build_analysis(frame, card, read, keep_all(), 1, steps).frame
+    zeros = {i for i in base.index if i < 30}
+    # the zeros of age go; the zeros of y, which the rule does not name, stay
+    assert zeros and set(base.index) - set(left.index) == zeros
+    assert {i for i in left.index if 30 <= i < 40} == {i for i in base.index if 30 <= i < 40}
+    (counted,) = [s for s in steps if s["step"].startswith("read age")]
+    assert counted["missing"] == {"age": len(zeros)}
+
+
 def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
     """``complete_on`` takes a row out of a design that does not use the column, so a design with
     no covariate reads the rows of the design that adjusts for one."""
@@ -643,3 +691,32 @@ def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
     # a column the card does not describe takes no row out
     unknown = main.model_copy(update={"complete_on": ["nowhere"]})
     assert build_analysis(frame, card, unknown, keep_all(), 1).frame.index.equals(alone.index)
+
+
+def test_reverse_uses_the_declared_scale_the_same_for_every_part(card):
+    from logos_contract.artifacts import ValueLabel
+
+    from logos_analysis.frame import card_bounds
+
+    age = next(v for v in card.variables if v.name == "age")
+    scale = [ValueLabel(value=str(code)) for code in range(1, 6)]
+    declared = age.model_copy(update={"values": scale, "values_source": "codebook"})
+    assert card_bounds(declared) == (1.0, 5.0)
+    # a declared missing code is no end of the scale
+    with_missing = [*scale, ValueLabel(value="-99", missing=True)]
+    labelled = age.model_copy(update={"values": with_missing, "values_source": "researcher"})
+    assert card_bounds(labelled) == (1.0, 5.0)
+    # a file's labels list only the codes the rows hold: no declared scale
+    assert card_bounds(labelled.model_copy(update={"values_source": "file"})) is None
+    reverse = Transform(kind="reverse", variables=["age"], into="flipped")
+    observed = age.model_copy(update={"values_source": None})  # positive control: no declared scale
+    assert card_bounds(observed) is None
+    for part in ([2.0, 3.0, 3.0], [1.0, 5.0, 3.0]):  # the extremes of the cells differ
+        assert _reversed(part, reverse, declared) == [6.0 - x for x in part]
+    assert _reversed([2.0, 3.0, 3.0], reverse, observed) == [3.0, 2.0, 2.0]  # 2 + 3 - x
+
+
+def _reversed(values, step, variable):
+    columns = _Columns({"age": pd.Series(values)}, {})
+    _apply(step, columns, {"age": variable})
+    return list(columns.series["flipped"])

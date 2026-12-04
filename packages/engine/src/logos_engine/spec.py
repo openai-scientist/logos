@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 if TYPE_CHECKING:
     from .context import RunContext
+    from .store import RunStore
 
 OutputValue = bytes | str | dict[str, Any] | list[Any]
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -49,6 +50,10 @@ CONTRACT_OUTPUT_SCHEMAS = frozenset(
 )
 
 
+#: The settings fields that hold the smallest number of rows a released value may rest on.
+MIN_CELL_FIELDS = ("min_cell", "exploration_min_cell")
+
+
 class SpecError(ValueError):
     """The engine declaration is inconsistent."""
 
@@ -56,8 +61,12 @@ class SpecError(ValueError):
 class EngineBaseSettings(BaseModel):
     """Settings every engine has; the engine's own settings model is merged with it."""
 
-    #: The most tokens (input + output) one stage run may use; the run's own budget may be smaller.
-    stage_max_tokens: int = Field(2_000_000, gt=0)
+    #: The most tokens (input + output) one stage run may use; 0, the default, sets no stage cap
+    #: and leaves the run's budget, which the researcher sets, as the only ceiling. A cap ends the
+    #: stage with what it has when it is spent, even while its work still adds value: set one only
+    #: to guard against a stage that loops. Tokens the provider served from its cache are not
+    #: counted either way.
+    stage_max_tokens: int = Field(0, ge=0)
     #: The most questions the agent of one step may choose to ask the researcher. A permission the
     #: researcher's own settings require is not counted.
     ask_limit: int = Field(3, ge=1)
@@ -138,10 +147,9 @@ class EngineSpec:
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
-    # On a back edge, archive only the step sent back to and the step that sent back; each step
-    # between them reruns only when a file it read changed (its manifest no longer valid), and
-    # keeps its output otherwise. False archives every step between them.
-    rerun_stale_only: bool = False
+    # A model rewrites each question into the run's language before the gate shows it. Off: the
+    # stage writes its gates in that language itself. The writing engine is on whatever this says.
+    rewrites_gates: bool = False
     # Upload each declared output but the primary as soon as the step that wrote it is done, and
     # again when a rerun changes it; False uploads them once, when the run publishes.
     deliver_each_step: bool = False
@@ -149,11 +157,15 @@ class EngineSpec:
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
     reuse_prior: Callable[[Path, Path, str, str], None] | None = None
+    # Recover this engine's durable state of the first unfinished step of a compatible rerun.
+    recover_checkpoint: Callable[[RunStore, RunStore, str], bool] | None = None
     # The step a revision run (``inputs.revision``) restarts at: the steps before it are reused from
     # the prior run, although the feedback differs. None: a revision gets no special reuse.
     revise_entry: str | None = None
     # Admin-tunable settings of the engine, every field with a default. None means none of its own.
     settings_model: type[BaseModel] | None = None
+    # Stage actions that require a researcher answer even in auto mode.
+    researcher_decisions: frozenset[str] = frozenset()
     # Called when the stage completes: the ids the Platform accepts at accept time, from the
     # published outputs. It replaces the selection of the gates. None means no final selection.
     final_selection: Callable[[RunContext], GateSelection | None] | None = None
@@ -259,13 +271,22 @@ class EngineSpec:
         parse_schema_id(schema_id)
         return schema_id.startswith(self.engine_key + ".") or schema_id in CONTRACT_OUTPUT_SCHEMAS
 
-    def parse_settings(self, values: Mapping[str, Any]) -> EngineBaseSettings:
-        """The typed settings of a run. Raises ValueError for an unknown key or a bad value."""
+    def parse_settings(
+        self, values: Mapping[str, Any], min_cell: int | None = None
+    ) -> EngineBaseSettings:
+        """The typed settings of a run. Raises ValueError for an unknown key or a bad value. The
+        run's ``min_cell`` replaces the value of every field a stage keeps for it, so no stage
+        applies another floor than the request's."""
         unknown = sorted(set(values) - set(self.settings_cls.model_fields))
         if unknown:
             raise ValueError(f"unknown settings: {', '.join(unknown)}")
+        held = dict(values)
+        if min_cell is not None:
+            held.update(
+                {k: min_cell for k in MIN_CELL_FIELDS if k in self.settings_cls.model_fields}
+            )
         try:
-            return self.settings_cls.model_validate(dict(values))
+            return self.settings_cls.model_validate(held)
         except ValidationError as exc:
             fields = ", ".join(".".join(str(p) for p in e["loc"]) for e in exc.errors())
             raise ValueError(f"invalid settings: {fields}") from None

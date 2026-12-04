@@ -43,8 +43,12 @@ def aside_problem(ws: Workspace, hid: str) -> str | None:
     """Why ``hid`` may not be set aside now, or None."""
     if reason := unknown_hypothesis(ws, hid):
         return reason
-    if (hypothesis_of(ws, hid) or {}).get("origin") == "student":
-        return f"{hid} is the claim the student stated, so the plan keeps it and states its gaps"
+    held = hypothesis_of(ws, hid) or {}
+    if held.get("origin") == "student" or held.get("approved_by") == "researcher":
+        return (
+            f"{hid} is a claim the researcher chose to test, so the plan keeps it and states "
+            "its gaps"
+        )
     if ws.get("lock") is not None:
         return "the plan is locked already"
     current = programs.current(ws, hid)
@@ -69,6 +73,8 @@ def aside_problem(ws: Workspace, hid: str) -> str | None:
 
 def record_aside(ws: Workspace, hid: str, reason: str) -> None:
     """Leave ``hid`` out of the plan; when it was the primary, the first one left takes its role."""
+    from logos_experiment_design.workbench.build import refresh_power  # noqa: PLC0415
+
     was_primary = bool((hypothesis_of(ws, hid) or {}).get("primary"))
     remaining = [h["id"] for h in hypotheses_of(ws) if h["id"] != hid]
     status = mapping(ws, "compile_status").get(hid) or {}
@@ -87,6 +93,8 @@ def record_aside(ws: Workspace, hid: str, reason: str) -> None:
             "programs",
             {**mapping(ws, "programs"), record["new_primary"]: {**stored, "role": "primary"}},
         )
+    for kept in remaining:
+        refresh_power(ws, kept)
 
 
 def _set(ctx: RunContext, args: AsideArgs) -> dict[str, Any]:

@@ -208,7 +208,7 @@ class RunGate(Base):
     run_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
     )
-    gate_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    gate_key: Mapped[str] = mapped_column(String(200), nullable=False)
     stage_run_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("stage_runs.id")
     )
@@ -696,7 +696,7 @@ class ProjectRecord(Base):
     __table_args__ = (
         CheckConstraint(
             "kind IN ('stage_outcome', 'test', 'decision', 'answer', 'assumption', 'finding', "
-            "'note', 'proposal', 'rival', 'premise')",
+            "'note', 'proposal', 'rival', 'premise', 'object', 'request', 'partition')",
             name="ck_project_records_kind",
         ),
         CheckConstraint(

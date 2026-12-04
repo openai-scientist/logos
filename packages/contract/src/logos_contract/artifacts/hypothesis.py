@@ -11,7 +11,13 @@ from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.artifacts.discovery import NextRunDirection
 from logos_contract.base import HYPOTHESIS_HYPOTHESES, ContractModel
-from logos_contract.handoff import HypothesisBasis, MapLabel, PopulationScope
+from logos_contract.handoff import (
+    HypothesisBasis,
+    HypothesisDifference,
+    MapLabel,
+    PopulationScope,
+    PriorSupport,
+)
 
 HYPOTHESIS_EVIDENCE = "hypothesis.evidence/v1"
 
@@ -124,7 +130,14 @@ class Hypothesis(_Open):
     rank_keys: dict[str, Any] = Field(default_factory=dict)  # the computed facts the rank rests on
     # Left out when unset, so an artifact saved before these fields existed reads the same.
     basis: HypothesisBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    approved_by: Literal["researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     map_label: MapLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    prior_support: PriorSupport | None = Field(default=None, exclude_if=lambda value: value is None)
+    difference: HypothesisDifference | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     mechanism: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Who the hypothesis is about, the population rows of the question map, copied by code; the
     #: statement and estimand say it in words. Left out when unset.

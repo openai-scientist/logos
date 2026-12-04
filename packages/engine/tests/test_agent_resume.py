@@ -137,3 +137,35 @@ async def test_resume_after_an_ask_keeps_all_five_values():
     assert runs == ["x"]  # memo: the repeated search is answered with a pointer
     assert "repeated" in [c for c in result.trace.calls if c.tool == "search"][-1].result_summary
     assert result.metrics["resumed"] is True
+
+
+async def test_a_repeated_read_of_an_unchanged_object_is_a_pointer_and_a_changed_one_is_whole():
+    held = {"value": "first"}
+
+    def look(ctx, args: Q):
+        return {"value": held["value"]}
+
+    def change(ctx, args: Q):
+        held["value"] = "second"
+        return {"ok": True}
+
+    tools = [
+        Tool("look", "look", Q, look, memo=False, unchanged_pointer=True),
+        Tool("change", "change", Q, change, mutates=True),
+    ]
+    call = ("look", {"query": "x"})
+    ctx = StubCtx(
+        MemoryLogStore(),
+        [
+            tool_reply(call),
+            tool_reply(call),
+            tool_reply(("change", {"query": "x"})),
+            tool_reply(call),
+            tool_reply(("finish", {"ids": []})),
+        ],
+    )
+    result = await go(ctx, tools)
+    looked = [c.result_summary for c in result.trace.calls if c.tool == "look"]
+    assert "first" in looked[0]
+    assert "unchanged" in looked[1]
+    assert "second" in looked[2]

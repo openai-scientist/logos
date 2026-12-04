@@ -3,6 +3,7 @@ when the call is sound."""
 
 import copy
 import dataclasses
+import json
 
 import pytest
 from logos_contract import AnalysisPlan
@@ -10,6 +11,7 @@ from logos_contract.handoff import content_hash
 
 from logos_execution import handoff, prelude, tree
 from logos_execution.data import lockcheck
+from logos_execution.tools.look import read_object_tool
 from logos_execution.workspace import put
 from tests.support import world
 
@@ -34,6 +36,19 @@ def unsealed(w):
 SEALED = "results are sealed until request_unseal succeeds"
 
 
+def test_read_object_returns_planned_comparisons_from_a_long_plan(sealed):
+    ctx, ws = sealed
+    plan = ws.get("plan")
+    long_plan = {"design_diagnosis": None, **plan}
+    long_plan["design_diagnosis"] = "x" * 15_000
+    put(ws, "plan", long_plan)
+    read = read_object_tool(ws)
+    assert read.run(ctx, read.args(name="plan"))["truncated"]
+
+    shown = read.run(ctx, read.args(name="plan", key="robustness"))
+    assert json.loads(shown["value"]) == plan["robustness"]
+
+
 @pytest.mark.parametrize(
     ("tool", "args"),
     [
@@ -45,9 +60,42 @@ def test_post_hoc_refuses_while_the_results_are_sealed(sealed, tool, args):
     assert world.call(ctx, ws, tool, **args) == {"error": SEALED}
 
 
+@pytest.mark.parametrize("reply", [("researcher", "not_now"), ("agent", "approve")])
+def test_request_unseal_sends_nothing_without_the_researchers_approval(sealed, reply):
+    ctx, ws = sealed
+    ctx.reply = reply
+    refused = world.call(ctx, ws, "request_unseal")
+    assert "error" in refused
+    assert ctx.platform.requests == [] and ws.get("unseal") is None
+    assert ctx.platform.unsealed is None
+
+
+@pytest.mark.parametrize(
+    ("options", "asked"),
+    [
+        ([], True),  # an open question still holds two answers
+        ([{"id": "dont_know", "label": "x", "does": "does something here"}], False),
+    ],
+)
+def test_ask_researcher_puts_an_open_question_and_refuses_a_duplicate_id(sealed, options, asked):
+    ctx, ws = sealed
+    ctx.reply = ("researcher", "leave_to_agent")
+    result = world.call(
+        ctx,
+        ws,
+        "ask_researcher",
+        question="Which of the two outcomes is the one you care about?",
+        header="Outcome",
+        options=options,
+        why_researcher="only you know which outcome the study is for",
+    )
+    assert bool(ctx.asked) is asked and ("error" in result) is (not asked)
+
+
 def test_request_unseal_writes_the_unseal_the_results_and_everything_judged(unsealed):
     ctx, ws = unsealed
-    assert ws.get("unseal")["approved_by"] == "auto"
+    assert ws.get("unseal")["approved_by"] == "user"
+    assert ctx.platform.requests[0].approval_gate_id == "ask_user-1"
     assert set(ws.get("results")) == set(ctx.platform.entries)
     assert {
         v["hypothesis_id"] for v in ws.get("verdicts") if v["experiment_id"].endswith("main")
@@ -105,6 +153,12 @@ def test_a_deviation_or_post_hoc_reason_holds_no_number_outside_an_identifier(un
     for text in ("n02 is better", "a gain in 2 nodes", "R2 = 0.4"):
         refused = world.call(ctx, ws, "deviate", what=text, why="skew")
         assert "is not taken from a computed value" in refused["error"], text
+    # a number inside the name of a dictionary column names it; one beside it is still a result
+    snapshot = ws.get("snapshot")
+    put(ws, "snapshot", {**snapshot, "dictionary": [*snapshot["dictionary"], {"column": "G3"}]})
+    assert world.call(ctx, ws, "deviate", what="G3 is read as it stands", why="skew in G3")["ok"]
+    refused = world.call(ctx, ws, "deviate", what="G3 gained 7 points", why="skew")
+    assert "number 7 is not taken from a computed value" in refused["error"]
 
 
 def _relocked(w, mutate):
@@ -163,3 +217,61 @@ def test_a_hypothesis_without_a_test_level_is_unsealed_and_not_judged_with_the_r
     assert published["H2"]["assessment"]["value"] == "inconclusive"
     assert "no test level (alpha)" in published["H2"]["assessment"]["reason"]
     assert published["H1"]["assessment"]["value"] != "inconclusive"
+
+
+def test_the_approaches_offered_are_this_stages_requests_and_those_an_earlier_stage_left_open(
+    sealed,
+):
+    from logos_engine.harness import Actor, requests
+
+    from logos_execution import search
+
+    _, ws = sealed
+
+    def line(rid: str, state: str) -> dict:
+        return {
+            "id": f"request:experiment_design:{rid}",
+            "kind": "open_question",
+            "subject": f"request:{rid}",
+            "source": "student",
+            "state": "none",
+            "by": "researcher",
+            "quote": f"words of {rid}",
+            "request_state": state,
+        }
+
+    ws.put("research_ledger", [line("Q1", "open"), line("Q2", "declined")], Actor.code)
+    requests.add(ws, ["try a ridge fit"], "execution")
+    offered = {a["text"]: a["subject"] for a in search.researcher_approaches(ws)}
+    # the open one of the earlier stage and this stage's own; the declined one is not offered
+    assert offered == {
+        "words of Q1": "request:experiment_design:Q1",
+        "try a ridge fit": "Q1",
+    }
+
+
+def test_the_engineer_reads_the_research_ledger_an_earlier_stage_carried(sealed):
+    import json
+    from types import SimpleNamespace
+
+    from logos_engine.harness import Actor
+    from logos_engine.harness.loop import _agent_value
+
+    from logos_execution.workspace import AGENT_VIEWS
+
+    _, ws = sealed
+    carried = [
+        {
+            "id": "request:experiment_design:Q1",
+            "kind": "open_question",
+            "subject": "request:Q1",
+            "source": "student",
+            "state": "none",
+            "by": "researcher",
+            "quote": "try a ridge fit",
+            "request_state": "open",
+        }
+    ]
+    ws.put("research_ledger", carried, Actor.code)
+    spec = SimpleNamespace(hidden=frozenset(), views_only=True, agent_views=AGENT_VIEWS)
+    assert json.loads(json.dumps(_agent_value(spec, ws, "research_ledger"))) == carried

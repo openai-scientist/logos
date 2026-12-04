@@ -28,6 +28,9 @@ from logos_contract.base import ContractModel
 
 __all__ = [
     "ADJUSTMENT_SET",
+    "ANY_VALUE",
+    "RESEARCHER_DECISIONS",
+    "RESEARCHER_OBJECTS",
     "ANSWER_SELECTED",
     "ASSIGNMENT",
     "ASSIGNMENTS",
@@ -80,10 +83,16 @@ __all__ = [
     "MARGIN",
     "MECHANISM",
     "ORIGIN_PART",
+    "PRIOR_LOOK",
+    "PRIOR_LOOK_SUBJECT",
     "QUESTION_COLUMN",
     "QUESTION_KIND",
     "QUESTION_KINDS",
     "RIVAL",
+    "FORK",
+    "RIVAL_JUDGEMENT",
+    "SEALED_KINDS",
+    "EarlierJudgement",
     "SENSITIVE",
     "STATUS_RANK",
     "STUDENT_FORECAST",
@@ -165,6 +174,15 @@ UNMEASURED_CAUSE = "unmeasured_cause"
 #: subject ``rival_subject(hypothesis id, statement)``. The plan merges each record in force into
 #: the rivals of its hypothesis, with who wrote it.
 RIVAL = "rival"
+#: A comparison design the agent made for a hypothesis (a fork): the value is ``{"name",
+#: "change", "overrides", "rival"?}``, the subject ``<hypothesis id>:<name>``. A removed fork is
+#: the same subject with ``{"removed": true}``.
+FORK = "fork"
+#: What the agent judged of how a rival of a hypothesis is told from it: the value is
+#: ``{"statement", "test"}`` where ``test`` is ``{"fork": name}`` for a design that tells it, or
+#: ``{"none": reason}`` when the table cannot; the subject is ``rival_subject(hypothesis id,
+#: statement)``. A withdrawn judgement is the same subject with ``{"removed": true}``.
+RIVAL_JUDGEMENT = "rival_judgement"
 #: The gaps of the evidence map the review works on; the subject is ``gaps``.
 GAP = "gap"
 #: The smallest effect of interest a hypothesis suggests; the subject is its id.
@@ -172,9 +190,15 @@ MARGIN = "margin"
 #: The probability the student gave, before the lock, that the verdict of a hypothesis will be
 #: ``supported``; the subject is its id. Only the researcher writes it.
 STUDENT_FORECAST = "student_forecast"
+#: That the researcher has already seen data or results of this file before the lock (an earlier
+#: run's result, a table, a chart); the subject is ``PRIOR_LOOK_SUBJECT``, the value ``seen`` and
+#: the reason their words. Only the researcher writes it.
+PRIOR_LOOK = "prior_look"
+PRIOR_LOOK_SUBJECT = "data"
 # The kinds the design and execution stages write; the subject is a hypothesis id.
 #: The columns the main program adjusts for, a sorted list.
 ADJUSTMENT_SET = "adjustment_set"
+CHOSEN_EXPLORATION_ONLY = "chosen_exploration_only"
 #: The ending of the subject of the ``adjustment_set`` record of the columns code added to the set
 #: the researcher approved (``H1:+code``): code's, resting on the researcher's record of the set.
 CODE_ADDED_SUFFIX = ":+code"
@@ -204,6 +228,81 @@ EXPLORATION_SEEN = "exploration_seen"
 #: A confirmed finding of a stage's review that names no record, written by code with what was
 #: done about it: ``{"severity", "issue", "target", "outcome"}``; the subject is its challenge id.
 REVIEW_FINDING = "review_finding"
+#: The subject kinds of a ledger entry that rest on a confirmatory result: a claim, a next step, a
+#: selected answer and a finding. No reader sees one before a valid Unseal.
+SEALED_KINDS = frozenset({CLAIM, NEXT_STEP, ANSWER_SELECTED, "finding"})
+
+#: The decisions the researcher may own, by kind, each with why it is theirs. A record
+#: ``by="researcher"`` of any other kind is not written as theirs: the agent or code records it and
+#: cites the researcher's answer in ``evidence_refs``. ``goal``: what the research asks. ``plan``:
+#: what the Lock approves. ``claim``: the final claim and the acceptance of a stage's result (the
+#: table's verdict is code's until they accept it).
+#: ``premise``: a premise of a claim that only their word grounds. ``data``: what the table holds
+#: and means, which only they may change. ``statement``: a fact about themselves or their own
+#: words, which no one else can give. What the code or the agent derives (the rows a seen result
+#: touched, a finding of a review) is never on the list.
+RESEARCHER_DECISIONS: dict[str, str] = {
+    "claim_part": "goal",
+    "question_kind": "goal",
+    "hypothesis_aim": "goal",
+    "direction": "goal",
+    "mechanism": "goal",
+    "margin": "goal",
+    "gap": "goal",
+    "rival": "goal",
+    "adjustment_set": "plan",
+    "rows_kept": "plan",
+    "exposure_form": "plan",
+    "family": "plan",
+    CHOSEN_EXPLORATION_ONLY: "plan",
+    "claim": "claim",
+    "answer_selected": "claim",
+    "next_step": "claim",
+    "fitness": "claim",
+    "column_time": "premise",
+    "covariate_role": "premise",
+    "unmeasured_cause": "premise",
+    "assignment": "premise",
+    "column_meaning": "data",
+    "column_unit": "data",
+    "column_type": "data",
+    "column_measure": "data",
+    "column_role": "data",
+    "question_column": "data",
+    "sensitive": "data",
+    "origin_part": "statement",
+    "prior_look": "statement",
+    "student_forecast": "statement",
+}
+#: The workspace objects only the researcher may write (``Actor.user``), by name, with why; any
+#: other object is written by the agent or code with the researcher's answer in its evidence.
+RESEARCHER_OBJECTS: dict[str, str] = {
+    "lock": "plan",
+    "floor_choices": "plan",
+    "finding_choice": "plan",
+    "claim_acceptances": "claim",
+    "student_claim": "goal",
+    "selected_set": "goal",
+    "selected_gaps": "goal",
+    "hypotheses": "goal",
+    "dictionary": "data",
+    "cross_rules": "data",
+    "source_attributes": "data",
+    "question_map": "data",
+    "population_answer": "data",
+    "survey_design": "data",
+    "anomalies": "data",
+    "confirmations": "data",
+    "fitness": "data",
+    "provenance": "statement",
+    "prior_knowledge": "statement",
+    "student_forecasts": "statement",
+    "researcher_notes": "statement",
+    "timing": "premise",
+}
+#: The value (or subject) of an option's ``sets`` entry that stands for whatever the shown
+#: deliverable holds there: a plan a lock approves, the roles a researcher confirms as they stand.
+ANY_VALUE = "*"
 
 #: The values of a ``covariate_role``. ``cannot_tell``: the parts stated leave the role open.
 #: ``contested``: two independent readings of the parts give two roles (``Decision.readings``), or
@@ -548,6 +647,14 @@ class Decision(ContractModel):
     #: The ids of the records it rests on. It stands only while each of them stands or is
     #: confirmed: a record resting on a proposed or overruled one is proposed itself.
     rests_on: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Who first offered the value when another decided it (an agent's proposal the researcher
+    #: confirmed, a code default an agent took); None when ``by`` is also the proposer.
+    proposed_by: DecisionBy | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The explicit researcher answer that stands behind the record: an answer id, or
+    #: ``quote:<ref>`` for their words verbatim. A new researcher record is written with one
+    #: (the write path refuses it otherwise); a record stored before the field existed has none
+    #: and still loads.
+    answer_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _honest(self) -> Self:
@@ -600,6 +707,30 @@ class LedgerEntry(ContractModel):
     computation_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: For a ``finding``: the envelope entries that hold those computations' results.
     envelope_refs: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For an ``open_question`` that is a request of the researcher: where it stands (``open``,
+    #: ``done``, ``recorded`` or ``declined``), the reason the agent gave for declining or
+    #: recording it, and the action that did it or the id of the record that holds it.
+    request_state: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    request_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    request_entry: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For a ``fork`` or a ``rival_judgement``: why the agent made it, in its words.
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For an entry of an earlier try of the same stage in this run: which iteration made it, and
+    #: the send-back note or finding that ended that try, when there was one.
+    iteration: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    sent_back: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class EarlierJudgement(ContractModel):
+    """What a redo did with one judgement of an earlier try of its stage (a ``LedgerEntry`` of the
+    redo's own ledger by ``entry_id``): ``kept`` as it was, ``revised`` to another value, or
+    ``not_kept``, with the agent's reason when it gave one. Read from the records the redo wrote."""
+
+    entry_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    iteration: int
+    status: Literal["kept", "revised", "not_kept"]
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: How strong a status is, for the record in force.

@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 from logos_contract.artifacts import ExperimentResultPackage
 
-from logos_writing.evidence import Evidence
+from logos_writing.evidence import Evidence, part_words
 from logos_writing.figures import SHARE_OF
 from logos_writing.limit_weighing import ASIDE_TABLE
 from logos_writing.tokens import render
@@ -513,8 +513,8 @@ def model_card(evidence: Evidence, intended: list[str], limits: list[str]) -> st
         "",
         f"- {pkg.design.randomization.method}"
         + (
-            f"; {len(splits)} splits of {splits[0].n_train} training and {splits[0].n_test} test "
-            "records"
+            f"; {len(splits)} splits of {splits[0].n_train} {part_words(splits[0])[0]} and "
+            f"{splits[0].n_test} {part_words(splits[0])[1]} records"
             if splits
             else ""
         ),

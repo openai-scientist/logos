@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import re
 
-from logos_contract.handoff_decisions import MARGIN
+from logos_contract.handoff_decisions import CHOSEN_EXPLORATION_ONLY, MARGIN
 from logos_engine import typed_words
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.stage_review import AGENT_CHANGES
@@ -36,7 +37,7 @@ HEAD = (
     "note, for example 'margin H1: 0.3':"
 )
 _CANDIDATE = re.compile(
-    r"^\s*(margin|forecast|assignment|prior_look|floor)\b[^\n]*:",
+    r"^\s*(margin|forecast|assignment|prior_look|floor|exploration)\b[^\n]*:",
     re.IGNORECASE | re.MULTILINE,
 )
 #: ``floor G3: G1 G2`` (typed in Vietnamese as ``cột sàn G3: G1 G2``): the columns, measured
@@ -50,9 +51,9 @@ _PRIOR_LOOK = re.compile(r"^\s*prior_look\s*:\s*(yes|no|unknown)\s*$", re.IGNORE
 #: The line the lock shows for what the researcher said of having looked at the outcome, by what
 #: the plan holds: not stated, looked, or did not look.
 _PRIOR_SHOWN = {"not_recorded": "chưa khai báo", "recorded": "có", "none_seen": "chưa"}
-PRIOR_LOOK_LIMIT = "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa"
 _ASSIGNMENT = re.compile(r"^\s*assignment(?:\s+(\w+))?\s*:\s*by_measured\s*$", re.IGNORECASE)
 _KEYED = re.compile(r"^\s*(margin|forecast)\s+(\w+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
+_EXPLORATION = re.compile(r"^\s*exploration\s+([\w.-]+)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -140,6 +141,11 @@ def apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
     researcher reads at the next screen. A sentence that says they looked at the data, with no
     ``prior_look`` line in the note, is read as ``prior_look: yes`` and echoed with the line that
     changes it; recording stays the researcher's, who can correct it."""
+    with under_answer("quote:lock_note"):
+        return _apply(ctx, ws, text)
+
+
+def _apply(ctx: RunContext, ws: Workspace, text: str) -> str | None:
     _prose_prior_look(ws, text)
     for typed in (raw.strip() for raw in text.splitlines()):
         line = typed_words.canonical_line(typed)
@@ -181,7 +187,13 @@ def _floor(ctx: RunContext, ws: Workspace, column: str, value: str, typed: str) 
         if floor_dated(line, name, column) and not dated_before(line, name, [column]):
             return f"names {name}, which is not recorded before {column}"
     held = ws.get("floor_choices") or {}
-    put(ws, "floor_choices", {**held, column: {"earlier": said, "words": typed}}, Actor.user)
+    put(
+        ws,
+        "floor_choices",
+        {**held, column: {"earlier": said, "words": typed}},
+        Actor.user,
+        **_theirs(typed),
+    )
     for h in hypotheses_of(ws):
         if column in h["outcome"]:
             build.rebuild(ctx, ws, h)
@@ -209,7 +221,7 @@ def _prose_prior_look(ws: Workspace, text: str) -> None:
         return  # the typed key line is the answer
     prose = "\n".join(line for line in lines if _CANDIDATE.match(line) is None)
     if typed_words.prior_look_of(prose) == "yes":
-        _prior_look(ws, "yes")
+        _prior_look(ws, "yes", prose)
         _echo(ws, PRIOR_LOOK_ECHO)
 
 
@@ -220,12 +232,36 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
     if (assignment := _ASSIGNMENT.match(line)) is not None:
         return _by_measured(ws, assignment.group(1), line)
     if (looked := _PRIOR_LOOK.match(line)) is not None:
-        return _prior_look(ws, looked.group(1).lower())
+        return _prior_look(ws, looked.group(1).lower(), typed or line)
+    if (exploration := _EXPLORATION.match(line)) is not None:
+        aid, reason = exploration.groups()
+        record = next(
+            (
+                r for r in ledger.plan_records(ws)
+                if r["kind"] == "analysis" and r["subject"] == aid
+            ),
+            None,
+        )
+        code = record["value"].get("code_sha256") if record else None
+        if not code:
+            return f"names {aid}, which is not a chosen analysis with its own code"
+        if not ledger.write(
+            ws,
+            kind=CHOSEN_EXPLORATION_ONLY,
+            subject=aid,
+            value=code,
+            by="researcher",
+            reason=reason,
+            **_theirs(typed or line),
+        ):
+            return f"could not record the exploration choice for {aid}"
+        ledger.settle_objection(ws, "analysis", aid)
+        return None
     keyed = _KEYED.match(line)
     if keyed is None:
         return (
-            "is not 'margin H1: <number>', 'forecast H1: <number>', "
-            "'assignment: by_measured' or 'prior_look: yes|no|unknown'"
+            "is not 'margin H1: <number>', 'forecast H1: <number>', 'assignment: by_measured', "
+            "'prior_look: yes|no|unknown' or 'exploration <analysis id>: <reason>'"
         )
     key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
     if hid not in ids:
@@ -235,7 +271,13 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
         if probability is None:
             return "is not a number from 0.01 to 0.99, or a percentage"
         held = ws.get(student_forecast.KEY) or {}
-        put(ws, student_forecast.KEY, {**held, hid: probability}, Actor.user)
+        put(
+            ws,
+            student_forecast.KEY,
+            {**held, hid: probability},
+            Actor.user,
+            **_theirs(typed or line),
+        )
         student_forecast.remember(ws, hid, probability)
         return None
     event = margin.event_share(ctx, ws, hid)
@@ -280,7 +322,12 @@ def _by_measured(ws: Workspace, named: str | None, line: str) -> str | None:
     return None
 
 
-def _prior_look(ws: Workspace, word: str) -> str | None:
+def _theirs(typed: str) -> dict[str, str]:
+    """What a write of the lock note as the researcher's rests on: the words they typed."""
+    return {"answer_ref": "quote:lock_note", "said": typed, "quote": typed}
+
+
+def _prior_look(ws: Workspace, word: str, typed: str) -> str | None:
     """Record the researcher's word on having looked at the outcome. ``yes`` is the prior look the
     claim's weak-confirmation ceiling reads; ``unknown`` leaves the plan's limit standing."""
     status, text, reason = {
@@ -288,5 +335,5 @@ def _prior_look(ws: Workspace, word: str) -> str | None:
         "no": ("none_seen", "", ""),
         "unknown": ("not_recorded", "", "the researcher said they do not know"),
     }[word]
-    prior._store(ws, status, text, reason, Actor.user)  # noqa: SLF001
+    prior._store(ws, status, text, reason, Actor.user, **_theirs(typed))  # noqa: SLF001
     return None

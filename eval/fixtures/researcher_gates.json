@@ -1,0 +1,62 @@
+{
+ "timing": {
+  "action": "experiment_design.confirm_timing",
+  "artifact_ids": [],
+  "default_option_id": "other",
+  "gate_id": "ask_user-1",
+  "header": "Timing",
+  "kind": "question",
+  "options": [
+   {
+    "description": "Each proposed order becomes your answer (machine_age_band before, baseline_flagged_for_review before, operator_tenure_years before); a column you send with its own word keeps your word, and any other column left out reads unknown.",
+    "label": "I take the proposed orders, and answer the other columns column by column",
+    "option_id": "accept_proposed"
+   },
+   {
+    "description": "Each column you name gets your word; a column you leave out reads unknown.",
+    "label": "I answer column by column: each column with before, after or unknown",
+    "option_id": "answer"
+   },
+   {
+    "description": "Every column reads unknown and the code default stays for each.",
+    "label": "I don't know any of them",
+    "option_id": "reject"
+   },
+   {
+    "description": "Write your answer; a question gets an answer and this decision is asked again.",
+    "label": "Type your answer or ask more",
+    "option_id": "other"
+   }
+  ],
+  "prompt": "Decision: Did each exposure come before its outcome? Could maintenance_hours have changed each of these columns?\nThe data shows: Each exposure and outcome whose order is open comes first, then the columns, ranked by their relation with the exposure:\n- maintenance_hours before output_quality: when output_quality came, relative to maintenance_hours, in H1. before: output_quality was recorded first, then maintenance_hours; after: output_quality was recorded after maintenance_hours (maintenance_hours could have changed it); unknown: you cannot say. If nobody confirms this order, the claim stands as an association at most.\n- machine_age_band (Machine age grouped as new, mid, or old.): a candidate for adjustment in H1.\n- baseline_flagged_for_review...\n\nThe rest is in the report of this stage.",
+  "selection": null,
+  "step_key": "work"
+ },
+ "confirm_reading": {
+  "artifact_ids": [],
+  "default_option_id": "other",
+  "gate_id": "ask_user-3",
+  "header": "Your words",
+  "kind": "question",
+  "options": [
+   {
+    "description": "Nothing is recorded; the agent reads your words as you typed them.",
+    "label": "Not what I meant",
+    "option_id": "not_meant"
+   },
+   {
+    "description": "Each line is recorded as your decision, with your words beside it.",
+    "label": "Record these as mine",
+    "option_id": "record"
+   },
+   {
+    "description": "Write your answer; a question gets an answer and this decision is asked again.",
+    "label": "Type your answer or ask more",
+    "option_id": "other"
+   }
+  ],
+  "prompt": "Decision: Record these lines as your decisions?\nThe data shows: I understood:\n- baseline_flagged_for_review came after maintenance_hours (you wrote: \"baseline_flagged_for_review was recorded after maintenance_hours.\")\nCheck these first: recording them replaces what the run holds now, or rests on your word alone.\n- baseline_flagged_for_review came after maintenance_hours: this differs from what the run has now (fixed before the exposure); the assistant said so, based on: the exposure changes it: no (assumed): The label says baseline, suggesting the maintenance period would not create this flag, but its timing is unconfirmed.; the outcome changes it: no (assumed): Measured quality would not ordinarily create a baseline review flag; timing remains...\n\nThe rest is in the report of this stage.",
+  "selection": null,
+  "step_key": "work"
+ }
+}

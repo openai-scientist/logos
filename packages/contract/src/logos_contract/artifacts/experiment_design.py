@@ -26,6 +26,7 @@ __all__ = [
     "Fallback",
     "IndexedExperiment",
     "DropRows",
+    "MissingCodes",
     "RowFilter",
     "Transform",
 ]
@@ -63,13 +64,38 @@ SURVEY_FAMILIES: frozenset[AnalysisFamily] = frozenset(
 )
 
 
-class Transform(_Strict):
-    """A change to variables made before the analysis."""
+#: The transforms that derive a column from two others.
+PAIR_KINDS = ("ratio", "difference", "product")
 
-    kind: Literal["reverse", "collapse", "binarize", "scale_sum", "scale_mean", "log", "zscore"]
+
+class Transform(_Strict):
+    """A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``
+    derive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that
+    order (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0."""
+
+    kind: Literal[
+        "reverse",
+        "collapse",
+        "binarize",
+        "scale_sum",
+        "scale_mean",
+        "log",
+        "zscore",
+        "ratio",
+        "difference",
+        "product",
+    ]
     variables: list[str] = Field(min_length=1)
     levels: list[str] = Field(default_factory=list)  # collapse and binarize
     into: str | None = None  # name of the derived variable
+
+    @model_validator(mode="after")
+    def pair_names_its_output(self) -> Self:
+        if self.kind in PAIR_KINDS and (len(self.variables) != 2 or not self.into):
+            raise ValueError(f"a {self.kind} transform needs two variables and an into name")
+        if self.kind in PAIR_KINDS and self.into in self.variables:
+            raise ValueError(f"a {self.kind} transform writes a new column, not one it reads")
+        return self
 
 
 class Fallback(_Strict):
@@ -106,6 +132,17 @@ class DropRows(_Strict):
     variable: str = Field(min_length=1)
     value: float
     when_above: list[str] = Field(min_length=1)
+    source: str = Field(min_length=1)
+
+
+class MissingCodes(_Strict):
+    """Values of one column a program reads as missing, not as numbers: the researcher's reading
+    of a code that stands for a measure nobody took (a 0 of a glucose reading). The cells of
+    ``variable`` equal to any of ``codes`` are set to missing before the complete cases are
+    taken; ``source`` names the answer it rests on."""
+
+    variable: str = Field(min_length=1)
+    codes: list[float] = Field(min_length=1)
     source: str = Field(min_length=1)
 
 
@@ -150,6 +187,9 @@ class IndexedExperiment(_Strict):
     # Rows left out because the researcher read a code as an unmeasured value (after the
     # population filters, before the complete cases).
     drop_rows: list[DropRows] = Field(default_factory=list)
+    # Codes of a column the researcher read as missing (after the population filters and the
+    # rows left out, before the complete cases).
+    missing_codes: list[MissingCodes] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _drop_absent_fields(self, handler: SerializerFunctionWrapHandler) -> Any:
@@ -159,7 +199,7 @@ class IndexedExperiment(_Strict):
         if isinstance(data, dict):
             if data.get("method_version") is None:
                 data.pop("method_version", None)
-            for name in ("complete_on", "drop_rows"):
+            for name in ("complete_on", "drop_rows", "missing_codes"):
                 if not data.get(name):
                     data.pop(name, None)
         return data

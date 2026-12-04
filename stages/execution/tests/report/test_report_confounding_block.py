@@ -61,6 +61,8 @@ def judged(monkeypatch, sealed, contrasts=None, h2=None, claim_types=None):
     monkeypatch.setattr(judging.handoff, "all_results", lambda _ws: results)
     monkeypatch.setattr(judging, "put", lambda _ws, name, value: stored.update({name: value}))
     monkeypatch.setattr(judging, "line_is_poor", lambda _ws, _hid: None)
+    # a stage that has written no record of its own reads those of its plan
+    monkeypatch.setattr(judging, "of_workspace", lambda _ws, upstream=(): list(upstream))
     judging.judge_results(None, contrasts)
     return stored
 

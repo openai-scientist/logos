@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from logos_analysis import twin
+from logos_analysis import rival_contrast, twin
 from logos_analysis.finding import DIAGRAM_GAPS
 from logos_analysis.program import golden, outcome_sources
 from logos_contract.artifacts import IndexedExperiment
@@ -29,8 +29,10 @@ from logos_experiment_design import (
     adjustment,
     collinearity,
     covariates,
+    derived,
     families,
     ledger,
+    lines_words,
     premises,
     programs,
     releases,
@@ -38,8 +40,11 @@ from logos_experiment_design import (
 )
 from logos_experiment_design.plan import (
     PLAN_ID,  # noqa: F401  (the plan the design feeds)
+    current_diagnosis,
     label_reason,
+    main_program,
     on_common_rows,
+    robustness_forks,
 )
 from logos_experiment_design.problem_words import say as say_problem
 from logos_experiment_design.science.diagnosis import DiagnosisError
@@ -57,6 +62,8 @@ from logos_experiment_design.tools.diagnosis import (
     _release_all,
     _rows_to_draw,
     settle_label,
+    twin_fidelity,
+    twin_scope,
     twin_size,
 )
 from logos_experiment_design.tools.estimands import (
@@ -73,11 +80,13 @@ from logos_experiment_design.workspace import (
     DIRECTIONS,
     diagnosis_alpha,
     hypotheses_of,
+    hypothesis_of,
     limits_of,
     mapping,
     margin_said,
     population_choice,
     put,
+    timeline_of,
     variables_of,
     word_labels,
 )
@@ -117,7 +126,7 @@ def _contrast(
     from the researcher or the agent too, and by default: a trend over every level reads every
     row and answers "more of it" as asked, where a pair of levels sets the other rows aside.
     ``None`` when the groups cannot be released or fewer than two exist."""
-    row = variables_of(ws).get(exposure) or {}
+    row = derived.known_of(ws).get(exposure) or {}
     if row.get("type") == "numeric" and row.get("measure") in NUMERIC_MEASURES:
         return PER_UNIT
     if releases.release_missing(ctx, ws, [releases.levels_args(ws, exposure)]):
@@ -184,6 +193,14 @@ def _rivals(ws: Workspace, h: dict[str, Any], exposure: str, outcome: str) -> li
     for index, rival in enumerate((h.get("inquiry") or {}).get("rivals") or []):
         field = f"{hid}.rival{index + 1}"
         columns = [c for c in rival.get("columns") or [] if c in known]
+        if columns and rival.get("distinguishable"):
+            # the hypothesis stage found the table can tell it apart: a design or a reason is due
+            state.add_gap(
+                ws,
+                state.RIVAL_NOT_TESTED,
+                field,
+                say("rival_not_tested", hid=hid, statement=rival["statement"]),
+            )
         if not columns:
             state.add_gap(
                 ws,
@@ -240,6 +257,127 @@ def _rival_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None
                 columns=", ".join(inside or columns),
             ),
         )
+
+
+def _common_cause_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None:
+    """The limit each recorded common cause that the set leaves out leaves: the plan states it,
+    with the reason it was left out, so it is never dropped silently. Code adds no column."""
+    hid = h["id"]
+    exposure, outcome = h["exposure"][0], h["outcome"][0]
+    left = ledger.left_out_causes(ws, hid, adjusted)
+    # a column the set holds now, or one no longer a common cause, is no limit any more
+    for gap in state.stored_gaps(ws):
+        mine = gap["kind"] == "common_cause_left_out" and gap["field"].startswith(f"{hid}.")
+        if mine and gap["field"].removeprefix(f"{hid}.") not in left:
+            state.drop_gaps(ws, gap["kind"], gap["field"])
+    for column, reason in left.items():
+        state.add_gap(
+            ws,
+            "common_cause_left_out",
+            f"{hid}.{column}",
+            say(
+                "common_cause_left_out" if reason else "common_cause_left_out_unexplained",
+                hid=hid,
+                column=column,
+                exposure=exposure,
+                outcome=outcome,
+                reason=reason,
+            ),
+        )
+
+
+def _proposal_limits(ws: Workspace, h: dict[str, Any], refused: dict[str, str]) -> None:
+    """The limit a proposed set leaves that the plan states, so no column is left out silently:
+    each column the set proposed that code refused, with the reason."""
+    hid = h["id"]
+    for gap in state.stored_gaps(ws):
+        if gap["kind"] == "proposed_column_refused" and gap["field"].startswith(f"{hid}."):
+            state.drop_gaps(ws, "proposed_column_refused", gap["field"])
+    for column, why in refused.items():
+        state.add_gap(
+            ws,
+            "proposed_column_refused",
+            f"{hid}.{column}",
+            say("proposed_column_refused", hid=hid, column=column, why=why),
+        )
+
+
+def _population_order_limits(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
+    """The limit of rows chosen by a column the timeline places after the exposure: the exposure
+    may have changed who is kept. The filter stays; the plan states it. Only a recorded order
+    counts, never the name of a column."""
+    # the columns of the hypothesis itself: the timeline does not place a derived exposure
+    exposures = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    own = {*exposures, *row.get("exposure", []), *row.get("outcome", [])}
+    timeline = timeline_of(ws)
+    for column in dict.fromkeys(f["variable"] for f in row.get("population") or []):
+        before = [e for e in exposures if column not in own and timeline.precedes(e, column)]
+        if before:
+            state.add_gap(
+                ws,
+                "population_after_exposure",
+                f"{hid}.{column}",
+                say(
+                    "population_after_exposure",
+                    hid=hid,
+                    column=column,
+                    exposure=", ".join(before),
+                ),
+            )
+
+
+def refresh_forecasts(ctx: RunContext, ws: Workspace, hid: str) -> None:
+    """How well each rival test of ``hid`` tells its two worlds apart, forecast on the rows the
+    plan carries for it now (``logos_analysis.rival_contrast``). A design that did not change keeps
+    its forecast and costs nothing. A design with no answer on the exploration rows says that the
+    forecast is not computed and why; nothing here blocks."""
+    held = choices.fork_choices(ws, hid)
+    changed = False
+    for fork in robustness_forks(ws, hid):
+        names = [
+            n
+            for n in (fork["name"], *fork.get("also", []))
+            if ((held.get(n) or {}).get("rival") or {}).get("contrast")
+        ]
+        if not names:
+            continue
+        program = fork["program"]
+        key = programs.sha(program.model_copy(update={"experiment_id": hid}))
+        row = programs.versioned(program.model_dump(mode="json"))
+        for name in names:
+            chosen = held[name]
+            contrast = chosen["rival"]["contrast"]
+            if chosen.get("forecast_for") == key:
+                continue
+            asked = {k: v for k, v in contrast.items() if k != "discrimination"}
+            found = {**asked, "discrimination": _discrimination(ctx, ws, hid, asked, row)}
+            held[name] = {
+                **chosen,
+                "rival": {**chosen["rival"], "contrast": found},
+                "forecast_for": key,
+            }
+            changed = True
+    if changed:
+        ws.put(state.FORKS, {**(ws.get(state.FORKS) or {}), hid: held}, Actor.code)
+        choices.apply_robustness(ws, hid)
+
+
+def _discrimination(
+    ctx: RunContext, ws: Workspace, hid: str, contrast: dict[str, Any], row: dict[str, Any]
+) -> dict[str, Any]:
+    split = releases.rows_arg(ws)
+    answer = explore_row(ctx, ws, hid, row, split) if split else None
+    if not answer or "error" in answer:
+        return {"not_computed": (answer or {}).get("error", "the table has no exploration rows")}
+    if contrast["rows"] == "confirmation":
+        found = outlook.projected(ws, answer)
+        se = found["se"] if found else None
+    else:
+        width = answer["ci_high"] - answer["ci_low"]
+        se = width / (2 * 1.959964) if width > 0 else None
+    if se is None:
+        return {"not_computed": "the answer has no interval"}
+    return rival_contrast.discrimination(contrast, se)
 
 
 def _population_words(h: dict[str, Any]) -> str:
@@ -383,6 +521,8 @@ def _program(
         words = bool(word_labels(ws, outcome))
         rest = wb_families.against_rest(ws, hid)
         made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words, rest)
+        if (made_from := derived.choice_of(ws, hid)) is not None:
+            made["transforms"] = [derived.transform_of(made_from), *made.get("transforms", [])]
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made
@@ -404,6 +544,20 @@ def program_problems(ws: Workspace, hid: str, row: dict[str, Any]) -> tuple[list
     found = [*found, *constant_covariate_problems(hid, row)]
     required = [p for p in found if choices.requirement(p)]
     return [p for p in found if p not in required], required
+
+
+def adjustment_problem(ws: Workspace, hid: str, family: str, columns: list[str]) -> str | None:
+    if not columns or family in families.ADJUSTING:
+        return None
+    alternatives = [
+        option["family"]
+        for option in (ws.get(state.MENU) or {}).get(hid, [])
+        if option["adjusts_for_covariates"]
+    ]
+    message = f"{family} does not estimate a contrast adjusted for {', '.join(columns)}."
+    if alternatives:
+        message += " Use change_family to choose a suitable model: " + ", ".join(alternatives)
+    return message
 
 
 def _dag(
@@ -473,16 +627,29 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     when the researcher stated one, at the question or as a record of their own words. The design
     does not invent a margin: without one the rule still lets the result be judged on its
     direction, and the plan names the gap."""
+    from logos_experiment_design import sesoi_points  # noqa: PLC0415
     from logos_experiment_design.tools import margin  # noqa: PLC0415
+    from logos_experiment_design.tools.decision import _release_spread  # noqa: PLC0415
 
     hid = h["id"]
+    # the points of the range and the power at each stay in the plan whether or not the researcher
+    # gave a margin: a result is read at each of them. The points rest on the released spread, which
+    # an earlier margin question made only in the run that asked it: a build releases it itself.
+    _release_spread(ctx, ws, hid)
+    points = sesoi_points.sesoi_range(ws, hid)
     # the margin is read from the researcher's record; a build writes nothing of it
     statement = margin.read(ws, hid, ctx) or {}
     stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
+    curve = sesoi_points.power_curve(ws, hid, points, float(stated) if has_margin else None)
+    margin_state = ledger.margin_state(ws, hid)
+    source = None
     if has_margin:
+        source = _margin_source(ws, hid)
         state.drop_gaps(ws, "sesoi_not_set", hid)
     else:
+        if margin_state == "asked_none":
+            source = "the researcher stated no smallest effect that matters"
         state.add_gap(
             ws,
             "sesoi_not_set",
@@ -490,15 +657,14 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
             say("sesoi_not_set", hid=hid),
         )
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
-    if not has_margin and direction == "≈ 0":
-        # a prediction of no effect beyond a margin cannot be tested without the margin
-        direction = "!= 0"
     rule = {
         "sesoi": float(stated) if has_margin else None,
         "sesoi_source_kind": "researcher" if has_margin else "not_stated",
-        "sesoi_source": _margin_source(ws, hid)
-        if has_margin
-        else "the researcher stated no smallest effect that matters",
+        "sesoi_state": margin_state,
+        "sesoi_source": source,
+        **({"sesoi_range": points} if points else {}),
+        **({"power_curve": curve} if curve else {}),
+        **({"sesoi_range_gap": gap} if (gap := sesoi_points.share_gap(ws, hid)) else {}),
         # where the researcher gave the margin when it is an earlier answer used again
         **(
             {"sesoi_carried": statement["carried"]}
@@ -512,6 +678,23 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
         else "the power is not measured: no smallest effect that matters was stated",
     }
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
+
+
+def refresh_power(ws: Workspace, hid: str) -> None:
+    """Refresh the rule's power after a change to its release or Holm cutoff."""
+    from logos_experiment_design import sesoi_points  # noqa: PLC0415
+
+    rule = mapping(ws, "decision_rules").get(hid)
+    if not rule:
+        return
+    curve = sesoi_points.power_curve(ws, hid, rule.get("sesoi_range") or [], rule.get("sesoi"))
+    if curve:
+        put(
+            ws,
+            "decision_rules",
+            {**mapping(ws, "decision_rules"), hid: {**rule, "power_curve": curve}},
+            Actor.code,
+        )
 
 
 def _margin_source(ws: Workspace, hid: str) -> str:
@@ -553,10 +736,12 @@ def _without_one(program: Any, card: Any, frame: Any, seed: int) -> str:
 def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any] | None:
     """The twin and the golden output of the program of ``hid``; the card and the program when it
     computes, else ``None`` with the gap."""
-    program = programs.current(ws, hid)
+    program = main_program(ws, hid)
     assert program is not None
     args = releases.relations_args(ws, program.model_dump(mode="json"))
-    if reason := releases.release_missing(ctx, ws, [args]):
+    reason = releases.release_missing(ctx, ws, [args])
+    refresh_power(ws, hid)
+    if reason:
         state.add_gap(ws, "diagnosis_not_done", hid, say("twin_not_built", hid=hid, reason=reason))
         return None
     release = releases.find_release(ws, args)
@@ -612,7 +797,8 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
             "releases": [release["id"]],
             "n": n,
             "seed": seed,
-            "fidelity": {},
+            "fidelity": twin_fidelity(program, frame, answer),
+            "scope": twin_scope(light=True),
             "relations": RELATIONS_TEXT,
         },
         "notes": ["the light diagnosis holds the twin and the golden output, and no power"],
@@ -630,7 +816,7 @@ def _measured_before(ws: Workspace, hid: str) -> dict[str, Any] | None:
     program, smallest effect, direction and level. The rows, the seed and the settings of a stage
     run do not change, so measuring again would give the same entry after the same minutes. None
     when the design or what it is judged on differs from every diagnosis made."""
-    program = programs.current(ws, hid)
+    program = main_program(ws, hid)
     rule = mapping(ws, "decision_rules").get(hid) or {}
     if program is None:
         return None
@@ -797,6 +983,44 @@ def _first_answer(ctx: RunContext, ws: Workspace, hid: str, card: Any, program: 
     ws.put(state.FIRST_ANSWERS, {**(ws.get(state.FIRST_ANSWERS) or {}), hid: stored}, Actor.code)
 
 
+def refresh_cohort_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> None:
+    """Rebuild the twin and first answer when a comparison changes the main program's rows, and
+    the forecast of each rival test whose rows changed."""
+    refresh_forecasts(ctx, ws, hid)
+    if current_diagnosis(ws, hid) is not None or main_program(ws, hid) is None:
+        return
+    for name in ("diagnosis", state.FIRST_ANSWERS, state.TRIED):
+        held = mapping(ws, name)
+        if hid in held:
+            put(ws, name, {key: value for key, value in held.items() if key != hid}, Actor.code)
+    for kind in (
+        "diagnosis_not_done",
+        "power_not_measured",
+        SYNTHETIC_OUTCOME,
+        state.NO_EXPLORATION_ROWS,
+        state.FIRST_ANSWER_NOT_COMPUTED,
+    ):
+        state.drop_gaps(ws, kind, hid)
+    made = _light_diagnosis(ctx, ws, hid)
+    rules = mapping(ws, "decision_rules")
+    if rule := rules.get(hid):
+        reason = NOT_MEASURED_YET if rule.get("sesoi") is not None else label_reason(ws, hid, rule)
+        put(
+            ws,
+            "decision_rules",
+            {**rules, hid: {**rule, "label": "exploratory", "label_reason": reason}},
+            Actor.code,
+        )
+    if made is not None:
+        _first_answer(ctx, ws, hid, *made)
+        _reuse_measured(ws, hid)
+        # the tried designs went with the old rows; the researcher still sees what adjusting changes
+        program = main_program(ws, hid)
+        if program is not None and program.covariates and releases.rows_arg(ws) is not None:
+            try_adjustment(ctx, ws, hid, [], "code")
+    sync_diagnosis_gap(ws)
+
+
 def _computes_without_one(
     ctx: RunContext, ws: Workspace, split: dict[str, Any], card: Any, program: Any
 ) -> str:
@@ -830,7 +1054,7 @@ def _exploration_estimate(
         "card": card.model_dump(mode="json"),
         "split": {
             k: split[k]
-            for k in ("seed_sha256", "fractions", "unit_column", "outcomes")
+            for k in ("seed_sha256", "fractions", "unit_column", "outcomes", "copy_rule")
             if k in split
         },
         "seed": ctx.settings.golden_seed,
@@ -913,24 +1137,20 @@ def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
     that design alone), and the limit when the smaller arm has too few rows for each parameter."""
     first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
     if "n_used" in first:
+        lang = ws.ctx.language
         reads = {
-            ", ".join(e["covariates"]) or "no adjustment": e["n_used"]
+            ", ".join(e["covariates"]) or lines_words.line("no_adjustment", lang): e["n_used"]
             for e in (ws.get(state.TRIED) or {}).get(hid, [])
             if "n_used" in e
         }
         beside = "; ".join(f"{k}: {n}" for k, n in reads.items())
         differ = any(n != first["n_used"] for n in reads.values())
         ws.note_decided(
-            f"{hid}: complete cases on the exploration rows: the main set reads {first['n_used']} "
-            f"of {first.get('n_rows')} rows"
-            + (f"; the designs beside it read {beside}" if beside else "")
-            + (
-                ". They do not read the same rows: a row missing a covariate leaves that design "
-                "alone, so a difference between them may come from the rows. The plan reads the "
-                "same complete rows for the main program and its adjustment forks."
-                if differ
-                else "."
+            lines_words.line(
+                "complete_cases", lang, hid=hid, used=first["n_used"], rows=first.get("n_rows")
             )
+            + (lines_words.line("complete_beside", lang, beside=beside) if beside else "")
+            + lines_words.line("complete_differ" if differ else "complete_same", lang)
         )
         wide = set(adjustment.wide_set(ws, row))
         used = next(
@@ -953,10 +1173,13 @@ def _sample_lines(ws: Workspace, hid: str, row: dict[str, Any]) -> None:
             ws,
             "few_rows_per_parameter",
             f"{hid}.rows",
-            f"{hid}: the smaller arm of the exposure has about {thin:.1f} complete rows for each "
-            f"parameter of the main program, fewer than {adjustment.MIN_ROWS_PER_PARAMETER}; the "
-            "set is kept, the estimate is imprecise, and the plan adds the comparison "
-            f"{adjustment.MINIMAL_SET}",
+            say(
+                "few_rows_per_parameter",
+                hid=hid,
+                thin=f"{thin:.1f}",
+                floor=adjustment.MIN_ROWS_PER_PARAMETER,
+                name=adjustment.MINIMAL_SET,
+            ),
         )
 
 
@@ -998,6 +1221,10 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
                 f"{words})"
             )
             reason = f"{answered}, so the main program leaves those rows out"
+            if not said:
+                reason = (
+                    f"code set this rule from the researcher's answer at the data step: {reason}"
+                )
         elif said:
             reason = (
                 f"the researcher wrote {said['words']!r}: no column, so the 0s of {column} stay "
@@ -1010,11 +1237,82 @@ def _floor_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[s
             kind=ROWS_KEPT,
             subject=ledger.left_out_subject(h["id"], f"floor:{column}"),
             value={"drop_rows": [rule] if named else []},
-            by="researcher",
+            # the columns they typed are theirs; a rule code drew from their data-step answer is
+            # code's, standing on that answer, and they approve it at the lock (approve_floor_rules)
+            by="researcher" if said else "code",
+            derived=True,
             reason=reason,
             evidence_refs=[rule["source"], *ledger.pair_ref(h)],
+            # the words they typed at the lock note are the answer the rule rests on
+            **(
+                {
+                    "answer_ref": "quote:floor_choices",
+                    "said": said["words"],
+                    "quote": said["words"],
+                }
+                if said
+                else {}
+            ),
         )
     return {**row, "drop_rows": rules} if rules else row
+
+
+def _missing_codes_rule(ws: Workspace, h: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """The program with the rule that reads as missing the codes of its outcome, exposure and
+    covariates that the researcher read as missing at the Dataset stage (``suspect_code`` answers
+    of ``missing``). Code applies their answer as it is: it sets the rule before the lock, from
+    their answer alone, so it is fixed before any confirmation row is read. A ``keep`` answer and
+    a column the program does not read set no rule."""
+    known = variables_of(ws)
+    read = {*row["outcome"], *row["exposure"], *row.get("covariates", [])}
+    rules = []
+    for a in ws.get("missing_code_answers") or []:
+        column = a["column"]
+        variable = known.get(column) or {}
+        if column not in read or not (
+            variable.get("type") == "numeric" or variable.get("measure") in NUMERIC_MEASURES
+        ):
+            continue
+        rule = {"variable": column, "codes": list(a["codes"]), "source": f"suspect_code:{column}"}
+        rules.append(rule)
+        shown = ", ".join(f"{c:g}" for c in rule["codes"])
+        ledger.write(
+            ws,
+            kind=ROWS_KEPT,
+            subject=ledger.left_out_subject(h["id"], f"codes:{column}"),
+            value={"missing_codes": [rule]},
+            # their answer is a fact of the file they gave at the data step; code applies it, and
+            # they approve the rule shown at the lock (approve_floor_rules)
+            by="code",
+            derived=True,
+            reason=(
+                f"code set this rule from the researcher's answer at the data step: they read "
+                f"{shown} in {column} as missing, so the main program reads those cells as "
+                "missing"
+            ),
+            evidence_refs=[rule["source"], *ledger.pair_ref(h)],
+        )
+    return {**row, "missing_codes": rules} if rules else row
+
+
+def _missing_codes_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -> None:
+    """A decided line with the cells the missing-code rule takes out of the main program. It is
+    counted on the exploration rows: the confirmation rows are not read before the unseal."""
+    split = releases.rows_arg(ws)
+    first = (ws.get(state.FIRST_ANSWERS) or {}).get(hid) or {}
+    if not row.get("missing_codes") or split is None or "n_used" not in first:
+        return
+    without = explore_row(ctx, ws, hid, {**row, "missing_codes": []}, split)
+    if "n_used" not in without:
+        return
+    for rule in row["missing_codes"]:
+        shown = ", ".join(f"{c:g}" for c in rule["codes"])
+        ws.note_decided(
+            f"{hid}: reads {shown} in {rule['variable']} as missing (your answer at the data "
+            f"step): {without['n_used'] - first['n_used']} of {without['n_used']} exploration "
+            f"rows leave the main program, so n={first['n_used']}. The confirmation count is "
+            "shown after the unseal."
+        )
 
 
 def _floor_line(ctx: RunContext, ws: Workspace, hid: str, row: dict[str, Any]) -> None:
@@ -1058,6 +1356,7 @@ def build_hypothesis(
 ) -> None:
     """Make every part of the design of ``h`` for ``family``; the parts that fail are gaps."""
     hid = h["id"]
+    h = derived.view(ws, h)
     ends = _single(h)
     option = next(
         (o for o in (ws.get(state.MENU) or {}).get(hid, []) if o["family"] == family), None
@@ -1105,6 +1404,7 @@ def build_hypothesis(
     # re-run does not choose again; the agent's own call of set_adjustment replaces it only when
     # the researcher asked for that, else its set is a fork (``family._beside_approved``)
     approved = None if chosen_set is not None else ledger.approved_set(ws, hid)
+    refused: dict[str, str] = {}
     if chosen_set is not None or approved is not None:
         proposed = chosen_set["covariates"] if chosen_set is not None else approved
         covs = []
@@ -1113,17 +1413,31 @@ def build_hypothesis(
             if (why := barred_reason(ws, hid, c, outcome)) is None:
                 covs.append(c)
             else:
+                refused[c] = why
                 ws.note_decided(
-                    f"{hid}: {c} is left out of the main set: {why}. A column the exposure could "
-                    "have changed biases the total effect; to reverse, place it before the "
-                    "exposure in the timing question."
+                    lines_words.line(
+                        "left_out_after",
+                        ws.ctx.language,
+                        hid=hid,
+                        column=c,
+                        why=lines_words.reason(why, ws.ctx.language),
+                    )
                 )
         if approved is not None:
             ws.note_decided(
-                f"{hid}: the main set is the one you approved at the lock of an earlier run "
-                f"({', '.join(covs) or 'no column'}); the agent was not asked to choose again."
+                lines_words.line(
+                    "set_carried",
+                    ws.ctx.language,
+                    hid=hid,
+                    columns=", ".join(covs) or lines_words.line("no_column", ws.ctx.language),
+                )
             )
-    covs = collinearity.without_copies(ctx, ws, hid, exposure, covs)
+    if (made := derived.choice_of(ws, hid)) is not None:
+        # the columns the exposure is made from are the exposure under their own names, and the
+        # copy check reads a column of the table, which the derived exposure is not
+        covs = [c for c in covs if c not in made["variables"]]
+    else:
+        covs = collinearity.without_copies(ctx, ws, hid, exposure, covs)
     estimand = _estimand(ws, h, option, contrast)
     if found := estimand_problems(ws, hid, estimand):
         state.add_gap(ws, "design_not_built", hid, found[0])
@@ -1136,6 +1450,8 @@ def build_hypothesis(
         put(ws, "protocols", {**mapping(ws, "protocols"), hid: fields}, Actor.code)
     program_covs = covs if option["adjusts_for_covariates"] else []
     _rival_limits(ws, h, program_covs)
+    _common_cause_limits(ws, h, program_covs)
+    _proposal_limits(ws, h, refused)
     if h["claim_type"] == "causal":
         _dag(ctx, ws, h, covs)
     if covs and not option["adjusts_for_covariates"]:
@@ -1164,6 +1480,7 @@ def build_hypothesis(
             )
             row = bare
     row = _floor_rule(ws, h, row)
+    row = _missing_codes_rule(ws, h, row)
     invalid, required = program_problems(ws, hid, row)
     for problem in required:
         state.add_gap(
@@ -1177,6 +1494,7 @@ def build_hypothesis(
         return
     put(ws, "programs", {**mapping(ws, "programs"), hid: row}, Actor.code)
     _diagram_gap(ws, h)
+    _population_order_limits(ws, hid, row)
     # with an entry code adds its comparison designs to the plan (no adjustment, every column that
     # may adjust, a column of unconfirmed timing moved) and the plan states the timing limit; the
     # entry holds the agent's own forks and negative control that hold on this program
@@ -1188,6 +1506,7 @@ def build_hypothesis(
     if made is not None:
         _first_answer(ctx, ws, hid, *made)
         _floor_line(ctx, ws, hid, row)
+        _missing_codes_line(ctx, ws, hid, row)
         if row["covariates"] and releases.rows_arg(ws) is not None:
             # the same design with no adjustment, so the researcher sees what adjusting changes
             try_adjustment(ctx, ws, hid, [], "code")
@@ -1208,6 +1527,7 @@ def build_hypothesis(
             # the power is measured for the design that is locked, not after every answer; a
             # design this stage run measured already keeps its power
             _reuse_measured(ws, hid)
+    refresh_forecasts(ctx, ws, hid)
     sync_diagnosis_gap(ws)
 
 
@@ -1245,45 +1565,11 @@ def clear(ws: Workspace, hid: str) -> None:
 
 def build_all(ctx: RunContext, ws: Workspace, chosen: dict[str, str]) -> None:
     """Build every hypothesis that has a family. A family that does not adjust, for an exposure
-    the screen found related to columns the timeline does not place, would fail the plan's own
-    timing rule: the menu of that hypothesis keeps only the families that adjust, as it does for
-    a claim with default covariates, and the design is built with the first of them."""
+    the screen found related to columns the timeline does not place, stays: the plan states the
+    columns it leaves unadjusted and proposes a family that adjusts (``unadjusted_notes``)."""
     for h in hypotheses_of(ws):
-        hid = h["id"]
-        if hid not in chosen:
-            continue
-        build_hypothesis(ctx, ws, h, chosen[hid])
-        if not any(p.startswith(f"{hid}:") for p in timing.unplaced_problems(ws)):
-            continue
-        menus = dict(ws.get(state.MENU) or {})
-        adjusting = [o for o in menus.get(hid, []) if o["adjusts_for_covariates"]]
-        if not adjusting:
-            continue
-        ws.put(state.MENU, {**menus, hid: adjusting}, Actor.code)
-        picked, chosen[hid] = chosen[hid], adjusting[0]["family"]
-        # the event label stays unchosen whatever the family; the old family's gap does not
-        event = [
-            g
-            for g in state.stored_gaps(ws)
-            if g["field"] == hid and g["kind"] == state.EVENT_NOT_CHOSEN
-        ]
-        clear(ws, hid)
-        build_hypothesis(ctx, ws, h, chosen[hid])
-        for g in event:
-            state.add_gap(ws, g["kind"], g["field"], g["text"])
-        related = ", ".join(sorted(timing.impact_of(ws, hid)))
-        state.add_gap(
-            ws,
-            state.FAMILY_REPLACED,
-            hid,
-            say(
-                "family_replaced",
-                hid=hid,
-                family=chosen[hid],
-                picked=picked,
-                related=related or "columns",
-            ),
-        )
+        if h["id"] in chosen:
+            build_hypothesis(ctx, ws, h, chosen[h["id"]])
 
 
 def rebuild_after_timing(ctx: RunContext, ws: Workspace) -> None:

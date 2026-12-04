@@ -86,6 +86,7 @@ def order(column: str, by: str, **more) -> Decision:
         status=status,
         stage=DESIGN,
         at="2026-11-19",
+        **({"answer_ref": "gate:order"} if by == "researcher" else {}),
         **more,
     )
 
@@ -190,6 +191,7 @@ def answer(kind: str, subject: str, value, by: str = "researcher") -> Decision:
         stage=DESIGN,
         at="2026-11-19",
         reason="the researcher's words" if by == "researcher" else "an argued reason",
+        **({"answer_ref": "gate:answer"} if by == "researcher" else {}),
     )
 
 

@@ -7,7 +7,7 @@ from logos_contract import paths as wire
 from logos_contract.jobs import ProfileAsk, ProfileOptions
 
 from logos_runner.datasets import DatasetList, LocalDataset
-from logos_runner.firewall import FirewallError, check
+from logos_runner.firewall import VALUES_WITHHELD, FirewallError, check
 from logos_runner.profile import profile
 from logos_runner.worker import Worker
 from tests.helpers import FILENAME, N_ROWS
@@ -119,6 +119,93 @@ def test_the_firewall_refuses_values_of_a_free_text_variable(dataset):
         check(forged, request)
 
 
+@pytest.mark.parametrize(
+    ("count", "withheld"),
+    [(3, True), (5, False)],  # at the floor is the positive control: the profile goes up as it is
+    ids=["level_below_min_cell", "level_at_min_cell"],
+)
+def test_a_variable_with_a_small_level_is_handed_over_without_its_values(dataset, count, withheld):
+    path, sha256, _ = dataset
+    request = ask_request(sha256)
+    result, _ = profile(request, path)
+    variables = list(result.profile.variables)
+    at = next(i for i, v in enumerate(variables) if v.name == "group")
+    assert len(variables[at].values) == 2
+    listed = [x.model_copy(update={"count": count}) for x in variables[at].values]
+    variables[at] = variables[at].model_copy(update={"values": listed})
+    forged = result.model_copy(
+        update={"profile": result.profile.model_copy(update={"variables": variables})}
+    )
+    shown = check(forged, request)
+    assert shown.status == "done"
+    if not withheld:
+        assert shown == forged
+        return
+    assert [v.name for v in shown.profile.variables] == [v.name for v in variables]
+    group = shown.profile.variables[at]
+    assert group.values == [] and group.flags[-1] == VALUES_WITHHELD
+    # the rest of the profile is handed over as it was
+    others = [(i, v) for i, v in enumerate(shown.profile.variables) if i != at]
+    assert all(v == variables[i] for i, v in others)
+    assert shown.profile.n_rows == result.profile.n_rows
+
+
+@pytest.mark.parametrize(
+    ("zeros", "kept"),
+    [(3, False), (-3, False), (50, True)],  # a negative count is that many short of the filled rows
+    ids=["few_zeros", "few_left", "many_zeros"],
+)
+def test_a_zero_count_that_names_few_rows_does_not_leave_the_runner(dataset, zeros, kept):
+    path, sha256, _ = dataset
+    request = ask_request(sha256)
+    result, _ = profile(request, path)
+    variables = list(result.profile.variables)
+    filled = variables[0].summary.n_valid
+    count = zeros if zeros > 0 else filled + zeros
+    summary = variables[0].summary.model_copy(update={"n_zero": count})
+    variables[0] = variables[0].model_copy(update={"summary": summary})
+    forged = result.model_copy(
+        update={"profile": result.profile.model_copy(update={"variables": variables})}
+    )
+    shown = check(forged, request).profile.variables[0].summary
+    assert shown.n_zero == (count if kept else None)
+    assert shown.n_valid == filled  # the other counts are handed over as they were
+
+
+@pytest.mark.parametrize(
+    ("low", "ones", "distinct", "kept"),
+    [
+        (0.0, 3, 2, False),  # 3 cells hold 1
+        (1.0, 3, 2, False),  # a 1/2 column: 3 cells hold 2, the mean 1.003 gives them back
+        (1.0, 500, 2, True),  # positive control: many cells stay
+        (1.0, 3, 9, True),  # a column of many values with the same extremes keeps its mean
+    ],
+    ids=["zero_one", "one_two", "many_ones", "many_values"],
+)
+def test_the_mean_of_a_two_valued_column_does_not_give_back_a_small_count(
+    dataset, low, ones, distinct, kept
+):
+    path, sha256, _ = dataset
+    request = ask_request(sha256)
+    result, _ = profile(request, path)
+    variables = list(result.profile.variables)
+    filled = variables[0].summary.n_valid
+    update = {
+        "mean": low + ones / filled,
+        "sd": 0.1,
+        "min": low,
+        "max": low + 1,
+        "n_distinct": distinct,
+    }
+    summary = variables[0].summary.model_copy(update=update)
+    variables[0] = variables[0].model_copy(update={"summary": summary})
+    forged = result.model_copy(
+        update={"profile": result.profile.model_copy(update={"variables": variables})}
+    )
+    shown = check(forged, request).profile.variables[0].summary
+    assert (shown.mean is not None) is kept and (shown.sd is not None) is kept
+
+
 def test_profile_splits_a_repeated_unit_whole(tmp_path):
     import numpy as np
     import pandas as pd
@@ -158,12 +245,15 @@ def test_profile_draws_the_copies_of_a_row_once(tmp_path):
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     path, sha256 = write_csv(pd.concat([base, again], ignore_index=True), tmp_path)
     result, _ = profile(ask_request(sha256), path)
     split = result.profile.split
     table = read_dataset(path, FILENAME).frame
     assert result.profile.n_rows == 5045
-    assert mask_sha256(exploration_mask(5045, split, None, table)) == split.mask_sha256
+    assert split.unit_column == "row_id"  # the repeated id is the unit; its rows draw once
+    units = table[split.unit_column]
+    assert mask_sha256(exploration_mask(5045, split, units, table)) == split.mask_sha256
     # Positive control: drawn row by row, the table gives another digest.
-    assert mask_sha256(exploration_mask(5045, split)) != split.mask_sha256
+    by_row = split.model_copy(update={"method": "random_rows"})
+    assert mask_sha256(exploration_mask(5045, by_row)) != split.mask_sha256

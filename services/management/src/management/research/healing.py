@@ -298,6 +298,10 @@ async def _gone(db, app_state, refs) -> list:
     return gone
 
 
+#: What `_producer` says when no earlier stage of the pipeline makes the schema.
+_NO_PRODUCER = "earlier"
+
+
 async def _producer(app_state, run, stage, schema: str) -> str:
     """The stage before this one that makes `schema`, for the message."""
     from management.research import orchestrator  # noqa: PLC0415
@@ -312,7 +316,7 @@ async def _producer(app_state, run, stage, schema: str) -> str:
             continue
         if any(parse_schema_id(out.schema_id)[0] == name for out in caps.output_schemas):
             return config.stage_key
-    return "earlier"
+    return _NO_PRODUCER
 
 
 async def _heal_inputs(db, app_state, run, stage, problem, limit: int) -> bool:
@@ -346,6 +350,9 @@ async def _heal_inputs(db, app_state, run, stage, problem, limit: int) -> bool:
             else "A file the stage needs could not be found. Upload the dataset again."
         )
     stage.failure = {**stage.failure, "code": code, "message": message}
+    if kind == "missing_input" and producer != _NO_PRODUCER:
+        # the stage that was accepted without it is the one to send back: the attention names it
+        stage.failure = {**stage.failure, "send_back_to": producer, "missing": schema}
     await _hand_over(db, app_state, run, stage, used, code)
     return False
 

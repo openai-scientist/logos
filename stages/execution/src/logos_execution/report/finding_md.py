@@ -46,16 +46,6 @@ from logos_execution.report_words import TEMPLATES, say
 _DECIDED_RIVAL = re.compile(r"^(open|closed) ([a-z_]+)(?: on (.+?))?(?:: (.*))?$")
 _OPEN = "open: "
 _TEMPLATE = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
-#: The sentence of the data stage about a zero read as missing, in both languages, with the outcome
-#: as its one slot; the page rewrites it when the plan leaves those rows out of the main result.
-_ZERO_EN = re.compile(
-    r"the table keeps them, so the main result about (.+?) still counts those rows and a second "
-    r"analysis leaves them out\."
-)
-_ZERO_VI = re.compile(
-    r"bảng vẫn giữ chúng, nên kết quả chính về (.+?) vẫn tính những dòng đó và một phân tích "
-    r"thứ hai bỏ chúng ra\."
-)
 #: How many nodes of the tree the page lists under each heading.
 _LISTED = 8
 
@@ -76,6 +66,11 @@ def _n(value: Any, lang: str = "en") -> str:
         return _t("f_not_computed", lang)
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, str):
+        try:
+            float(value)
+        except ValueError:  # a fact code states in words (a precision sentence) stays as written
+            return value
     return f"{float(value):.3g}" if abs(float(value)) < 1000 else f"{float(value):,.0f}"
 
 
@@ -134,39 +129,6 @@ def _open_rivals(verdict: Mapping[str, Any]) -> list[str]:
     return [p.strip() for p in reason.split(_OPEN, 1)[1].split("; ") if p.strip()]
 
 
-def _bias_line(answer: Any, lang: str) -> str:
-    """How strong an unrecorded cause of both would have to be to explain the difference away,
-    for a difference between two groups, by the closed form of a binary unmeasured cause with no
-    interaction (VanderWeele and Arah, 2011): its effect on the outcome times how much more
-    common it is among the exposed equals the estimate."""
-    if answer.estimate is None or "between the two groups" not in answer.unit:
-        return ""
-    estimate, low = abs(answer.estimate), answer.ci_low
-    unit = answer.unit.split(" units", 1)[0]
-    joiner = _t("f_bias_or", lang)
-    examples = joiner.join(
-        _t(
-            "f_bias_example",
-            lang,
-            unit=unit,
-            effect=_n(effect, lang),
-            share=_n(100 * estimate / effect, lang),
-        )
-        for effect in (estimate * 1.5, estimate * 2.5)
-    )
-    to_zero = ""
-    if low is not None and answer.ci_high is not None and low > 0:
-        to_zero = _t("f_bias_to_zero", lang, low=_n(low, lang))
-    return _t(
-        "f_bias",
-        lang,
-        unit=unit,
-        estimate=_n(estimate, lang),
-        examples=examples,
-        to_zero=to_zero,
-    )
-
-
 def _credit(records: Sequence[Decision], premise: Any, lang: str) -> str:
     """Who made a premise, crediting the researcher when every column of a set code built is one
     they placed before the exposure."""
@@ -203,31 +165,8 @@ def _value(value: Any, lang: str) -> str:
     return str(value).replace("_", " ")
 
 
-def _data_fork(bundle: Mapping[str, Any], hid: str) -> Mapping[str, Any] | None:
-    """The data doubt fork of a hypothesis that reads left-out rows back in, when there is one."""
-    return next(
-        (
-            e
-            for e in bundle.get("robustness") or []
-            if e.get("kind") == "data_doubt_fork"
-            and e.get("hypothesis_id") == hid
-            and "rows_added" in e
-        ),
-        None,
-    )
-
-
-def _limit(text: str, lang: str, bundle: Mapping[str, Any], hid: str) -> str:
-    """A limit in words; a requirement kept as its fields reads as a sentence. The data stage
-    words a zero read as missing as a row the main result still counts; when the plan leaves
-    those rows out (a fork reads them back in), the sentence says that instead."""
-    fork = _data_fork(bundle, hid)
-    if fork is not None:
-        for pattern in (_ZERO_EN, _ZERO_VI):
-            text = pattern.sub(
-                lambda m: _t("f_zero_left_out", lang, outcome=m.group(1), added=fork["rows_added"]),
-                text,
-            )
+def _limit(text: str, lang: str) -> str:
+    """A limit in words; a requirement kept as its fields reads as a sentence."""
     try:
         fields = ast.literal_eval(text) if text.startswith("{") else None
     except (ValueError, SyntaxError):
@@ -259,6 +198,8 @@ def _filled(text: str, facts: Mapping[str, Any], lang: str) -> str:
 def _reading(finding: ResearchFinding, facts: Mapping[str, Any], lang: str) -> list[str]:
     reading = finding.reading or {}
     lines = []
+    if answer := (reading.get("answer") or {}).get("text"):
+        lines.append(f"- {_filled(answer, facts, lang)}")
     if size := (reading.get("size") or {}).get("text"):
         lines.append(f"- {_filled(size, facts, lang)}")
     for item in reading.get("explanations") or []:
@@ -353,20 +294,13 @@ def _section(
         margin_words = margin_words.rstrip(".") + _t(
             "f_margin_scaled", lang, scaled=_n(scaled, lang)
         )
-    verdict_key = f"f_verdict_{answer.verdict}"
-    claim_key = f"f_claim_{finding.claim}"
-    said = (
-        _t(verdict_key, lang)
-        if verdict_key in TEMPLATES
-        else _t(claim_key, lang)
-        if claim_key in TEMPLATES
-        else finding.claim
-    )
+    verdict_key, claim_key = f"place_{answer.verdict}", f"assess_{finding.claim}"
     lines += [
         _t(
             "f_answer",
             lang,
-            said=said,
+            verdict=_t(verdict_key, lang) if verdict_key in TEMPLATES else answer.verdict,
+            assessment=_t(claim_key, lang) if claim_key in TEMPLATES else finding.claim,
             estimate=_n(answer.estimate, lang),
             unit=answer.unit,
             low=_n(answer.ci_low, lang),
@@ -379,11 +313,6 @@ def _section(
     ]
 
     # what it shows and does not show
-    association = (finding.claim_kind or verdict.get("claim_ceiling")) in (
-        "associates",
-        "association",
-        "compares",
-    )
     named = list(dict.fromkeys(str(c.value) for c in unmeasured_causes(records, exposure, outcome)))
     settled = settled_order(records, exposure, outcome) if exposure and outcome else None
     shown_open = []
@@ -394,15 +323,6 @@ def _section(
             rival = _t("f_cause_unmeasured", lang, named=", ".join(named))
         shown_open.append(rival.split(": to explain", 1)[0])
     lines.append(_t("f_shows_head", lang))
-    if association and exposure:
-        lines.append(
-            _t(
-                "f_shows_association",
-                lang,
-                outcome=outcome or _t("f_the_outcome", lang),
-                exposure=exposure,
-            )
-        )
     if finding.claim_kind and finding.decided_by:
         lines.append(
             _t(
@@ -424,12 +344,10 @@ def _section(
                 ground=_ground(settled, lang),
             )
         )
-    if bias := _bias_line(answer, lang):
-        lines.append(f"- {bias}")
     for limit in finding.limits:
         if limit.changes_claim:
             continue
-        lines.append(_t("f_limit", lang, text=_limit(limit.text, lang, bundle, hid)))
+        lines.append(_t("f_limit", lang, text=_limit(limit.text, lang)))
     lines.append("")
 
     # what was assumed and who decided it
@@ -466,14 +384,6 @@ def _section(
     lines.append(_t("f_next_head", lang))
     if finding.settles is not None:
         lines.append(f"- {_coded(finding.settles.why or finding.settles.kind)}")
-    if named and exposure:
-        lines.append(_t("f_credit_named", lang, exposure=exposure, named=", ".join(named)))
-    elif shown_open and exposure:
-        lines.append(_t("f_credit_open", lang, exposure=exposure))
-    if finding.claim == "unsupported":
-        lines.append(_t("f_unsupported_next", lang))
-    if not finding.settles and not shown_open and finding.claim == "supported":
-        lines.append(_t("f_replicate", lang))
     lines.append("")
 
     facts = {f["key"]: f["value"] for f in (bundle.get("interpretation") or {}).get("facts") or []}
@@ -509,6 +419,7 @@ def _tree_section(tree: Mapping[str, Any], lang: str) -> list[str]:
             n=rows.get("n", "?"),
             good=counts.get("good", 0),
             buggy=counts.get("buggy", 0),
+            not_computed=counts.get("not_computed", 0),
             dropped=counts.get("dropped", 0),
             open=counts.get("open", 0),
             chosen=counts.get("chosen", 0),

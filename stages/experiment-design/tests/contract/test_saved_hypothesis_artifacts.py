@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from logos_contract.handoff import HypothesisSet, content_hash
+from logos_engine import StepError
 from logos_engine.harness import Workspace, bound_workspace
 
 from logos_experiment_design.prelude import prelude_inputs
@@ -91,6 +92,8 @@ def test_a_rival_the_researcher_added_joins_the_plan_rivals_with_who_wrote_it(pr
         value=value,
         by="researcher",
         reason=statement,
+        answer_ref="quote:request:Q1",
+        said=f"I think {statement}",
     )
     listed = rivals_of(h, None, frozenset(), ledger.records(ws))
     assert listed[: len(named)] == named and all("by" not in r for r in named)
@@ -103,3 +106,33 @@ def test_the_prelude_keeps_the_exploration_trace_of_each_hypothesis(prelude):
     ws, _, saved = prelude
     for hypothesis, entry in zip(ws.get("hypotheses"), saved["hypotheses"], strict=True):
         assert hypothesis.get("exploration") == entry["exploration"], entry["id"]
+
+
+def _prelude_of(tmp_path, saved: dict):
+    snapshot = _saved("dataset.snapshot.v1.json")
+    files = [
+        world.input_file(tmp_path, world.SNAPSHOT_SCHEMA, "snapshot.json", snapshot),
+        world.input_file(tmp_path, world.SET_SCHEMA, "set.json", saved),
+    ]
+    ctx = world.StubCtx(ExperimentDesignSettings(**world.FAST), {}, files)
+    ws = Workspace(ctx, None)
+    with bound_workspace(ws):
+        prelude_inputs(ctx, ws)
+    return ws
+
+
+def test_a_secondary_hypothesis_with_no_exposure_is_left_out_and_a_broken_primary_stops_the_stage(
+    tmp_path,
+):
+    saved = _saved("hypothesis.set.v1.json")
+    primary = next(e for e in saved["hypotheses"] if e["primary"])
+    other = next(e for e in saved["hypotheses"] if not e["primary"])
+    held = other["exposure"]
+    other["exposure"] = []
+    kept = _prelude_of(tmp_path, saved).get("hypotheses")
+    assert other["id"] not in [h["id"] for h in kept]  # left out
+    assert [h["id"] for h in kept if h["primary"]] == [primary["id"]]  # the primary is unchanged
+    other["exposure"] = held  # the other one is fine: only the primary is broken now
+    primary["exposure"] = []
+    with pytest.raises(StepError, match=saved["id"]):  # the stage stops and names the set
+        _prelude_of(tmp_path, saved)

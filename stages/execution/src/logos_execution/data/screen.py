@@ -20,6 +20,7 @@ from logos_contract.artifacts import IndexedExperiment
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot
 from logos_contract.handoff_dataset import NEAR_COPY, TIME_TIERS
+from logos_tables.fdr import benjamini_hochberg
 from logos_tables.firewall import WITHHELD, screened_call
 from logos_tables.harmonise import is_numeric, normalise_text
 from scipy import stats
@@ -30,7 +31,6 @@ from logos_execution.data.tables import column_facts
 SCREEN = "exposure_scan"
 KIND = "screen"
 RESERVE_TIER = "reserve"
-REPLICATED_TIER = "replicated"
 #: The refit of a candidate adds at most this many columns, each tied to the exposure and to the
 #: outcome by at least this absolute correlation. A column above the last value is nearly a copy of
 #: one side, and adjusting for a copy removes any effect, so it stays out. So does a column filled
@@ -487,11 +487,7 @@ def screen(
     )
     tests = answer["tests"]
     level = level_of(fdr, prior_scans)
-    q = (
-        stats.false_discovery_control([t["p_value"] for t in tests], method="bh")
-        if tests
-        else np.empty(0)
-    )
+    q = benjamini_hochberg([t["p_value"] for t in tests])
     listed = plan_pairs(plan)
     rows = [
         {

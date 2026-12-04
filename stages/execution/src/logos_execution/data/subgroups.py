@@ -57,21 +57,6 @@ def prior_tests(views: ProjectViews | None, procedure: str, rows: str | None) ->
     )
 
 
-def prior_procedures(views: ProjectViews | None, procedure: str, rows: str | None) -> int:
-    """How many procedures (each screen or scan once, whatever its number of tests) earlier work
-    of the project ran as ``procedure`` on the snapshot of this run and on ``rows``. 0 when
-    there are no views or the snapshot is not known."""
-    if views is None or views.snapshot_sha256 is None:
-        return 0
-    return sum(
-        t.procedures
-        for t in views.tried
-        if t.procedure == procedure
-        and t.snapshot_sha256 == views.snapshot_sha256
-        and t.rows == rows
-    )
-
-
 def bar_quantile(prior_scans: int) -> float:
     """The quantile of the noise bar. A first scan keeps ``NOISE_QUANTILE``. Each scan that earlier
     runs made on the same snapshot and rows is one more test of the same null, so the level is

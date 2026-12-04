@@ -21,11 +21,13 @@ from logos_contract.artifacts import (
     DataCard,
     DropRows,
     IndexedExperiment,
+    MissingCodes,
     RowFilter,
     Transform,
     Variable,
 )
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.artifacts.experiment_design import PAIR_KINDS
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
@@ -131,13 +133,21 @@ def _texts(series: pd.Series) -> pd.Series:
 
 
 def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
-    """The bounds a numeric ``reverse`` recodes between when the card shows them; None when it
-    does not (a top-coded or hidden extreme is not the column's own), and the observed cells are
-    used: the transform then learns its bounds from the rows."""
-    summary = variable.summary
-    if summary.min is None or "top_coded" in variable.flags:
+    """The bounds a numeric ``reverse`` recodes between: the lowest and highest code of a scale a
+    codebook or the researcher declared, without its missing codes: the same for every part of the
+    table. A file's value labels are not one: the profile lists only the codes the rows hold, so a
+    rare end of the scale is missing from them. None when no scale is declared (the extremes of
+    the cells are the rows' own, and differ between parts); the observed cells are then used and
+    the transform learns its bounds from the rows."""
+    if variable.values_source not in ("codebook", "researcher"):
         return None
-    return summary.min, summary.max
+    codes: list[float] = []
+    for value in card_levels(variable):
+        try:
+            codes.append(float(value))
+        except ValueError:
+            return None
+    return (min(codes), max(codes)) if codes else None
 
 
 def card_levels(variable: Variable) -> list[str]:
@@ -333,7 +343,7 @@ def writes(transform: Transform) -> list[tuple[str, list[str]]]:
     which writes ``into`` from all of them (none without ``into``). ``collapse`` and ``binarize``
     read the first variable only."""
     names = transform.variables
-    if transform.kind in ("scale_sum", "scale_mean"):
+    if transform.kind in ("scale_sum", "scale_mean", *PAIR_KINDS):
         return [(transform.into, list(names))] if transform.into else []
     if transform.kind in ("collapse", "binarize"):
         return [(transform.into or names[0], names[:1])]
@@ -350,11 +360,13 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         for name, target in zip(names, written, strict=True):
             if _is_numeric(columns.series[name]):
                 observed = columns.numeric(name)
-                bounds = card_bounds(variables[name])
+                bounds = card_bounds(variables[name]) if name in variables else None
                 low, high = bounds if bounds is not None else (observed.min(), observed.max())
                 columns.series[target] = low + high - observed
                 columns.levels.pop(target, None)
             else:
+                if name not in variables:  # no card: the order of the levels is not known
+                    raise NotComputedError("levels")
                 order = columns.levels_of(name)
                 mapping = dict(zip(order, reversed(order), strict=True))
                 columns.series[target] = columns.text(name).map(mapping)
@@ -389,6 +401,17 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         total = parts.sum(axis=1, skipna=False)
         columns.series[target] = total / len(names) if kind == "scale_mean" else total
         columns.levels.pop(target, None)
+    elif kind in PAIR_KINDS:
+        if not written:
+            raise NotComputedError("unsupported")
+        first, second = (columns.numeric(n) for n in names)
+        if kind == "ratio":
+            # a row with a 0 divisor has no ratio: it is left empty, not made infinite
+            result = (first / second.where(second != 0)).where(np.isfinite)
+        else:
+            result = first - second if kind == "difference" else first * second
+        columns.series[written[0]] = result
+        columns.levels.pop(written[0], None)
     elif kind == "log":
         for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
@@ -405,6 +428,107 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
             )
             columns.levels.pop(target, None)
     return None
+
+
+def derive(table: pd.DataFrame, steps: list[Transform]) -> pd.DataFrame:
+    """``table`` with the columns that ``steps`` make from its numeric columns, each step run as
+    an analysis frame runs it, so a runner and a program make one column alike. A ratio over 0 is
+    empty, not infinite. There is no card here: a ``binarize`` or ``collapse`` is made from the
+    levels it names, a numeric ``reverse`` recodes between the lowest and highest value of the
+    table, and a ``reverse`` of a text column is not made (its level order is the card's).
+
+    Raises ``NotComputedError``: ``missing_variable`` when a step reads a column the table lacks,
+    ``levels`` when a numeric step reads a value that is not a number, or a text column is
+    reversed."""
+    columns = _Columns({str(n): table[n] for n in table.columns}, {})
+    for step in steps:
+        if lacking := tuple(n for n in step.variables if n not in columns.series):
+            raise NotComputedError("missing_variable", lacking)
+        _apply(step, columns, {})
+    return pd.DataFrame(columns.series, index=table.index)
+
+
+def _bare_variable(name: str, series: pd.Series, declared: list[str]) -> Variable:
+    """The card of a column the runner has no card for: a number when every filled cell is one,
+    text otherwise, with the codes the data card declares missing. The file's numbers arrive as
+    text, so a column is a number by its values."""
+    text = _texts(series)
+    filled = text.dropna()
+    filled = filled[filled != ""]
+    numeric = _is_numeric(series) or bool(
+        len(filled) and pd.to_numeric(filled, errors="coerce").notna().all()
+    )
+    return Variable(
+        name=name,
+        position=0,
+        type="numeric" if numeric else "string",
+        measure="scale" if numeric else "nominal",
+        measure_source="code",
+        missing_values=list(declared),
+        summary={"n_valid": None, "n_missing": None},  # type: ignore[arg-type]
+    )
+
+
+def prepare_part(
+    part: pd.DataFrame,
+    *,
+    population: list[RowFilter],
+    drop_rows: list[DropRows],
+    declared_missing: dict[str, list[str]],
+    missing_rules: list[MissingCodes],
+    steps: list[Transform],
+    complete_on: list[str],
+    keep: list[str],
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """The rows of one part prepared as an analysis frame prepares them, in the same order: the
+    population filters (each on the rows the earlier ones left), the rows read as unmeasured, the
+    cells a declared code or a program's rule reads as missing, the derived columns of ``steps``
+    (made from this part's rows alone, so a z-score never reads another part), then the rows with
+    a missing cell in any of ``complete_on`` dropped. The result holds ``keep`` and, per derived
+    column, the cells empty before the complete cases were taken.
+
+    Raises ``NotComputedError``: ``missing_variable`` when a step reads a column the part lacks,
+    ``unsupported`` for a filter on a date, ``levels`` when a number is read from text."""
+    made = {t for step in steps for t, _ in writes(step) if t not in step.variables}
+    read = {
+        *(c.variable for c in population),
+        *(n for rule in drop_rows for n in (rule.variable, *rule.when_above)),
+        *(r.variable for r in missing_rules),
+        *(n for step in steps for n in step.variables),
+        *complete_on,
+        *keep,
+    } - made
+    if lacking := tuple(sorted(n for n in read if n not in part.columns)):
+        raise NotComputedError("missing_variable", lacking)
+    variables = {n: _bare_variable(n, part[n], declared_missing.get(n, [])) for n in sorted(read)}
+    kept = part
+    for condition in population:
+        kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
+    for rule in drop_rows:
+        gone = _unmeasured(rule, kept, variables)
+        if gone is not None:
+            kept = kept.loc[~gone.to_numpy()]
+    columns = _Columns({}, {})
+    for name in sorted(read):
+        variable = variables[name]
+        columns.series[name] = (
+            _numeric_column(kept[name], variable)
+            if variable.measure in NUMERIC_MEASURES
+            else _categorical_column(kept[name], variable)
+        )
+    for rule in missing_rules:
+        coded = columns.numeric(rule.variable).isin(rule.codes)
+        columns.series[rule.variable] = columns.series[rule.variable].mask(coded)
+    for step in steps:
+        if lacking := tuple(n for n in step.variables if n not in columns.series):
+            raise NotComputedError("missing_variable", lacking)
+        _apply(step, columns, {})
+    empty = {name: int(columns.series[name].isna().sum()) for name in sorted(made)}
+    frame = pd.DataFrame(columns.series, index=kept.index)
+    absent = frame[list(dict.fromkeys(complete_on))].isna().any(axis=1) if complete_on else None
+    if absent is not None:
+        frame = frame.loc[~absent.to_numpy()]
+    return frame[list(dict.fromkeys(keep))].reset_index(drop=True), empty
 
 
 # -- the analysis -------------------------------------------------------------------------------
@@ -517,7 +641,7 @@ def build_analysis(
     ) | _scored_outcome(row, variables)
     for name in sorted(needed):
         if name not in variables or name not in kept.columns:
-            raise NotComputedError("missing_variable")
+            raise NotComputedError("missing_variable", (name,))
         variable = variables[name]
         if variable.type == "date":
             raise NotComputedError("unsupported")
@@ -533,16 +657,42 @@ def build_analysis(
                 if _rated(variable)
                 else card_levels(variable)
             )
+    for rule in row.missing_codes:
+        if rule.variable not in columns.series:
+            continue
+        # a code the researcher read as missing is a missing cell before any transform reads it
+        coded = columns.numeric(rule.variable).isin(rule.codes)
+        columns.series[rule.variable] = columns.series[rule.variable].mask(coded)
+        if steps is not None:
+            shown = ", ".join(number_text(c) for c in rule.codes)
+            steps.append(
+                {
+                    "step": f"read {rule.variable} = {shown} as missing",
+                    "rows": len(kept),
+                    "missing": {rule.variable: int(coded.sum())},
+                }
+            )
     binarized: set[str] = set()
     for transform in row.transforms:
-        if any(n not in columns.series for n in transform.variables):
-            raise NotComputedError("missing_variable")
+        if lacking := tuple(n for n in transform.variables if n not in columns.series):
+            raise NotComputedError("missing_variable", lacking)
         made = _apply(transform, columns, variables)
         if made:
             binarized.add(made)
+        if steps is not None and transform.kind in PAIR_KINDS and transform.into:
+            read = pd.concat([columns.numeric(n) for n in transform.variables], axis=1)
+            gone = read.notna().all(axis=1) & columns.series[transform.into].isna()
+            undefined = int(gone.sum())
+            steps.append(
+                {
+                    "step": f"derive {transform.into} ({transform.kind})",
+                    "rows": len(kept),
+                    "missing": {transform.into: undefined},
+                }
+            )
     names = row_variables(row)
-    if any(n not in columns.series for n in names):
-        raise NotComputedError("missing_variable")
+    if lacking := tuple(n for n in names if n not in columns.series):
+        raise NotComputedError("missing_variable", lacking)
     frame = pd.DataFrame({n: columns.series[n] for n in names})
     missing = {n: int(frame[n].isna().sum()) for n in names}
     if prepared is not None:
@@ -639,7 +789,7 @@ def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variab
     variable, ``unsupported`` for a date variable."""
     name = condition.variable
     if name not in variables or name not in kept.columns:
-        raise NotComputedError("missing_variable")
+        raise NotComputedError("missing_variable", (name,))
     variable = variables[name]
     if variable.type == "date":
         raise NotComputedError("unsupported")
@@ -676,7 +826,7 @@ def _design_columns(
         if name is None:
             continue
         if name not in variables or name not in kept.columns:
-            raise NotComputedError("missing_variable")
+            raise NotComputedError("missing_variable", (name,))
         variable = variables[name]
         if slot == "weight":
             if variable.measure not in NUMERIC_MEASURES:

@@ -11,10 +11,11 @@ import dataclasses
 import json
 import logging
 import random
+import re
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -45,6 +46,8 @@ class LLMConfig(BaseModel):
     #: None: no ``temperature`` is sent (gpt-5 and o-series reject any value but 1).
     temperature: float | None = None
     max_tokens: int = Field(default=4096, gt=0)
+    #: Sent to reasoning models only; None sends none (the provider's own default applies).
+    reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
     #: ``timeout_sec``.
     deadline_sec: float | None = Field(default=None, gt=0)
@@ -62,7 +65,14 @@ class ConfigError(ValueError):
     pass
 
 
-_MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens", "deadline_sec")
+_MODEL_OVERRIDES = (
+    "timeout_sec",
+    "max_retries",
+    "temperature",
+    "max_tokens",
+    "deadline_sec",
+    "reasoning_effort",
+)
 
 
 def llm_config_from(model: ModelConfig, base: LLMConfig) -> LLMConfig:
@@ -199,27 +209,52 @@ def _parse_sse(text: str) -> dict:
 
 
 # Reasoning models want ``max_completion_tokens`` with room to think; o3/o4-mini reject temperature.
-_REASONING_MODELS = ("o1", "o3", "o4-mini", "gpt-5")
+_REASONING_MODELS = ("o1", "o3", "o4-mini")
 _NO_TEMPERATURE_MODELS = ("o1", "o3", "o4-mini")
 REASONING_MIN_TOKENS = 32768
+_GPT_GENERATION = re.compile(r"gpt-(\d+)")
+
+
+def _is_reasoning(name: str) -> bool:
+    """An o-series model, or a ``gpt-N`` of generation 5 or later (``gpt-6-luna``)."""
+    if name.startswith(_REASONING_MODELS):
+        return True
+    found = _GPT_GENERATION.match(name)
+    return found is not None and int(found.group(1)) >= 5
 
 
 def request_max_tokens(model: str, max_tokens: int) -> int:
     """The reply limit a request to ``model`` really sends (reasoning models get room to think)."""
     name = model.rsplit("/", 1)[-1].lower()
-    if name.startswith(_REASONING_MODELS):
+    if _is_reasoning(name):
         return max(max_tokens, REASONING_MIN_TOKENS)
     return max_tokens
 
 
-def sampling(model: str, temperature: float | None, max_tokens: int) -> dict[str, Any]:
-    """The temperature and token-limit fields the model accepts (a ``provider/`` prefix ignored).
-    ``temperature`` None sends none: the provider's own default applies."""
+def sampling(
+    model: str,
+    temperature: float | None,
+    max_tokens: int,
+    reasoning_effort: str | None = None,
+    *,
+    max_output_tokens: int | None = None,
+) -> dict[str, Any]:
+    """The temperature, token-limit and reasoning-effort fields the model accepts (a
+    ``provider/`` prefix ignored). ``temperature`` None sends none: the provider's own default
+    applies. ``reasoning_effort`` is sent to a reasoning model only; None sends none.
+    ``max_output_tokens`` is an explicit reply limit, including reasoning, with no floor."""
+    if max_output_tokens is not None and max_output_tokens <= 0:
+        raise ValueError("max_output_tokens must be positive")
+    limit = (
+        request_max_tokens(model, max_tokens) if max_output_tokens is None else max_output_tokens
+    )
     name = model.rsplit("/", 1)[-1].lower()
-    if not name.startswith(_REASONING_MODELS):
-        fields: dict[str, Any] = {"max_tokens": max_tokens}
+    if not _is_reasoning(name):
+        fields: dict[str, Any] = {"max_tokens": limit}
     else:
-        fields = {"max_completion_tokens": request_max_tokens(model, max_tokens)}
+        fields = {"max_completion_tokens": limit}
+        if reasoning_effort is not None:
+            fields["reasoning_effort"] = reasoning_effort
         if name.startswith(_NO_TEMPERATURE_MODELS):
             return fields
     if temperature is not None:
@@ -445,6 +480,8 @@ class OpenAIClient:
         record: bool = True,
         response_format: dict | None = None,
         max_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None,
         temperature: float | None = None,
         max_attempts: int | None = None,
         deadline_sec: float | None = None,
@@ -456,7 +493,9 @@ class OpenAIClient:
         attempt (the agent loop does, from ``Reply.attempts`` or the error's ``attempts``).
         The attempts belong to this call, so one client serves concurrent calls.
         ``response_format``, ``max_tokens``, ``temperature`` and ``max_attempts`` override the
-        config for one call. Every error that leaves ``complete`` carries ``attempts``.
+        config for one call. ``max_output_tokens`` sets the exact reply limit, and
+        ``reasoning_effort`` overrides the model's configured effort for one call.
+        Every provider error that leaves ``complete`` carries ``attempts``.
 
         ``deadline_sec`` is the caller's own limit for this call, below the config's deadline, and
         ``deadline_at`` the same limit as a point of ``time.monotonic``, so a caller that waits on
@@ -480,13 +519,16 @@ class OpenAIClient:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        request_max = request_max_tokens(
-            self.cfg.model, self.cfg.max_tokens if max_tokens is None else max_tokens
-        )
         request |= sampling(
             self.cfg.model,
             self.cfg.temperature if temperature is None else temperature,
-            request_max,
+            self.cfg.max_tokens if max_tokens is None else max_tokens,
+            self.cfg.reasoning_effort if reasoning_effort is None else reasoning_effort,
+            max_output_tokens=max_output_tokens,
+        )
+        request_max = (
+            request["max_completion_tokens"] if "max_completion_tokens" in request
+            else request["max_tokens"]
         )
         if response_format is not None:
             request["response_format"] = response_format

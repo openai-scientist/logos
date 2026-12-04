@@ -51,129 +51,123 @@ def test_a_column_the_researcher_said_the_exposure_changed_is_refused_whatever_t
     assert ws.get(state.ADJUSTMENT) is None
 
 
-def _standing_before(tmp_path, column):
-    """A workbench run in which no default, confounder or timeline holds ``column``, and an
-    earlier stage's agent placed it before the exposure on a checked passage while the role it
-    gave it for the pair is cannot tell (it could not say whether the column changes either end);
-    the design is then built again."""
-    from logos_contract.handoff_decisions import (
-        COLUMN_TIME,
-        COVARIATE_ROLE,
-        Decision,
-        RolePart,
-        RoleParts,
-        TimePart,
-        role_of,
-        role_subject,
+def test_a_fork_with_a_later_column_does_not_condition_the_main_cohort(tmp_path):
+    from logos_experiment_design.plan import current_diagnosis, main_program, robustness_forks
+
+    ctx, ws, columns = _open_country(tmp_path, "changed")
+    main = main_program(ws, "H1")
+    diagnosis = current_diagnosis(ws, "H1")
+    result = world.call(
+        ctx,
+        ws,
+        "set_fork",
+        hypothesis_id="H1",
+        name="later_adjustment",
+        covariates=[*main.covariates, *columns],
+        change="Adds the later column to the model.",
+        reason="Checks the result of deliberately conditioning on a later measurement.",
     )
-    from logos_engine.decisions import OBJECT
 
-    from logos_experiment_design.workbench import build
-    from logos_experiment_design.workspace import hypothesis_of
+    assert "error" not in result
+    fork = next(f for f in robustness_forks(ws, "H1") if f["name"] == "later_adjustment")
+    assert set(columns) <= set(fork["program"].covariates)
+    assert result["main_complete_on"] == main.complete_on
+    assert main_program(ws, "H1") == main
+    assert current_diagnosis(ws, "H1") == diagnosis
 
-    hypothesis_set = world.set_dict()
-    for h in hypothesis_set["hypotheses"]:
-        h["confounders"] = []
-    ctx, ws, _ = _built(tmp_path, hypothesis_set=hypothesis_set, drop_default=("H1",))
-    world.open_timeline(ws, column)
-    h1 = hypothesis_of(ws, "H1")
-    passage = "passage:document:codebook.pdf"
-    no, unsure = RolePart(answer="no", sentence="s"), RolePart(answer="cannot_tell", sentence="s")
-    parts = RoleParts(
-        exposure_changes_it=no,
-        outcome_changes_it=no,
-        it_changes_exposure=unsure,
-        it_changes_outcome=unsure,
-        fixed=TimePart(answer="before", sentence="s", source=passage),
+
+def test_a_fork_with_a_column_not_settled_before_the_exposure_reads_its_own_rows(tmp_path):
+    """AISelect is an exposure (recorded alongside it): the main program's rows are not selected
+    on it, and the fork says it reads its own."""
+    from logos_experiment_design.plan import current_diagnosis, main_program, robustness_forks
+
+    ctx, ws, _ = _open_country(tmp_path, "changed")
+    main = main_program(ws, "H1")
+    before = current_diagnosis(ws, "H1")
+    assert before is not None and before["light"]
+    result = world.call(
+        ctx,
+        ws,
+        "set_fork",
+        hypothesis_id="H1",
+        name="different_adjustment",
+        covariates=[*main.covariates[:-1], "AISelect"],
+        change="Trades an adjustment column for AI selection.",
+        reason="Compares the two adjustment sets.",
     )
-    at = "2026-01-01T00:00:00Z"
-    held = [
-        Decision(
-            id=f"column_time:{column}#1",
-            kind=COLUMN_TIME,
-            subject=column,
-            value="before",
-            by="agent",
-            reason=f"{column}: recorded at the first contact.",
-            evidence_refs=[passage],
-            status="standing",
-            stage="dataset",
-            at=at,
-        ),
-        Decision(
-            id=f"covariate_role:{role_subject(h1['exposure'][0], h1['outcome'][0], column)}#1",
-            kind=COVARIATE_ROLE,
-            subject=role_subject(h1["exposure"][0], h1["outcome"][0], column),
-            value=role_of(parts),
-            by="agent",
-            reason="the parts",
-            status="proposed",
-            stage="hypothesis",
-            at=at,
-            parts=parts,
-        ),
-    ]
-    assert role_of(parts) == "cannot_tell"
-    records = [*(ws.get(OBJECT) or []), *(d.model_dump(mode="json") for d in held)]
-    ws.put(OBJECT, records, state.Actor.code)
-    with bound_workspace(ws):
-        build.rebuild(ctx, ws, h1)
-    return ctx, ws, [column]
+
+    assert "error" not in result
+    assert "AISelect" not in result["main_complete_on"]
+    assert "AISelect" not in main_program(ws, "H1").complete_on
+    fork = next(f for f in robustness_forks(ws, "H1") if f["name"] == "different_adjustment")
+    assert "AISelect" in fork["own_rows"]
+    # the main program is the same, so the lock evidence is too
+    assert current_diagnosis(ws, "H1")["program_sha256"] == before["program_sha256"]
+    assert world.lock(ctx, ws)["ok"]
 
 
-@pytest.mark.parametrize(
-    ("change", "enters"),
-    [
-        # a common cause in parts is a proposal the researcher has not confirmed: it stays out
-        ({}, False),
-        ({"fixed": {"answer": "cannot_tell", "sentence": REASON}}, False),
-        ({"contested": True}, False),
-        # positive control: fixed before the exposure on a checked passage, its role cannot tell:
-        # the exploration rows relate it to both ends, so it enters as a stated premise, and the
-        # design without it stays a locked comparison
-        ({"standing": "WorkExp"}, True),
-    ],
-)
-def test_an_agents_parts_alone_never_place_a_column_in_the_main_program(tmp_path, change, enters):
-    from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, role_subject
+@pytest.mark.parametrize("agent_set", [True, False])
+def test_the_agents_set_is_the_main_set_and_only_what_it_chose_becomes_the_researchers(
+    tmp_path, agent_set
+):
+    """S4: a column nobody ordered enters on the agent's reason and its order stays the agent's,
+    stated in the plan as unconfirmed; approving the plan makes the agent's set the researcher's
+    decision, and never turns code's default into one (positive control: the agent's set does)."""
+    from logos_contract.handoff_decisions import ADJUSTMENT_SET, COLUMN_TIME, in_force
 
+    from logos_experiment_design import ledger
+    from logos_experiment_design.plan import assemble
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, columns = _open_country(tmp_path, "")
+    if agent_set:
+        send = {
+            "hypothesis_id": "H1",
+            "covariates": columns,
+            "reason": "Country is a common cause.",
+        }
+        assert "error" not in world.call(ctx, ws, "set_adjustment", **send)
+        assert mapping(ws, "programs")["H1"]["covariates"] == columns
+        order = in_force(ledger.records(ws), COLUMN_TIME, "Country")
+        assert (order.by, order.status) == ("agent", "proposed")
+        entry = assemble(ws).robustness["H1"]
+        assert "Country" in entry["timing_agent_order"]
+        assert entry["timing_agent_order"]["Country"]
+    with world.researcher_gate(ws, "lock"):  # the lock is the researcher's approval
+        ledger.approve_adjustments(ws)
+    held = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1")
+    assert (held.by, held.status) == (
+        ("researcher", "confirmed") if agent_set else ("code", "proposed")
+    )
+
+
+def test_a_stored_timing_line_stops_naming_a_column_the_researcher_placed_since(tmp_path):
+    """One owner for the timing: the researcher's records. A line stored when the question was asked
+    is read through them, so the plan never says a placed column is unconfirmed (positive control:
+    the line stands until they place it)."""
     from logos_experiment_design import ledger, timing
-    from logos_experiment_design.workspace import hypothesis_of, mapping
 
-    if column := change.get("standing"):
-        ctx, ws, columns = _standing_before(tmp_path, column)
-    else:
-        column = "Country"
-        ctx, ws, columns = _open_country(tmp_path, "")
-        parts = {**PARTS, **{k: v for k, v in change.items() if k != "contested"}}
-        h1 = hypothesis_of(ws, "H1")
-        if change.get("contested"):
-            ledger.write(
-                ws,
-                kind=COVARIATE_ROLE,
-                subject=role_subject(h1["exposure"][0], h1["outcome"][0], "Country"),
-                value="contested",
-                by="agent",
-                reason="two readings of its parts disagree",
-            )
-        reason = "Country is a common cause."
-        send = {"hypothesis_id": "H1", "covariates": columns, "reason": reason}
-        result = world.call(ctx, ws, "set_adjustment", **send, order_parts={"Country": parts})
-        assert "error" not in result
-    assert (column in mapping(ws, "programs")["H1"]["covariates"]) is enters
-    # S4: the order the main program rests on stays the agent's, never confirmed
-    order = in_force(ledger.records(ws), COLUMN_TIME, column)
-    assert order is None or (order.by, order.status) in {
-        ("agent", "proposed"),
-        ("agent", "standing"),
+    ctx, ws, _ = _built(tmp_path)
+    line = {
+        "kind": "unknown",
+        "column": "Age",
+        "hypotheses": ["H1"],
+        "decision": "",
+        "reason": "stored at the question",
+        "reopen": timing.REOPEN,
     }
+    ws.put(timing.KEY, {**(ws.get(timing.KEY) or {}), "decided_by_code": [line]}, state.Actor.code)
+
+    def named():
+        with bound_workspace(ws):
+            return [x["column"] for x in timing.timing_entry(ws, "H1").get("code_decided", [])]
+
+    assert "Age" in named()
+    with world.researcher_gate(ws, "timing"):
+        ledger.researcher_order(ws, "Age", "before")
+    assert "Age" not in named()
     with bound_workspace(ws):
-        without = [f for f in timing.code_forks(ws, "H1") if column not in f["program"].covariates]
-    if change.get("standing"):
-        # the design without it is a locked comparison of the kind the verdict rule reads
-        assert [f["comparison"] for f in without if f.get("column") == column] == [
-            timing.COLUMN_KIND
-        ]
+        assert timing.timing_entry(ws, "H1")["timing_answers"]["Age"] == "before"
 
 
 def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
@@ -181,6 +175,52 @@ def test_the_lock_tool_needs_the_researchers_sentence(tmp_path):
     result = world.call(ctx, ws, "lock_plan")
     assert result["error"] == TEACH_BACK_MISSING
     assert ws.get("lock") is None
+
+
+@pytest.mark.parametrize(
+    ("found", "locks_first", "stored"),
+    [
+        # S4: a sentence that states something other than the plan is shown, never locked unseen;
+        # approving with the same sentence again keeps it as theirs
+        (["exposure"], False, {"kept_by_researcher": True}),
+        # control: a sentence that matches the plan locks at once
+        ([], True, {"compared": True, "differs": []}),
+        # a comparison that could not run holds nobody back, and the record says it did not run
+        (None, True, {"compared": False}),
+    ],
+)
+def test_a_teach_back_that_differs_from_the_plan_is_shown_before_the_lock(
+    tmp_path, monkeypatch, found, locks_first, stored
+):
+    from types import SimpleNamespace
+
+    from logos_experiment_design.tools import teach_back
+
+    sentence = world.TEACH_BACK
+
+    def compare(ctx, name, **kwargs):
+        if found is None:
+            raise RuntimeError("no model")
+        said = [
+            teach_back._Difference(part=p, quote=sentence, plan="glucose to diabetes")
+            for p in found
+        ]
+        return SimpleNamespace(output=teach_back._Compared(differences=said))
+
+    monkeypatch.setattr(teach_back, "run_call_blocking", compare)
+    ctx, ws, _ = _built(tmp_path, chosen=("H1", "H2"))
+    first = world.lock(ctx, ws)
+    assert ("error" not in first) is locks_first and (ws.get("lock") is not None) is locks_first
+    if not locks_first:
+        assert ws.get("teach_back") is None  # nothing is stored as locked
+        assert world.lock(ctx, ws)["ok"]
+    kept = ws.get("teach_back")
+    assert kept["text"] == sentence
+    assert {k: kept.get(k) for k in stored} == stored
+    assert len(kept.get("differs") or []) == len(found or [])
+    # the plan states a sentence nobody set against it; one that was compared leaves no such gap
+    unread = [g for g in state.gaps_of(ws) if g["kind"] == "teach_back_not_compared"]
+    assert bool(unread) is (found is None)
 
 
 def test_a_lock_that_no_longer_matches_the_plan_can_be_asked_again(tmp_path):
@@ -223,6 +263,7 @@ def _said(tmp_path, role, placed):
     h1 = hypothesis_of(ws, "H1")
     pair = role_subject(h1["exposure"][0], h1["outcome"][0], "Country")
     said = {"by": "researcher", "evidence_refs": ["said:said:8806eccac99c"], "status": "confirmed"}
+    said["answer_ref"] = "quote:said:8806eccac99c"
     said |= {"stage": "hypothesis", "at": "2026-11-22", "reason": "các cột này có trước"}
     held = []
     if role:
@@ -416,6 +457,7 @@ def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_r
         "status": "confirmed",
         "stage": "experiment_design",
         "at": "2026-11-18T10:00:00",
+        "answer_ref": "gate:run-earlier-0001:adjustment",
         "evidence_refs": [
             "carried:run-earlier-0001:rec-adj",
             *ledger.pair_ref(hypothesis_of(ws, "H1")),
@@ -453,3 +495,199 @@ def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_r
     assert ws.get(state.ADJUSTMENT) is None
     forks = {f["name"]: f for f in mapping(ws, "robustness")["H1"]["forks"]}
     assert forks["agent_adjustment"]["program"]["covariates"] == default
+
+
+def test_a_common_cause_an_agent_recorded_and_the_set_leaves_out_is_a_decision_and_a_limit(
+    tmp_path,
+):
+    """S6: a recorded common cause the set leaves out holds a decision with its reason and reaches
+    the plan as an open limit; code never adds the column (positive control: the set that holds
+    it states no such limit)."""
+    from logos_contract.handoff_decisions import (
+        ADJUSTMENT_SET,
+        COVARIATE_ROLE,
+        Decision,
+        in_force,
+        role_subject,
+    )
+    from logos_engine.decisions import OBJECT
+
+    from logos_experiment_design import ledger
+    from logos_experiment_design.plan import assemble
+    from logos_experiment_design.workspace import hypothesis_of, mapping
+
+    ctx, ws = _said(tmp_path, None, "hypothesis")
+    h1 = hypothesis_of(ws, "H1")
+    subject = role_subject(h1["exposure"][0], h1["outcome"][0], "Country")
+    role = Decision(
+        id=f"covariate_role:{subject}#1",
+        kind=COVARIATE_ROLE,
+        subject=subject,
+        value="common_cause",
+        by="agent",
+        status="standing",
+        stage="experiment_design",
+        at="2026-11-22",
+        reason="Country is fixed before the exposure",
+    )
+    ws.put(OBJECT, [*(ws.get(OBJECT) or []), role.model_dump(mode="json")], state.Actor.code)
+    held = mapping(ws, "programs")["H1"]["covariates"]
+    others = [c for c in held if c != "Country"]
+    send = {"hypothesis_id": "H1", "reason": "The set the agent argues for, without Country."}
+
+    def limits():
+        return [g["field"] for g in assemble(ws).open_gaps if g["kind"] == "common_cause_left_out"]
+
+    result = world.call(ctx, ws, "set_adjustment", covariates=others, **send)
+
+    assert "error" not in result and "Country" in result["common_cause_left_out"]
+    assert "Country" not in mapping(ws, "programs")["H1"]["covariates"]
+    decision = in_force(ledger.records(ws), ADJUSTMENT_SET, "H1:Country")
+    assert (decision.by, decision.value) == ("agent", "left_out") and decision.reason
+    assert limits() == ["H1.Country"]
+    assert "error" not in world.call(ctx, ws, "set_adjustment", covariates=held, **send)
+    assert limits() == []
+
+
+def test_a_rival_has_a_locked_design_with_its_predictions_or_the_agents_reason_or_no_test(tmp_path):
+    """The wire shape of what the plan holds for each rival (the execution stage reads it): the
+    design the agent made is a program the lock pins, sealed as a rival test beside what each
+    explanation predicts; a reason that the table cannot tell the rival is carried as the agent's;
+    a rival with neither carries no test (positive control for the absence)."""
+    from logos_experiment_design.plan import assemble, plan_program_hashes
+    from logos_experiment_design.tools import design_tools
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, _ = _built(tmp_path)
+
+    def fork(send):
+        held = next(t for t in design_tools() if t.tool.name == "set_fork")
+        with bound_workspace(ws):
+            return held.tool.run(ctx, held.tool.args(**send))
+
+    rivals = [
+        {
+            "statement": "paid acts through Country",
+            "kind": "mediator",
+            "columns": ["Country"],
+            "distinguishable": True,
+        },
+        {"statement": "one site filled the table", "kind": "selection", "columns": []},
+        {"statement": "a third cause not in the table", "kind": "confounder", "columns": []},
+        {"statement": "another cause not in the table", "kind": "confounder", "columns": []},
+    ]
+    found = [dict(h) for h in ws.get("hypotheses")]
+    found[0]["inquiry"] = {**(found[0].get("inquiry") or {}), "rivals": rivals}
+    ws.put("hypotheses", found, state.Actor.code)
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workspace import hypothesis_of
+
+    with bound_workspace(ws):
+        build.rebuild(ctx, ws, hypothesis_of(ws, "H1"))
+
+    def unanswered():
+        return sorted(g["field"] for g in state.gaps_of(ws) if g["kind"] == "rival_without_column")
+
+    def untested():
+        return sorted(g["field"] for g in state.gaps_of(ws) if g["kind"] == "rival_not_tested")
+
+    assert unanswered() == ["H1.rival2", "H1.rival3", "H1.rival4"]
+    assert untested() == ["H1.rival1"]
+    main = mapping(ws, "programs")["H1"]["covariates"]
+    design = {
+        "hypothesis_id": "H1",
+        "name": "through_country",
+        "change": "takes Country out of the adjustment",
+        "covariates": [c for c in main if c != "Country"],
+        "reason": "Shows whether the estimate moves when Country is not held fixed.",
+        "rival": "Paid acts through Country",
+        "predicts_hypothesis": "The estimate stays close to the planned one.",
+        "predicts_rival": "The estimate shrinks toward zero.",
+    }
+    overlapping = {
+        "unit": "points",
+        "hypothesis": {"expected": 1.0, "low": 0.5},
+        "rival": {"expected": 0.0, "low": -1.0, "high": 1.0},
+    }
+    refused = [
+        {**design, "contrast": overlapping},
+        {**design, "rival": "something else"},
+        {**design, "predicts_rival": ""},
+        {"hypothesis_id": "H1", "rival": "one site filled the table", "no_test_reason": "no"},
+    ]
+    for send in refused:
+        assert "error" in fork(send)
+    assert ws.get(state.FORKS) is None and ws.get("rival_untested") is None
+
+    about_country = "The table does not establish whether country precedes pay."
+    assert "error" not in fork(
+        {"hypothesis_id": "H1", "rival": design["rival"], "no_test_reason": about_country}
+    )
+    assert "error" in fork({**design, "contrast": overlapping})
+    assert assemble(ws).hypotheses[0]["rivals"][0]["test"] == {"none": about_country}
+
+    distinct = {
+        "unit": "points",
+        "hypothesis": {"expected": 1.0, "low": 0.5},
+        "rival": {"expected": 0.0, "low": -0.25, "high": 0.25},
+    }
+    told_contrast = fork({**design, "contrast": distinct})
+    assert "error" not in told_contrast
+    assert assemble(ws).hypotheses[0]["rivals"][0]["test"]["contrast"]["unit"] == "points"
+    held = mapping(ws, "robustness")["H1"]["forks"][0]["rival"]["contrast"]
+    assert held["rows"] == "confirmation" and held["rival"]["high"] == 0.25
+    assert 0.5 < held["discrimination"]["power"] <= 1.0
+    assert "error" not in fork(design)
+    assert untested() == []
+    said = "Rows of one table hold no column for the site that filled it."
+    send = {"hypothesis_id": "H1", "rival": "one site filled the table", "no_test_reason": said}
+    assert "error" not in fork(send)
+    # a second rival answered by the same computation under another name keeps its own words
+    again = {
+        **design,
+        "name": "same_again",
+        "rival": "a third cause not in the table",
+        "predicts_hypothesis": "The estimate does not depend on the cause.",
+        "predicts_rival": "The estimate moves once the cause is proxied.",
+        "purpose": "reported_only",
+    }
+    told = fork(again)
+    assert "error" not in told and "purpose_set_by_code" in told
+    assert unanswered() == ["H1.rival4"]
+
+    plan = assemble(ws)
+    held = {r["statement"]: r.get("test") for r in plan.hypotheses[0]["rivals"]}
+    fork = next(
+        f
+        for f in plan.robustness["H1"]["forks"]
+        if "through_country" in (f["name"], *f.get("also", []))
+    )
+    assert {r["statement"] for r in fork["rivals"]} == {
+        "paid acts through Country",
+        "a third cause not in the table",
+    }
+    assert fork["rival"] == fork["rivals"][0]
+    assert (
+        held["a third cause not in the table"]["experiment_id"] == fork["program"]["experiment_id"]
+    )
+    assert held["a third cause not in the table"]["predicts"]["rival"] == again["predicts_rival"]
+    assert held["paid acts through Country"] == {
+        "fork": fork["name"],
+        "experiment_id": fork["program"]["experiment_id"],
+        "predicts": {
+            "hypothesis": design["predicts_hypothesis"],
+            "rival": design["predicts_rival"],
+        },
+    }
+    assert (fork["purpose"], fork["purpose_by"]) == ("rival_test", "agent")
+    assert fork["reason"] == design["reason"]
+    assert held["one site filled the table"] == {"none": said}
+    assert "test" not in next(
+        r for r in plan.hypotheses[0]["rivals"] if r["statement"].startswith("another")
+    )
+    from logos_analysis.program import program_sha256
+    from logos_contract.artifacts import IndexedExperiment
+
+    assert program_sha256(IndexedExperiment.model_validate(fork["program"])) in (
+        plan_program_hashes(plan)
+    )

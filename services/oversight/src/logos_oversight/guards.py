@@ -16,6 +16,7 @@ from logos_contract import (
     IntentKind,
     NextStepProposal,
     NoteDraft,
+    ObligationCheck,
     PIDecision,
 )
 from logos_contract.case import ITEM_MAX, MAX_OPEN_QUESTIONS
@@ -119,6 +120,18 @@ def _check_notebook(raw: Any, already: int, facts: PiFacts | None = None) -> lis
     return notes
 
 
+def _readable_checks(raw: Any) -> list[dict[str, Any]]:
+    """The obligation checks that read as one: a malformed check is dropped, never the decision,
+    and the obligation it named stays open."""
+    kept = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            kept.append(ObligationCheck.model_validate(item).model_dump())
+        except ValidationError:
+            continue
+    return kept
+
+
 async def check(
     raw: dict[str, Any],
     req: ConsultationRequest,
@@ -137,7 +150,11 @@ async def check(
         names = ", ".join(a.action for a in req.allowed)
         raise GuardError(f"action {action!r} is not allowed; choose one of: {names}")
 
-    data: dict[str, Any] = {"action": action, "note": decision_raw.get("note")}
+    data: dict[str, Any] = {
+        "action": action,
+        "note": decision_raw.get("note"),
+        "obligation_checks": _readable_checks(decision_raw.get("obligation_checks")),
+    }
     if action == "accept":
         selection = decision_raw.get("selection") or {}
         if allowed.selection_key:
@@ -249,7 +266,7 @@ async def check(
         _check_close(req, data["note"] or "")
         if sources:
             _check_close_sources(data["note"] or "", facts)
-        claims =await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
+        claims = await _check_claims(decision_raw.get("claims"), ws, req.situation.stage_key)
 
     return Draft(
         decision=decision,

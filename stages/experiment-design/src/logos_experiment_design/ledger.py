@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from itertools import product
 from typing import Any
 
+from logos_analysis.code_reading import read_code
 from logos_analysis.rivals import LOWERS_KIND, is_unmeasured
 from logos_contract import EXPERIMENT_DESIGN_DECISIONS
 from logos_contract.artifacts import carried_from
@@ -22,6 +23,7 @@ from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
     ASSIGNMENT_BY_MEASURED,
+    CHOSEN_EXPLORATION_ONLY,
     CODE_ADDED_SUFFIX,
     COLUMN_TIME,
     COVARIATE_ROLE,
@@ -34,6 +36,7 @@ from logos_contract.handoff_decisions import (
     TIME_TIERS,
     UNMEASURED_CAUSE,
     Decision,
+    LedgerEntry,
     RoleParts,
     code_added_subject,
     in_force,
@@ -45,6 +48,7 @@ from logos_engine.context import RunContext
 from logos_engine.decisions import (
     OBJECT,
     DecisionRefused,
+    citing_the_running_answer,
     note,
     of_workspace,
     part_source_problems,
@@ -55,11 +59,14 @@ from logos_engine.decisions import (
 from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
+from logos_experiment_design import chosen as selected
 from logos_experiment_design.workspace import (
     dataset_timeline,
+    dated_before,
     hypotheses_of,
     hypothesis_of,
     mapping,
+    timeline_of,
     variables_of,
 )
 
@@ -67,7 +74,7 @@ logger = logging.getLogger("logos_experiment_design.ledger")
 
 STAGE = "experiment_design"
 #: The records of a design a researcher may object to, by kind, each on the hypothesis.
-PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN)
+PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN, "analysis", "estimand")
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
@@ -88,6 +95,7 @@ CODE_SET = (
 #: An order (``column_time``) is about one exposure, so it is taken only for the exposures of this
 #: run's hypotheses (``earlier_orders``).
 CARRIED_KINDS = (
+    CHOSEN_EXPLORATION_ONLY,
     MARGIN,
     STUDENT_FORECAST,
     EXPOSURE_FORM,
@@ -159,6 +167,13 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
     return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
 
 
+def earlier_entries(ctx: RunContext) -> list[LedgerEntry]:
+    """The agent's forks and rival judgements of the earlier tries of this stage in the run, as the
+    Platform keeps them; empty without views. Context only: none is applied to the workspace."""
+    views = load_views(ctx)
+    return list(views.earlier_entries) if views is not None else []
+
+
 def objected(ws: Workspace, kind: str, subject: str) -> bool:
     """Whether the researcher objected, at the lock question, to the record of ``kind`` on
     ``subject``, and the part is not chosen again yet."""
@@ -175,9 +190,11 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
     refused it and the stronger record stays in force. A record of the researcher is published at
     once (``publish``): an answer is durable the moment it is given."""
     try:
-        found = note(ws, stage=STAGE, **fields)
+        found = note(ws, stage=STAGE, **citing_the_running_answer(ws, fields))
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
+        # the stage review lists it: a stronger record stays in force, and the reader sees why
+        ws.note_decided(f"Not recorded: {fields.get('kind')} of {fields.get('subject')}: {exc}")
         return None
     if fields.get("by") == "researcher":
         publish(ws)
@@ -258,13 +275,14 @@ def settle_objection(ws: Workspace, kind: str, subject: str) -> None:
             ws.put(OBJECTIONS, kept, Actor.code)
 
 
-def statement_frame(ws: Workspace) -> statements.Frame | None:
+def statement_frame(ws: Workspace) -> statements.Frame:
     """What the researcher's own words may settle at a question of this stage: the order of a
     column, the role of a third column, a cause of both that no column measures and a margin, on
-    the columns of the table and the selected hypotheses."""
+    the columns of the table and the selected hypotheses. With no hypothesis the words are read
+    only for what the researcher says they have already seen."""
     hypotheses = hypotheses_of(ws)
     if not hypotheses:
-        return None
+        return statements.declarations_frame(STAGE)
     pairs = list(
         dict.fromkeys((e, o) for h in hypotheses for e in h["exposure"] for o in h["outcome"])
     )
@@ -277,7 +295,7 @@ def statement_frame(ws: Workspace) -> statements.Frame | None:
             for h in hypotheses
             if len(h["exposure"]) == len(h["outcome"]) == 1
         },
-        facts=lambda column: order_facts(ws, list(dict.fromkeys(e for e, _ in pairs)), column),
+        facts=lambda column: order_facts(ws, column),
         recorded=_margins_recorded,
     )
 
@@ -290,21 +308,14 @@ def _margins_recorded(ctx: Any, ws: Workspace, written: Sequence[Any]) -> None:
         margin.sync(ctx, ws, hid)
 
 
-def order_facts(ws: Workspace, exposures: Sequence[str], column: str) -> list[str]:
+def order_facts(ws: Workspace, column: str) -> list[str]:
     """What the dataset stage recorded that bears on when ``column`` was fixed against the
-    ``exposures``: one cross-section, the same questionnaire as an exposure, a timeline that holds
-    it as concurrent. Each is a reason the table cannot show which came first."""
+    exposures: one cross-section, a timeline that holds it as concurrent. Each is a reason the
+    table cannot show which came first."""
     sources = [s.get("attributes") or {} for s in (ws.get("snapshot") or {}).get("sources") or []]
     found = []
     if any(a.get("design") == "cross_section" for a in sources):
         found.append("the table is one cross-section: each column was recorded once")
-    for e in exposures:
-        if any(
-            column in (g.get("columns") or []) and e in (g.get("columns") or [])
-            for a in sources
-            for g in a.get("measurement_groups") or []
-        ):
-            found.append(f"{column} and {e} were recorded in the same questionnaire")
     claim = dataset_timeline(ws).columns.get(column)
     if claim is not None and claim.value == "concurrent":
         found.append(f"the dataset timeline holds {column} as recorded at the same time")
@@ -464,11 +475,6 @@ def standing_orders(ws: Workspace, hid: str) -> dict[str, str]:
     return found
 
 
-#: The roles a column may hold to enter the main program on an agent's parts: a common cause,
-#: or a column that changes neither end through the other (it may change the outcome alone).
-ADMITTED_ROLES = ("common_cause", "not_a_cause")
-
-
 def _roles(ws: Workspace, hid: str, column: str) -> list[Decision]:
     """The role in force of ``column`` for each pair of ``hid``."""
     held = records(ws)
@@ -481,40 +487,19 @@ def _roles(ws: Workspace, hid: str, column: str) -> list[Decision]:
     ]
 
 
-def role_problem(ws: Workspace, hid: str, column: str) -> str | None:
-    """Why ``column`` may not enter the main program of ``hid`` on an agent's word, whose order
-    with the exposure nobody ruled; None when it may. It may when an agent stated its role in
-    parts for every pair, no part is ``cannot_tell``, the parts give a common cause or a column
-    that changes neither end through the other, and neither a second reading nor the exploration
-    rows contest the role (``logos_analysis.finding.contested``). A researcher's role decides by
-    its value. The order stays the agent's proposal either way."""
-    from logos_analysis.finding import contested  # noqa: PLC0415
-
-    hypothesis = hypothesis_of(ws, hid) or {}
-    exposure, outcome = hypothesis.get("exposure") or [], hypothesis.get("outcome") or []
-    roles = _roles(ws, hid, column)
-    if not roles or len(roles) < len(exposure) * len(outcome):
-        return "no agent stated its role in parts"
-    if all(r.by == "researcher" for r in roles):
-        bad = [r.value for r in roles if r.value not in ADMITTED_ROLES]
-        return f"the researcher gave it the role {bad[0]}" if bad else None
-    if contested(records(ws), exposure, outcome, column):
-        return "its role is contested by a second reading or by the exploration rows"
-    for role in roles:
-        if role.parts is None:
-            return "no agent stated its role in parts"
-        if unsure := [k for k in ROLE_PARTS if getattr(role.parts, k).answer == "cannot_tell"]:
-            return f"its part {unsure[0]} is cannot tell"
-        if role.value not in ADMITTED_ROLES:
-            return f"its parts make it a {str(role.value).replace('_', ' ')}"
-    return None
+#: What an agent's role confounder is called while nobody confirmed that the column came before the
+#: exposure: the data cannot tell such a column from a mediator or a collider.
+PROPOSED_CONFOUNDER = "proposed confounder (timing not confirmed)"
 
 
-def researcher_admits(ws: Workspace, hid: str, column: str) -> bool:
-    """Whether the researcher's own role for ``column`` on every pair of ``hid`` admits it to the
-    main program (``role_problem``); an agent's role never does."""
-    roles = _roles(ws, hid, column)
-    return all(r.by == "researcher" for r in roles) and role_problem(ws, hid, column) is None
+def role_words(ws: Workspace, hid: str, column: str, role: str) -> str:
+    """The role of ``column`` as the plan says it: ``confounder`` stands only when the timeline,
+    with the researcher's answers, places the column before the exposure, or the researcher called
+    it a common cause; otherwise the agent's confounder is a proposed one."""
+    if role != "confounder" or column in common_causes_of(ws, hid):
+        return role
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    return role if dated_before(timeline_of(ws), column, exposure) else PROPOSED_CONFOUNDER
 
 
 def common_causes_of(ws: Workspace, hid: str) -> list[str]:
@@ -654,6 +639,59 @@ def left_out_by_researcher(ws: Workspace, hid: str) -> dict[str, Decision]:
     return found
 
 
+def recorded_common_causes(ws: Workspace, hid: str) -> list[str]:
+    """The columns of the table that any record in force (the researcher's or an agent's) calls a
+    common cause of a pair of ``hid``, in dictionary order."""
+    hypothesis = hypothesis_of(ws, hid) or {}
+    ends = {*(hypothesis.get("exposure") or []), *(hypothesis.get("outcome") or [])}
+    return [
+        column
+        for column in variables_of(ws)
+        if column not in ends and any(r.value == "common_cause" for r in _roles(ws, hid, column))
+    ]
+
+
+def left_out_causes(ws: Workspace, hid: str, adjusted: Sequence[str]) -> dict[str, str]:
+    """Each recorded common cause of ``hid`` that the set ``adjusted`` leaves out, with the reason
+    it was left out: the decision recorded on the column (the researcher's or the agent's), else
+    the reason the agent gave for the column's role when it chose the set; empty when none was
+    given. Code never adds the column: the set is the agent's or the researcher's to choose."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    held = records(ws)
+    roles = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("roles") or {}
+    found = {}
+    for column in recorded_common_causes(ws, hid):
+        if column in adjusted:
+            continue
+        decision = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        said = decision.reason if decision is not None and decision.value == LEFT_OUT else ""
+        found[column] = (said or (roles.get(column) or {}).get("reason") or "").strip()
+    return found
+
+
+def record_left_out(ws: Workspace, hid: str, adjusted: Sequence[str], by: str) -> list[str]:
+    """Write, for each recorded common cause the set leaves out, a decision on the column with the
+    reason given for it, as ``by`` (the one who chose the set); a decision the researcher already
+    holds on the column stays. The columns written."""
+    held = records(ws)
+    written = []
+    for column, reason in left_out_causes(ws, hid, adjusted).items():
+        current = in_force(held, ADJUSTMENT_SET, left_out_subject(hid, column))
+        if not reason or (current is not None and current.value == LEFT_OUT):
+            continue
+        if write(
+            ws,
+            kind=ADJUSTMENT_SET,
+            subject=left_out_subject(hid, column),
+            value=LEFT_OUT,
+            by=by,
+            reason=reason,
+        ):
+            written.append(column)
+    return written
+
+
 def bears_on_both(ws: Workspace, hid: str, column: str) -> bool:
     """Whether an agent's judgment of ``column`` leaves its order with the exposure a premise of
     the claim: its role is contested or ``cannot_tell``, or its parts tie it to both ends, each
@@ -683,6 +721,16 @@ def researcher_tier(ws: Workspace, column: str) -> str | None:
     return "before" if tier.value == "before" else "after"
 
 
+def margin_state(ws: Workspace, hid: str) -> str:
+    """What the margin record in force of ``hid`` says about the question: ``stated`` for a
+    positive number of the researcher, ``asked_none`` when the researcher answered and gave none,
+    ``not_asked`` when no answer of theirs stands (no record, or the agent's)."""
+    found = in_force(records(ws), MARGIN, hid)
+    if found is None or found.by != "researcher":
+        return "not_asked"
+    return "stated" if researcher_margin(ws, hid) is not None else "asked_none"
+
+
 def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
     """The margin record in force of ``hid`` when it is the researcher's and states a positive
     number, in the units of the question that asked it; else None."""
@@ -699,7 +747,14 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
 
 
 def researcher_order(
-    ws: Workspace, column: str, word: str, reason: str = "", refs: Sequence[str] = ()
+    ws: Workspace,
+    column: str,
+    word: str,
+    reason: str = "",
+    refs: Sequence[str] = (),
+    answer_ref: str = "",
+    said: str = "",
+    answer: Any | None = None,
 ) -> None:
     """The researcher's word on the order of ``column`` with the exposure, as its tier. Their
     ``unknown`` is kept as their "cannot tell" (``CANNOT_TELL``): it places nothing, so the order
@@ -715,6 +770,10 @@ def researcher_order(
         by="researcher",
         reason=reason or "the researcher's answer on when the column was recorded",
         evidence_refs=refs,
+        # an earlier answer used again rests on the answer it was given at (``answer_ref``, and
+        # their words ``said``); without it the record is refused as theirs. A new one is the
+        # answer running now.
+        **({"answer_ref": answer_ref or refs[0], "said": said, "answer": answer} if refs else {}),
     )
 
 
@@ -844,6 +903,7 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid))
     _family(ws, hid, program)
     _margin(ws, hid)
+    _anchors(ws, hid, program)
 
 
 def approved_set(ws: Workspace, hid: str) -> list[str] | None:
@@ -871,11 +931,58 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
     return [str(c) for c in dict.fromkeys([*found.value, *extra]) if c in known]
 
 
+#: The fields of the estimand a finding about the estimated quantity bears on.
+_ESTIMAND_FIELDS = ("population", "exposure", "outcome", "summary_measure", "effect_measure")
+
+
+def _anchors(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
+    """The records ``analysis:<hid>`` (the program and the contrast it computes) and
+    ``estimand:<hid>`` (the quantity it estimates), so a review finding about either has a record
+    to bear on and reads ``changed`` once the program or the estimand is replaced."""
+    from logos_contract.artifacts import IndexedExperiment  # noqa: PLC0415
+
+    from logos_experiment_design import programs  # noqa: PLC0415
+
+    sha = programs.sha(IndexedExperiment.model_validate(program))
+    _part(
+        ws,
+        "analysis",
+        hid,
+        {"program_sha256": sha[:12], "contrast": _form_words(program)},
+        "code",
+        "the program this hypothesis is tested with and the contrast it computes",
+    )
+    estimand = mapping(ws, "estimands").get(hid)
+    if estimand:
+        value = {k: estimand[k] for k in _ESTIMAND_FIELDS if estimand.get(k)}
+        _part(ws, "estimand", hid, value, "code", "the quantity the plan estimates")
+    for node in selected.findings_for(ws, hid, include_exploratory=True):
+        method = node.get("method") or {}
+        if method.get("approach") != selected.CODE:
+            continue
+        code = method.get("code") or ""
+        aid = selected.analysis_id(hid, node["node_id"])
+        _part(
+            ws,
+            "analysis",
+            aid,
+            {
+                "node_id": node["node_id"],
+                "code_sha256": selected.code_digest(code),
+                "returns": read_code(code),
+            },
+            "code",
+            "the code and returned quantity of the chosen finding",
+        )
+
+
 def approve_adjustments(ws: Workspace) -> None:
     """The researcher approved the plan: the columns of the main set of each hypothesis that the
     agent chose, with its role and reason for each in its words, are their decision. A column
     code added (a rival, a named confounder, a grounded column) is code's, recorded apart and
-    resting on theirs. The record is published and a later run on the same file takes it."""
+    resting on theirs. The record is published and a later run on the same file takes it. A
+    hypothesis the agent chose no set for keeps code's default as code's record: it is read again
+    from the researcher's later timing, so approving the plan never pins it as theirs."""
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     chosen = ws.get(state.ADJUSTMENT) or {}
@@ -885,17 +992,21 @@ def approve_adjustments(ws: Workspace) -> None:
             continue
         covariates = sorted(program.get("covariates") or [])
         agent = chosen.get(h["id"])
-        # with no set of the agent, the plan as shown is the researcher's to approve whole
-        added = [c for c in covariates if agent is not None and c not in agent["covariates"]]
+        if agent is None:
+            continue
+        added = [c for c in covariates if c not in agent["covariates"]]
         approved = [c for c in covariates if c not in added]
-        roles = (agent or {}).get("roles") or {}
-        said = "; ".join(f"{c} {g['role']}: {g['reason']}" for c, g in roles.items())
+        roles = agent.get("roles") or {}
+        said = "; ".join(
+            f"{c} {role_words(ws, h['id'], c, g['role'])}: {g['reason']}" for c, g in roles.items()
+        )
         found = write(
             ws,
             kind=ADJUSTMENT_SET,
             subject=h["id"],
             value=approved,
             by="researcher",
+            proposed_by="agent",
             reason="the main set approved with the plan" + (f". Roles: {said}" if said else ""),
             evidence_refs=pair_ref(h),
         )
@@ -914,6 +1025,29 @@ def approve_adjustments(ws: Workspace) -> None:
             publish(ws)
 
 
+def approve_floor_rules(ws: Workspace) -> None:
+    """The researcher locked a plan that shows each floor rule and each missing-code rule code drew
+    from their data-step answer: their approval is a record of its own, beside code's, with the
+    same value."""
+    held = records(ws)
+    for subject in dict.fromkeys(r.subject for r in held if r.kind == ROWS_KEPT):
+        r = in_force(held, ROWS_KEPT, subject)
+        if (
+            r is not None
+            and (":floor:" in subject or ":codes:" in subject)
+            and (r.by, r.stage) == ("code", STAGE)
+        ):
+            write(
+                ws,
+                kind=ROWS_KEPT,
+                subject=subject,
+                value=r.value,
+                by="researcher",
+                reason="the rule shown at the lock, approved with the plan",
+                evidence_refs=r.evidence_refs,
+            )
+
+
 def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
     """What the researcher's answer to ``ask_comparison`` gave for ``hid``: ``variable``,
     ``contrast`` (None when the reply gave none) and ``unread``, the parts of the reply that code
@@ -924,6 +1058,7 @@ def comparison_reply(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
+    from logos_experiment_design import derived  # noqa: PLC0415
     from logos_experiment_design.workbench import state  # noqa: PLC0415
 
     value, words = _form(program), _form_words(program)
@@ -931,7 +1066,12 @@ def _exposure_form(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
     if held is not None and not isinstance(held.value, str):
         return  # the researcher's reply on whom to compare is the record; the design reads it
     chosen = (ws.get(state.COMPARISON) or {}).get(hid)
-    if chosen is not None:
+    if (made := derived.choice_of(ws, hid)) is not None:
+        # the exposure is a column the agent derived: its kind is the form, its formula the words
+        by, refs = made.get("by", "agent"), made.get("refs") or []
+        said = f"{made['into']} = {derived.formula(made)}: {_reason(made)}"
+        _part(ws, EXPOSURE_FORM, hid, made["kind"], by, said, refs)
+    elif chosen is not None:
         by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
         _part(ws, EXPOSURE_FORM, hid, value, by, f"{words}: {_reason(chosen)}", refs)
     else:
@@ -962,7 +1102,7 @@ def _family(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
         return
     chosen = (held.get("chosen_by") or {}).get(hid) or {}
     by, refs = chosen.get("by", "agent"), chosen.get("refs") or []
-    _part(ws, FAMILY, hid, family, by, str(chosen.get("words") or ""), refs)
+    _part(ws, FAMILY, hid, family, by, _reason(chosen), refs)
 
 
 def _margin(ws: Workspace, hid: str) -> None:
@@ -994,10 +1134,15 @@ def plan_records(ws: Workspace, columns: Sequence[str] = ()) -> list[dict[str, A
     for h in hypotheses_of(ws):
         hid = h["id"]
         found += [r for kind in PLAN_KINDS if (r := in_force(held, kind, hid)) is not None]
+        for node in selected.findings_for(ws, hid, include_exploratory=True):
+            aid = selected.analysis_id(hid, node["node_id"])
+            if (r := in_force(held, "analysis", aid)) is not None:
+                found.append(r)
         order += (mapping(ws, "programs").get(hid) or {}).get("covariates") or []
     for column in dict.fromkeys([*order, *columns]):
         if (r := in_force(held, COLUMN_TIME, column)) is not None:
             found.append(r)
+    exploratory = selected.exploratory_findings(ws)
     return [
         {
             "id": r.id,
@@ -1007,6 +1152,7 @@ def plan_records(ws: Workspace, columns: Sequence[str] = ()) -> list[dict[str, A
             "by": r.by,
             "status": r.status,
             "reason": r.reason,
+            **({"exploration_only": exploratory[r.subject]} if r.subject in exploratory else {}),
         }
         for r in found
     ]

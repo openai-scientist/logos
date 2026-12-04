@@ -25,9 +25,11 @@ from logos_contract.artifacts import PROJECT_VIEWS
 from sqlalchemy import func, select
 
 from management.research import explorations
-from management.research.admission import run_settings
+from management.research.admission import loops_exhausted, run_settings
 from management.research.case import load as load_case
 from management.research.case import profile_domain
+from management.research.explorations import DATASET_ENGINE_KEY
+from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import (
     ExplorationNote,
     PiNote,
@@ -37,6 +39,7 @@ from management.research.models import (
 )
 from management.research.next_research import to_wire
 from management.research.pi.authority import run_mode
+from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.obligations import load
 from management.research.platform_settings import load_platform_settings
 from management.research.project_record import run_proposals
@@ -69,18 +72,46 @@ def artifact_url(app_state, artifact_id) -> str:
     )
 
 
+async def _rerun_would_only_lose(db, app_state, stage_run) -> bool:
+    """The stage opened the confirmation results and its review blocks nothing: running it again
+    reads rows already seen, so its claims could no longer be confirmed."""
+    opened = await db.scalar(
+        select(EnvelopeUnseal.id)
+        .where(
+            EnvelopeUnseal.research_run_id == stage_run.research_run_id,
+            EnvelopeUnseal.unsealed_at >= stage_run.created_at,
+        )
+        .limit(1)
+    )
+    if opened is None:
+        return False
+    try:
+        review = await latest_review(db, app_state, stage_run)
+    except ReviewUnreadable:
+        return False
+    return not any(f.severity == "blocking" for f in review.findings) if review else True
+
+
 async def outcome_options(db, app_state, run, stage_run) -> tuple[list[str], bool]:
     """What a stage outcome offers besides accept: the declared stages the stage may be sent
-    back to, and whether the PI may still ask the explorer. Targets follow the rules of
-    `orchestrator.send_back`: the iteration and evidence round limits."""
+    back to, and whether the PI may still ask the explorer. The stage itself is a target: a defect
+    of its own work is repaired there. Targets follow the rules of `orchestrator.send_back`: the
+    iteration and evidence round limits; a send-back to the stage itself starts no round."""
     stages = app_state.settings.pipelines[run.pipeline_key]
     config = next(c for c in stages if c.stage_key == stage_run.stage_key)
     admitted, _ = await run_settings(db, run.id, run.project_id)
-    targets = [key for key in config.loop_back_to if key != stage_run.stage_key]
-    if run.iteration >= admitted.max_iterations:
-        targets = []
-    elif run.round >= admitted.max_rounds and await has_evidence_records(db, stage_run):
-        targets = []
+    earlier = [key for key in config.loop_back_to if key != stage_run.stage_key]
+    if await has_evidence_records(db, stage_run):
+        # A send-back out of a stage with evidence records starts a round: only max_rounds holds it.
+        if run.round >= admitted.max_rounds:
+            earlier = []
+    elif loops_exhausted(run, admitted):
+        earlier = []
+    # The dataset is the researcher's own start: no path leads back to it.
+    own = [] if config.engine == DATASET_ENGINE_KEY else [stage_run.stage_key]
+    if loops_exhausted(run, admitted) or await _rerun_would_only_lose(db, app_state, stage_run):
+        own = []
+    targets = [*earlier, *own]
     settings = app_state.settings
     asked = await db.scalar(
         select(func.count())

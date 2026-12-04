@@ -12,11 +12,20 @@ from typing import TYPE_CHECKING, Any
 from logos_contract.actions import ActionType, Level, PermissionPolicy, Presence
 from pydantic import BaseModel, Field
 
+from ..answering import current_answer_ref
 from ..ask_text import split_background
 from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
 from ..narrate import narrate
 from ..quotes import QUOTED_ABOVE, quoted_once
-from .checkpoint import CONTENT_LIMIT, NOTE_LIMIT, Checkpoint, plain_note, render, words
+from .checkpoint import (
+    CONTENT_LIMIT,
+    NOTE_LIMIT,
+    Checkpoint,
+    in_language,
+    plain_note,
+    render,
+    words,
+)
 from .contract import Actor, Workspace
 from .host import HarnessHost
 from .permissions import effective_level, floor_note, owed_request
@@ -54,6 +63,13 @@ def answered_by() -> str:
     approved it after seeing it (or does it themselves), ``agent`` when no researcher answered, as
     when a default stands in. A tool that records a statement as the researcher's reads this."""
     return _answered_by.get()
+
+
+def answer_ref() -> str:
+    """The id of the researcher answer that lets the running action go on; empty when no
+    researcher answered (a default stands in, or the agent acts alone). A tool that records a
+    decision as the researcher's cites it."""
+    return current_answer_ref.get()
 
 
 def answer_text() -> str:
@@ -102,6 +118,8 @@ class DecisionEntry(BaseModel):
     #: Who answered the question put for this action: ``researcher`` or ``agent`` (an auto-mode
     #: default); empty when no question was answered.
     answered_by: str = ""
+    #: The id of the gate the answer was given at; empty when no gate carried it.
+    gate_id: str = ""
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -113,7 +131,6 @@ def answer_logger(
     journal: "Journal",
     policy: PermissionPolicy,
     step_key: str,
-    on_typed: Callable[[str], None] | None = None,
 ) -> AnswerLog:
     """A call for ``RunContext.bind_answer_log``: each question a step puts through ``ctx.ask``
     leaves one line in the journal, ``<step>.ask``. A researcher's answer is a ``must_ask`` line
@@ -143,10 +160,9 @@ def answer_logger(
             options=[*(o.label for o in options), OTHER_OPTION.label],
             chosen=answer.option_id,
             answered_by=answer.by,
+            gate_id=answer.gate_id,
         )
         journal.state.entries.append(entry)
-        if on_typed is not None and by_researcher and entry.typed:
-            on_typed(entry.typed)
         journal.save()
         ctx.emit(
             f"{ctx.engine_key}.action",
@@ -197,6 +213,10 @@ FRAMED_OPTIONS = [
         description="Nothing is run; type what you want changed and the agent tries again.",
     ),
 ]
+
+
+#: The question about an action with no checkpoint: asking, and showing what already ran.
+_ASK_FORMS = {"en": ("Allow {}?", "Review {}"), "vi": ("Cho phép {}?", "Xem lại {}")}
 
 
 def describe(action: ActionType, args: dict[str, Any], limit: int = 300) -> str:
@@ -263,7 +283,8 @@ class ActionPipeline:
         self._guards = list(guards)
         self._recheck = recheck
         self._journal = journal
-        self._checkpoints = checkpoints or {}
+        self._language = getattr(ctx, "language", "en")
+        self._checkpoints = in_language(checkpoints or {}, self._language)
         self._policy_chosen = policy_chosen
         self._reword = reword
         self._reworded: dict[str, str] = {}
@@ -331,6 +352,9 @@ class ActionPipeline:
         request = getattr(self._ctx, "request", None)
         owed = request is not None and owed_request(request)
         level = effective_level(action, self._policy, self._stage_key, hint, owed)
+        required = action.name in getattr(self._ctx, "researcher_decisions", ())
+        if required:
+            level = Level.must_ask
         note = floor_note(action, self._policy, owed)
         proposal = text or describe(action, args)
         for guard in self._guards:
@@ -362,7 +386,7 @@ class ActionPipeline:
                 return self._finish(
                     action, level, args, actor, Outcome.refused, returned, proposal=proposal
                 )
-            if self._policy.presence is Presence.away or later:
+            if not required and (self._policy.presence is Presence.away or later):
                 item = self._add_item(InboxKind.question, action, args, blocks, text, notes)
                 if on_queued is not None:
                     on_queued(item)
@@ -402,12 +426,14 @@ class ActionPipeline:
                 answer = await self._ctx.ask_async(
                     question,
                     shown,
-                    APPROVE,
+                    # a call that brings its own options puts first the one it stands on
+                    shown[0].id if options else APPROVE,
                     self._why_asked(action),
                     counted=False,
                     **({"header": header} if header else {}),
                     **({"data": data} if data else {}),
                     **({"yours": True} if self._yours(action) else {}),
+                    action=action.name,
                 )
             finally:
                 _pipeline_asking.reset(asking)
@@ -451,6 +477,7 @@ class ActionPipeline:
             options=shown,
             chosen=answer.option_id,
             answered_by=answer.by,
+            gate_id=answer.gate_id,
         )
 
     def resolve(self, item_id: str) -> None:
@@ -478,6 +505,14 @@ class ActionPipeline:
         token = _answered_by.set(by)
         typed = answer.text.strip() if answer is not None and by == "researcher" else ""
         said = _answer_text.set(typed)
+        # only an answer of the researcher stands behind a record in their name; a call made as the
+        # user with no answer cites nothing
+        ref = (
+            answer.ref(f"{action.name}:{_digest(args)}")
+            if by == "researcher" and answer is not None
+            else ""
+        )
+        ref_token = current_answer_ref.set(ref)
         try:
             await run()
         except ToolRefused as refused:
@@ -492,10 +527,12 @@ class ActionPipeline:
                 options=_OPTIONS if chosen else (),
                 chosen=chosen,
                 answered_by=by if chosen else "",
+                gate_id=answer.gate_id if answer is not None else "",
             )
         finally:
             _answered_by.reset(token)
             _answer_text.reset(said)
+            current_answer_ref.reset(ref_token)
         if level is Level.do_then_review:
             self._add_item(InboxKind.review_batch, action, args, blocks, text)
         return self._finish(
@@ -511,6 +548,7 @@ class ActionPipeline:
             chosen=chosen,
             affected=self._ws.written_since(mark),
             answered_by=by if chosen else "",
+            gate_id=answer.gate_id if answer is not None else "",
         )
 
     def _header(self, action: ActionType) -> str:
@@ -547,6 +585,7 @@ class ActionPipeline:
         chosen: str = "",
         affected: Sequence[str] = (),
         answered_by: str = "",
+        gate_id: str = "",
     ) -> Outcome:
         entry = DecisionEntry(
             action=action.name,
@@ -563,13 +602,10 @@ class ActionPipeline:
             chosen=chosen,
             affected=list(affected),
             answered_by=answered_by,
+            gate_id=gate_id,
             question_original=self._reworded.pop(action.name, ""),
         )
         self._record(entry)
-        if typed and answered_by == "researcher":
-            from . import requests  # noqa: PLC0415 - requests imports this module
-
-            requests.open_objections(self._ws, typed, str(getattr(self._ws.ctx, "engine_key", "")))
         return outcome
 
     def leave_gap(self, item_key: str, limit: str) -> None:
@@ -681,16 +717,19 @@ class ActionPipeline:
             if notes:
                 content = f"{content}\n{notes}"
             approve = next((o.label for o in options if o.id == APPROVE), "Approve")
-            return render(checkpoint, content, reviewing=not asking, approve=approve)
-        shown = text or describe(action, args)
-        question = f"Allow {shown}?" if asking else f"Review {shown}"
+            return render(
+                checkpoint, content, reviewing=not asking, approve=approve, language=self._language
+            )
+        # an action with no checkpoint and no words of the agent shows its name, never its arguments
+        shown = text or action.name.partition(".")[2].replace("_", " ")
+        allow, review = _ASK_FORMS.get(self._language, _ASK_FORMS["en"])
+        question = allow.format(shown) if asking else review.format(shown)
         return f"{question}\n{notes}" if notes else question
 
     def _requests(self) -> str:
         """The researcher's requests with their state, or nothing when they made none."""
         from . import requests  # noqa: PLC0415 - requests imports this module
 
-        requests.settle(self._ws)
         found = requests.lines(self._ws, words=requests.checkpoint_words(self._checkpoints))
         return "\n".join([requests.LABEL, *found]) if found else ""
 

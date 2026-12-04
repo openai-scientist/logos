@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from logos_contract import JobResult
+from logos_contract.jobs import BundleAsk, input_digest
 from pydantic import SecretStr
 from sqlalchemy import select
 
@@ -14,6 +15,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import iter_file
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import RunnerJob
+from management.research.models import StageDecision
 from tests.integration.jobs.test_envelope import (  # noqa: F401  # the fixture is reused
     KEY,
     MARKER,
@@ -62,8 +64,32 @@ async def confirming(envelope):  # noqa: F811
     db.add(version)
     await db.flush()
     run.dataset_version_id = version.id
+    # the researcher's approvals of the result sets these tests unseal, as the gate showed them
+    for gate_id, shown in APPROVALS.items():
+        db.add(
+            StageDecision(
+                stage_run_id=stage.id,
+                gate_id=gate_id,
+                action="answer_gate",
+                payload={
+                    "option_id": "approve",
+                    "gate_action": "execution.unseal",
+                    "shown_lock_id": "lock-1",
+                    "shown_entry_ids": sorted(shown),
+                },
+                actor="user",
+                decided_by_user_id=run.created_by_user_id,
+            )
+        )
     await db.commit()
     yield harness, db, stage, version
+
+
+#: approval gates of the sets the confirm tests unseal, by gate id
+APPROVALS = {
+    "ask_user-commit": ("commit-1", "confirm:commit-1"),
+    "ask_user-timeout": ("H1-main", "confirm:commit-1"),
+}
 
 
 def bundle_body(version, code: str = CODE, **ask) -> dict:
@@ -104,6 +130,24 @@ async def test_a_confirm_without_a_commit_for_its_code_is_refused(confirming):
     assert allowed.status_code == 201, allowed.text
     (job,) = (await db.scalars(select(RunnerJob))).all()
     assert job.request["bundle"]["commit_sha256"] == CODE_SHA256
+
+
+async def test_a_confirm_runs_only_with_the_input_its_commit_names(confirming):
+    harness, db, stage, version = confirming
+    locked = {"input": {"declared_missing": {"a": ["-99"]}}}
+    changed = {"input": {"declared_missing": {"a": ["-1"]}}}
+    digest = input_digest(BundleAsk.model_validate(bundle_body(version, **locked)["bundle"]))
+    async with harness.client() as client:
+        await commit(client, stage)  # code stored before the input specification
+        specified = await submit(client, stage, version, purpose="confirm", **locked)
+        await commit(client, stage, "commit-2", input_sha256=digest)
+        other = await submit(client, stage, version, purpose="confirm", **changed)
+        same = await submit(client, stage, version, purpose="confirm", **locked)
+        # positive control: the stored code still runs with the columns it was written for
+        old = await submit(client, stage, version, purpose="confirm")
+    assert [r.status_code for r in (specified, other)] == [409, 409]
+    assert [r.json()["code"] for r in (specified, other)] == ["INPUT_MISMATCH"] * 2
+    assert same.status_code == 201 and old.status_code == 201, (same.text, old.text)
 
 
 async def test_the_commit_hash_of_a_job_is_the_platforms_never_the_stages(confirming):
@@ -153,7 +197,11 @@ async def test_a_confirm_result_goes_into_the_envelope_and_never_unseals(confirm
         )
         polled = await client.get(url(stage, f"jobs/{job_id}"), headers=KEY)
         late = await submit(client, stage, version, purpose="confirm")
-        released = await unseal(client, stage, unseal_body(("commit-1", "confirm:commit-1")))
+        released = await unseal(
+            client,
+            stage,
+            unseal_body(("commit-1", "confirm:commit-1"), approval_gate_id="ask_user-commit"),
+        )
         after = await submit(client, stage, version, purpose="confirm")
     assert done.status_code == 200, done.text
     state = polled.json()
@@ -234,7 +282,11 @@ async def test_an_unseal_need_not_name_a_commit_but_must_name_every_confirm_resu
             f"/api/v1/internal/runner/jobs/{job_id}/result", json=timed_out, headers=RUNNER_KEY
         )
         without_confirm = await unseal(client, stage, unseal_body(("H1-main",)))
-        released = await unseal(client, stage, unseal_body(("H1-main", "confirm:commit-1")))
+        released = await unseal(
+            client,
+            stage,
+            unseal_body(("H1-main", "confirm:commit-1"), approval_gate_id="ask_user-timeout"),
+        )
     assert without_confirm.status_code == 409
     assert without_confirm.json()["code"] == "ENTRIES_LEFT_OUT"
     assert "confirm:commit-1" in without_confirm.json()["message"]

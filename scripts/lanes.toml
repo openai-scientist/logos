@@ -1,5 +1,5 @@
 # Test lanes of the workspace: read by scripts/lanes.py, `task test:*` and CI (.github/workflows/ci.yml).
-# How selection works and which tier to run when: docs/testing.md.
+# How selection works: the docstring of scripts/lanes.py. Which tier to run when: CLAUDE.md.
 #
 # A lane is one directory of test files (files directly in it, not its subfolders). Tests are picked
 # from the import graph of every project; this file only states what the graph cannot see.
@@ -47,6 +47,7 @@ ignore = [
 "eval/recompute/**" = ["logos-eval:tests"]
 "packages/recompute/**" = ["logos-eval:tests"]  # tests load the command line, which imports the package by path
 "packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
+"packages/recompute/tests/shared_tables/**" = ["logos-recompute:tests"]  # the tables both computations read
 "services/runner/sandbox/harness.py" = ["logos-runner:tests"]  # a test loads the harness by path
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):

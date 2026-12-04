@@ -36,6 +36,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from logos_tables.split import split_copy_rule
 from logos_tables.tiers import tier_of
 
 from logos_experiment_design import programs
@@ -138,6 +139,7 @@ def rows_arg(ws: Workspace) -> dict[str, Any] | None:
         "seed_sha256": _primary_source(ws).get("sha256"),
         "fractions": dict(split["fractions"]),
         "parts": released_parts(ws),
+        "copy_rule": split_copy_rule(split),
         **({"unit_column": unit} if unit else {}),
         **({"outcomes": list(split["outcomes"])} if split.get("outcomes") else {}),
     }
@@ -295,6 +297,20 @@ def released_tail_ratio(ws: Workspace, name: str) -> float | None:
         return None
     column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
     return tail_ratio(column or {})
+
+
+def released_iqr(ws: Workspace, name: str) -> float | None:
+    """The interquartile range of ``name`` that the marginal release of its spread holds; None
+    when that release was not made or holds no quantiles to tell."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    quantiles = (column or {}).get("quantiles") or {}
+    if (column or {}).get("kind") != "numeric" or not quantiles.get("levels"):
+        return None
+    q1, q3 = np.interp([0.25, 0.75], quantiles["levels"], quantiles["values"])
+    return float(q3 - q1) if q3 > q1 else None
 
 
 def released_quantile(ws: Workspace, name: str, level: int) -> float | None:
@@ -529,7 +545,23 @@ def level_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str
     for variable, field, labels in wanted:
         if variable not in made and variable in known:
             found += label_problems(ws, hid, variable, field, labels)
-    return found or exposure_level_problems(ws, hid, program)
+    return found or empty_row_problems(hid, program) or exposure_level_problems(ws, hid, program)
+
+
+def empty_row_problems(hid: str, program: dict[str, Any]) -> list[str]:
+    """The filters of one column that no row can meet together: every filter holds at once, so two
+    level sets that share no label, or ranges that do not overlap, keep nothing."""
+    by_column: dict[str, list[dict[str, Any]]] = {}
+    for item in program.get("population") or []:
+        by_column.setdefault(item["variable"], []).append(item)
+    found = []
+    for column, filters in by_column.items():
+        kept = [{str(x).strip() for x in f["levels"]} for f in filters if f.get("levels")]
+        lows = [f["min"] for f in filters if f.get("min") is not None]
+        highs = [f["max"] for f in filters if f.get("max") is not None]
+        if (kept and not set.intersection(*kept)) or (lows and highs and max(lows) > min(highs)):
+            found.append(say("population_filters_empty", hid=hid, column=column))
+    return found
 
 
 def exposure_level_problems(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:

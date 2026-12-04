@@ -16,8 +16,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from logos_contract.jobs import Estimate
-from logos_tables.firewall import DEFAULT_MIN_CELL, screened_call
+from logos_tables.firewall import screened_call
 
 from logos_analysis.registry import Analysis
 

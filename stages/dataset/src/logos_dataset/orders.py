@@ -21,7 +21,7 @@ from logos_engine.harness.tool_rules import ToolRule
 
 from logos_dataset import kinds
 from logos_dataset.card import listed_levels, rare_levels
-from logos_dataset.workspace import limits_of, put, question_columns
+from logos_dataset.workspace import limits_of, put, scope_columns
 
 ENCODINGS = "order_encodings"
 #: A number of a label, with the thousand or million letter some labels write after it (50K).
@@ -68,7 +68,7 @@ def candidates(ws: Workspace) -> list[str]:
     held = kinds.records(ws)
     return [
         c
-        for c in question_columns(ws)
+        for c in scope_columns(ws)
         if (held.get(c) or {}).get("kind") == "ordered_labels" and held[c].get("fit")
     ]
 

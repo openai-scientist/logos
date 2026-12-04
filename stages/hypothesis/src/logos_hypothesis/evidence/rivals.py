@@ -9,9 +9,8 @@ never says it. The stage never says which rival is right."""
 
 from __future__ import annotations
 
-import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +23,7 @@ from logos_contract.handoff_decisions import (
     unmeasured_causes,
 )
 from logos_contract.words import RIVAL_WORDS
+from logos_engine.harness import prose_numbers
 from logos_engine.harness.tool_rules import ToolRule, describe
 from pydantic import BaseModel, Field
 
@@ -32,7 +32,6 @@ from logos_hypothesis.framing import RULE
 #: The workspace object of the rivals: one record per hypothesis id.
 RIVALS = "rivals"
 KINDS = tuple(kind.value for kind in RivalKind)
-_DIGIT = re.compile(r"\d")
 
 
 class RivalAnswer(BaseModel):
@@ -43,6 +42,18 @@ class RivalAnswer(BaseModel):
     )
     card_ids: list[str] = Field(
         default_factory=list, description="Cards of the task the explanation rests on."
+    )
+    grounds: list[str] = Field(
+        default_factory=list,
+        description="Ids of a finding or a lead of the object snapshot that the explanation "
+        "rests on, when one does.",
+    )
+    prediction: str = Field(
+        "",
+        description="What the table would show if this explanation were true and the hypothesis "
+        "were not, in one plain sentence, so a test can tell them apart: for example, if machine "
+        "age masks the link, the unadjusted slope is near zero and the slope within age bands is "
+        "positive.",
     )
 
 
@@ -64,6 +75,7 @@ class Entry:
     cards: frozenset[str]  # the stored cards of the task
     records: tuple[Decision, ...]  # the decision records held now
     exposure: tuple[str, ...]  # the exposure columns of the hypothesis the entry is for
+    grounds: frozenset[str] | None = None  # the finding and lead ids; None checks none
 
 
 @dataclass(frozen=True)
@@ -102,6 +114,17 @@ def _card_problem(subject: Entry) -> str | None:
     return f"{subject.answer.hypothesis_id}: {', '.join(bad)} is not a card" if bad else None
 
 
+def _ground_problem(subject: Entry) -> str | None:
+    if subject.grounds is None:
+        return None
+    bad = sorted({g for r in subject.answer.rivals for g in r.grounds} - subject.grounds)
+    return (
+        f"{subject.answer.hypothesis_id}: {', '.join(bad)} is no finding or lead of the snapshot"
+        if bad
+        else None
+    )
+
+
 def unmeasured(columns: list[str], card_ids: list[str]) -> bool:
     """Whether a rival names no column and no card: the line the table cannot measure."""
     return not columns and not card_ids
@@ -118,7 +141,8 @@ def _statement_problem(subject: Entry) -> str | None:
     for rival in subject.answer.rivals:
         if not rival.statement.strip():
             return f"{subject.answer.hypothesis_id}: a statement is empty"
-        if _DIGIT.search(rival.statement):
+        names = [*subject.columns, subject.answer.hypothesis_id]
+        if not prose_numbers(rival.statement, names).ok:
             return f"{subject.answer.hypothesis_id}: a statement holds a number"
     return None
 
@@ -171,6 +195,11 @@ ENTRY_RULES = (
         "Cite only card ids the task lists.",
     ),
     ToolRule(
+        "Every ground a rival cites is a finding or a lead of the snapshot.",
+        _ground_problem,
+        "Cite only finding or lead ids the snapshot lists.",
+    ),
+    ToolRule(
         "At most one rival of each entry names no column and no card: the explanation the table "
         "cannot measure, which code adds when the entry has none; every other rival names a "
         "column or a card.",
@@ -213,6 +242,12 @@ any, and no column is owed a judgment. A column the exposure could set is a medi
 column that decides who is in the table, or that the exposure and the outcome both set, is a
 selection; neither is a cause of both, so never file one as a confounder because it moves with
 both.
+Give every rival a prediction: what the table would show if the rival were true and the
+hypothesis were not (the sign or size of the exposure's slope before and after the rival's column
+is held fixed, or within its bands), so a later test can tell them apart. A mechanism that would
+mask, inflate or reverse the relation is worth naming even when a column measures it only in
+part. A reverse path (the outcome shaping the exposure) names how it would show: what the earlier
+measure of the outcome predicts.
 Answer by calling finish with entries."""
 
 SYSTEM = f"{describe(_PROSE, (*ANSWER_RULES, *ENTRY_RULES))}\n\n{RULE}"
@@ -229,10 +264,19 @@ def entry_problems(
     cards: set[str],
     records: Sequence[Decision],
     exposure: Sequence[str],
+    grounds: Collection[str] | None = None,
 ) -> list[str]:
     """Every rule one entry breaks, in the words the model reads. ``records`` are the decision
-    records held now and ``exposure`` the exposure columns of the entry's hypothesis."""
-    subject = Entry(entry, frozenset(columns), frozenset(cards), tuple(records), tuple(exposure))
+    records held now and ``exposure`` the exposure columns of the entry's hypothesis; ``grounds``
+    are the ids a rival may cite besides cards, and None leaves them unchecked."""
+    subject = Entry(
+        entry,
+        frozenset(columns),
+        frozenset(cards),
+        tuple(records),
+        tuple(exposure),
+        None if grounds is None else frozenset(grounds),
+    )
     return [p for rule in ENTRY_RULES if (p := rule.check(subject))]
 
 
@@ -303,6 +347,20 @@ def distinguish(
             "whose role is covariate or other is one)"
         )
     if kind == RivalKind.reverse_order.value:
+        if others:
+            # the time order of the outcome says nothing of a rival that names other columns: it
+            # is settled by where those columns stand relative to the exposure
+            named = ", ".join(others)
+            if all(timeline.precedes(c, e) for c in others for e in exposure):
+                return True, (
+                    f"{named} is confirmed before the exposure, so adjusting for it tells it apart"
+                )
+            if all(timeline.precedes(e, c) for c in others for e in exposure):
+                return False, (
+                    f"{named} is confirmed after the exposure, so it cannot have led to it; "
+                    "the table holds no column of the earlier state"
+                )
+            return False, f"the time order of {named} to the exposure is not confirmed"
         if ordered:
             return True, "a confirmed time order puts the exposure before the outcome"
         return False, "no confirmed time order, so the claim stays an association"
@@ -372,6 +430,7 @@ def as_records_stand(
     if not record:
         return record
     exposure, outcome = h["variables"]["exposure"], h["variables"]["outcome"]
+    own = {*exposure, *outcome}
     pairs = [(e, o) for e in exposure for o in outcome]
     settled = {pair: settled_order(records, *pair) for pair in pairs}
     named = list(
@@ -382,6 +441,8 @@ def as_records_stand(
         if (
             rival["kind"] == RivalKind.reverse_order.value
             and not rival["distinguishable"]
+            # the order of the outcome settles only a rival of the hypothesis's own columns
+            and set(rival.get("columns") or []) <= own
             and pairs
             and all(settled.values())
         ):

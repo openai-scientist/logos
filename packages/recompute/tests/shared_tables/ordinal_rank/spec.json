@@ -1,0 +1,14 @@
+{
+  "program": {
+    "family": "rank_difference",
+    "outcome": [
+      "rating"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [],
+    "reference_level": "a"
+  },
+  "n_used": 80
+}

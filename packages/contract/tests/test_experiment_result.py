@@ -2,6 +2,9 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 from logos_contract.artifacts import (
     ExperimentResultPackage,
     check_result_package,
@@ -33,6 +36,17 @@ def test_the_object_round_trips_without_loss():
         mode="json", by_alias=True, exclude_unset=True
     )
     assert dumped == doc
+
+
+def test_the_claim_kind_of_an_association_study_is_association_and_a_stray_word_is_not():
+    doc = _doc()
+    doc["protocol"]["specification"]["claim_kind"] = "association"
+    pkg = ExperimentResultPackage.model_validate(doc)
+    assert pkg.protocol.specification.claim_kind == "association"
+    assert check_result_package(pkg) == []
+    doc["protocol"]["specification"]["claim_kind"] = "associates"
+    with pytest.raises(ValidationError):
+        ExperimentResultPackage.model_validate(doc)
 
 
 def test_a_complete_package_with_a_failed_gate_missing_item_or_unverified_file_is_rejected():
@@ -80,6 +94,17 @@ def test_verdicts_round_trip_and_resolve():
     pkg = ExperimentResultPackage.model_validate(doc)
     assert check_result_package(pkg) == []
     assert pkg.model_dump(mode="json", by_alias=True, exclude_unset=True) == doc
+
+
+def test_the_trace_of_the_session_must_name_an_artifact_of_the_package():
+    def names(artifact_id: str) -> Callable[[Doc], None]:
+        def change(doc: Doc) -> None:
+            doc["provenance"]["trace_artifact_id"] = artifact_id
+
+        return change
+
+    assert _problems(names("trace-t01")) == []  # positive control: the id resolves
+    assert _problems(names("trace-none")) == ["provenance names unknown artifact: trace-none"]
 
 
 def _computed(analysis_id: str, code_id: str) -> Callable[[Doc], None]:

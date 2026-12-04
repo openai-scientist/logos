@@ -5,6 +5,7 @@ from logos_contract import EVIDENCE_RECORDS
 from sqlalchemy import select
 
 from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.pi.context import outcome_options
 from tests.fakes.engines import engine_overrides, install_fake_engines, seed_models
 from tests.helpers.harness import open_harness
 from tests.helpers.identity import login, mutation_headers
@@ -87,6 +88,14 @@ async def round_of(harness, run):
         return (await db.get(ResearchRun, UUID(run["id"]))).round
 
 
+async def pi_targets(harness, run, base):
+    """The stages the PI is offered to send the completed stage back to."""
+    async with harness.factory() as db:
+        stage_run = await db.get(StageRun, UUID(base.rsplit("/", 1)[1]))
+        row = await db.get(ResearchRun, UUID(run["id"]))
+        return (await outcome_options(db, harness.app.state, row, stage_run))[0]
+
+
 async def send_back(client, session, base, target):
     return await client.post(
         f"{base}/send-back",
@@ -125,6 +134,7 @@ async def test_a_new_evidence_round_is_held_by_max_rounds_not_by_max_iterations(
         held.parent.mkdir(parents=True, exist_ok=True)
         held.write_text("{}")
 
+    assert "hypothesis" in await pi_targets(harness, run, base)
     response = await send_back(client, session, base, "hypothesis")
 
     assert response.status_code == 200, response.text
@@ -136,6 +146,7 @@ async def test_a_send_back_that_starts_no_round_is_held_by_max_iterations(api):
     await harness.set_platform(max_iterations=1, max_rounds=3)
     run, _, base = await experiment_design_completed(client, session, project)
 
+    assert "hypothesis" not in await pi_targets(harness, run, base)
     response = await send_back(client, session, base, "hypothesis")
 
     assert response.status_code == 409

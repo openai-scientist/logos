@@ -96,6 +96,10 @@ class FakeEngine:
         # The chosen question the fake `dataset` engine writes in its brief: {"text", "source"}.
         # Unset, it repeats the case's problem (researcher_refined), or proposes a question.
         self.brief_chosen: dict | None = None
+        # What the `dataset` engine does about the brief instead of choosing a question: "absent"
+        # publishes none, "unchosen" publishes one with no chosen question, "broken" publishes
+        # bytes that are no brief.
+        self.brief_mode: str | None = None
         # Further (schema, bytes) artifacts the engine publishes with its primary one.
         self.extra_artifacts: list[tuple[str, bytes]] = []
         # The metadata the primary artifact carries (for example the stage's `signals`).
@@ -114,6 +118,8 @@ class FakeEngine:
         self.finishes: list[tuple[str, str]] = []  # (engine run id, gap) of each finish request
         self.deleted: list[str] = []
         self._scripted = False
+        #: The review a scripted run reports; None reports a clean pass.
+        self.script_findings: ReviewFindings | None = None
         self._unreachable = False
         #: The engine's tools, by name: body -> answer. Each call is kept in ``tool_calls``.
         self.tools: dict = {}
@@ -425,7 +431,7 @@ class FakeEngine:
         await self._llm(engine_id)
         await self.to_phase(engine_id, Phase.reviewing)
         await self._llm(engine_id)
-        await self.open_review_gate(engine_id)
+        await self.open_review_gate(engine_id, findings=self.script_findings)
 
     async def _upload(
         self,
@@ -502,6 +508,7 @@ class FakeEngine:
         options: list[str],
         default: str,
         data: dict | None = None,
+        action: str | None = None,
     ) -> Gate:
         state = self.states[engine_run_id]
         gate = Gate(
@@ -513,6 +520,7 @@ class FakeEngine:
             default_option_id=default,
             opened_at=datetime.now(UTC),
             data=data,
+            action=action,
         )
         if self._requests[engine_run_id].interaction_mode == "auto":
             await self.emit_activity(
@@ -531,7 +539,11 @@ class FakeEngine:
     async def _upload_brief(self, engine_run_id: str) -> None:
         """The `dataset` engine leaves a brief with a chosen question when the researcher explores
         the dataset; for any other intent it publishes the data card only."""
-        if self.engine_key != "dataset" or engine_run_id in self._briefed:
+        if (
+            self.engine_key != "dataset"
+            or self.brief_mode == "absent"
+            or engine_run_id in self._briefed
+        ):
             return
         self._briefed.add(engine_run_id)
         case = self._requests[engine_run_id].inputs.params.get("case") or {}
@@ -551,6 +563,11 @@ class FakeEngine:
             "questions": [{"id": "Q1", "text": chosen["text"], "variables": ["hours", "score"]}],
             "chosen": {"question_id": "Q1", **chosen},
         }
+        if self.brief_mode == "unchosen":
+            brief.pop("chosen")
+        if self.brief_mode == "broken":
+            await self._upload(engine_run_id, DATASET_BRIEF, b"not a brief")
+            return
         await self._upload(engine_run_id, DATASET_BRIEF, json.dumps(brief).encode())
 
     async def complete_review(

@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
+from logos_contract.artifacts import PartitionPart
 from logos_contract.artifacts.experiment_result import (
     AnalysisPlan,
     Comparison,
@@ -126,6 +127,18 @@ def noun_of_name(name: str) -> str:
     if words[0] in ("test", "train", "training") and len(words) > 1:
         return f"{' '.join(words[1:])} in the {'test' if words[0] == 'test' else 'training'} set"
     return " ".join(words)
+
+
+#: The parts a split of research rows can name in its facts.
+PARTS = get_args(PartitionPart)
+
+
+def part_words(split) -> tuple[str, str]:
+    """What a split calls its two counted parts: ``n_train`` and ``n_test`` hold the exploration
+    and the confirmation rows of a split whose facts name a confirmation part."""
+    if "confirmation" in split.facts:
+        return "exploration", "confirmation"
+    return "training", "test"
 
 
 @dataclass(frozen=True)
@@ -374,6 +387,32 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             c.ci_high,
             c.ci_level,
         )
+        # the rows this estimate used, as its computation counted them, and the rows of each group:
+        # the count to write for an analysis, never the rows of the whole file
+        if c.n_used is not None:
+            _add(
+                ledger,
+                Entry(
+                    f"{c.comparison_id}.n_used",
+                    c.n_used,
+                    "count",
+                    f"rows used by {c.label}: {c.n_population or 'rows after its filters'}",
+                    c.comparison_id,
+                    noun="rows analysed",
+                ),
+            )
+        for i, g in enumerate(c.n_by_group):
+            _add(
+                ledger,
+                Entry(
+                    f"{c.comparison_id}.n.g{i}",
+                    g.n,
+                    "count",
+                    f"rows of group {g.label} among the rows used by {c.label}",
+                    c.comparison_id,
+                    noun=f"rows with {g.label}",
+                ),
+            )
         me = c.marginal_effect
         if me is not None:
             # The effect on the scale a reader uses: the change in the probability of the event,
@@ -394,6 +433,18 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
                 me.ci_high * 100,
                 me.ci_level,
             )
+    for r in res.row_counts:
+        _add(
+            ledger,
+            Entry(
+                f"rows.{r.population}",
+                r.n,
+                "count",
+                r.meaning,
+                "row_counts",
+                noun=f"{r.population} rows",
+            ),
+        )
     # How strong an unmeasured confounder would have to be to explain a comparison away: the
     # E-value the package computed, for the estimate and for the interval's limit nearest the
     # null, on the risk-ratio scale. A comparison with no valid conversion has none.
@@ -489,7 +540,12 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
         for name, value in (("n_train", s.n_train), ("n_test", s.n_test), *s.facts.items()):
             kind: Kind = "count" if isinstance(value, int) else "number"
             noun = noun_of_name(name) if kind == "count" else ""
-            label = {"n_train": "records in the training set", "n_test": "records in the test set"}
+            first, second = part_words(s)
+            label = {
+                "n_train": f"records in the {first} set",
+                "n_test": f"records in the {second} set",
+                **{p: f"records in the {p} part" for p in PARTS},
+            }
             _add(
                 ledger,
                 Entry(
@@ -507,7 +563,12 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             ("rows", d.rows, f"rows of the whole file {d.name}, before exclusions", "rows"),
             ("columns", d.columns, f"columns of {d.name}", "columns"),
         ]
-        facts += [(k, v, f"{k} of {d.name}", noun_of_name(k)) for k, v in d.facts.items()]
+        facts += [
+            (k, v, "rows of a primary analysis, after its filters", RECORDS)
+            if k.startswith("analysed")
+            else (k, v, f"{k} of {d.name}", noun_of_name(k))
+            for k, v in d.facts.items()
+        ]
         facts += [
             (
                 f"classes.{k}",
@@ -1048,6 +1109,24 @@ def build_obligations(
     scope = question_scope(pkg, question)
     if scope is not None:
         out.append(scope)
+    # what the dataset and design stages recorded of the data, with its state: a fact the
+    # researcher confirmed is stated as fact, one only proposed or never said is a limit
+    stated = pkg.provenance.data_status
+    for i, s in enumerate(stated, start=1):
+        if s.state in ("proposed", "unknown"):
+            who = (
+                f"proposed by the {s.said_by}" if s.state == "proposed" else "not stated by anyone"
+            )
+            value = f" ({s.value})" if s.value else ""
+            out.append(
+                Obligation(
+                    f"data-status-{i}",
+                    "missing_item",
+                    f"Data status: the {s.subject} of {s.scope}{value} is {who}, not confirmed "
+                    "by the researcher",
+                    "limitations",
+                )
+            )
     # Units the exclusion rule left out bound the population the results describe: the model
     # was tested on the units kept, and a use reaches the units excluded as well.
     rule = (pkg.protocol.specification.exclusion_rule or "").strip().rstrip(".")
@@ -1066,6 +1145,8 @@ def build_obligations(
     if overlap:
         out.append(Obligation("split-overlap", "overlap", overlap, "limitations"))
     for i, item in enumerate(pkg.quality.validation.missing_items, start=1):
+        if stated and item.required_by == "provenance.data":
+            continue  # the data status above says it, with its state
         out.append(
             Obligation(
                 f"missing-{i}",
@@ -1293,7 +1374,8 @@ def derived_entries(
                         key,
                         round(value * positives),
                         "count",
-                        f"{noun} more found in a test set of {splits[0].n_test} for "
+                        f"{noun} more found in a {part_words(splits[0])[1]} set of "
+                        f"{splits[0].n_test} for "
                         f"{comparison.label}{end}",
                         cid,
                         noun=f"more {noun}",

@@ -1,7 +1,6 @@
 """Who may change a value: a rule with an authority behind it can cut one, a statistical suspicion
 keeps it and asks for a sensitivity analysis, and a rule that only a model states is a finding."""
 
-
 import pytest
 from logos_contract.handoff_dataset import Finding
 
@@ -200,3 +199,32 @@ def test_a_hidden_count_of_a_check_cannot_be_read_back_from_the_others():
     # positive control: with no hidden count every count shows
     wide = {**run, "failing": 12, "below": 6, "above": 6}
     assert shown_run(wide, 5) == wide
+
+
+@pytest.mark.parametrize(
+    ("bound", "source", "taken"),
+    [
+        ("min", "model", ["min"]),  # the lowest value the file holds is no rule
+        ("max", "file", ["max"]),
+        ("below_the_top", "model", []),  # control: a bound that rules a row out is a check
+    ],
+)
+def test_a_bound_read_off_the_data_is_labelled_and_is_no_passed_check(state, bound, source, taken):
+    ctx, ws = state
+    mapped(ctx, ws)
+    summary = _pay(ws)
+    param = {"min": summary["min"], "max": summary["max"], "below_the_top": summary["max"] * 0.99}
+    key = "min" if bound == "min" else "max"
+    told = one_check(
+        ctx,
+        ws,
+        kind="range",
+        columns=["Pay"],
+        params={key: param[bound]},
+        source_mark=source,
+        id="from_data",
+    )
+    stored = next(c for c in build_snapshot(ws).data_checks if c["id"] == "from_data")
+    assert stored.get("bound_from_data", []) == taken
+    [entry] = told["accepted"]
+    assert told["ok"] and entry.get("bound_from_data", []) == taken

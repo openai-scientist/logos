@@ -20,6 +20,7 @@ from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answered_by,
     current_workspace,
 )
@@ -64,6 +65,7 @@ from logos_dataset.tools.common import (
     rule_refusal,
     wide_rule_refusal,
 )
+from logos_dataset.tools.data_source import typed_words
 from logos_dataset.workspace import (
     ATTRIBUTE_KEYS,
     PRIMARY,
@@ -88,6 +90,8 @@ SET_SOURCE_ATTRIBUTES = ActionType(
 _MEANING_MAX = 300
 _LARGER_SET_MAX = 200
 RuleSource = Literal["file", "codebook", "model"]
+#: Where the statements about the source come from: a rule's sources, or the researcher's words.
+AttributeSource = Literal["file", "codebook", "model", "researcher"]
 
 
 # -- describe_columns --------------------------------------------------------------------------
@@ -97,7 +101,8 @@ class DescribeArgs(BaseModel):
     columns: list[str] | None = Field(
         None,
         description="Columns to describe; none means every column that lacks a meaning, a time "
-        "axis (a key needs none) or the unit of a numeric column.",
+        "axis (a key needs none) or the unit of a numeric column. A named column that lacks none "
+        "of them is not sent to the model again.",
     )
 
 
@@ -201,10 +206,17 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     rows = {r["column"]: r for r in dictionary_of(ws)}
     if found := violations(DESCRIBE_RULES, _Described(ws, args.columns or [])):
         return observation(found)
-    wanted = set(args.columns or undescribed(ws))
+    # a column that holds a meaning, a time axis and a unit takes nothing from a second answer
+    # (an answer fills only what is empty), so naming it asks the model for nothing
+    left = set(undescribed(ws))
+    wanted = left & set(args.columns) if args.columns else left
     names = [c for c in rows if c in wanted]  # the order of the file: the same table, same batches
     if not names:
-        return {"described": 0, "note": "every column has a meaning, a time axis and a unit"}
+        return {
+            "described": 0,
+            "note": "every column named has a meaning, a time axis and a unit; correct a row "
+            "with set_dictionary_row",
+        }
     card = copy.deepcopy(ws.get("data_card"))
     log = describe.Log()
     client = ctx.llm("stage")
@@ -284,7 +296,7 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if log.orders:  # a proposal: the researcher is asked it when it would move a ceiling
         held_orders = ws.get(confirmations.ORDER_PROPOSALS) or {}
         put(ws, confirmations.ORDER_PROPOSALS, {**held_orders, **log.orders}, Actor.agent)
-    derived.refresh_order_candidates(ctx, ws)
+    derived.refresh_cross_rules(ctx, ws)
     # the draft of the question map is written once, here: when the last columns are described
     from logos_dataset import mapping  # a late import: mapping reads the tools of the question
 
@@ -308,6 +320,19 @@ class SetRowArgs(BaseModel):
     meaning: str | None = Field(None, description="What the column holds, in words.")
     type: Literal["numeric", "string", "date", "categorical", "ordinal", "boolean"] | None = None
     unit: str | None = None
+    unit_quote: str | None = Field(
+        None,
+        description="With unit: copy the passage from read_document that states this column's "
+        "unit, including any denominator or normalization. Leave out when the source is unknown.",
+    )
+    measure: Literal["ordinal", "count", "scale", "nominal"] | None = Field(
+        None,
+        description="What the numbers of a numeric column are, read from its meaning and unit: "
+        "scale for a measured quantity (a concentration, a pressure, a thickness, a score in "
+        "points), count for a count of things or events, ordinal for ordered levels, nominal for "
+        "codes with no order. Whole numbers do not make a count. Needs reason; a measure the "
+        "file or the researcher gave is not changed.",
+    )
     role: Literal["key", "exposure", "outcome", "covariate", "filter", "other"] | None = None
     time_axis: Literal["before", "concurrent", "after", "unknown"] | None = Field(
         None,
@@ -343,6 +368,20 @@ class SetRowArgs(BaseModel):
         "proposal until the researcher confirms it.",
     )
     key_scope: Literal["within_source", "across_sources"] | None = None
+    series: str | None = Field(
+        None,
+        description="A short label shared by the columns that measure one quantity on different "
+        "occasions. Give it only to columns you know measure the same quantity; leave it out "
+        "when you do not know.",
+    )
+    occasion: int | None = Field(
+        None,
+        ge=1,
+        description="With a series: the order of this column's measurement within the series, "
+        "1 for the first. Give it only when the documentation or the researcher states which "
+        "was measured first; the position of a column in the file and its name say nothing "
+        "about it.",
+    )
     reason: str = Field(
         "",
         description="Why you read the meaning, role or time axis of this entry so, in one "
@@ -351,7 +390,17 @@ class SetRowArgs(BaseModel):
     )
 
 
-_ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope")
+_ATTRIBUTES = (
+    "meaning",
+    "type",
+    "unit",
+    "measure",
+    "role",
+    "time_axis",
+    "key_scope",
+    "series",
+    "occasion",
+)
 _RULES = ("min", "max", "levels", "unique")
 
 
@@ -378,9 +427,8 @@ def _wide_refusal(
     if not _rules_given(args) or args.rule_source not in UNBACKED_MARKS:
         return None
     checks = [c.model_dump(mode="json") for c in compile_dictionary([_apply_row(ws, args, row)])]
-    runs = derived.trial_runs(ctx, ws, checks)
-    for check in checks:
-        if held := derived.wide_count(ws, runs[check["id"]]):
+    for run in derived.trial_runs(ctx, ws, checks).values():
+        if held := derived.wide_count(ws, run):
             return wide_rule_refusal(held, args.rule_source)
     return None
 
@@ -466,7 +514,8 @@ class SetRowsArgs(BaseModel):
 
 _ROW_SUMMARY = (
     "Set attributes of dictionary rows, one entry per column: meaning, type, unit, role, time "
-    "axis, a valid range or levels or uniqueness (with rule_source) and the scope of a key. Send "
+    "axis, a valid range or levels or uniqueness (with rule_source), the scope of a key, and the "
+    "series and occasion of a column that measures one quantity on several occasions. Send "
     "every column of the item in one call; the contract status names the columns left. Each entry "
     "is checked on its own: the accepted ones are stored, each refused one comes back with its "
     "reason. A rule is run at once as a data check."
@@ -530,6 +579,42 @@ def _date_type(call: _Row) -> str | None:
 
 def _time_quote(call: _Row) -> str | None:
     return _time_refusal(call.ctx, call.ws, call.args)
+
+
+def _card_variable(ws: Workspace, column: str) -> dict[str, Any] | None:
+    return next(
+        (v for v in (ws.get("data_card") or {}).get("variables", []) if v["name"] == column), None
+    )
+
+
+def _measure_reading(call: _Row) -> str | None:
+    """A measure is the agent's reading of a numeric column, with its reason; code proposed one
+    from the values, and only the file or the researcher can state it over the agent."""
+    if call.args.measure is None:
+        return None
+    v = _card_variable(call.ws, call.column)
+    if v is None or v["type"] != "numeric" or v["kind"] != "single":
+        return f"{call.column} is not a single numeric column: its measure is not set here"
+    if v.get("measure_source") not in ("code", "llm"):
+        return f"the measure of {call.column} is stated by {v.get('measure_source')}; it stays"
+    if not call.args.reason.strip():
+        return "a measure needs a reason: what the numbers are, read from the meaning and the unit"
+    if len(call.args.reason.strip()) > _MEANING_MAX:
+        return f"the reason has at most {_MEANING_MAX} characters"
+    return None
+
+
+def _unit_quote(call: _Row) -> str | None:
+    quote = call.args.unit_quote
+    if quote is None:
+        return None
+    if not (call.args.unit or "").strip():
+        return "unit_quote backs a unit: give the unit stated in the passage"
+    if reason := documents.quote_refusal(call.ws, quote, call.ctx.settings.quote_min_chars):
+        return reason
+    if not documents.names_columns(call.ws, quote, [call.column]):
+        return f"unit_quote must name {call.column}: quote the passage of this column"
+    return None
 
 
 def _rule_has_source(call: _Row) -> str | None:
@@ -659,10 +744,21 @@ ROW_RULES = (
         "leave the type of the column as the profile gave it",
     ),
     ToolRule(
+        "A measure goes to a single numeric column whose measure code read from the values, "
+        "with a reason that reads what the numbers are from the meaning and the unit.",
+        _measure_reading,
+        "give the reason, or leave measure out",
+    ),
+    ToolRule(
         "A time_quote backs a time_axis of before, concurrent or after, and is the whole label "
         "the file gives the column or a passage of the documentation, copied exactly.",
         _time_quote,
         "copy the passage exactly from read_document, or leave time_quote out",
+    ),
+    ToolRule(
+        "A unit_quote accompanies a unit and quotes the documentation of that column.",
+        _unit_quote,
+        "copy the passage exactly from read_document, or leave unit_quote out",
     ),
     ToolRule(
         "A rule (min, max, levels, unique) needs a rule_source.",
@@ -756,6 +852,12 @@ def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str
     new["reasons"] = {k: v for k, v in reasons.items() if v}
     if args.meaning is not None:
         new["key_confirmed"] = False  # a new meaning is confirmed again
+    if args.measure is not None:
+        new["measure_reason"] = args.reason.strip()
+    if args.unit_quote:
+        new["unit_claim"] = documents.claim_of(ws, args.column, args.unit_quote)
+    elif args.unit is not None and new["unit"] != row.get("unit"):
+        new.pop("unit_claim", None)
     if args.time_axis is not None:
         new.pop("time_claim", None)  # a new reading stands on its own passage or on none
         claim = documents.claim_of(ws, args.column, args.time_quote) if args.time_quote else None
@@ -802,6 +904,8 @@ def _row_line(entry: SetRowArgs) -> str:
         parts.append(f"type {entry.type}")
     if entry.unit:
         parts.append(entry.unit.strip())
+    if entry.measure:
+        parts.append(f"measure {entry.measure}")
     if entry.role:
         parts.append(_ROLE_WORDS.get(entry.role, entry.role))
     if entry.time_axis:
@@ -814,6 +918,9 @@ def _row_line(entry: SetRowArgs) -> str:
         parts.append("every value occurs once")
     if entry.key_scope:
         parts.append(f"key {entry.key_scope.replace('_', ' ')}")
+    if entry.series:
+        place = f", occasion {entry.occasion}" if entry.occasion else ""
+        parts.append(f"measures the quantity {entry.series.strip()}{place}")
     if entry.rule_source:
         parts.append(f"source: {_SOURCES[entry.rule_source]}")
     return f"{entry.column}: {', '.join(parts)}"
@@ -862,14 +969,37 @@ def _set_dictionary_row(ctx: RunContext, raw: Any) -> dict[str, Any]:
             ruled.append(entry.column)
     if stored:
         put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
+        kept = {r["column"] for r in stored}
+        if measured := [e.column for e in args.rows if e.measure and e.column in kept]:
+            _restate_measures(ws, rows, measured)
         if reorder:
-            derived.refresh_order_candidates(ctx, ws)
+            derived.refresh_cross_rules(ctx, ws)
         if ruled:
             derived.run_checks(ctx, ws)
             for item in stored:
                 if item["column"] in ruled:
                     item["checks"] = _runs_of(ws, item["column"])
     return batch_outcome(stored, refused)
+
+
+def _restate_measures(ws: Workspace, rows: dict[str, dict[str, Any]], columns: list[str]) -> None:
+    """The measure the agent set goes onto the card variable, marked the model's, with its reason:
+    the card, the checks and the later stages read the one measure of the column."""
+    named = [c for c in columns if rows[c].get("measure_reason")]
+
+    def mark(held: dict[str, Any] | None) -> dict[str, Any]:
+        card = copy.deepcopy(held or {})
+        for v in card.get("variables", []):
+            if v["name"] in named and v.get("measure_source") in ("code", "llm"):
+                v["measure"] = rows[v["name"]]["measure"]
+                v["measure_source"] = "llm"
+                v["measure_reason"] = rows[v["name"]]["measure_reason"]
+        return card
+
+    ws.update("data_card", mark, Actor.agent)
+    anomalies.restate_measures(
+        ws, [v for v in (ws.get("data_card") or {}).get("variables", []) if v["name"] in named]
+    )
 
 
 def _runs_of(ws: Any, column: str) -> list[dict[str, Any]]:
@@ -986,6 +1116,7 @@ def _confirm_key_meaning(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "dictionary",
         [new if r["column"] == args.column else r for r in dictionary_of(ws)],
         Actor.user,
+        answer_ref=answer_ref(),
     )
     return accepted(column=args.column, meaning=new["meaning"])
 
@@ -1022,11 +1153,27 @@ class AttributesArgs(BaseModel):
     represents: Literal["yes", "no", "unknown"] = Field(
         "unknown", description="Whether the sample represents the larger set."
     )
-    source: RuleSource = Field(description="Where these statements come from.")
+    groupings: list[str] = Field(
+        default_factory=list,
+        description="Dictionary columns that group rows: rows with the same value share a "
+        "context (units observed within the same larger unit, such as members of one household "
+        "or one site), so they may resemble each other more than other rows do. Name a column "
+        "only when the documentation, the researcher or the structure of the data says it groups "
+        "rows; a column that merely holds categories is not one. Leave empty when none is known.",
+    )
+    source: AttributeSource = Field(description="Where these statements come from.")
     quote: str | None = Field(
         None,
         description="With source codebook: the exact passage of the documentation that states "
-        "them, copied from read_document.",
+        "them, copied from read_document. With source researcher: their own typed words that "
+        "state them, copied exactly.",
+    )
+    stated: list[
+        Literal["measurement", "design", "sampling", "larger_set", "represents", "groupings"]
+    ] = Field(
+        default_factory=list,
+        description="With source researcher: the statements their quoted words state. Only these "
+        "are recorded as theirs; the others stay your reading, to confirm.",
     )
 
 
@@ -1035,7 +1182,10 @@ _ATTRIBUTES_SUMMARY = (
     "measurement_groups when columns were made in different ways), its design and its sampling "
     "(convenience when the people were those within reach), the larger set the sample is drawn "
     "from (empty only for a census) and whether the sample represents it (yes, no or unknown; a "
-    "self-selected or convenience sample is never yes), with where the statements come from. The "
+    "self-selected or convenience sample is never yes), the columns that group rows when "
+    "something states them, with where the statements come from. When "
+    "the researcher typed them, use source researcher with their words copied exactly and the "
+    "statements those words state: those are recorded as theirs, not as your reading. The "
     "fitness verdict reads them."
 )
 _ATTRIBUTES_EXAMPLE = (
@@ -1090,7 +1240,30 @@ def _groups(call: _Attributes) -> str | None:
     return None
 
 
+def _groupings(call: _Attributes) -> str | None:
+    known = {r["column"] for r in dictionary_of(call.ws)}
+    if unknown := sorted({c for c in call.args.groupings if c not in known}):
+        return f"these columns are not in the dictionary: {', '.join(unknown)}"
+    return None
+
+
+def _attributes_typed(call: _Attributes) -> str | None:
+    if call.args.source != "researcher":
+        return None
+    quote = " ".join((call.args.quote or "").split()).casefold()
+    said = [" ".join(w.split()).casefold() for w in typed_words(call.ws)]
+    if not quote or not any(quote in w for w in said):
+        return "the quote is not words the researcher typed"
+    return None if call.args.stated else "name the statements their words state"
+
+
 ATTRIBUTES_RULES = (
+    ToolRule(
+        "With source researcher the quote is words the researcher typed, copied exactly, and the "
+        "statements it states are named.",
+        _attributes_typed,
+        "copy their words again without a change, and name what they state",
+    ),
     ToolRule(
         "A source of codebook needs documentation that was read.",
         _attributes_codebook,
@@ -1114,6 +1287,11 @@ ATTRIBUTES_RULES = (
         "name each column once, in columns of the dictionary, and keep the whole table "
         "self_report while a group is",
     ),
+    ToolRule(
+        "Each grouping is a column of the dictionary.",
+        _groupings,
+        "name columns of the dictionary",
+    ),
 )
 
 
@@ -1123,23 +1301,38 @@ def _set_source_attributes(ctx: RunContext, raw: Any) -> dict[str, Any]:
     if found := violations(ATTRIBUTES_RULES, _Attributes(ctx, ws, args)):
         return observation(found)
     evidence = documents.evidence_of(ws, args.quote or "") if args.source == "codebook" else None
+    if args.source == "researcher":
+        evidence = {"quote": (args.quote or "").strip(), "locator": "the researcher's own words"}
     groups = [g.model_dump() for g in args.measurement_groups]
-    regrouped = groups != ((ws.get("source_attributes") or {}).get("measurement_groups") or [])
+    before = ws.get("source_attributes") or {}
+    groupings = list(dict.fromkeys(args.groupings))
+    regrouped = groups != (before.get("measurement_groups") or []) or groupings != (
+        before.get("groupings") or []
+    )
+    stated = {
+        "measurement": args.measurement,
+        "measurement_groups": groups,
+        "design": args.design,
+        "sampling": args.sampling,
+        "larger_set": args.larger_set.strip(),
+        "represents": args.represents,
+        "groupings": groupings,
+    }
+    # code cannot tell whether a passage states these, so they stay the agent's reading and are
+    # confirmed again; where it says they come from is shown to the researcher with the passage.
+    # The researcher's own typed words are their statement: the ones those words state are theirs,
+    # and the set is confirmed when they state every one that is known
+    own = set(args.stated) - _not_known(stated) if args.source == "researcher" else set()
     put(
         ws,
         "source_attributes",
         {
-            "measurement": args.measurement,
-            "measurement_groups": groups,
-            "design": args.design,
-            "sampling": args.sampling,
-            "larger_set": args.larger_set.strip(),
-            "represents": args.represents,
-            # code cannot tell whether a passage states these, so they stay the agent's reading;
-            # where it says they come from is shown to the researcher with the passage
-            "source_marks": {k: "model" for k in ATTRIBUTE_KEYS},
+            **stated,
+            "source_marks": {
+                k: "researcher" if k in own else "model" for k in (*ATTRIBUTE_KEYS, "groupings")
+            },
             "stated_from": args.source,
-            "confirmed": False,  # new statements are confirmed again
+            "confirmed": own - {"groupings"} == set(ATTRIBUTE_KEYS),
             **({"evidence": evidence} if evidence else {}),
         },
     )
@@ -1190,7 +1383,9 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
         return "the source attributes (none are stated yet)"
     stated_from = stored.get("stated_from", "model")
     origin = _ORIGIN.get(stated_from, "the agent")
-    if stated_from != "model":
+    if stated_from == "researcher":
+        origin += ", in your own words as the agent read them"
+    elif stated_from != "model":
         origin += ", as the agent read it; code did not check it"
     passage = (stored.get("evidence") or {}).get("quote")
     measurement = _MEASUREMENT.get(stored.get("measurement"), stored.get("measurement"))
@@ -1222,6 +1417,11 @@ def _describe_attributes(args: ConfirmAttributesArgs) -> str:
             f"Larger group: {stored.get('larger_set') or 'none stated'}.",
             "Sample stands for that group: "
             f"{_REPRESENTS.get(stored.get('represents'), stored.get('represents'))}.",
+            *(
+                [f"Columns that group rows: {', '.join(stored['groupings'])}."]
+                if stored.get("groupings")
+                else []
+            ),
             f"These come from {origin}. They are a proposal until you confirm them.",
             *([f'The passage cited: "{passage}"'] if passage else []),
             *how_to_answer,
@@ -1234,7 +1434,9 @@ def attributes_question() -> str:
     return _describe_attributes(ConfirmAttributesArgs())
 
 
-def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+def confirm_attributes(
+    ws: Workspace, stored: dict[str, Any], **given: Any
+) -> tuple[dict[str, Any], set[str]]:
     """Store the statements as the researcher's, who saw them in the question and approved them,
     and the statements that stay open. Approving a sample that is not known makes no claim about
     the larger group, so those statements stay open."""
@@ -1242,9 +1444,11 @@ def confirm_attributes(ws: Workspace, stored: dict[str, Any]) -> tuple[dict[str,
     confirmed = {
         **stored,
         "confirmed": not open_,
-        "source_marks": {k: "model" if k in open_ else "researcher" for k in ATTRIBUTE_KEYS},
+        "source_marks": {
+            k: "model" if k in open_ else "researcher" for k in (*ATTRIBUTE_KEYS, "groupings")
+        },
     }
-    put(ws, "source_attributes", confirmed, Actor.user)
+    put(ws, "source_attributes", confirmed, Actor.user, **given)
     return confirmed, open_
 
 

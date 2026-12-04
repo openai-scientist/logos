@@ -1,9 +1,9 @@
 """The review protocol: the question, the criteria and the search strings.
 
 The agent names the concepts (a label and up to three English terms the field uses for it); code
-composes the search strings from them: every exposure term with every outcome term of each cell,
-in a fixed order. The label is searched only when it is English: a label in the researcher's
-language is for the researcher, and the literature is searched in English. The sources are the
+composes the search strings from the terms alone: every exposure term with every outcome term of
+each cell, in a fixed order. The label is for the researcher and is never searched; the terms come
+from the concept and its mechanism, not from a column name. The sources are the
 ones the settings enable, never the agent's pick. A brief adds, for each cell, the shortest term of
 each concept with each of ``AIMS`` (the confounding, the mechanism and the size of the effect), so
 its rounds find what the design needs of the pair.
@@ -33,7 +33,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import snapshot_view
-from logos_hypothesis.evidence.models import Concept, Peco, Protocol, StopRule
+from logos_hypothesis.evidence.models import Concept, Lens, Peco, Protocol, StopRule
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +69,12 @@ def cells_to_search(
 
 
 def _terms(concept: Concept) -> list[str]:
-    """The words the literature is searched with for a concept: its label when the label is
-    English, and its terms, without repeats (case and spacing ignored)."""
+    """The words the literature is searched with for a concept: its English terms, without repeats
+    (case and spacing ignored). The label is for the researcher and never enters a query: it
+    carries caveats and column wording that find nothing."""
     seen: set[str] = set()
     terms: list[str] = []
-    for raw in [concept.label, *concept.terms]:
+    for raw in concept.terms:
         term = " ".join(raw.split())
         if term and term.isascii() and term.lower() not in seen:
             seen.add(term.lower())
@@ -155,6 +156,16 @@ class WriteProtocolArgs(BaseModel):
     inclusion: list[str] | None = Field(None, min_length=1)
     exclusion: list[str] | None = Field(None, min_length=1)
     year_min: int | None = None
+    lenses: list[Lens] | None = Field(
+        None,
+        description="Search strings of your own, each with the cell it serves and why: a look at "
+        "the cell that its terms do not give. Use them where topical papers cannot fill a cell, "
+        "such as a column that records a decision or a process: search the mechanism that "
+        "produces it and the bias that follows (selection into the record, reverse causation), "
+        "not the column's name; or a rival explanation or a method the pair needs. They are "
+        "searched in the rounds beside the composed strings and kept in later versions; leave "
+        "the field out to keep the earlier ones, give an empty list to drop them.",
+    )
     amendment_reason: str = Field(
         "",
         description="Why this version differs from the one before, in a plain sentence. Required "
@@ -258,11 +269,16 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
+    for lens in args.lenses or []:
+        if not lens.string.isascii():
+            return (
+                f"the lens {lens.string!r} must be English: the literature is searched in English"
+            )
     for concept in concepts:
         if not _terms(concept):
             return (
-                f"the concept {concept.key} has no English search term: its label is not English, "
-                "so list one to three English terms the field uses for it in terms"
+                f"the concept {concept.key} has no English search term: the label is never "
+                "searched, so list English terms the field uses for it in terms"
             )
         if foreign := [t for t in concept.terms if not t.isascii()]:
             return (
@@ -336,8 +352,16 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     depth = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth)
     compose = brief_queries if depth == "brief" else compose_queries
     queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
+    lenses = (
+        args.lenses
+        if args.lenses is not None
+        else [Lens.model_validate(x) for x in (previous or {}).get("lenses") or []]
+    )
+    queries = list(
+        dict.fromkeys([*queries, *(" ".join(lens.string.split()) for lens in lenses)]).keys()
+    )
     protocol = Protocol(
-        **dict(args),
+        **{**dict(args), "lenses": lenses},
         sources=list(ctx.settings.literature_sources),
         search_strings=queries,
         version=version,
@@ -394,11 +418,13 @@ def protocol_tools() -> list[HarnessTool]:
     write = Tool(
         "write_protocol",
         "Write the review protocol as a new version: question, PECO, exposure and outcome "
-        "concepts (a label for the researcher, up to three English terms the field uses for "
+        "concepts (a label for the researcher, up to five English terms the field uses for "
         "it, and dataset columns when a dataset is given) and the inclusion and exclusion "
-        "criteria. The literature is searched in English whatever language the run speaks, so "
-        "give the terms a paper would use, with synonyms (tutoring, private lessons, extra "
-        "classes). The PECO names the people twice: kind_of_person is the kind of person the "
+        "criteria. The literature is searched in English whatever language the run speaks, and "
+        "only the terms are searched, never the label. Write the terms from the concept and its "
+        "mechanism, never from a column name: synonyms (tutoring, private lessons, extra "
+        "classes), the mechanism, an indirect relation, a neighbouring field. "
+        "The PECO names the people twice: kind_of_person is the kind of person the "
         "field studies (for example secondary school students), with no country, school or "
         "course, and it is the only part of the population that excludes a paper; stratum "
         "(optional) is where the table at hand sits (for example learning Portuguese in "
@@ -409,7 +435,8 @@ def protocol_tools() -> list[HarnessTool]:
         "design whose result bears on the relation (a trial of the exposure is evidence about "
         "it even when the table at hand is observational). "
         "Code composes the search strings from the English "
-        "labels and terms of the concepts, asks every enabled source, and returns the strings. "
+        "labels and terms of the concepts, asks every enabled source, and returns the strings; "
+        "lenses add strings of your own, for a cell the terms do not reach. "
         "After screening it is an amendment: "
         "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "

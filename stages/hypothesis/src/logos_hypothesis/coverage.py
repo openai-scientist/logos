@@ -112,12 +112,15 @@ def _parts(raw: str | list[str], known: dict[str, Target]) -> list[str]:
 def resolve(
     ws: Workspace, entries: list[dict[str, Any]], selected_ids: Collection[str]
 ) -> tuple[list[dict[str, str]], list[str]]:
-    """The entries as one ``{target, reason}`` per target, with the name code uses, and the
-    names that are no target. Without a universe nothing resolves and nothing is unknown."""
+    """Resolve map labels and explicitly named dataset columns to their stored names."""
     targets = universe(ws, selected_ids)
-    if not targets:
+    snapshot = ws.get("snapshot")
+    if snapshot is None and not targets:
         return [], []
     known = {_norm(n): t for t in targets for n in (t.name, *t.aliases)}
+    for row in (snapshot or {}).get("dictionary") or []:
+        name = row["column"]
+        known.setdefault(_norm(name), Target(name, "column", (), False, False))
     resolved: dict[str, dict[str, str]] = {}
     unknown: list[str] = []
     for entry in entries:
@@ -150,19 +153,29 @@ def problems(
     """Why ``not_studied`` does not account for the universe: a target with no hypothesis and no
     entry, an entry that is no target or that a selected hypothesis studies, or an empty reason."""
     targets = universe(ws, selected_ids)
-    if not targets:
+    if not targets and ws.get("snapshot") is None:
         return []
     resolved, unknown = resolve(ws, entries, selected_ids)
     named = {r["target"] for r in resolved}
     found: list[str] = []
     if unknown:
+        valid = [t.name for t in targets if not t.selected]
         found.append(
-            f"not_studied names things that are not targets: {_listed(unknown)}; name a cell "
-            "as 'exposure label x outcome label' or a dataset column"
+            f"not_studied names things that are not targets: {_listed(unknown)}. Use the exact "
+            "name of a dataset column or an existing map cell."
+            + (f" Unselected targets include {_listed(valid)}." if valid else "")
         )
     if empty := [r["target"] for r in resolved if not r["reason"].strip()]:
         found.append(f"not_studied gives no reason for: {_listed(empty)}")
-    if studied := [t.name for t in targets if t.selected and t.name in named]:
+    studied_columns = {
+        column
+        for h in ws.get("hypotheses") or []
+        if h["id"] in selected_ids
+        for side in ("exposure", "outcome")
+        for column in h["variables"][side]
+    }
+    studied = sorted(named & (studied_columns | {t.name for t in targets if t.selected}))
+    if studied:
         found.append(f"not_studied lists targets a selected hypothesis studies: {_listed(studied)}")
     if missing := [t.name for t in targets if not t.proposed and t.name not in named]:
         found.append(
@@ -187,8 +200,8 @@ def question_rows(
     if not resolved:
         return [], ""
     kinds = {t.name: t.kind for t in universe(ws, selected_ids)}
-    cells = [r for r in resolved if kinds[r["target"]] == "cell"]
-    columns = [r for r in resolved if kinds[r["target"]] == "column"]
+    cells = [r for r in resolved if kinds.get(r["target"]) == "cell"]
+    columns = [r for r in resolved if kinds.get(r["target"], "column") == "column"]
     rows = []
     for group, joiner in ((cells, "; "), (columns, ", ")):
         by_reason: dict[str, list[str]] = {}

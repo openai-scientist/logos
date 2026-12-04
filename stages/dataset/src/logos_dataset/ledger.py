@@ -40,7 +40,7 @@ from logos_contract.handoff_decisions import (
     Decision,
     TimeReading,
 )
-from logos_engine import decisions
+from logos_engine import decisions, statements
 from logos_engine.harness import Actor, Workspace
 
 from logos_dataset.record import NOT_STATED, STATE_PREFIX
@@ -55,23 +55,53 @@ ROW_KINDS = {
     "role": COLUMN_ROLE,
     "time_axis": COLUMN_TIME,
 }
+#: The source mark of an attribute the researcher answered in an earlier run and the stage applied
+#: again here: theirs, but not given at this run.
+EARLIER_RUN_MARK = "researcher_earlier_run"
 #: Who stands behind a source mark.
-_BY_MARK = {"researcher": "researcher", "model": "agent", "codebook": "agent"}
+_BY_MARK = {
+    "researcher": "researcher",
+    EARLIER_RUN_MARK: "researcher",
+    "model": "agent",
+    "codebook": "agent",
+}
 _FILE_REASON = "the file states it"
 _SENSITIVE_REASON = "the name or the values of the column match a listed sensitive kind"
 #: The prefix of an evidence ref that names the passage of a tier.
 _PASSAGE = "passage"
+_ROW_CLAIMS = {"time_axis": "time_claim", "unit": "unit_claim"}
 
 
 def held(ws: Workspace) -> list[Decision]:
     return decisions.of_workspace(ws)
 
 
+def review_limits(ws: Workspace) -> list[str]:
+    """The findings of the stage's review that stand at the hand-off, each as a named limit: a
+    finding nobody answered yet, or one the agent answered by keeping the record as it is. A
+    finding that changed its record is not listed. None of them blocks anything."""
+    return [
+        f"reviewer's {c.severity or 'unrated'} finding "
+        f"{'stands' if c.state == 'kept' else 'is open'} at hand-off: {c.issue}"
+        for record in held(ws)
+        for c in record.challenges
+        if c.state in ("open", "kept")
+    ]
+
+
+def statement_frame(ws: Workspace) -> statements.Frame:
+    """What the researcher's own words may settle at a question of this stage: that they have
+    already seen data or results of this file. The snapshot carries the record to every later
+    stage."""
+    return statements.declarations_frame(STAGE)
+
+
 def _note(ws: Workspace, **fields: Any) -> None:
     try:
-        decisions.note(ws, stage=STAGE, **fields)
-    except decisions.DecisionRefused:
-        return  # a weaker decider leaves the record in force as it is
+        decisions.note(ws, stage=STAGE, **decisions.citing_the_running_answer(ws, fields))
+    except decisions.DecisionRefused as why:
+        # a weaker decider leaves the record in force as it is; the stage review says why
+        ws.note_decided(f"Not recorded: {fields['kind']} of {fields['subject']}: {why}")
 
 
 def left_open(ws: Workspace, column: str, reason: str) -> None:
@@ -172,12 +202,31 @@ def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, 
     return {**row, "source_marks": marks}
 
 
+def _reason_of(row: Mapping[str, Any], attr: str) -> Any:
+    """The reason given for one attribute of a row: for the measure, the agent's own, or else the
+    one the one-shot description gave."""
+    reasons = row.get("reasons") or {}
+    if attr == "measure":
+        return reasons.get("measure") or row.get("measure_reason")
+    return reasons.get(attr)
+
+
 def _row_fact(row: Mapping[str, Any], attr: str) -> tuple[Any, ...]:
     marks = row.get("source_marks") or {}
-    reasons = row.get("reasons") or {}
-    claim = row.get("time_claim") if attr == "time_axis" else None
-    reason = row.get("measure_reason") if attr == "measure" else reasons.get(attr)
+    claim = row.get(_ROW_CLAIMS.get(attr, ""))
+    reason = _reason_of(row, attr)
     return (row.get(attr), marks.get(attr), reason, repr(claim))
+
+
+def _earlier_run_reason(ws: Workspace, column: str) -> str:
+    """Why an answer applied again stands as the agent's record: the researcher gave it at an
+    earlier run, and no answer of theirs at this run backs it."""
+    answers = (ws.get("confirmations") or {}).get("answers") or []
+    runs = sorted(
+        {a["from_run_id"] for a in answers if a.get("column") == column and a.get("from_run_id")}
+    )
+    where = f"at run {', '.join(runs)}" if runs else "at an earlier run on the same file"
+    return f"the researcher answered this {where}; no answer of theirs at this run backs it"
 
 
 def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
@@ -191,13 +240,14 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
         return  # the researcher's word in force already: an earlier answer carried in, or this one
 
     # the agent's reason for its reading; a researcher's answer needs none
-    reasons = row.get("reasons") or {}
-    stated = row.get("measure_reason") if attr == "measure" else reasons.get(attr)
+    stated = _reason_of(row, attr)
     reason = str(stated or "") if by == "agent" else ""
+    if mark == EARLIER_RUN_MARK:
+        reason = _earlier_run_reason(ws, row["column"])
     refs: list[str] = []
-    claim = row.get("time_claim") if attr == "time_axis" else None
+    claim = row.get(_ROW_CLAIMS.get(attr, ""))
     if claim and claim.get("evidence"):
-        # the passage that places the column on the timeline is the agent's reason, or the file's;
+        # the passage for the timing or unit is the agent's reason, or the file's;
         # a researcher's answer shown with that passage stays theirs
         evidence = claim["evidence"]
         source = claim.get("source") or "document"
@@ -215,8 +265,9 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
         reason=reason or (_FILE_REASON if mark == "file" else ""),
         evidence_refs=refs,
         derived=mark == "file",
-        # the reading of whole numbers comes from the one-shot description, never from the agent
-        guess=attr == "measure",
+        # the one-shot description only proposes a measure; the agent's own reading, with the
+        # reason it gave through the dictionary tool, stands
+        guess=attr == "measure" and not (row.get("reasons") or {}).get("measure"),
     )
 
 

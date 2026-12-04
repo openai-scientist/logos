@@ -15,7 +15,7 @@ from itertools import product
 from typing import Any
 
 from logos_analysis.rivals import unclosed
-from logos_analysis.verdict import judge_claim, weak_confirmation
+from logos_analysis.verdict import judge_claim, unsealed_before, weak_confirmation
 from logos_contract.handoff import AnalysisPlan, SplitKind
 from logos_contract.handoff_decisions import Decision
 from logos_contract.jobs import NotComputed
@@ -29,7 +29,6 @@ from logos_execution.report.bundle import (
     names_id,
 )
 from logos_execution.report.flags import FLAGS
-from logos_execution.report.headline import headline
 from logos_execution.report.judge import claim_inputs, fork_verdict
 from logos_execution.report.rivals import name_of
 
@@ -193,15 +192,10 @@ def with_layers(
     deviations: Sequence[Mapping[str, Any]],
     blind_end: Sequence[str],
     evalues: Mapping[str, Mapping[str, Any] | None] | None = None,
-    dry_runs: Mapping[str, Mapping[str, Any]] | None = None,
-    meanings: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Copies of ``verdicts`` with layer 1 on each (main program, fork, validation) and layer 3 on
     each main verdict, read from its flags, its timing condition, its freshness label, the rivals
-    the plan names and the E-value of its hypothesis (``evalues``, by hypothesis id); the headline
-    reads the row counts of the main program's dry run (``dry_runs``, by program), names the
-    columns by the dictionary meanings given (``column_meanings``) and says what the forks of the
-    hypothesis show together. The
+    the plan names and the E-value of its hypothesis (``evalues``, by hypothesis id). The
     workspace keeps no layer: the records and the bundle compute them from what it holds when
     they are built, so a run that a stop cut and a run that went straight give the same layers,
     and the layers agree with the deviation log they are published with."""
@@ -220,10 +214,7 @@ def with_layers(
                 # the fork verdicts are found among ``verdicts`` by their program
                 claim=claim_inputs(plan, verdict, verdicts, results),
                 # a second look at the same rows, whatever the question (S2)
-                not_fresh=bool(
-                    (verdict.get("not_fresh") or {}).get("seen_runs")
-                    or (verdict.get("not_fresh") or {}).get("earlier_runs")
-                ),
+                not_fresh=unsealed_before(verdict),
                 # the rivals the plan names, each with whether the design handles it
                 rivals=hypothesis.get("rivals") or None,
                 records=plan.decisions,
@@ -235,7 +226,7 @@ def with_layers(
                     )
                 ),
                 evalue_computed=bool(evalue) and "gap" not in evalue,
-                weak=weak_confirmation(hypothesis),
+                weak=weak_confirmation(hypothesis, unsealed_before(verdict)),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
                 # the researcher chose every row with no confirmation part: the claim is exploratory
@@ -250,31 +241,6 @@ def with_layers(
                     "codes": ["inconclusive"],
                     "reason": verdict["reason"],
                 }
-            entry = plan.robustness.get(verdict["hypothesis_id"]) or {}
-            # the answer the claim follows gives the headline's numbers, never the planned set's
-            # alone when another locked answer leads
-            led = layered["assessment"].get("led_by")
-            word = next((v["verdict"] for v in verdicts if v["experiment_id"] == led), None)
-            layered["headline"] = headline(
-                {**layered, "verdict": word} if word else layered,
-                hypothesis,
-                results.get(led) if word else results.get(experiment_id),
-                evalue,
-                entry.get("timing_agent_order"),
-                ((dry_runs or {}).get(experiment_id) or {}).get("steps"),
-                meanings,
-                [
-                    (results.get(s.entry_id) or {}).get("estimate")
-                    for s in slots(plan)
-                    if s.kind == FORK and s.hypothesis_id == verdict["hypothesis_id"]
-                ],
-            )
-            if word:
-                layered["headline"]["text"] = (
-                    f"The answer whose adjustment follows the orders the records state leads "
-                    f"({led}); the planned set reads {verdict['verdict']}. "
-                    f"{layered['headline']['text']}"
-                )
         found.append(layered)
     return found
 

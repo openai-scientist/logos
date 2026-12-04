@@ -10,8 +10,14 @@ from logos_contract.artifacts import StageStory, Validity
 from logos_engine.harness import StoryBuilder, Workspace
 
 from logos_hypothesis import gaps
-from logos_hypothesis.evidence.models import GAP_WORDS, EvidenceMap, GapType
-from logos_hypothesis.evidence.search import build_prisma, failed_sources
+from logos_hypothesis.evidence.models import (
+    GAP_WORDS,
+    REVIEW_LIMIT,
+    EvidenceMap,
+    GapType,
+    NotScreenedReason,
+)
+from logos_hypothesis.evidence.search import build_prisma, failed_sources, not_searched
 from logos_hypothesis.names import ENGINE_KEY
 
 PRISMA = "prisma"
@@ -24,9 +30,16 @@ _GAP_LIMITS = {
 }
 
 
+#: Why the screening left a found record out, in the words of the limit.
+_NOT_SCREENED = {
+    NotScreenedReason.round_cap: "the round cap",
+    NotScreenedReason.budget: "the token budget",
+    NotScreenedReason.deferred: "the chosen screening scope",
+}
 #: Why a card was read from its abstract although reading full text was on, in the words of the
 #: limit (the reasons of ``evidence.cards``).
 _UNREAD_WORDS = {
+    "no_deep_reading_stated": "were kept without a stated reason to read them deeply",
     "no_open_access_address": "had no open-access address in its source record",
     "host_not_allowed": "had an open-access copy on a host the settings do not allow",
     "not_readable_or_failed": (
@@ -75,7 +88,8 @@ def build_story(ws: Workspace) -> StageStory:
     )
 
     # -- evidence map
-    evidence = EvidenceMap.model_validate(ws.get("evidence_map") or {"cells": []})
+    stored_map = ws.get("evidence_map")
+    evidence = EvidenceMap.model_validate(stored_map or {"cells": []})
     cells = []
     gap_cells: dict[GapType, int] = {}
     for i, cell in enumerate(evidence.cells):
@@ -88,11 +102,21 @@ def build_story(ws: Workspace) -> StageStory:
         for gap in cell.gaps:
             gap_cells[gap] = gap_cells.get(gap, 0) + 1
         cells.append(cell.model_dump(mode="json"))
-    b.figure(
-        "evidence_map",
-        {"cells": cells, "unplaced_card_ids": evidence.unplaced_card_ids},
-        "Studies in each exposure and outcome cell of the evidence map",
-    )
+    if stored_map is not None:
+        b.figure(
+            "evidence_map",
+            {"cells": cells, "unplaced_card_ids": evidence.unplaced_card_ids},
+            "Studies in each exposure and outcome cell of the evidence map",
+        )
+    else:
+        # no map figure without its reason: an empty map would read as a map with no studies
+        limit = ws.get(REVIEW_LIMIT) or {}
+        why = limit.get("reason") or "the review ended before the cards and appraisals it needs"
+        b.limitation(
+            Validity.external,
+            f"The evidence map was not built: {why}.",
+            MAP,
+        )
     for gap, kind in _GAP_LIMITS.items():
         if n := gap_cells.get(gap):
             count = b.fact(f"gaps.{gap.value}", n, MAP, unit="cells")
@@ -100,6 +124,14 @@ def build_story(ws: Workspace) -> StageStory:
 
     # -- search limits
     log = ws.get("search_log") or []
+    for source, why in sorted(not_searched(log).items()):
+        name = b.fact(f"search.not_searched.{source}.name", source, "search_log")
+        b.limitation(
+            Validity.external,
+            f"The source {name} was not searched ({why}), so what it holds is missing from the "
+            "review.",
+            "search_log",
+        )
     for source, queries in sorted(failed_sources(log).items()):
         name = b.fact(f"search.failed.{source}.name", source, "search_log")
         count = b.fact(
@@ -110,6 +142,43 @@ def build_story(ws: Workspace) -> StageStory:
             f"The source {name} failed for {count} queries, so the search saw less of the "
             "literature than it asked for.",
             "search_log",
+        )
+    # records the search found and the screening never reached: the literature is read in part
+    for reason, left in sorted(prisma.not_screened_by_reason.items()):
+        count = b.fact(f"prisma.not_screened.{reason.value}", left, PRISMA, unit="records")
+        b.limitation(
+            Validity.external,
+            f"{count} records the search found were never screened ({_NOT_SCREENED[reason]}), "
+            "so the literature was read in part.",
+            PRISMA,
+        )
+    cut = ws.get(REVIEW_LIMIT) or {}
+    if cut.get("reason") and (cut.get("cards_pending") or cut.get("appraisals_pending")):
+        left_cards = b.fact(
+            "review.cards_pending", cut["cards_pending"], REVIEW_LIMIT, unit="records"
+        )
+        left_appraisals = b.fact(
+            "review.appraisals_pending", cut["appraisals_pending"], REVIEW_LIMIT, unit="cards"
+        )
+        chosen = cut.get("priority") or {}
+        order = ""
+        if cut.get("order") == "agent":
+            read = b.fact(
+                "review.priority_read", chosen.get("read", 0), REVIEW_LIMIT, unit="records"
+            )
+            listed = b.fact(
+                "review.priority_listed", chosen.get("listed", 0), REVIEW_LIMIT, unit="records"
+            )
+            order = (
+                f" {read} of the {listed} records the agent put first were read ahead of the "
+                "screening order."
+            )
+        b.limitation(
+            Validity.external,
+            f"The reading of the literature stopped early ({cut['reason']}): {left_cards} "
+            f"included records have no card and {left_appraisals} cards have no appraisal."
+            f"{order}",
+            REVIEW_LIMIT,
         )
     scopes = [c.get("scope", "abstract") for c in ws.get("cards") or []]
     if scopes:

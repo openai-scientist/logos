@@ -234,7 +234,7 @@ class RunManager:
         if request.stage_key not in self.spec.stage_keys:
             raise ApiError(422, STAGE_KEY_UNSUPPORTED, f"unknown stage_key {request.stage_key!r}")
         try:
-            parsed = self.spec.parse_settings(request.settings)
+            parsed = self.spec.parse_settings(request.settings, request.min_cell)
         except ValueError as exc:
             raise ApiError(422, INVALID_SETTINGS, str(exc)) from None
         # Keep the complete typed values: a resume reads them back, whatever the defaults become.
@@ -333,28 +333,47 @@ class RunManager:
         return store.request.inputs.revision and self.spec.revise_entry is not None
 
     async def _reuse_prior(self, store: RunStore) -> None:
-        """Start from the finished steps of the prior run, so a rerun does not redo them."""
+        """Adopt finished steps and an opted-in checkpoint when continuing the same pass."""
         prior = self._prior_store(store)
         if prior is None:
             return
         run_id, prior_id = store.record.engine_run_id, prior.record.engine_run_id
-        revising = self._revising(store)
+        ignored = {"prior_engine_run_id": None}
+        same_pass = store.request.inputs.model_copy(
+            update=ignored
+        ) == prior.request.inputs.model_copy(update=ignored)
+        revising = self._revising(store) and not same_pass
 
-        def copy() -> list[str]:
+        def copy() -> tuple[list[str], str | None]:
             steps = store.adopt_finished_steps(
                 prior, stop_at=self.spec.revise_entry if revising else None
             )
             if steps and self.spec.reuse_prior is not None:
                 self.spec.reuse_prior(prior.path, store.path, prior_id, run_id)
-            return steps
+            checkpoint = None
+            if (
+                same_pass
+                and self.spec.recover_checkpoint is not None
+                and len(steps) < len(store.step_keys)
+                and store.request.interaction_mode == prior.request.interaction_mode
+                and store.request.permission_policy == prior.request.permission_policy
+            ):
+                key = store.step_keys[len(steps)]
+                if (
+                    key in prior.step_keys
+                    and prior.manifest(key) is None
+                    and self.spec.recover_checkpoint(prior, store, key)
+                ):
+                    checkpoint = key
+            return steps, checkpoint
 
         try:
-            steps = await asyncio.to_thread(copy)
+            steps, checkpoint = await asyncio.to_thread(copy)
         except (OSError, ValueError):
             logger.exception("cannot reuse run %s for %s; starting fresh", prior_id, run_id)
             shutil.rmtree(store.path / "steps", ignore_errors=True)
             return
-        if not steps:
+        if not steps and checkpoint is None:
             return  # nothing adopted: the loop and attempt counts of the prior run do not apply
         if revising:
             # A revision starts a new pass: no loop or attempt count carries over.
@@ -379,19 +398,30 @@ class RunManager:
             )
             return
         # Back edges keep counting; usage, artifacts and gaps stay with the prior run.
-        store.update(loops=dict(prior.record.loops), attempt=prior.record.attempt)
+        store.update(
+            loops=dict(prior.record.loops),
+            attempt=prior.record.attempt,
+            revision_reused=self._revising(store),
+        )
         store.append_event(
             f"{self.spec.engine_key}.run_reused",
             klass=EventClass.activity,
-            payload={"prior_engine_run_id": prior_id, "steps": steps},
+            payload={
+                "prior_engine_run_id": prior_id,
+                "steps": steps,
+                **({"checkpoint": checkpoint} if checkpoint else {}),
+            },
             phase=store.record.phase,
-            step_key=steps[-1],
+            step_key=checkpoint or steps[-1],
             actor=self.spec.engine_key,
             summary=narrate(
                 store.request.language,
-                "run_reused",
-                f"Continuing from run {prior_id}: reused finished step(s) " + ", ".join(steps),
+                "run_reused_checkpoint" if checkpoint else "run_reused",
+                f"Continuing from run {prior_id}: reused the saved workspace of {checkpoint}."
+                if checkpoint
+                else f"Continuing from run {prior_id}: reused finished step(s) " + ", ".join(steps),
                 count=len(steps),
+                step=checkpoint,
             ),
         )
 
@@ -489,6 +519,8 @@ class RunManager:
                 return self.state(engine_run_id)  # the same answer again: a retry, not a refusal
             raise ApiError(409, GATE_NOT_OPEN, "that gate is not open")
         if gate.kind == GateKind.question:
+            if gate.action in self.spec.researcher_decisions and answer.actor != "user":
+                raise ApiError(422, GATE_ACTION_INVALID, "this decision needs the researcher")
             if answer.action != "answer":
                 raise ApiError(422, GATE_ACTION_INVALID, "a question gate takes action 'answer'")
             if answer.option_id not in {o.option_id for o in gate.options}:

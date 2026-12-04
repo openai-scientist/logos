@@ -7,20 +7,17 @@ does not apply to the run passes on its own."""
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections.abc import Callable
 from typing import Any
 
-from logos_contract.artifacts.dataset import NUMERIC_MEASURES
+from logos_contract.disclosure import small_cells
 from logos_contract.handoff import Fitness
 from logos_engine.harness import CheckResult, Workspace
 from logos_tables.checks import compile_dictionary
-from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep
 
 from logos_dataset import describe, population, sample
-from logos_dataset.card import listed_levels
 from logos_dataset.case import earlier_outcome_of
 from logos_dataset.data.pair_fitness import NON_PROBABILITY
 from logos_dataset.data.recipe import recipe_refusal
@@ -50,6 +47,8 @@ from logos_dataset.workspace import (
     TIME_AXES,
     anomalies_of,
     dictionary_of,
+    explored_columns,
+    findings_of,
     is_exploring,
     limits_of,
     outcome_column,
@@ -59,6 +58,7 @@ from logos_dataset.workspace import (
     short_list,
     source_ids,
     sources_of,
+    undecided_on_question,
 )
 
 _SHA = re.compile(r"[a-f0-9]{64}")
@@ -316,13 +316,29 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
     )
     problems.append(
         _named(
+            "decide each of these doubts about values on a column of the question: a recipe "
+            "step that answers it (a value is cut only under a rule the researcher confirmed: "
+            "propose the range check that rules it out, ask it on its own with confirm_rule, "
+            "and read the dictionary and documents before you do), a check that shows it, or a "
+            "limit you state and leave (record_no_rule leave_as_is, citing the anomaly, with "
+            "your reason)",
+            [a["id"] for a in undecided_on_question(ws, answered)],
+        )
+        or ""
+    )
+    problems.append(
+        _named(
             "a plan requirement must answer these anomalies of a question variable "
             "(record_requirement, citing the anomaly)",
             asked,
         )
         or ""
     )
-    return _red([p for p in problems if p])
+    red = _red([p for p in problems if p])
+    found = len(findings_of(ws))
+    if red.ok and not steps and found:
+        return CheckResult(True, empty=f"0 recipe steps written; {found} findings were recorded")
+    return red
 
 
 def recipe_gap(ws: Workspace) -> str:
@@ -363,6 +379,10 @@ def _on_question_variable(anomaly: dict[str, Any], roles: dict[str, str]) -> boo
 
 
 def check_question_map(ws: Workspace) -> CheckResult:
+    if is_exploring(ws):
+        if not (ws.get("outcome") or {}).get("column"):
+            return CheckResult(False, "declare the working outcome with define_outcome")
+        return CheckResult(True)
     rows = question_rows(ws)
     if not rows:
         return CheckResult(False, "the question map is empty: map the question with map_question")
@@ -385,9 +405,6 @@ def check_question_map(ws: Workspace) -> CheckResult:
     else:
         if outcome["column"] not in {r.get("column") for r in rows if r.get("kind") == "outcome"}:
             problems.append(f"the outcome {outcome['column']} is not an outcome column of the map")
-        proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
-        if is_exploring(ws) and outcome.get("question_id") not in proposed:
-            problems.append("no proposed question is chosen")
     if population.pending(ws):
         problems.append(
             "the researcher has not been asked who the question is about: call ask_population"
@@ -419,11 +436,15 @@ def question_map_draft(ws: Workspace) -> str:
     if is_exploring(ws):
         return ""
     if not question_rows(ws):
-        requirements = (ws.get(MAP_DRAFT) or {}).get("requirements")
+        held = ws.get(MAP_DRAFT) or {}
+        requirements = held.get("requirements")
         question = str((ws.get("intent") or {}).get("objective") or "").strip()
         if not requirements or not question:
             return ""
         draft = {"question": question, "requirements": requirements}
+        if reading := held.get("reading"):
+            draft.update(reading)
+            draft["question"] = reading.get("question") or question
         return "map_question " + json.dumps(draft, ensure_ascii=False)
     column = _mapped_outcome(ws)
     if (
@@ -438,7 +459,7 @@ def question_map_draft(ws: Workspace) -> str:
 def check_split(ws: Workspace) -> CheckResult:
     """The split is current, has its mask digest and keeps every unit and every set of copied rows
     in one part. A runner that counts no overlap leaves it unchecked."""
-    if not question_rows(ws):
+    if not question_rows(ws) and not is_exploring(ws):
         return CheckResult(True, "waits for the question map", not_applicable=True)
     split = ws.get("split")
     stale = "the split is out of date: map_question or define_outcome decides it again"
@@ -475,9 +496,9 @@ def _reads_no_row(ws: Workspace, entry: dict[str, Any]) -> bool:
 
 
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
-    """Numeric question columns without a two-sided range, unless a "no bound" entry with a reason
-    says why. A question variable (exposure or outcome) can have no "no bound" entry."""
+    """Which numeric columns still need a range or an explicit limitation."""
     numeric = numeric_columns(ws)
+    open_case = is_exploring(ws) and not question_columns(ws)
     rows = [
         r
         for r in dictionary_of(ws)
@@ -488,7 +509,7 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         (w["kind"], frozenset(w["columns"]))
         for w in ws.get("check_waivers") or []
         if str(w.get("reason", "")).strip()
-        and not (w["kind"] == "no_bound" and roles.get(w["columns"][0]) in ("exposure", "outcome"))
+        and (open_case or roles.get(w["columns"][0]) not in ("exposure", "outcome"))
     }
     bounded = {
         e["columns"][0]
@@ -496,15 +517,19 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         if e["kind"] == "range"
         and not _reads_no_row(ws, e)
         and e.get("source_mark")
-        and e["params"].get("min") is not None
-        and e["params"].get("max") is not None
+        and (
+            any(e["params"].get(b) is not None for b in ("min", "max"))
+            if open_case
+            else all(e["params"].get(b) is not None for b in ("min", "max"))
+        )
     }
     no_bound = [
         r["column"]
         for r in rows
         if r["column"] not in bounded and ("no_bound", frozenset([r["column"]])) not in waived
     ]
-    return [_named("no range check with min and max (or record_no_rule no_bound) for", no_bound)]
+    rule = "a justified range check" if open_case else "a range check with min and max"
+    return [_named(f"needs {rule} or record_no_rule no_bound for", no_bound)]
 
 
 def check_data_checks(ws: Workspace) -> CheckResult:
@@ -548,59 +573,22 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     # a rule the table suggested, which nobody stated, covers nothing: the agent writes a check
     stated = [e for e in entries if e.get("origin") != CODE_ORIGIN]
     covered = {c for e in stated if not _reads_no_row(ws, e) for c in e["columns"]}
-    uncovered = [c for c in question_columns(ws) if c not in covered]
-    problems.append(_named("no data check covers these question columns", uncovered))
+    if is_exploring(ws) and not question_columns(ws):
+        numeric = numeric_columns(ws)
+        covered.update(
+            w["columns"][0]
+            for w in ws.get("check_waivers") or []
+            if w["kind"] == "no_bound"
+            and str(w.get("reason", "")).strip()
+            and w["columns"][0] in numeric
+        )
+    uncovered = [c for c in explored_columns(ws) if c not in covered]
+    what = "question" if question_columns(ws) else "explored"
+    problems.append(_named(f"no data check covers these {what} columns", uncovered))
     outcome = outcome_column(ws)
     if outcome and (ws.get("leakage") or {}).get("outcome") != outcome:
         problems.append("leakage flags are not computed for the outcome: call define_outcome")
     return _red([p for p in problems if p])
-
-
-def data_check_draft(ws: Workspace) -> str:
-    """One draft check, as JSON, for each question column that no stated check covers, built from
-    the data card: the levels as the file spells them (only when the card lists every value, so the
-    rule marked file holds), or the range the file holds. Nothing in it is a guess, so the agent
-    keeps the spelling and changes only the bounds or the mark where its judgment differs."""
-    stored = ws.get("data_checks") or {}
-    entries = [e for e in stored.get("checks", []) if e.get("origin") != CODE_ORIGIN]
-    covered = {c for e in entries if not _reads_no_row(ws, e) for c in e["columns"]}
-    variables = {v["name"]: v for v in (ws.get("data_card") or {}).get("variables", [])}
-    numeric = numeric_columns(ws)
-    lines = []
-    for column in question_columns(ws):
-        found = variables.get(column)
-        if column in covered or found is None:
-            continue
-        draft = _draft_check(found, column in numeric)
-        if draft is not None:
-            lines.append(json.dumps(draft, ensure_ascii=False))
-    return "\n".join(lines)
-
-
-def _outward(value: float, side: int) -> float:
-    """``value`` moved one unit of its sixth significant digit toward ``side`` (-1 or 1). The card
-    keeps six significant digits, so the file's own value lies within half a unit of the card's:
-    the draft range never ends inside it, and a rule marked file does not fail on a boundary row."""
-    exponent = math.floor(math.log10(abs(value))) if value else 0
-    step = 10.0 ** (exponent - 5)
-    return round(value + side * step, max(0, 5 - exponent))
-
-
-def _draft_check(found: dict[str, Any], numeric: bool) -> dict[str, Any] | None:
-    name, summary = found["name"], found.get("summary") or {}
-    if (numeric or found.get("measure") in NUMERIC_MEASURES) and summary.get("min") is not None:
-        bounds = {"min": _outward(summary["min"], -1), "max": _outward(summary["max"], 1)}
-        return {"kind": "range", "columns": [name], "params": bounds, "source_mark": "file"}
-    held = [x for x in found.get("values") or [] if not x.get("missing")]
-    levels = listed_levels(found)
-    if levels and len(levels) == len(held):
-        return {
-            "kind": "levels",
-            "columns": [name],
-            "params": {"allowed": levels},
-            "source_mark": "file",
-        }
-    return None
 
 
 def _attribute_problems(ws: Workspace) -> list[str]:
@@ -624,6 +612,13 @@ def _attribute_problems(ws: Workspace) -> list[str]:
 
 
 def check_fitness(ws: Workspace) -> CheckResult:
+    if is_exploring(ws) and not question_rows(ws):
+        return CheckResult(
+            True,
+            "fit is judged against a question; an open case has none yet, so the question "
+            "stages judge it",
+            not_applicable=True,
+        )
     computed = verdict(ws)
     if computed is None:
         missing = [
@@ -663,8 +658,8 @@ def fitness_call(ws: Workspace) -> tuple[str, AcceptArgs] | None:
 
 def check_disclosure(ws: Workspace) -> CheckResult:
     min_cell = limits_of(ws).min_cell
-    found = disclosure_violations(build_snapshot(ws).model_dump(mode="json"), min_cell)
-    found += disclosure_violations(build_data_card(ws), min_cell)
+    found = small_cells(build_snapshot(ws).model_dump(mode="json"), min_cell)
+    found += small_cells(build_data_card(ws), min_cell)
     copied = sample.leaks(ws, json.dumps(build_data_card(ws), ensure_ascii=False, default=str))
     copied += sample.leaks(ws, build_data_card_markdown(ws))
     copied += sample.leaks(ws, json.dumps(build_snapshot(ws).model_dump(mode="json")))
@@ -673,7 +668,10 @@ def check_disclosure(ws: Workspace) -> CheckResult:
             False, f"{copied} rows shown to a model are copied into a published file"
         )
     if found:
-        return CheckResult(False, f"counts below {min_cell} appear at: {short_list(found)}")
+        # the publish step leaves out exactly these cells and marks them; the stage goes on
+        return CheckResult(
+            True, f"not disclosed: {short_list([f.describe(min_cell) for f in found])}"
+        )
     return CheckResult(True)
 
 
@@ -688,7 +686,7 @@ def check_harmonisation(ws: Workspace) -> CheckResult:
     problems = [
         _named(
             "no pair or recorded absence in the validation source for",
-            [c for c in question_columns(ws) if c not in answered],
+            [c for c in explored_columns(ws) if c not in answered],
         ),
         _named(
             f"the overlap of levels is below {floor} for",

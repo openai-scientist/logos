@@ -35,6 +35,7 @@ from logos_contract import (
     TokenUsage,
 )
 from logos_contract.artifacts import SIGNALS_FILE, STATED_LIMITS_FILE
+from logos_contract.disclosure import disclose
 
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
@@ -51,14 +52,13 @@ from .context import (
     StepError,
     UsageMeter,
 )
-from .disclosure import disclosure_problem
 from .harness.timing import emit_span
-from .i18n import presenter_for
+from .i18n import REWRITING_ENGINES, presenter_for
 from .narrate import narrate
 from .provider import ServiceUnavailable
 from .publish import PlatformClient, PlatformClosed, PlatformError, media_type
 from .redact import scrub
-from .spec import EngineSpec, GateSpec, Step, StepResult
+from .spec import MIN_CELL_FIELDS, EngineSpec, GateSpec, Step, StepResult
 from .store import RunStore, StepManifest, now, sha256, write_atomic
 
 logger = logging.getLogger("logos_engine.runner")
@@ -151,7 +151,7 @@ class Runner:
         #: When the run began to drive its steps; cleared once the stage start is spanned.
         self._began: float | None = None
         request = store.request
-        settings = spec.parse_settings(request.settings)
+        settings = spec.parse_settings(request.settings, request.min_cell)
         self.usage = usage if usage is not None else UsageMeter(store.record.usage)
         # The stage root: the smaller of the stage cap and the run's tokens for this stage run.
         # Tokens the stage already spent (a resume) count once, from the persisted usage.
@@ -188,8 +188,13 @@ class Runner:
             inputs=inputs,
             history=history,
             max_loops=dict(spec.max_loops),
+            researcher_decisions=spec.researcher_decisions,
         )
-        self.ctx.bind_presenter(presenter_for(request.language))
+        self.ctx.bind_presenter(
+            presenter_for(
+                request.language, spec.rewrites_gates or spec.engine_key in REWRITING_ENGINES
+            )
+        )
 
     # -- entry --------------------------------------------------------------------------
 
@@ -426,9 +431,6 @@ class Runner:
             )
             return default
         affected = [s.key for s in spec.steps[spec.index(chosen) : index + 1]]
-        if spec.rerun_stale_only:
-            # The steps between are checked by their manifests when the loop reaches them.
-            affected = list(dict.fromkeys([chosen, step.key]))
         store.archive(affected, record.attempt)
         store.update(loops={**record.loops, loop_key: used + 1}, attempt=record.attempt + 1)
         return chosen
@@ -810,12 +812,18 @@ class Runner:
         cache_key = f"{name}@{digest}@{int(primary)}"
         if cache_key in record.uploaded and not fresh:
             return record.uploaded[cache_key]
-        # A stage that reads the research table has a min_cell setting; counts in the others
-        # (a study's sample size in a literature record) are not rows of the table.
-        floor = getattr(self.ctx.settings, "min_cell", None)
-        if floor and (blocked := disclosure_problem(data, media_type(name), floor)):
-            # S3: no artifact of a table-reading stage carries a count that picks out a few rows
-            raise StepError("DISCLOSURE_BLOCKED", f"{name} is not published: {blocked}")
+        # A stage that reads the research table keeps a floor in its settings; counts in the
+        # others (a study's sample size in a literature record) are not rows of the table.
+        floor = next(
+            (v for k in MIN_CELL_FIELDS if (v := getattr(self.ctx.settings, k, None))), None
+        )
+        published = data
+        if floor:
+            # S3: a table-reading stage publishes no value that picks out a few rows; the part
+            # that does is left out and marked, and the rest goes up
+            shown = disclose(data, media_type(name), floor)
+            published = shown.data
+            metadata = {**(metadata or {}), **shown.notes(floor)}
         version = record.versions.get(schema_id, 0) + 1
         meta = ArtifactMeta(
             schema_id=schema_id,
@@ -823,11 +831,11 @@ class Runner:
             primary=primary,
             filename=name,
             media_type=media_type(name),
-            sha256=digest,
+            sha256=sha256(published),
             review_round=record.attempt,
             metadata=metadata or {},
         )
-        artifact_id = await self.platform.push_artifact(meta, data)
+        artifact_id = await self.platform.push_artifact(meta, published)
         store.update(
             uploaded={**record.uploaded, cache_key: artifact_id},
             last_upload={**record.last_upload, name: digest},

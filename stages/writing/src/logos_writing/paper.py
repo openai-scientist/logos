@@ -442,10 +442,11 @@ class Frame:
         """card id -> the citation key of the card's paper, for the cards the paper cites."""
         return {s.card_id: s.key for s in self.sources if s.card_id}
 
-    def placeholder(self, section_id: str) -> str | None:
+    def placeholder(self, section_id: str, uncited: bool = False) -> str | None:
         """What the authors write in place of the literature the run has not read: what prior
-        studies report (Introduction) and how the findings compare with them (Discussion)."""
-        if self.cards:
+        studies report (Introduction) and how the findings compare with them (Discussion).
+        ``uncited``: the run read cards, but none is a study the paper may compare with."""
+        if self.cards and not uncited:
             return None
         spec = self.evidence.pkg.protocol.specification
         if section_id == "introduction":
@@ -456,8 +457,22 @@ class Frame:
         if section_id == "discussion":
             hs = required_verdicts(self.evidence.judgements)
             named = ", ".join(hs[:-1]) + f" and {hs[-1]}" if len(hs) > 1 else "".join(hs)
-            return TO_COMPLETE.format(f"comparison with prior studies on {named or 'the findings'}")
+            return TO_COMPLETE.format(
+                f"comparison with prior studies on {named or 'the findings'}"
+                + (f"; {self.no_study_reason()}" if uncited else "")
+            )
         return None
+
+    def no_study_reason(self) -> str:
+        """Why the paper compares with no prior study, as the search record says it."""
+        foundation = self.evidence.pkg.scientific_foundation
+        said = [
+            f"{k.removeprefix('pair_studies:')}: {v}"
+            for k, v in sorted((foundation.not_available if foundation else {}).items())
+            if k.startswith("pair_studies:")
+        ]
+        base = "the literature search held no study this paper may compare with"
+        return f"{base}; the search record says {'; '.join(said)}" if said else base
 
     @property
     def results_core(self) -> set[str]:

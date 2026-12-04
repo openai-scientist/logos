@@ -238,6 +238,39 @@ def _vietnamese() -> Catalog:
         WHY: "Đây là quyết định của bạn, nên hệ thống không quyết thay.",
         WHY[0].lower() + WHY[1:]: "đây là quyết định của bạn, nên hệ thống không quyết thay.",
         accept.label: "Chấp nhận bước này (khuyến nghị)",
+        "Accept the stage as it is, or send it back with a note that says what to change.": (
+            "Chấp nhận bước này như hiện có, hoặc gửi lại kèm ghi chú nói rõ cần đổi gì."
+        ),
+        "The agent did this for you without asking first:": (
+            "Agent đã làm những việc này thay bạn mà không hỏi trước:"
+        ),
+        "These are not finished:": "Những việc này chưa xong:",
+        "Accepting leaves them as gaps. To settle one, send the stage back with a note.": (
+            "Chấp nhận thì chúng còn là khoảng trống. Muốn xử lý một việc, hãy gửi bước này lại "
+            "kèm ghi chú."
+        ),
+        "The independent review left these problems open:": (
+            "Phần rà soát độc lập để lại những vấn đề còn mở sau:"
+        ),
+        "A reviewer can be wrong, so check each point against your data and sources, then "
+        "decide whether it changes your answer, and say why if you send it back.": (
+            "Người rà soát có thể sai, nên hãy đối chiếu từng điểm với dữ liệu và nguồn của bạn, "
+            "rồi quyết định điểm đó có đổi câu trả lời của bạn không, và nêu lý do nếu bạn gửi "
+            "lại."
+        ),
+        "The stage is not sent back again. A note you write now is kept as an open gap in the "
+        "result.": (
+            "Bước này không được gửi lại nữa. Ghi chú bạn viết bây giờ được giữ như một khoảng "
+            "trống còn mở trong kết quả."
+        ),
+        "Your permission settings let the agent act on its own on this kind of work. This is "
+        "where you can answer it.": (
+            "Cài đặt quyền của bạn cho phép agent tự làm loại việc này. Đây là nơi bạn có thể "
+            "trả lời nó."
+        ),
+        "The agent did this work on its own, and this is where you can answer it.": (
+            "Agent đã tự làm việc này, và đây là nơi bạn có thể trả lời nó."
+        ),
         accept.label.removesuffix(mark): "Chấp nhận bước này",
         accept.description: (
             "Bước kết thúc với kết quả hiện có; phần còn mở được ghi như khoảng trống đã nêu và "
@@ -323,6 +356,23 @@ def _vietnamese() -> Catalog:
             lambda m: f"- và {m[1]} mục nữa trong báo cáo của bước này",
         ),
         (re.compile(rf"^((?:- )?){step_line}$", re.M), left_of_step),
+        (
+            re.compile(r"^You have sent this stage back (\d+) times?\.$", re.M),
+            lambda m: f"Bạn đã gửi bước này lại {m[1]} lần.",
+        ),
+        (
+            re.compile(r"^- and (\d+) more kinds? of action$", re.M),
+            lambda m: f"- và {m[1]} loại việc khác",
+        ),
+        (
+            re.compile(r"^- and (\d+) more, in the result of this stage$", re.M),
+            lambda m: f"- và {m[1]} mục nữa, trong kết quả của bước này",
+        ),
+        (
+            re.compile(r"^- and (\d+) more, in (.+), open now$", re.M),
+            lambda m: f"- và {m[1]} mục nữa, trong {m[2]}, đang mở sẵn",
+        ),
+        (re.compile(r"^- and (\d+) more$", re.M), lambda m: f"- và {m[1]} mục nữa"),
         (
             re.compile(
                 rf"^((?:- )?){re.escape(DECIDED_TOPIC)}(.*?){re.escape(DECIDED_TOOK)}(.*?)\""
@@ -437,10 +487,6 @@ def _vietnamese() -> Catalog:
         choose(ACCEPT_TAIL, '" nếu bạn chấp nhận những gì ở trên.'),
         choose(CHOOSE_TAIL, '".'),
         _line(requests.LABEL, "Các yêu cầu của bạn và tình trạng từng yêu cầu:"),
-        _line(
-            requests.BIND_LABEL,
-            "Tôi hiểu yêu cầu của bạn là các bản ghi sau (nếu sai, hãy nói với tôi):",
-        ),
         _tail(state + re.escape(requests.STILL_OPEN) + "$", "vẫn còn mở"),
         _tail(state + re.escape(requests.NOT_DONE_BUDGET) + "$", NOT_DONE_BUDGET_VI),
         (
@@ -449,14 +495,6 @@ def _vietnamese() -> Catalog:
         ),
         _tail(state + re.escape(requests.DECLINED_WORDS), "đã từ chối: "),
         _tail(state + re.escape(requests.ALREADY_RECORDED), "đã có ("),
-        (
-            re.compile(
-                state + re.escape(requests.PARTLY_DONE) + r"(\d+/\d+)"
-                + re.escape(requests.CONFIRMED_BY_YOU) + "$",
-                re.M,
-            ),
-            lambda m: f"xong một phần ({m[1]} bạn đã xác nhận)",
-        ),
     ]  # fmt: skip
     headers = {
         "Import": "Nhập dữ liệu",
@@ -464,6 +502,7 @@ def _vietnamese() -> Catalog:
         "Exposure": "Yếu tố",
         "Source": "Nguồn",
         "Stage review": "Duyệt stage",
+        "Open results": "Mở kết quả",
         "Review": "Xem lại",
         "Population": "Tổng thể",
         "Licence": "Giấy phép",

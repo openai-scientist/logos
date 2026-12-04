@@ -1,0 +1,34 @@
+{
+  "program": {
+    "family": "mean_difference",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [],
+    "population": [
+      {
+        "variable": "age",
+        "min": 18,
+        "max": 64
+      },
+      {
+        "variable": "region",
+        "levels": [
+          "north",
+          "east"
+        ]
+      },
+      {
+        "variable": "wave",
+        "levels": [
+          "2"
+        ]
+      }
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 29
+}

@@ -2,8 +2,8 @@
 action, in plain sentences a beginner can follow."""
 
 import re
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..ask_text import split_background, with_background
@@ -29,6 +29,35 @@ class Checkpoint:
     otherwise: str = ""  # what follows when the researcher does not approve; optional
     header: str = ""  # a topic label of at most 12 characters; set, the question has the full frame
     yours: bool = False  # the decision is the researcher's alone: the ask carries the mark
+    #: What a request about this action is "done by", as a phrase; empty: the first clause of
+    #: ``decides``.
+    done_by: str = ""
+    #: The same frame written for another language, by language code (see ``worded``). The
+    #: researcher reads the frame of the run's language directly; nothing translates it.
+    said: Mapping[str, "Checkpoint"] = field(default_factory=dict, compare=False, repr=False)
+
+    def in_language(self, language: str) -> "Checkpoint":
+        """The frame as written for ``language``; this one when it has no other."""
+        return self.said.get(language, self)
+
+
+def worded(base: Checkpoint, **languages: Checkpoint) -> Checkpoint:
+    """``base`` (English) with its frame in each of ``languages`` (``vi=Checkpoint(...)``). A
+    frame in another language is written whole: decision, why, what approving does, risk, the
+    topic label (``header``) and the ``done_by`` phrase, in that language."""
+    return replace(base, said=dict(languages))
+
+
+def in_language(checkpoints: Mapping[str, Checkpoint], language: str) -> dict[str, Checkpoint]:
+    """Each action's frame as written for ``language``."""
+    return {name: found.in_language(language) for name, found in checkpoints.items()}
+
+
+def done_by_labels(checkpoints: Mapping[str, Checkpoint], language: str) -> dict[str, str]:
+    """The ``done_by`` phrases of ``language``, for the catalog's ``labels`` (a request line says
+    what it was done by in these words)."""
+    found = in_language(checkpoints, language).values()
+    return {c.done_by: c.done_by for c in found if c.done_by}
 
 
 def _value(value: Any) -> str:
@@ -113,13 +142,18 @@ _RECOMMENDED = " (recommended)"
 
 
 def render(
-    checkpoint: Checkpoint, content: str, reviewing: bool = False, approve: str = "Approve"
+    checkpoint: Checkpoint,
+    content: str,
+    reviewing: bool = False,
+    approve: str = "Approve",
+    language: str = "en",
 ) -> str:
     """The question as the frame: the decision and the content in words. When the checkpoint says
     what follows another choice, or ``reviewing`` (an action that already ran, so what stays is
     said), that line follows. What approving does, why it matters with the idea behind it, and the
     risk go after the background line: the approving option says what approving does, and the
-    record keeps the rest."""
+    record keeps the rest. The frame is the one written for ``language``."""
+    checkpoint = checkpoint.in_language(language)
     matters = checkpoint.why + (f" The idea: {checkpoint.idea}" if checkpoint.idea else "")
     text = frame(
         f"Review: {checkpoint.decides}" if reviewing else checkpoint.decides,

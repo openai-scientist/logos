@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+from logos_tables.power import smallest_count, t_power
+
 from logos_experiment_design.science.models import CalculationRequest, CalculationResult, Quantity
 
 
@@ -203,30 +205,16 @@ def calculate(request: CalculationRequest) -> CalculationResult:
         reasons.append("target power is unattainable at the stated effect")
         return result
 
-    from scipy.stats import nct, t  # lazy: scipy.stats dominates import time
+    two_sided = contrast.alternative == "two_sided"
 
     def at(n: int) -> float:
-        df = 2 * n - 2
-        nc = delta / (sd * math.sqrt(2 / n))
-        critical = t.isf(contrast.alpha / (2 if contrast.alternative == "two_sided" else 1), df)
-        power = nct.sf(critical, df, nc)
-        if contrast.alternative == "two_sided":
-            power += nct.cdf(-critical, df, nc)
-        return float(power)
+        return t_power(delta / (sd * math.sqrt(2 / n)), 2 * n - 2, contrast.alpha, two_sided)
 
-    high = 2
-    while at(high) < request.target_power:
-        high *= 2
-        if high > 2**30:
-            reasons.append("required sample exceeds supported search range")
-            return result
-    low = 2
-    while low < high:
-        mid = (low + high) // 2
-        if at(mid) >= request.target_power:
-            high = mid
-        else:
-            low = mid + 1
+    try:
+        low = smallest_count(at, request.target_power)
+    except ValueError as exc:
+        reasons.append(str(exc))
+        return result
     result.status = "computed"
     result.power = at(count) if count is not None else None
     result.df = 2 * count - 2 if count is not None else None

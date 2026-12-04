@@ -99,7 +99,7 @@ def _copies_csv(path):
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     pd.concat([base, again], ignore_index=True).to_csv(path, index=False)
     return path
 

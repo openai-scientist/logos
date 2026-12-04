@@ -1,0 +1,16 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "g"
+    ],
+    "covariates": [
+      "site"
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 80
+}

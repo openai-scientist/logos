@@ -32,6 +32,31 @@ def targeted_at(run, stage_key) -> list[Obligation]:
     return [item for item in load(run) if item.target_stage_key == stage_key]
 
 
+def apply_checks(run, stage_key, checks, consultation_id) -> None:
+    """Record the PI's reading of the obligations that target `stage_key`.
+
+    An id the run does not hold, or one aimed at another stage, is ignored with a warning.
+    """
+    if not checks:
+        return
+    obligations = load(run)
+    by_id = {item.obligation_id: item for item in obligations if item.target_stage_key == stage_key}
+    for check in checks:
+        item = by_id.get(check.obligation_id)
+        if item is None:
+            logger.warning(
+                "Obligation check ignored: %s does not target stage %s",
+                check.obligation_id,
+                stage_key,
+            )
+            continue
+        item.status = check.status
+        item.locator = check.locator if check.status == "controlled" else None
+        item.note = check.note if check.status == "unresolved" else None
+        item.checked_by = str(consultation_id)
+    store(run, obligations)
+
+
 def _next_number(obligations: list[Obligation]) -> int:
     numbers = [
         int(item.obligation_id[1:])
@@ -51,11 +76,11 @@ async def carry_forward(db, app_state, run, stage_run, selection, next_config) -
     stage left (the run was sent back here) is dropped: it describes an artifact that is replaced.
     """
     obligations = [item for item in load(run) if item.source_stage_key != stage_run.stage_key]
-    if next_config is not None:
-        for item in obligations:
-            if item.target_stage_key == stage_run.stage_key and item.status != "controlled":
-                item.target_stage_key, item.status = next_config.stage_key, "open"
     target = next_config.stage_key if next_config is not None else CLOSE_TARGET
+    for item in obligations:
+        if item.target_stage_key == stage_run.stage_key and item.status != "controlled":
+            item.target_stage_key = target
+            item.status = "unresolved" if item.status == "unresolved" else "open"
     offered = stage_run.config_snapshot.get("selection")
     chosen = set(selection.get(offered["key"]) or []) if offered else set()
     try:

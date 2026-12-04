@@ -47,8 +47,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "contradicted when the interval lies wholly on the other side of zero; otherwise it is "
         "not shown.",
         "{hid} ({label}): hiệu ứng được dự đoán {direction}; alpha {alpha}. Giả thuyết được ủng "
-        "hộ khi khoảng tin cậy {level} nằm hoàn toàn {direction}{margin}; bị bác bỏ khi khoảng "
-        "nằm hoàn toàn ở phía bên kia của không; nếu không thì không được chứng minh.",
+        "hộ khi khoảng tin cậy {level} nằm hoàn toàn {direction}{margin}; đi ngược dự đoán khi "
+        "khoảng nằm hoàn toàn ở phía bên kia của không; nếu không thì không được chứng minh.",
     ),
     "prior_not_recorded": (
         "no statement of what the researcher had already seen of the data was recorded",
@@ -63,6 +63,20 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "nhà nghiên cứu nói rằng họ chưa thấy giá trị dữ liệu nào",
     ),
     "prior_line": ("{hid}: {said}.", "{hid}: {said}."),
+    "prior_declared": (
+        '{hid}: {said}: "{quote}" (the researcher\'s declaration at the {stage} stage; no system '
+        "record checks it).",
+        '{hid}: {said}: "{quote}" (lời khai của nhà nghiên cứu ở bước {stage}; không có bản '
+        "ghi hệ thống nào kiểm chứng).",
+    ),
+    "prior_stage_unknown": ("an earlier", "trước đó"),
+    "data_exposure": (
+        "Before the lock, the marginal distribution of every column, the outcome included, was "
+        "seen on all rows; no relation between exposure and outcome was computed on the "
+        "confirmation rows.",
+        "Trước khi khóa, phân bố riêng của mọi cột, kể cả cột kết quả, đã được xem trên mọi dòng; "
+        "không có liên hệ nào giữa yếu tố nghiên cứu và kết quả được tính trên các dòng xác nhận.",
+    ),
     "measure_composed": (
         "{family} estimate of {outcome} on {exposure}",
         "ước lượng {family} của {outcome} theo {exposure}",
@@ -72,8 +86,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "trung bình và độ lệch chuẩn",
     ),
     "learned_reverse": (
-        "observed minimum and maximum",
-        "giá trị nhỏ nhất và lớn nhất quan sát được",
+        "observed minimum and maximum of the analysed rows; the exploration and confirmation "
+        "parts may be coded differently",
+        "giá trị nhỏ nhất và lớn nhất quan sát được của các dòng phân tích; phần khám phá và "
+        "phần xác nhận có thể được mã hoá khác nhau",
     ),
     "preprocessing_step": (
         "{hid}: {kind} of {column} ({learned})",
@@ -138,11 +154,17 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "analysis_method_code": (
         "own analysis code of the chosen finding (SHA-256 {sha}, imports {modules}), run once in "
-        "the sandbox: computed once, no second computation",
+        "the sandbox: computed once, no second computation. It is not the method of the plan's "
+        "analysis {main}, which the verdict reads.",
         "mã phân tích tự viết của phát hiện đã chọn (SHA-256 {sha}, dùng {modules}), chạy một "
-        "lần trong sandbox: chỉ tính một lần, không có lần tính thứ hai",
+        "lần trong sandbox: chỉ tính một lần, không có lần tính thứ hai. Đây không phải phương "
+        "pháp của phân tích {main} trong kế hoạch, là phân tích mà kết luận dựa vào.",
     ),
     "nothing": ("nothing", "không có gì"),
+    "own_code_not_stated": (
+        "not stated: the own code of the finding states no estimand of its own",
+        "chưa nêu: mã tự viết của phát hiện không nêu đại lượng ước lượng riêng",
+    ),
     "multiplicity": (
         "{correction} across {count} hypotheses",
         "{correction} trên {count} giả thuyết",
@@ -222,8 +244,9 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     # verdict reasons
     "verdict_why_prefix": (" Why: {reason}.", " Vì sao: {reason}."),
     "verdict_planned_alone": (
-        "{answer}{withheld} {next_step} The planned test alone reads: {why}",
-        "{answer}{withheld} {next_step} Riêng phép kiểm định đã lên kế hoạch cho thấy: {why}",
+        "Claim assessment: {assessment}.{withheld} The planned test alone reads: {why}",
+        "Đánh giá claim: {assessment}.{withheld} Riêng phép kiểm định đã lên kế hoạch cho thấy: "
+        "{why}",
     ),
     "verdict_contribution_missing": (
         "contribution of {hid}: {finding}",
@@ -261,6 +284,34 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "condition_exploratory": (
         "{hid} is exploratory: {reason}",
         "{hid} mang tính khám phá: {reason}",
+    ),
+    "condition_design_fixed": (
+        "{hid}: the analysis was fixed in the lock before any confirmation outcome was accessed, "
+        "and it was tested on the confirmation rows.",
+        "{hid}: phân tích đã được cố định trong khóa trước khi truy cập bất kỳ kết cục xác nhận "
+        "nào, và được kiểm định trên các dòng xác nhận.",
+    ),
+    "condition_design_legacy_class": (
+        "Its reporting class stays exploratory because {reason}.",
+        "Phân loại báo cáo của nó vẫn là khám phá vì {reason}.",
+    ),
+    "condition_design_second_agreed": (
+        "Two independent computations agreed.",
+        "Hai phép tính độc lập cho cùng kết quả.",
+    ),
+    "condition_design_second_differs": (
+        "Its two independent computations gave different numbers.",
+        "Hai phép tính độc lập của nó cho hai số khác nhau.",
+    ),
+    "condition_design_second_once": (
+        "It was computed once.",
+        "Nó chỉ được tính một lần.",
+    ),
+    "condition_design_not_confirmed": (
+        "This says how the analysis was made; it does not show that the claim is confirmed or "
+        "that the power was adequate.",
+        "Điều này nói cách phân tích được thực hiện; nó không cho thấy tuyên bố đã được xác nhận "
+        "hay công suất đã đủ.",
     ),
     # added analyses
     "added_estimand_redesign": (
@@ -304,6 +355,26 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "figure_step": ("Step", "Bước"),
     "figure_rows": ("Rows", "Số dòng"),
     "figure_primary": ("Planned analysis", "Phân tích theo kế hoạch"),
+    "figure_yes": ("Yes", "Có"),
+    "figure_no": ("No", "Không"),
+    "figure_fork_no_adjustment": ("Unadjusted", "Không hiệu chỉnh"),
+    "figure_fork_wide_adjustment": ("Broader adjustment", "Hiệu chỉnh rộng hơn"),
+    "figure_smd": (
+        "Absolute standardised difference between the groups",
+        "Chênh lệch chuẩn hóa tuyệt đối giữa các nhóm",
+    ),
+    "figure_null_x": (
+        "t statistic of the exposure under permutation",
+        "Thống kê t của phơi nhiễm khi hoán vị",
+    ),
+    "figure_null_y": ("Permutations", "Số hoán vị"),
+    "figure_spec_x": ("Covariate subset", "Tập biến hiệu chỉnh"),
+    "figure_estimate": ("Estimate", "Ước lượng"),
+    "figure_analysis": ("Analysis", "Phân tích"),
+    "figure_direction": ("Direction", "Hướng"),
+    "figure_subgroup": ("Subgroup", "Nhóm con"),
+    "figure_overall": ("All rows analysed", "Tất cả các dòng được phân tích"),
+    "figure_too_few": ("too few rows in a group", "một nhóm có quá ít dòng"),
     # gates
     "gate_QG01": ("Objective and metric", "Mục tiêu và thước đo"),
     "gate_QG02": ("Data and environment provenance", "Nguồn gốc dữ liệu và môi trường"),
@@ -384,6 +455,79 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "gate_9_fail": ("a planned hypothesis has no verdict", "có giả thuyết chưa có phán quyết"),
     "gate_10": ("the package is being checked", "gói kết quả đang được kiểm tra"),
     "gate_10_passed": ("every id of the package resolves", "mọi mã định danh của gói đều tra được"),
+    "gate_10_failed": (
+        "the package fails its own check: {problems}",
+        "gói kết quả không qua kiểm tra của chính nó: {problems}",
+    ),
+    "condition_assembly_failed": (
+        "assembly failed: {reason}",
+        "không dựng được gói kết quả: {reason}",
+    ),
+    "assembly_no_hypothesis": (
+        "the plan has no hypothesis to state results for",
+        "kế hoạch không có giả thuyết nào để nêu kết quả",
+    ),
+    "not_computed": ("not computed", "chưa tính"),
+    "know_no_question_map": (
+        "the dataset stage recorded no question map",
+        "giai đoạn dữ liệu không ghi bản đồ câu hỏi",
+    ),
+    "know_no_pair_fitness": (
+        "the snapshot holds no fitness of a pair",
+        "bản chụp dữ liệu không có mức phù hợp của cặp biến nào",
+    ),
+    "know_no_timeline": (
+        "the snapshot places no column in time",
+        "bản chụp dữ liệu không xếp cột nào lên trục thời gian",
+    ),
+    "know_no_check_summary": (
+        "no summary of the data checks was recorded, so an empty list of findings does not say "
+        "that the checks found nothing",
+        "không có bản tóm tắt các kiểm tra dữ liệu, nên danh sách phát hiện trống không có nghĩa "
+        "là các kiểm tra không thấy gì",
+    ),
+    "know_no_hypothesis_set": (
+        "the run received no hypothesis set from the hypothesis stage",
+        "lần chạy không nhận tập giả thuyết từ giai đoạn giả thuyết",
+    ),
+    "know_no_literature": (
+        "the run received no literature base from the hypothesis stage",
+        "lần chạy không nhận cơ sở tài liệu từ giai đoạn giả thuyết",
+    ),
+    "know_no_pair_cell": (
+        "the evidence map has no cell for the pairs this plan tests",
+        "bản đồ bằng chứng không có ô nào cho các cặp biến mà kế hoạch này kiểm định",
+    ),
+    "know_no_pair_studies": (
+        "no direct and no related study of {pair} reached the package; search record: {record}",
+        "không có nghiên cứu trực tiếp hay liên quan nào về {pair} đến được gói kết quả; "
+        "hồ sơ tìm kiếm: {record}",
+    ),
+    "know_search_capped": ("the search was capped", "lượt tìm kiếm bị giới hạn"),
+    "know_search_unscreened": (
+        "{n} records returned were never screened",
+        "{n} bản ghi tìm được chưa được sàng lọc",
+    ),
+    "know_search_sources": ("{n} sources answered", "{n} nguồn đã trả lời"),
+    "know_no_search_record": ("the cell holds no search record", "ô không có hồ sơ tìm kiếm"),
+    "know_no_syntheses": (
+        "the literature base holds no decision on pooling the effects of a cell",
+        "cơ sở tài liệu không có quyết định gộp hiệu ứng nào của một ô",
+    ),
+    "know_no_research_ideas": (
+        "the hypothesis set holds no idea for a next study",
+        "tập giả thuyết không có ý tưởng nào cho nghiên cứu tiếp theo",
+    ),
+    "know_cards_unread": (
+        "the evidence map names cards the run could not read ({ids}); the study count of their "
+        "cell includes them and its studies do not",
+        "bản đồ bằng chứng nêu các card mà lần chạy không đọc được ({ids}); số nghiên cứu của ô "
+        "đó có tính chúng còn danh sách nghiên cứu thì không",
+    ),
+    "condition_stopped": (
+        "the run stopped before it finished ({kind}): {reason}",
+        "lần chạy dừng trước khi xong ({kind}): {reason}",
+    ),
     "fork_crosses_zero": (
         "the fork {label} has an interval [{low}, {high}] that holds zero, which the main "
         "interval does not",
@@ -410,14 +554,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "missing_title": ("title and question", "tiêu đề và câu hỏi"),
     "missing_title_action": ("send the research case", "gửi hồ sơ nghiên cứu"),
-    "missing_prior_wording": (
-        "English wording of what the researcher had seen before {hid}",
-        "lời diễn đạt bằng tiếng Anh về những gì nhà nghiên cứu đã thấy trước {hid}",
-    ),
-    "missing_prior_action": (
-        "record the researcher's reply in English",
-        "ghi lại câu trả lời của nhà nghiên cứu bằng tiếng Anh",
-    ),
     "missing_plan_as_written": ("the plan as written", "kế hoạch như đã viết"),
     "missing_plan_action": (
         "attach the plan as a document",
@@ -570,6 +706,36 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Say in your own words what this claim means and what it does not mean.",
         "Hãy viết bằng lời của bạn kết luận này nghĩa là gì và không có nghĩa là gì.",
     ),
+    # the unseal gate: the researcher opens the results, the agent never does
+    "unseal_ask": (
+        "Open the sealed confirmatory results of lock {lock} now? {n} results are released at "
+        "once. This cannot be undone: once you have seen them, you cannot go back to not having "
+        "seen them.\n{opened}",
+        "Mở niêm phong kết quả xác nhận của bản khóa {lock} bây giờ? {n} kết quả được mở cùng "
+        "lúc. Không thể hoàn tác: đã xem kết quả thì không thể quay lại như chưa xem.\n{opened}",
+    ),
+    "unseal_line": ("- {hid}: {kind}", "- {hid}: {kind}"),
+    "unseal_line_fork": ("- {hid}: fork {entry}", "- {hid}: nhánh {entry}"),
+    "unseal_line_search": ("- search result {entry}", "- kết quả tìm kiếm {entry}"),
+    "unseal_kind_main": ("main analysis", "phân tích chính"),
+    "unseal_kind_negative_control": ("negative control", "đối chứng âm"),
+    "unseal_kind_sensitivity": ("missing-data sensitivity check", "kiểm tra độ nhạy dữ liệu thiếu"),
+    "unseal_kind_freedman_lane": ("permutation check", "kiểm tra hoán vị"),
+    "unseal_kind_data_doubt": ("check of a data doubt", "kiểm tra một điểm nghi ngờ về dữ liệu"),
+    "unseal_approve": ("Open the results", "Mở kết quả"),
+    "unseal_approve_does": (
+        "Code releases every result of the lock; the verdicts are judged by the rules of the plan.",
+        "Mã mở mọi kết quả của bản khóa; các phán quyết được xét theo quy tắc của kế hoạch.",
+    ),
+    "unseal_not_now": ("Not now", "Chưa mở"),
+    "unseal_not_now_does": (
+        "The results stay sealed and the run does not go on to the verdicts.",
+        "Kết quả vẫn được niêm phong và lần chạy không đi tiếp tới các phán quyết.",
+    ),
+    "unseal_why": (
+        "opening the results is your decision, so the run does not take it for you.",
+        "mở kết quả là quyết định của bạn, nên lần chạy không tự quyết thay bạn.",
+    ),
     "run_computed": ("computed", "đã tính"),
     "run_not_computed": ("no estimate was computed", "không tính được ước lượng"),
     "run_blind_end": (
@@ -603,6 +769,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "place_inconclusive": ("not settled against the margin", "chưa rõ so với biên"),
     "place_not_computed": ("not computed", "chưa tính"),
+    "place_zero_supported": (
+        "no margin was stated, so it is read against zero only: on the predicted side of zero",
+        "chưa nêu biên nên chỉ so với không: nằm ở phía dự đoán của không",
+    ),
+    "place_zero_contradicted": (
+        "no margin was stated, so it is read against zero only: on the other side of zero",
+        "chưa nêu biên nên chỉ so với không: nằm ở phía ngược của không",
+    ),
+    "place_zero": (
+        "no margin was stated, so it is read against zero only",
+        "chưa nêu biên nên chỉ so với không",
+    ),
     "assess_supported": ("Supported", "Được hỗ trợ"),
     "assess_unsupported": ("Not supported", "Không được hỗ trợ"),
     "assess_inconclusive": ("Inconclusive", "Chưa kết luận được"),
@@ -616,25 +794,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_none": ("none", "không có"),
     "f_or": (" or ", " hoặc "),
     "f_and": (" and ", " và "),
-    "f_bias_or": ("; or ", "; hoặc "),
-    "f_bias_example": (
-        "one that moves {unit} by {effect} points must be {share} percentage points more common "
-        "among those exposed",
-        "một nguyên nhân làm {unit} thay đổi {effect} điểm thì phải phổ biến hơn {share} điểm "
-        "phần trăm ở nhóm có phơi nhiễm",
-    ),
-    "f_bias": (
-        "An unrecorded cause explains the whole difference only if its effect on {unit} times "
-        "how much more common it is among those exposed reaches {estimate}: for example, "
-        "{examples}.{to_zero}",
-        "Một nguyên nhân chưa được ghi nhận chỉ giải thích toàn bộ chênh lệch nếu tác động của nó "
-        "lên {unit} nhân với mức độ phổ biến hơn của nó ở nhóm có phơi nhiễm đạt {estimate}: ví "
-        "dụ, {examples}.{to_zero}",
-    ),
-    "f_bias_to_zero": (
-        " To bring the interval down to no difference, that product need only reach {low}.",
-        " Để đưa khoảng tin cậy xuống mức không chênh lệch, tích đó chỉ cần đạt {low}.",
-    ),
     "f_credit_built": (
         "built by code from your answer that each was fixed before the exposure",
         "do mã dựng từ câu trả lời của bạn rằng mỗi cột được cố định trước phơi nhiễm",
@@ -654,12 +813,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_all_confirmation_rows": (
         "all rows of the confirmation part",
         "mọi dòng của phần xác nhận",
-    ),
-    "f_zero_left_out": (
-        "the table keeps them, so the main result about {outcome} leaves those rows out, as the "
-        "plan states, and a second analysis reads them back in ({added} added).",
-        "bảng vẫn giữ chúng, nhưng kết quả chính về {outcome} bỏ những dòng đó ra theo kế hoạch, "
-        "và một phân tích thứ hai đọc chúng trở lại ({added} dòng được thêm).",
     ),
     "f_requirement": (
         'the question asks about "{requirement}" ({column}): {why}',
@@ -702,47 +855,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         ", which is {scaled} on the scale of the estimate.",
         ", tức {scaled} trên thang của ước lượng.",
     ),
-    "f_verdict_equivalent": (
-        "The data show no difference large enough to matter",
-        "Dữ liệu không cho thấy chênh lệch nào đủ lớn để có ý nghĩa",
-    ),
-    "f_verdict_trivial": (
-        "The data show a difference, but smaller than the one that matters",
-        "Dữ liệu cho thấy có chênh lệch, nhưng nhỏ hơn mức có ý nghĩa",
-    ),
-    "f_verdict_contradicted": (
-        "The data point the other way from the prediction",
-        "Dữ liệu đi theo chiều ngược với dự đoán",
-    ),
-    "f_verdict_size_ruled_out": (
-        "The data rule out the predicted size of the effect",
-        "Dữ liệu loại trừ độ lớn hiệu ứng được dự đoán",
-    ),
-    "f_claim_supported": (
-        "The data agree with the prediction",
-        "Dữ liệu phù hợp với dự đoán",
-    ),
-    "f_claim_unsupported": (
-        "The data do not support the prediction",
-        "Dữ liệu không ủng hộ dự đoán",
-    ),
-    "f_claim_inconclusive": (
-        "The data do not settle the question",
-        "Dữ liệu chưa giải quyết được câu hỏi",
-    ),
-    "f_claim_invalid": ("No answer can be given", "Không thể đưa ra câu trả lời"),
-    "f_claim_conditional": (
-        "The answer turns on a fact you own",
-        "Câu trả lời phụ thuộc vào một điều bạn nắm",
-    ),
-    "f_claim_exploratory": (
-        "The data agree with the prediction on all rows; this is exploratory, not confirmed",
-        "Dữ liệu phù hợp với dự đoán trên mọi dòng; đây là khám phá, chưa được xác nhận",
-    ),
     "f_answer": (
-        "**The answer.** {said}. The estimate is {estimate} {unit} (95% interval {low} to "
+        "**The result.** Verdict against the locked margin: {verdict}. Claim assessment: "
+        "{assessment}. The estimate is {estimate} {unit} (95% interval {low} to "
         "{high}{rows}); {place}.{margin}",
-        "**Câu trả lời.** {said}. Ước lượng là {estimate} {unit} (khoảng tin cậy 95% từ {low} "
+        "**Kết quả.** Phán quyết so với biên đã khóa: {verdict}. Đánh giá claim: "
+        "{assessment}. Ước lượng là {estimate} {unit} (khoảng tin cậy 95% từ {low} "
         "đến {high}{rows}); {place}.{margin}",
     ),
     "f_no_interval": ("no interval was computed", "không tính được khoảng tin cậy"),
@@ -750,13 +868,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "**What it shows, and what it does not.**",
         "**Điều nó cho thấy và điều nó không cho thấy.**",
     ),
-    "f_shows_association": (
-        "- It shows how {outcome} differs with {exposure} in these rows. It does not show that "
-        "{exposure} causes the difference: the design is observational.",
-        "- Nó cho thấy {outcome} khác nhau thế nào theo {exposure} trong các dòng này. Nó không "
-        "cho thấy {exposure} gây ra chênh lệch: thiết kế là quan sát.",
-    ),
-    "f_the_outcome": ("the outcome", "kết quả"),
     "f_claim_kind_describes": ("a description of the data", "một mô tả dữ liệu"),
     "f_claim_kind_compares": ("a comparison of groups", "một phép so sánh các nhóm"),
     "f_claim_kind_associates": (
@@ -824,26 +935,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "**What would change the conclusion, and what to do next.**",
         "**Điều gì có thể đổi kết luận và nên làm gì tiếp.**",
     ),
-    "f_credit_named": (
-        "- To credit {exposure} itself: record {named} before {exposure} in a new sample and "
-        "adjust for them, or assign {exposure} so that no one chooses it.",
-        "- Để quy cho chính {exposure}: ghi {named} trước {exposure} trong một mẫu mới và hiệu "
-        "chỉnh theo chúng, hoặc gán {exposure} sao cho không ai chọn nó.",
-    ),
-    "f_credit_open": (
-        "- To credit {exposure} itself, the open causes above must be measured before "
-        "{exposure}, or {exposure} assigned so that no one chooses it.",
-        "- Để quy cho chính {exposure}, các nguyên nhân còn mở ở trên phải được đo trước "
-        "{exposure}, hoặc {exposure} được gán sao cho không ai chọn nó.",
-    ),
-    "f_unsupported_next": (
-        "- The data do not show the predicted difference; a new test needs new data.",
-        "- Dữ liệu không cho thấy chênh lệch được dự đoán; một phép kiểm tra mới cần dữ liệu mới.",
-    ),
-    "f_replicate": (
-        "- Replicate the result on new data before you act on it.",
-        "- Hãy lặp lại kết quả trên dữ liệu mới trước khi hành động theo nó.",
-    ),
     "f_model_reading": (
         "**How a model reads it.** A reading, not a check: the lines above decide.",
         "**Một mô hình đọc nó thế nào.** Đây là một cách đọc, không phải một phép kiểm tra: các "
@@ -851,13 +942,43 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     # results.md
     "r_title": ("# Results", "# Kết quả"),
+    "r_answer": ("## The answer in short", "## Trả lời ngắn gọn"),
+    "x_found": ("## What this exploration found", "## Phần khám phá đã tìm thấy gì"),
+    "x_missing": (
+        "## What is still missing, and how to get it",
+        "## Còn thiếu gì và cách bổ sung",
+    ),
+    "x_next_what": ("after this exploration", "sau phần khám phá"),
     "r_bundle_line": (
         "Evidence bundle {id}, version {version}.",
         "Gói bằng chứng {id}, phiên bản {version}.",
     ),
+    "r_evidence": ("## Evidence state", "## Trạng thái bằng chứng"),
+    "r_evidence_line": ("- {hid}: {state} ({code}{facts})", "- {hid}: {state} ({code}{facts})"),
+    "evidence_not_tested": ("not tested", "chưa kiểm tra"),
+    "evidence_execution_error": ("execution error", "lỗi thực thi"),
+    "evidence_diagnostics_failed": ("diagnostics failed", "chẩn đoán không đạt"),
+    "evidence_computed_once": ("computed once", "mới tính một lần"),
+    "evidence_computations_differ": ("the two computations differ", "hai lần tính khác nhau"),
+    "evidence_not_enough_evidence": ("not enough evidence", "chưa đủ bằng chứng"),
+    "evidence_not_supported": ("not supported", "chưa được ủng hộ"),
+    "evidence_contradicted": ("contradicted", "bị bác bỏ"),
+    "evidence_supported": ("supported", "được ủng hộ"),
     "r_deviations": ("## Deviations", "## Các điểm lệch khỏi kế hoạch"),
     "r_none_recorded": ("None recorded.", "Không ghi nhận điểm nào."),
     "r_robustness": ("## Robustness", "## Độ vững"),
+    "r_limits": (
+        "## Limits recorded in the plan and the data",
+        "## Giới hạn ghi trong kế hoạch và dữ liệu",
+    ),
+    "r_robust_attempted": (
+        "The search on the exploration rows tried {n} sensitivity checks: {failed} failed in code "
+        "({reasons}) and {empty} computed no estimate. They are exploratory and are not "
+        "robustness forks of the confirmatory result.",
+        "Quá trình tìm kiếm trên hàng khám phá đã thử {n} kiểm tra độ nhạy: {failed} lỗi trong "
+        "mã ({reasons}) và {empty} không tính được ước lượng. Chúng mang tính thăm dò và không "
+        "phải nhánh độ vững của kết quả xác nhận.",
+    ),
     "r_road_head": ("## How this study was done", "## Nghiên cứu này được thực hiện thế nào"),
     "r_prior_recorded": (
         "you recorded what you had already seen of the data",
@@ -871,119 +992,136 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "no statement of what you had already seen of the data was recorded",
         "không ghi nhận lời nào về những gì bạn đã thấy của dữ liệu",
     ),
+    "r_prior_not_asked": (
+        "the question of what you had already seen of the data was not put to you, so nothing "
+        "is recorded",
+        "câu hỏi về những gì bạn đã thấy của dữ liệu chưa được đặt ra cho bạn, nên chưa có gì "
+        "được ghi lại",
+    ),
     "r_prior_step": (
-        "- Before the plan was locked, {what}. Method: disclosure of prior knowledge, so a "
-        "reader can judge whether the analysis followed what was already seen.",
-        "- Trước khi kế hoạch được khóa, {what}. Phương pháp: công bố hiểu biết có trước, để "
-        "người đọc đánh giá phân tích có đi theo điều đã thấy hay không.",
+        "- Before the plan was locked, {what}.",
+        "- Trước khi kế hoạch được khóa, {what}.",
     ),
     "r_split_by_unit": (
         ", drawn once for each {unit} so no {unit} has rows in two parts",
         ", chia một lần cho mỗi {unit} nên không {unit} nào có dòng ở hai phần",
     ),
     "r_split_all": (
-        "- All {used} rows went to the planned analyses and no rows were kept back, so a "
-        "finding from exploring can be checked only on rows already opened.",
+        "- All {used} rows went to the planned analyses and no rows were kept back.",
         "- Cả {used} dòng được dùng cho các phân tích đã lên kế hoạch và không dòng nào được giữ "
-        "lại, nên một phát hiện từ khám phá chỉ kiểm tra được trên các dòng đã mở.",
+        "lại.",
+    ),
+    "r_split_all_explored": (
+        "- The {used} rows of the confirmation part went to the planned analyses; the other "
+        "{explored} rows were explored earlier and are not in them. No rows were kept back.",
+        "- {used} dòng của phần xác nhận được dùng cho các phân tích đã lên kế hoạch; {explored} "
+        "dòng còn lại đã được khám phá trước đó và không nằm trong đó. Không dòng nào được giữ "
+        "lại.",
     ),
     "r_split_all_left_out": (
         "- The part held {used} rows; the plan left some out, so the main analysis used {main} "
-        "rows. No rows were kept back, so a finding from exploring can be checked only on rows "
-        "already opened.",
+        "rows. No rows were kept back.",
         "- Phần này có {used} dòng; kế hoạch bỏ một số dòng ra nên phân tích chính dùng {main} "
-        "dòng. Không dòng nào được giữ lại, nên một phát hiện từ khám phá chỉ kiểm tra được "
-        "trên các dòng đã mở.",
+        "dòng. Không dòng nào được giữ lại.",
+    ),
+    "r_split_held": (
+        "- Before this run computed any result, the rows were split{by_unit}: {explored} rows to "
+        "explore and {held} rows held back for confirmation. No planned result was computed, so "
+        "no planned analysis has read the {held} rows held back.",
+        "- Trước khi lần chạy này tính bất kỳ kết quả nào, các dòng được chia{by_unit}: "
+        "{explored} dòng để khám phá và {held} dòng giữ lại để xác nhận. Chưa có kết quả đã lên "
+        "kế hoạch nào được tính, nên chưa phân tích đã lên kế hoạch nào đọc {held} dòng giữ lại "
+        "này.",
     ),
     "r_split": (
-        "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
-        "planned analyses and {kept} rows kept back to test anything found later. Method: "
-        "hold-out split, so a finding is never tested on the rows that suggested it.",
-        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} dòng cho các "
-        "phân tích đã lên kế hoạch và {kept} dòng giữ lại để kiểm tra điều tìm được sau này. "
-        "Phương pháp: chia giữ lại, để một phát hiện không bao giờ bị kiểm tra trên chính các "
-        "dòng đã gợi ra nó.",
+        "- Before this run computed any result, the rows were split{by_unit}: {used} rows for the "
+        "planned analyses and {kept} rows kept back to test anything found later.",
+        "- Trước khi lần chạy này tính bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} "
+        "dòng cho các phân tích đã lên kế hoạch và {kept} dòng giữ lại để kiểm tra điều tìm được "
+        "sau này.",
     ),
     "r_split_left_out": (
-        "- Before any result was seen, the rows were split{by_unit}: {used} rows for the "
+        "- Before this run computed any result, the rows were split{by_unit}: {used} rows for the "
         "planned analyses (the main analysis used {main} of them, after the plan left some out) "
-        "and {kept} rows kept back to test anything found later. Method: hold-out split, so a "
-        "finding is never tested on the rows that suggested it.",
-        "- Trước khi thấy bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} dòng cho các "
-        "phân tích đã lên kế hoạch (phân tích chính dùng {main} dòng trong số đó, sau khi kế "
-        "hoạch bỏ một số) và {kept} dòng giữ lại để kiểm tra điều tìm được sau này. Phương "
-        "pháp: chia giữ lại, để một phát hiện không bao giờ bị kiểm tra trên chính các dòng đã "
-        "gợi ra nó.",
+        "and {kept} rows kept back to test anything found later.",
+        "- Trước khi lần chạy này tính bất kỳ kết quả nào, các dòng được chia{by_unit}: {used} "
+        "dòng cho các phân tích đã lên kế hoạch (phân tích chính dùng {main} dòng trong số đó, "
+        "sau khi kế hoạch bỏ một số) và {kept} dòng giữ lại để kiểm tra điều tìm được sau này.",
     ),
     "r_road_locked": (
         "- The analysis plan was locked before any result was opened, with its hypotheses, "
-        "programs and decision rules. Method: preregistration, so the plan cannot bend to fit "
-        "a result.",
+        "programs and decision rules.",
         "- Kế hoạch phân tích được khóa trước khi mở bất kỳ kết quả nào, cùng các giả thuyết, "
-        "chương trình và quy tắc quyết định. Phương pháp: đăng ký trước, để kế hoạch không thể "
-        "uốn theo một kết quả.",
+        "chương trình và quy tắc quyết định.",
+    ),
+    "r_road_locked_seen": (
+        "- The analysis plan was locked before this run opened its results, with its hypotheses, "
+        "programs and decision rules. Earlier run(s) on this dataset file had already seen these "
+        "rows, so this run is a second look; the result notes say which claims.",
+        "- Kế hoạch phân tích được khóa trước khi lần chạy này mở kết quả của nó, cùng các giả "
+        "thuyết, chương trình và quy tắc quyết định. Các lần chạy trước trên tệp dữ liệu này đã "
+        "thấy những dòng này, nên lần chạy này là lần xem lại; ghi chú của từng kết quả nói rõ "
+        "claim nào.",
     ),
     "r_road_blind_end": (
         "- No planned result was computed: a check before the unseal stopped the run, and the "
-        "stage's gaps say which. The plan goes back to the design stage.",
+        "stage's gaps say which.",
         "- Không kết quả nào đã lên kế hoạch được tính: một kiểm tra trước khi mở niêm phong đã "
-        "dừng lần chạy, và các khoảng trống của giai đoạn nói rõ là kiểm tra nào. Kế hoạch quay "
-        "lại giai đoạn thiết kế.",
+        "dừng lần chạy, và các khoảng trống của giai đoạn nói rõ là kiểm tra nào.",
     ),
     "r_road_exploratory_all": (
-        "- A confirmation part was drawn, but the researcher chose all rows, exploratory, "
-        "before any confirmation value was read. Code computed every planned result from the "
-        "locked plan on every row; no result is a confirmation.",
-        "- Một phần xác nhận đã được chia, nhưng nhà nghiên cứu chọn dùng mọi dòng ở chế độ khám "
-        "phá trước khi đọc bất kỳ giá trị xác nhận nào. Mã tính mọi kết quả đã lên kế hoạch từ "
-        "kế hoạch đã khóa trên mọi dòng; không kết quả nào là xác nhận.",
+        "- A confirmation part was drawn, but the researcher chose to treat the result as "
+        "exploratory. Code computed every planned result from the locked plan on the {rows} rows "
+        "the planned program reads (the confirmation part of the split); no result is a "
+        "confirmation.",
+        "- Một phần xác nhận đã được chia, nhưng nhà nghiên cứu chọn coi kết quả là khám phá. Mã "
+        "tính mọi kết quả đã lên kế hoạch từ kế hoạch đã khóa trên {rows} dòng mà chương trình "
+        "đã lên kế hoạch đọc (phần xác nhận của lần chia); không kết quả nào là xác nhận.",
+    ),
+    "r_road_no_confirmatory": (
+        "- No planned confirmatory result was computed in this run, so no result here was kept "
+        "sealed and opened by you; the numbers come from the search on the exploration rows.",
+        "- Lần chạy này không tính kết quả xác nhận đã lên kế hoạch nào, nên không kết quả nào ở "
+        "đây được giữ niêm phong rồi do bạn mở; các con số đến từ cuộc tìm kiếm trên các dòng "
+        "khám phá.",
     ),
     "r_road_blind": (
         "- Code computed every planned result from the locked plan and kept it sealed until you "
-        "opened it. Method: blind analysis, so no choice followed a number.",
+        "opened it.",
         "- Mã tính mọi kết quả đã lên kế hoạch từ kế hoạch đã khóa và giữ niêm phong đến khi "
-        "bạn mở. Phương pháp: phân tích mù, để không lựa chọn nào đi theo một con số.",
+        "bạn mở.",
     ),
     "r_road_family": (
-        "- The p values of the family of {family} hypotheses were adjusted together. Method: "
-        "the Holm correction, which keeps the chance of a false positive across the whole "
-        "family at the chosen level.",
-        "- Các giá trị p của nhóm {family} giả thuyết được hiệu chỉnh chung. Phương pháp: hiệu "
-        "chỉnh Holm, giữ khả năng dương tính giả của cả nhóm ở mức đã chọn.",
+        "- The p values of the family of {family} hypotheses were adjusted together by the "
+        "{correction} correction.",
+        "- Các giá trị p của nhóm {family} giả thuyết được hiệu chỉnh chung bằng hiệu chỉnh "
+        "{correction}.",
     ),
     "r_road_single": (
-        "- One hypothesis was tested, so no correction across a family was needed. Method: a "
-        "single planned test.",
-        "- Chỉ một giả thuyết được kiểm định nên không cần hiệu chỉnh trong cả nhóm. Phương "
-        "pháp: một phép kiểm định đã lên kế hoạch.",
+        "- One planned hypothesis was tested, so no correction across planned hypotheses was "
+        "needed.",
+        "- Chỉ một giả thuyết đã lên kế hoạch được kiểm định nên không cần hiệu chỉnh giữa các "
+        "giả thuyết đã lên kế hoạch.",
     ),
     "r_road_differed": ("the verdict differed for {ids}", "phán quyết khác nhau ở {ids}"),
     "r_road_agreed": ("each verdict agreed", "mọi phán quyết đều khớp"),
     "r_road_validation": (
-        "- The planned results were checked on a second data file; {outcome}. Method: external "
-        "validation, which asks whether a result holds in other data.",
-        "- Các kết quả đã lên kế hoạch được kiểm tra trên một tệp dữ liệu thứ hai; {outcome}. "
-        "Phương pháp: kiểm chứng bên ngoài, hỏi xem kết quả có đúng trên dữ liệu khác không.",
+        "- The planned results were checked on a second data file; {outcome}.",
+        "- Các kết quả đã lên kế hoạch được kiểm tra trên một tệp dữ liệu thứ hai; {outcome}.",
     ),
     "r_road_no_validation": (
-        "- No check on a second data file ran, so nothing here shows that the results hold in "
-        "other data.",
-        "- Không có kiểm tra nào trên tệp dữ liệu thứ hai, nên không có gì ở đây cho thấy các "
-        "kết quả đúng trên dữ liệu khác.",
+        "- No check on a second data file ran.",
+        "- Không có kiểm tra nào trên tệp dữ liệu thứ hai.",
     ),
     "r_road_forks": (
         "- Each planned result was run again under other reasonable analyses, such as other "
-        "sets of adjusted variables. Method: robustness analysis, which shows how much an "
-        "answer depends on an analysis choice.",
+        "sets of adjusted variables.",
         "- Mỗi kết quả đã lên kế hoạch được chạy lại với các phân tích hợp lý khác, chẳng hạn "
-        "các tập biến hiệu chỉnh khác. Phương pháp: phân tích độ vững, cho thấy câu trả lời "
-        "phụ thuộc bao nhiêu vào một lựa chọn phân tích.",
+        "các tập biến hiệu chỉnh khác.",
     ),
     "r_road_no_replicator": (
-        "- The replicator did not run, so no result was recomputed to check it. Method: "
-        "computational reproducibility.",
-        "- Bộ tái tạo không chạy, nên không kết quả nào được tính lại để kiểm tra. Phương pháp: "
-        "tái lập tính toán.",
+        "- The replicator did not run, so no result was recomputed to check it.",
+        "- Bộ tái tạo không chạy, nên không kết quả nào được tính lại để kiểm tra.",
     ),
     "r_road_all_equal": ("every result matched exactly", "mọi kết quả đều khớp chính xác"),
     "r_road_not_equal": (
@@ -991,19 +1129,20 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "có ít nhất một kết quả không khớp chính xác",
     ),
     "r_road_replicated": (
-        "- A separate program recomputed the results from the saved plan and data, and "
-        "{reproduced}. Method: computational reproducibility, which shows the numbers can be "
-        "produced again.",
-        "- Một chương trình riêng tính lại các kết quả từ kế hoạch và dữ liệu đã lưu, và "
-        "{reproduced}. Phương pháp: tái lập tính toán, cho thấy các con số có thể được tạo lại.",
+        "- The same programs were run again from the saved plan and data, and {reproduced}. "
+        "This checks that the results reproduce; the independent second computation is "
+        "reported with each result.",
+        "- Chính các chương trình đó được chạy lại từ kế hoạch và dữ liệu đã lưu, và "
+        "{reproduced}. Việc này kiểm tra kết quả có tái lập được không; phép tính độc lập "
+        "thứ hai được nêu ở từng kết quả.",
     ),
     "r_road_post_hoc": (
         "- After the results were opened, code looked for subgroups and other pairs of columns, "
-        "and a lead counted only above a noise bar from permuted data. Method: post hoc "
-        "exploration, labelled as such and never a verdict.",
+        "and a lead counted only above a noise bar from permuted data. It is labelled post hoc "
+        "and is never a verdict.",
         "- Sau khi kết quả được mở, mã tìm các nhóm con và các cặp cột khác, và một manh mối chỉ "
-        "được tính khi vượt ngưỡng nhiễu từ dữ liệu hoán vị. Phương pháp: khám phá sau khi có "
-        "kết quả, được gắn nhãn như vậy và không bao giờ là phán quyết.",
+        "được tính khi vượt ngưỡng nhiễu từ dữ liệu hoán vị. Nó được gắn nhãn hậu nghiệm và "
+        "không bao giờ là phán quyết.",
     ),
     "r_doubt_head": (
         "- Data doubt fork for {hid} on {named} ({eid})",
@@ -1049,9 +1188,11 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_tree_rows_exploration": ("exploration", "khám phá"),
     "f_tree_counts": (
         "The search tried {tried} directions on the {part} rows ({n} rows): {good} good, {buggy} "
-        "failed, {dropped} dropped, {open} open, {chosen} chosen to confirm.",
+        "failed, {not_computed} not computed, {dropped} dropped, {open} open, {chosen} chosen to "
+        "confirm.",
         "Quá trình tìm đã thử {tried} hướng trên các dòng {part} ({n} dòng): {good} tốt, {buggy} "
-        "lỗi, {dropped} bị bỏ, {open} còn mở, {chosen} được chọn để xác nhận.",
+        "lỗi, {not_computed} chưa tính được, {dropped} bị bỏ, {open} còn mở, {chosen} được chọn để "
+        "xác nhận.",
     ),
     "f_tree_multiplicity": (
         "Every test was counted: {tests} tests were corrected together by Benjamini-Hochberg, so "
@@ -1077,6 +1218,16 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Choose 0-2 findings to confirm on the sealed rows.",
         "Chọn 0-2 phát hiện để xác nhận trên các dòng được niêm phong.",
     ),
+    "choose_risks": (
+        "A reader of the exploration flagged, as a reading and not a computed result: {risks}.",
+        "Một người đọc phần khám phá lưu ý, đây là cách đọc chứ không phải kết quả tính: {risks}.",
+    ),
+    "choose_risks_card": (
+        "A reader flagged {n} risks, a reading and not a result ({categories}); in full beside "
+        "this question.",
+        "Một người đọc lưu ý {n} rủi ro, đây là cách đọc chứ không phải kết quả ({categories}); "
+        "đủ nội dung kèm theo câu hỏi này.",
+    ),
     "choose_counts": (
         "The search tried {tried} directions on the exploration rows; {tests} tests were "
         "corrected together (Benjamini-Hochberg).",
@@ -1087,28 +1238,59 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{i}. {line} (estimate {value}, 95% interval {low} to {high}, n {n}, BH p {p})",
         "{i}. {line} (ước lượng {value}, khoảng tin cậy 95% từ {low} đến {high}, n {n}, p BH {p})",
     ),
+    "choose_same_estimate": (
+        "Same estimate of {hid} by another code path on the exploration rows: {value} (95% "
+        "interval {low} to {high}). It is a check, not another finding and not the independent "
+        "recompute.",
+        "Cùng ước lượng của {hid} bằng một đường mã khác trên các dòng khám phá: {value} (khoảng "
+        "tin cậy 95% từ {low} đến {high}). Đây là một phép kiểm tra, không phải một phát hiện "
+        "khác và không phải phép tính lại độc lập.",
+    ),
     "choose_node_bare": ("{i}. {line}", "{i}. {line}"),
+    "choose_also": (
+        "Also computed on the exploration rows, not offered to confirm; they check or explain the "
+        "findings above:",
+        "Cũng đã tính trên các dòng khám phá, không đưa ra để xác nhận; chúng kiểm tra hoặc giải "
+        "thích các phát hiện ở trên:",
+    ),
+    "choose_also_node": ("- {line}", "- {line}"),
     "choose_best_held_out_fit": (
         "Best node of {hid}: {node}, the one with the lowest held-out loss among the nodes whose "
         "held-out fit was computed.",
         "Nút tốt nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ lại trong số "
         "các nút đã tính được độ khớp.",
     ),
-    "choose_best_planned_analysis": (
-        "Best node of {hid}: {node}, the planned analysis, because no other node has a computed "
-        "held-out fit.",
-        "Nút tốt nhất của {hid}: {node}, phân tích theo kế hoạch, vì không nút nào khác tính "
-        "được độ khớp trên các hàng giữ lại.",
+    "choose_best_lowest_error": (
+        "Lowest prediction error of {hid}: {node}, the node with the lowest held-out loss among "
+        "the nodes whose held-out fit was computed. This ranks prediction only, not the estimate "
+        "the question asks about, so every kept node above stays a candidate.",
+        "Sai số dự đoán thấp nhất của {hid}: {node}, nút có sai số thấp nhất trên các hàng giữ "
+        "lại trong số các nút đã tính được độ khớp. Thứ hạng này chỉ nói về dự đoán, không nói "
+        "về ước lượng mà câu hỏi cần, nên mọi nút được giữ ở trên vẫn là ứng viên.",
     ),
-    "choose_best_partial_fit": (
-        "Best node of {hid}: {node}, the earliest node whose held-out folds did not all fail; "
-        "the planned analysis did not run and no node has a complete held-out fit.",
-        "Nút tốt nhất của {hid}: {node}, nút sớm nhất có các nhóm giữ lại không lỗi hết; phân "
-        "tích theo kế hoạch không chạy được và không nút nào có độ khớp đầy đủ.",
+    "choose_best_no_held_out_fit": (
+        "No node of {hid} has a held-out fit computed inside the locked bounds, so no try is "
+        "ranked above the others.",
+        "Không nút nào của {hid} tính được độ khớp trên các hàng giữ lại trong giới hạn đã "
+        "khóa, nên không hướng thử nào được xếp trên các hướng còn lại.",
+    ),
+    "choose_fit_gap": (
+        "Of its {total} nodes, {runner} were not computed by the runner, {code} failed in code "
+        "and {computed} computed an estimate; {baseline} of those is the registry baseline, which "
+        "has no held-out fit by design.",
+        "Trong {total} nút của nó, {runner} nút không được bộ chạy tính, {code} nút lỗi trong mã "
+        "và {computed} nút tính được ước lượng; {baseline} trong số đó là mốc so sánh của sổ "
+        "đăng ký, vốn không có độ khớp trên hàng giữ lại theo thiết kế.",
     ),
     "choose_type_hint": (
         "To choose, pick an option or type the numbers, for example 1 or 1,2.",
         "Để chọn, bấm một lựa chọn hoặc gõ số, ví dụ 1 hoặc 1,2.",
+    ),
+    "choose_risk": (
+        "A reader of the exploration raised this risk ({severity}; a reading, not a computed "
+        "result): {risk}",
+        "Một người đọc phần khám phá nêu rủi ro này ({severity}; là nhận định, không phải kết "
+        "quả đã tính): {risk}",
     ),
     "choose_retry": (
         "No valid number was typed: type 1 or 2 numbers from the list.",

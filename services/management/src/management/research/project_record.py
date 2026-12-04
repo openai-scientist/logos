@@ -21,7 +21,14 @@ from logos_contract import (
     EvidenceRecords,
 )
 from logos_contract import note_refusal as contract_note_refusal
-from logos_contract.artifacts import HypothesesArtifact, KeptAnswer, SettledPremise, carried_from
+from logos_contract.artifacts import (
+    PROJECT_VIEWS,
+    HypothesesArtifact,
+    KeptAnswer,
+    ProjectRequest,
+    SettledPremise,
+    carried_from,
+)
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
@@ -57,6 +64,7 @@ from management.research.project_views import (
     EXPOSURE_SCREEN,
     SETTLED_KINDS,
     SUBGROUP_SCAN,
+    EarlierTry,
     is_code_added_set,
     is_standing_covariate,
     settled_premises,
@@ -438,18 +446,26 @@ _QUESTION_CHARS = 200
 
 
 #: Gate payload keys that describe the question, not the answer: a retry compares without them.
-QUESTION_KEYS = ("question", "topic")
+QUESTION_KEYS = ("question", "topic", "gate_action", "shown_lock_id", "shown_entry_ids")
 #: The topic of the question that asks, column by column, what the exposure could have changed.
 TIMING_TOPIC = "timing"
 #: The topic of a smallest effect that matters the researcher stated.
 MARGIN_TOPIC = "margin"
 
 
-def gate_question(gate: dict[str, Any] | None) -> dict[str, str]:
+def gate_question(gate: dict[str, Any] | None) -> dict[str, Any]:
     """The decision a gate asks, to be kept with the answer: the first line of its prompt without
-    the frame label (``question``) and its header in lower case (``topic``); each is left out when
-    the gate has none."""
-    found: dict[str, str] = {}
+    the frame label (``question``), its header in lower case (``topic``) and the name the engine
+    gave to what it decides (``gate_action``); each is left out when the gate has none. A gate that
+    names the lock and the result ids it opens (``data``) keeps them as ``shown_lock_id`` and
+    ``shown_entry_ids``: what the researcher was shown when they approved."""
+    found: dict[str, Any] = {}
+    data = (gate or {}).get("data")
+    if isinstance(data, dict) and isinstance(data.get("entry_ids"), list):
+        found["shown_entry_ids"] = sorted(str(x) for x in data["entry_ids"])
+        found["shown_lock_id"] = str(data.get("lock_id", ""))
+    if isinstance((action := (gate or {}).get("action")), str) and action:
+        found["gate_action"] = action
     header = (gate or {}).get("header")
     if isinstance(header, str) and header.strip():
         found["topic"] = header.strip().lower()
@@ -568,6 +584,94 @@ async def record_kept_answer(db, run: ResearchRun, stage: StageRun, kept: KeptAn
             observed_at=decision.decided_at,
             source="researcher",
             dedupe_key=f"kept:{decision.id}:{kept.topic}:{kept.column}"[:200],
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+def input_pins(stage: StageRun) -> list[dict[str, str]]:
+    """The artifacts a stage run was built on, as pins. The project views are not an object."""
+    given = ((stage.config_snapshot or {}).get("inputs") or {}).get("artifacts") or []
+    return [
+        {"artifact_id": a["artifact_id"], "schema_id": a["schema"], "sha256": a["sha256"].lower()}
+        for a in given
+        if isinstance(a, dict)
+        and a.get("schema") != PROJECT_VIEWS
+        and all(isinstance(a.get(k), str) for k in ("artifact_id", "schema", "sha256"))
+    ]
+
+
+async def record_object_pin(db, run: ResearchRun, stage: StageRun, artifact: RunArtifact) -> bool:
+    """The artifact a stage run published, pinned by its id and hash with the pins it was built
+    on. Returns True when a record was added; the same artifact again adds nothing."""
+    added = await _add(
+        db,
+        _record(
+            run,
+            "object",
+            {
+                "stage_key": stage.stage_key,
+                "schema_id": artifact.schema_id,
+                "artifact_id": str(artifact.id),
+                "sha256": artifact.sha256.lower(),
+                "pins": input_pins(stage),
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            observed_at=artifact.created_at,
+            dedupe_key=f"object:{artifact.id}",
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+async def record_request(db, run: ResearchRun, stage: StageRun, request: ProjectRequest) -> bool:
+    """A request a stage run raised, open, with the scope of the stage as its sender. Only
+    recorded: nothing is scheduled from it. The same request again adds nothing."""
+    body = request.model_dump(mode="json")
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+    added = await _add(
+        db,
+        _record(
+            run,
+            "request",
+            {
+                "stage_key": stage.stage_key,
+                "from_scope": stage.stage_key,
+                "to": request.to,
+                "request_kind": request.kind,
+                "reasons": request.reasons,
+                "evidence_refs": request.evidence_refs,
+                "request_state": "open",
+            },
+            stage_run_id=stage.id,
+            snapshot_sha256=snapshot_of(run),
+            source="model",
+            dedupe_key=f"request:{stage.id}:{digest}",
+        ),
+    )
+    if added:
+        await db.flush()
+    return added
+
+
+async def settle_request(db, run: ResearchRun, request: ProjectRecord, state: str) -> bool:
+    """A request in a new state (answered, declined, superseded): a record that replaces it."""
+    added = await _add(
+        db,
+        _record(
+            run,
+            "request",
+            {**request.payload, "request_state": state},
+            stage_run_id=request.stage_run_id,
+            snapshot_sha256=request.snapshot_sha256,
+            source=request.source,
+            supersedes=request.id,
+            dedupe_key=f"request:{request.id}:{state}",
         ),
     )
     if added:
@@ -880,6 +984,63 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                 )
 
 
+def _sent_back_words(decision: StageDecision | None) -> str | None:
+    """The note and the findings of a send-back, in the words they were sent with."""
+    if decision is None or decision.action != "send_back":
+        return None
+    payload = decision.payload or {}
+    found = [
+        f"{f.get('severity') or 'finding'}: {f['issue']}"
+        for f in payload.get("findings") or []
+        if isinstance(f, dict) and f.get("issue")
+    ]
+    words = [str(payload["note"]).strip()] if payload.get("note") else []
+    return "\n".join([*words, *found]) or None
+
+
+#: The stages whose redo reads its own earlier ledger entries, each with the schema of the object
+#: it publishes that carries the ``ledger``: the design stage's plan, the hypothesis stage's set.
+LEDGER_OBJECTS = {
+    PLAN_ENGINE_KEY: PLAN_SCHEMA,
+    HYPOTHESIS_HYPOTHESES.split(".")[0]: HANDOFF_SCHEMAS[HypothesisSet],
+}
+
+
+async def earlier_tries(db, app_state, run: ResearchRun, stage_key: str) -> list[EarlierTry]:
+    """The earlier tries of ``stage_key`` in this run that published the object of their stage
+    that carries the research ledger (``LEDGER_OBJECTS``) and were replaced (superseded, failed or
+    stopped): each with the ledger of that object, read from the stored artifact, and the
+    send-back that started the next try."""
+    rows = (
+        await db.scalars(
+            select(StageRun).where(
+                StageRun.research_run_id == run.id,
+                StageRun.stage_key == stage_key,
+                StageRun.engine_key.in_(tuple(LEDGER_OBJECTS)),
+                StageRun.status.in_(("SUPERSEDED", "FAILED", "STOPPED")),
+            )
+        )
+    ).all()
+    found = []
+    for row in rows:
+        try:
+            raw = json.loads(
+                await _body(app_state, await _latest(db, row, LEDGER_OBJECTS[row.engine_key]))
+                or b"{}"
+            )
+        except (OSError, ValueError):
+            continue
+        ledger = raw.get("ledger") if isinstance(raw, dict) else None
+        if not isinstance(ledger, list) or not ledger:
+            continue
+        origin = await db.scalar(
+            select(StageRun.origin_decision_id).where(StageRun.prior_stage_run_id == row.id)
+        )
+        sent = await db.get(StageDecision, origin) if origin is not None else None
+        found.append(EarlierTry(row.iteration, ledger, _sent_back_words(sent), row.engine_key))
+    return found
+
+
 def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
     """The exposures a researcher's order of a column in a published object was settled
     against: in a plan, the exposure of each hypothesis whose timing answers hold the column; in
@@ -919,15 +1080,30 @@ def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:
     return [list(e) for e in sorted(unique)]
 
 
-async def run_premises(db, run: ResearchRun) -> list[SettledPremise]:
+async def run_premises(
+    db, run: ResearchRun, *, through_iteration: int | None = None
+) -> list[SettledPremise]:
     """The premises in force on the run's dataset file for the run's owner, from every run of the
-    project, this one included: what the package of the run reads its findings under."""
-    rows = await db.scalars(
-        select(ProjectRecord).where(
-            ProjectRecord.project_id == run.project_id, ProjectRecord.kind == "premise"
+    project, this one included: what the package of the run reads its findings under. With
+    ``through_iteration``, a premise this run settled on a later iteration's stage is left out."""
+    rows = (
+        await db.scalars(
+            select(ProjectRecord).where(
+                ProjectRecord.project_id == run.project_id, ProjectRecord.kind == "premise"
+            )
         )
-    )
-    return settled_premises(rows.all(), await file_of_run(db, run), str(run.created_by_user_id))
+    ).all()
+    if through_iteration is not None:
+        later = {
+            row
+            for row in await db.scalars(
+                select(StageRun.id).where(
+                    StageRun.research_run_id == run.id, StageRun.iteration > through_iteration
+                )
+            )
+        }
+        rows = [r for r in rows if not (r.run_id == run.id and r.stage_run_id in later)]
+    return settled_premises(rows, await file_of_run(db, run), str(run.created_by_user_id))
 
 
 async def _known_references(db, project_id: UUID) -> tuple[set[str], set[str]]:

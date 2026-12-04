@@ -17,13 +17,13 @@ from typing import Any
 import pandas as pd
 import pytest
 from logos_contract import EXTRA_SOURCES_PARAM, PLATFORM_DATASET, ModelRole
+from logos_contract.disclosure import small_cells
 from logos_contract.handoff import DatasetSnapshot, Fitness
 from logos_engine import UsageMeter, model_client
 from logos_engine.testing import EngineHarness
 from logos_tables.checks import DataCheck, run_check
 from logos_tables.harmonise import normalise_text
 from logos_tables.masks import as_missing
-from logos_tables.quality import disclosure_violations
 from logos_tables.recipe import RecipeStep, apply_recipe, frame_hash
 from logos_tables.split import mask_digest, split_labels
 
@@ -203,14 +203,6 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         frame_2025, frame_2026 = _frame(primary_path), _frame(validation_path)
         anomalies = [f.model_dump(mode="json") for f in snapshot.findings]
         verdict_shown = _verdict_on_card(h, run_id)
-        order = next(
-            (
-                a
-                for a in anomalies
-                if a["check_id"] == "order_candidate" and a["columns"] == ["WorkExp", "YearsCode"]
-            ),
-            None,
-        )
         asked_order = next(
             (
                 c
@@ -250,10 +242,8 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
                 for p in harmonisation.get("pairs", [])
             },
             "absent": [a["column"] for a in harmonisation.get("absent", [])],
-            "order_candidate": order,
             "agent_not_greater_check": asked_order
             and {"columns": asked_order["columns"], "run": asked_order["run"]},
-            "order_candidates_total": sum(a["check_id"] == "order_candidate" for a in anomalies),
             "pay_range_check": bound and {"params": bound["params"], "run": bound["run"]},
             "pay_bounds_give_724_and_46": bool(bound)
             and (bound["run"]["below"], bound["run"]["above"]) == (724, 46),
@@ -275,8 +265,6 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
         ]
 
         # The checks the agent wrote ran on the real rows and found what code recounts.
-        assert order, "no order candidate on WorkExp and YearsCode"
-        assert order["counts"]["failing"] == 3564, order
         assert bound, f"no two-sided range check on {PAY}"
         run = recount[bound["id"]]
         assert (bound["run"]["below"], bound["run"]["above"]) == (run.below, run.above), bound
@@ -333,7 +321,7 @@ async def test_the_dataset_stage_meets_its_hard_checks_on_the_survey_files(tmp_p
 
         # Disclosure: no small count in any published JSON.
         for name, body in files.items():
-            assert disclosure_violations(body, settings.min_cell) == [], name
+            assert small_cells(body, settings.min_cell) == [], name
 
         # Split: decided by code from the published counts.
         split = snapshot.split

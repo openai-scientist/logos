@@ -4,8 +4,9 @@ The check and the write are ``logos_engine.rival_records.add``, shared with the 
 The researcher's own rival is the words of a request they made: the agent passes the request's id
 and those words, code records them as the researcher's and closes the request. A rival the agent
 adds without a request is recorded as the agent's. The plan merges each record into the rivals of
-its hypothesis (``plan.rivals_of``) and the execution stage tests it with the refit it holds for its
-columns after the unseal. Nothing here says which rival is right."""
+its hypothesis (``plan.rivals_of``). The test that tells it from the hypothesis is a design the
+agent makes with set_fork (``rival_tests``); the execution stage reads that locked design. Nothing
+here says which rival is right."""
 
 from __future__ import annotations
 
@@ -67,8 +68,13 @@ def _add(ctx: RunContext, args: RivalArgs) -> dict[str, Any]:
         rival=done["record"],
         by=done["by"],
         request_closed=done["request_closed"],
-        note="the plan lists this rival with who wrote it; the execution stage tests it after the "
-        "unseal",
+        **(
+            {"not_recorded_as_researcher": done["not_recorded_as_researcher"]}
+            if "not_recorded_as_researcher" in done
+            else {}
+        ),
+        note="the plan lists this rival with who wrote it; set_fork makes the design that tells it "
+        "from the hypothesis, or says why none can",
     )
 
 

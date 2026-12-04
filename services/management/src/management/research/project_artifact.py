@@ -15,13 +15,59 @@ from management.datasets.models import DatasetVersion
 from management.infra.file_store import put_json
 from management.research.case import load
 from management.research.models import ProjectRecord, ResearchRun, RunArtifact, StageRun
+from management.research.partitions import partition_views
 from management.research.platform_settings import load_platform_settings
-from management.research.project_record import backfill_project, snapshot_of
-from management.research.project_views import build_views
+from management.research.project_record import (
+    backfill_project,
+    earlier_tries,
+    snapshot_of,
+)
+from management.research.project_views import build_views, earlier_entries
 
 logger = logging.getLogger(__name__)
 
 FILENAME = "project_views.json"
+
+
+async def _assemble(
+    db, run: ResearchRun, records, own: set[str], scope: str | None, partitions: list
+) -> ProjectViews:
+    settings = await load_platform_settings(db)
+    problem = load(run).problem
+    files = {
+        str(run_id): sha
+        for run_id, sha in await db.execute(
+            select(ResearchRun.id, DatasetVersion.sha256)
+            .join(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
+            .where(ResearchRun.project_id == run.project_id)
+        )
+    }
+    views = build_views(
+        records,
+        run_id=str(run.id),
+        run_files=files,
+        viewer_snapshot=snapshot_of(run),
+        problem=problem.text if problem is not None else None,
+        tokens_used=run.tokens_used,
+        token_budget=run.token_budget,
+        brief_chars=settings.project_brief_chars,
+        lesson_min_runs=settings.project_lesson_min_runs,
+        owner=str(run.created_by_user_id),
+        own_stage_runs=own,
+        scope=scope,
+    )
+    return views.model_copy(update={"partitions": partitions})
+
+
+async def live_project_views(db, run: ResearchRun, scope: str) -> ProjectViews:
+    """The views of the run's project as its records stand now, every scope's work in them, for a
+    stage that reads while it runs. It changes nothing. It shows what ``record_view`` shows and no
+    more: no estimate, interval or p value, and a verdict word only for another snapshot."""
+    records = (
+        await db.scalars(select(ProjectRecord).where(ProjectRecord.project_id == run.project_id))
+    ).all()
+    ledger = await partition_views(db, run, snapshot_of(run))
+    return await _assemble(db, run, records, set(), scope, ledger)
 
 
 async def build_project_views(
@@ -62,31 +108,16 @@ async def build_project_views(
                 if r.kind in ("test", "answer")
                 or (r.kind == "premise" and str(r.stage_run_id) in own)
             ]
-            if not records:
-                return None
-        settings = await load_platform_settings(db)
-        problem = load(run).problem
-        files = {
-            str(run_id): sha
-            for run_id, sha in await db.execute(
-                select(ResearchRun.id, DatasetVersion.sha256)
-                .join(DatasetVersion, DatasetVersion.id == ResearchRun.dataset_version_id)
-                .where(ResearchRun.project_id == run.project_id)
-            )
-        }
-        return build_views(
-            records,
-            run_id=str(run.id),
-            run_files=files,
-            viewer_snapshot=snapshot_of(run),
-            problem=problem.text if problem is not None else None,
-            tokens_used=run.tokens_used,
-            token_budget=run.token_budget,
-            brief_chars=settings.project_brief_chars,
-            lesson_min_runs=settings.project_lesson_min_runs,
-            owner=str(run.created_by_user_id),
-            own_stage_runs=own,
+        ledger = await partition_views(db, run, snapshot_of(run))
+        earlier = (
+            earlier_entries(await earlier_tries(db, app_state, run, stage_key))
+            if stage_key is not None
+            else []
         )
+        if not records and not ledger and not earlier:
+            return None
+        views = await _assemble(db, run, records, own, stage_key, ledger)
+        return views.model_copy(update={"earlier_entries": earlier})
     except Exception as exc:
         logger.exception("project views of run %s could not be built", run.id)
         return ProjectViews(

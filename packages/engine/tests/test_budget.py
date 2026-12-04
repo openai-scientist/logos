@@ -42,6 +42,14 @@ def test_a_last_token_call_runs_and_the_next_is_refused():
         run.ensure_open()
 
 
+def test_a_stage_cap_of_zero_leaves_the_run_budget_the_only_ceiling():
+    root = TokenBudget.stage_root(0, 100)
+    assert (root.limit, root.binding) == (100, "run")
+    root.charge(100)
+    with pytest.raises(BudgetExhausted):
+        root.ensure_open()
+
+
 def _client(root, tokens=(10, 5)):
     usage = UsageMeter(budget=root)
     config = ModelConfig(provider="openai_compatible", model="m")
@@ -68,13 +76,16 @@ def test_the_guard_raises_the_stage_cap_error_when_the_stage_limit_binds():
         guarded.complete("two")
 
 
-def test_usage_meter_total_is_input_plus_output_and_cached_is_part_of_input():
+def test_the_budget_is_charged_fresh_input_and_output_and_never_unmeasured_usage():
     root = TokenBudget(1000, name="stage")
     usage = UsageMeter(budget=root)
     usage.add("stage", 100, 20, 60)
-    assert usage.total == 120 and root.used == 120
+    # the usage keeps what the provider billed; the budget takes only what was not cached
+    assert usage.total == 120 and root.used == 60
     assert usage.snapshot()["stage"] == {
         "input_tokens": 100,
         "output_tokens": 20,
         "cached_tokens": 60,
     }
+    usage.assume("stage", 500, "max_tokens")
+    assert usage.total == 620 and usage.assumed == 500 and root.used == 60

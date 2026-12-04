@@ -417,6 +417,38 @@ def test_a_suspect_code_under_min_cell_leaves_no_count():
     assert found["n_rows"] is None
 
 
+@pytest.mark.parametrize(
+    ("zeros", "above", "named"),
+    [
+        (150, "measure", True),  # 0 in 30% of a measure that starts at 20: the share is no excuse
+        (30, "measure", True),  # a few such rows: the same
+        # an amount that is 0 on most rows and 5 or more elsewhere, on a grid of 0.01: pinned as a
+        # candidate, since 0 for "spent nothing" and 0 for "not recorded" look alike in the table
+        (300, "money", True),
+        (150, "count", False),  # 0 beside 1, 2, 3: a count that runs on from 0 is no code
+    ],
+)
+def test_a_zero_below_a_measure_is_named_a_suspect_code_whatever_its_share(zeros, above, named):
+    rng = np.random.default_rng(5)
+    rest = {
+        "measure": lambda: rng.normal(80, 12, 500 - zeros).round().clip(min=20),
+        "money": lambda: rng.uniform(5, 400, 500 - zeros).round(2),
+        "count": lambda: rng.poisson(2.5, 500 - zeros).clip(min=1),
+    }[above]()
+    x = pd.Series(np.concatenate([np.zeros(zeros), rest]))
+    found = [i for i in _oddities(pd.DataFrame({"x": x}))["suspect_codes"] if i["value"] == 0]
+    assert bool(found) is named
+    if named:
+        assert found[0]["n_rows"] == zeros
+
+
+@pytest.mark.parametrize("code", [98, 997, 999])
+def test_a_short_row_of_97_98_or_nines_above_the_rest_is_a_suspect_code(code):
+    x = pd.Series(np.concatenate([np.tile(np.arange(1, 91), 5), np.full(9, code)]))  # spread: 33
+    found = _oddities(pd.DataFrame({"x": x}))["suspect_codes"]
+    assert [(i["value"], i["n_rows"]) for i in found] == [(code, 9)]
+
+
 def test_the_median_and_the_spread_of_each_group_are_those_of_pandas():
     rng = np.random.default_rng(12)
     codes = rng.permutation(np.repeat(np.arange(6), [31, 40, 45, 50, 61, 70]))  # odd and even sizes
@@ -485,3 +517,27 @@ def test_a_split_by_a_unit_the_table_lacks_answers_that_call_alone_with_an_error
     missing, kept = answer_calls(frame, calls)
     assert missing == {"error": UNKNOWN_COLUMN}
     assert "error" not in kept  # positive control: a unit the table holds is read
+
+
+@pytest.mark.parametrize(
+    ("zeros", "kept"), [(40, True), (3, False)], ids=["many_zeros", "few_zeros"]
+)
+def test_marginals_count_the_zeros_of_the_stored_mask_with_no_outcome_named(zeros, kept):
+    rows = 600
+    spec = {
+        "seed_sha256": "ab" * 32,
+        "fractions": {"exploration": 0.5, "confirmation": 0.5},
+        "unit_column": None,
+        "outcomes": [],
+        "parts": ["exploration"],
+    }
+    labels = split_labels(rows, spec["seed_sha256"], spec["fractions"])
+    explored = np.flatnonzero(labels == 0)  # the exploration rows, by the part label
+    values = np.ones(rows)
+    values[explored[:zeros]] = 0.0
+    values[np.flatnonzero(labels != 0)[:9]] = 0.0  # a confirmation row never counts
+    frame = pd.DataFrame({"y": values, "id": np.arange(rows)})
+    asked = {"columns": ["y"], "outcomes": [], "min_cell": 5, "rows": spec}
+    shown = OPS["marginals"](frame, asked)["marginals"]["y"]
+    assert shown["n_zero"] == (zeros if kept else None)
+    assert shown["n"] == len(explored)  # the filled cells of the exploration rows alone

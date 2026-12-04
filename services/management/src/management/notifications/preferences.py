@@ -45,6 +45,9 @@ KIND_GROUP = {
     "budget_exceeded": "budget",
     "integration_failed": "integrations",
     "approval_requested": "review",
+    "dataset_pending_approval": "review",
+    "dataset_approved": "review",
+    "dataset_rejected": "review",
 }
 # Notices about the member's own access. They always arrive.
 MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})

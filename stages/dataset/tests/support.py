@@ -17,12 +17,17 @@ from logos_contract.artifacts import DataSource
 from logos_contract.jobs import IngestReport, ProfileResult
 from logos_contract.runs import ArtifactRef, InteractionMode
 from logos_engine import InputFile
+from logos_engine.answering import under_answer
 from logos_engine.harness import Workspace, bound_workspace
 from logos_engine.harness.actions import _answered_by
 from logos_engine.store import encode
+from logos_engine.testing.gate import answered
 from logos_tables import ops
+from logos_tables.firewall import anchored, answer_gated
+from logos_tables.masks import as_missing
 from logos_tables.profiling import profile as profile_columns
 from logos_tables.reading import read_dataset
+from logos_tables.recipe import kept_words
 from logos_tables.split import make_split
 
 from logos_dataset import derived, screen, tables
@@ -49,17 +54,20 @@ RUNNER = "0-test"
 
 def runner_jobs(path: Path) -> Callable[[JobRequest], JobResult]:
     """A runner on the researcher's machine that holds the file at ``path``: it answers ``profile``
-    and ``table`` jobs with the code the real runner runs, minus its firewall and disclosure."""
+    and ``table`` jobs with the code the real runner runs, its gate included, minus its firewall and
+    disclosure."""
 
     def answer(request: JobRequest) -> JobResult:
         if request.snapshot_sha256 != hashlib.sha256(path.read_bytes()).hexdigest():
             return JobResult(status="snapshot_changed", runner_version=RUNNER)
         if request.kind == "table":
-            assert request.table is not None
-            loaded = read_dataset(path, request.table.filename, request.table.max_unpacked_bytes)
-            return JobResult(
-                status="done", table=ops.answer(loaded.frame, request.table), runner_version=RUNNER
-            )
+            ask = request.table
+            assert ask is not None
+            loaded = read_dataset(path, ask.filename, ask.max_unpacked_bytes)
+            kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
+            frame = as_missing(ops.stored(loaded.frame), kept)
+            answers = answer_gated(frame, anchored(ask, request.snapshot_sha256))
+            return JobResult(status="done", table=answers, runner_version=RUNNER)
         assert request.kind == "profile" and request.profile is not None
         options = request.profile.options
         loaded = read_dataset(path, request.profile.filename, options.max_unpacked_bytes)
@@ -133,6 +141,9 @@ class StubCtx:
         self.emit_checks.append(check)
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
+        # The engine's own bound (``RunContext.assume``).
+        if options and default not in options:
+            raise ValueError("default must be one of the options")
         self.assumed.append(question)
         return default
 
@@ -271,6 +282,8 @@ def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
     from logos_dataset.tools import dataset_tools
 
     held = next(t for t in dataset_tools() if t.tool.name == name)
+    # the answer ``as_researcher`` stands on is held by the run as a real gate's is
+    answered(ctx, option_id="approve", label="approve", text="", by="researcher", gate_id="test")
     with bound_workspace(ws):
         if not held.defers:  # the loop settles a deferred screening before any other call
             screen.settle(ctx, ws)
@@ -286,10 +299,11 @@ def asks(ws: Workspace, question: str) -> None:
 def as_researcher() -> Iterator[None]:
     """Run the calls inside as an action the researcher approved after seeing it."""
     token = _answered_by.set("researcher")
-    try:
-        yield
-    finally:
-        _answered_by.reset(token)
+    with under_answer("gate:test"):
+        try:
+            yield
+        finally:
+            _answered_by.reset(token)
 
 
 def confirmed(ctx: StubCtx, ws: Workspace, check_id: str) -> None:

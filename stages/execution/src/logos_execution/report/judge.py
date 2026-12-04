@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from statistics import NormalDist
 from typing import Any
 
 from logos_analysis import verdict as shared
@@ -26,19 +25,16 @@ from logos_analysis.verdict import (
     row_index,
     ruled_out_p_value,
     same_margin_claim,
-    sign_fact,
     tost_p_value,
 )
 from logos_contract.artifacts import claim_id
 from logos_contract.handoff import AnalysisPlan
+from logos_tables.power import normal_power
 from scipy.stats import beta
 
 from logos_execution.report.claims import FailedMust
 from logos_execution.report.flags import NEXT_STEP_FLAGS
 
-#: The names other report modules import; the rule itself lives in ``logos_analysis.verdict``.
-_direction = direction_of
-_sign_fact = sign_fact
 _PLACEHOLDER = re.compile(r"\{\{ref:([^}]*)\}\}")
 #: A p value below this reads as "< 0.001" wherever a person reads it; the stored number is kept.
 P_FLOOR = 0.001
@@ -90,10 +86,6 @@ def both_inside_margin(
 
 #: The key code gives a comparison fork in the plan (see the experiment design stage).
 COMPARISON = "comparison"
-NO_COMPARISON = (
-    "This comparison set gave no estimate, so it says nothing either way; the verdict of the "
-    "planned set stands."
-)
 
 #: The level of the second interval of an estimate (``ci90_low``, ``ci90_high``).
 _LEVEL_90 = 0.90
@@ -253,29 +245,6 @@ def metric_mismatch(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str
     return None
 
 
-def below_margin(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> bool:
-    """Whether the rule has a margin that the estimate does not reach, for a hypothesis that
-    predicts an effect beyond the margin (not one that predicts none)."""
-    sesoi = rule.get("sesoi")
-    return sesoi is not None and direction_of(rule) != "≈0" and abs(estimate["value"]) < sesoi
-
-
-def _below_margin_clause(estimate: Mapping[str, Any], rule: Mapping[str, Any]) -> str:
-    """The sentence a ``supported`` verdict carries when the estimate is smaller than the margin:
-    the interval then still holds sizes below the margin, so the data show a difference from zero
-    and not that it reaches the margin. Empty when the rule has no margin or the estimate reaches
-    it, or when the hypothesis predicts no effect beyond the margin, whose ``supported`` is
-    equivalence. The verdict word is the plan's; only this clause is added."""
-    if not below_margin(estimate, rule):
-        return ""
-    sesoi = rule["sesoi"]
-    return (
-        f" The estimate {estimate['value']:.3g} is smaller than the margin {sesoi:.3g}, and the "
-        f"{_level()} interval [{estimate['ci_low']:.3g}, {estimate['ci_high']:.3g}] still holds "
-        "sizes below it: the data show a difference from zero, not that it reaches the margin."
-    )
-
-
 def _claim_id(hypothesis: Mapping[str, Any]) -> str:
     estimand, program = hypothesis.get("estimand") or {}, hypothesis.get("program") or {}
     return claim_id(
@@ -324,8 +293,6 @@ def _verdict(
     row = table[index] if index is not None else {}
     if row.get("statement"):
         statement, unresolved = _fill(row["statement"], hypothesis["id"], estimate, rule)
-        if verdict == "supported" and estimate is not None:
-            statement += _below_margin_clause(estimate, rule)
     else:
         statement, unresolved = reason, []
     return {
@@ -517,7 +484,6 @@ def realised_power(
     found: dict[str, dict[str, Any]] = {}
     hypotheses = _hypotheses(plan)
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
-    normal = NormalDist()
     for verdict in verdicts:
         hid = verdict["hypothesis_id"]
         rule = hypotheses[hid]["decision_rule"]
@@ -528,7 +494,7 @@ def realised_power(
         if rule.get("direction") == "≈ 0" or rule.get("sesoi") is None or not se:
             continue
         alpha = (diagnosed.get(hid) or {}).get("alpha") or rule["alpha"]
-        reach = normal.cdf(abs(rule["sesoi"]) / se - normal.inv_cdf(1 - alpha / 2))
+        reach = normal_power(abs(rule["sesoi"]) / se, alpha)
         found[hid] = {"planned": planned, "realised": reach, "se": se, "sesoi": rule["sesoi"]}
     return found
 
@@ -625,7 +591,6 @@ def fork_verdict(
     if _is_comparison(plan, result):
         verdict[COMPARISON] = True
         if verdict["verdict"] == "not_computed":
-            verdict["statement"] = NO_COMPARISON
             verdict["next_step"] = "write_paper"
     if own_scale:
         verdict["own_scale"] = True
@@ -641,54 +606,78 @@ def fork_verdict(
     return verdict
 
 
-def _plan_fork(plan: AnalysisPlan, hid: str, experiment_id: str) -> Mapping[str, Any] | None:
-    forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    return next(
-        (f for f in forks if (f.get("program") or {}).get("experiment_id") == experiment_id), None
-    )
+#: What a fork is for, sealed in the plan at the lock (``purpose``): ``reported_only`` shows how the
+#: estimate moves and never bears on the claim; ``adjustment_comparison`` is another adjustment
+#: set, whose different answer costs a point; ``robustness_check`` varies an analysis choice, whose
+#: different answer raises ``not_robust``; ``rival_test`` tells a rival explanation from the
+#: hypothesis and is read beside that rival, never against the claim.
+FORK_REPORTED_ONLY = "reported_only"
+ADJUSTMENT_COMPARISON = "adjustment_comparison"
+ROBUSTNESS_CHECK = "robustness_check"
+RIVAL_TEST = "rival_test"
+PURPOSES = (FORK_REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK, RIVAL_TEST)
+
+
+def fork_purpose(fork: Mapping[str, Any], main_covariates: Sequence[str]) -> str:
+    """What ``fork`` is for: the purpose sealed with the plan. A plan sealed without one reads by
+    its shape: another adjustment set is a comparison, anything else a check of an analysis
+    choice."""
+    if fork.get("purpose") in PURPOSES:
+        return fork["purpose"]
+    covariates = set((fork.get("program") or {}).get("covariates") or [])
+    if fork.get(COMPARISON) or covariates != set(main_covariates):
+        return ADJUSTMENT_COMPARISON
+    return ROBUSTNESS_CHECK
+
+
+def fork_purposes(plan: AnalysisPlan, hid: str) -> list[tuple[Mapping[str, Any], str]]:
+    """The forks of ``hid`` in plan order, each with its purpose."""
+    main = (_hypotheses(plan).get(hid) or {}).get("program") or {}
+    return [
+        (f, fork_purpose(f, main.get("covariates") or []))
+        for f in (plan.robustness.get(hid) or {}).get("forks") or []
+    ]
 
 
 def _is_comparison(plan: AnalysisPlan, result: Mapping[str, Any]) -> bool:
-    """Whether a fork compares adjustment sets: a comparison fork code added, or any fork that
-    adjusts for another set of covariates than its main program. An answer that changes with the
-    adjustment set shows that the result depends on the adjustment, which ``adjustment_dependent``
-    reports; it is not a fragile analysis choice, so such a fork never raises ``not_robust``."""
-    fork = _plan_fork(plan, result["hypothesis_id"], result["experiment_id"])
-    if not fork:
-        return False
-    main = _hypotheses(plan)[result["hypothesis_id"]]["program"]
-    covariates = set((fork.get("program") or {}).get("covariates") or [])
-    return bool(fork.get(COMPARISON)) or covariates != set(main.get("covariates") or [])
+    """Whether a fork is read as an adjustment comparison or as a report (its sealed purpose is
+    not ``robustness_check``). An answer that changes with the adjustment set shows that the
+    result depends on the adjustment, which ``adjustment_dependent`` reports; it is not a fragile
+    analysis choice, so such a fork never raises ``not_robust``."""
+    return any(
+        f["program"]["experiment_id"] == result["experiment_id"] and purpose != ROBUSTNESS_CHECK
+        for f, purpose in fork_purposes(plan, result["hypothesis_id"])
+    )
+
+
+def _results_of(
+    plan: AnalysisPlan,
+    hid: str,
+    results: Mapping[str, Mapping[str, Any]],
+    purposes: tuple[str, ...],
+) -> list[tuple[str, Mapping[str, Any]]]:
+    return [
+        (f["name"], results[f["program"]["experiment_id"]])
+        for f, purpose in fork_purposes(plan, hid)
+        if purpose in purposes and f["program"]["experiment_id"] in results
+    ]
 
 
 def adjustment_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
-    """The comparison forks of ``hid`` that have a result, as (name, result) in plan order."""
-    forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    return [
-        (f["name"], results[f["program"]["experiment_id"]])
-        for f in forks
-        if f.get(COMPARISON) and f["program"]["experiment_id"] in results
-    ]
+    """The forks of ``hid`` that have a result and compare adjustment sets or only report, as
+    (name, result) in plan order; ``adjustment_dependent`` reads them."""
+    return _results_of(plan, hid, results, (FORK_REPORTED_ONLY, ADJUSTMENT_COMPARISON))
 
 
-#: The comparison fork that takes every covariate out (named by the experiment design stage). Its
-#: estimate differs from the planned one whenever the covariates confound, which is why they are in
-#: the plan, so it shows the confounding the planned set removes and never bears on the claim.
-NO_ADJUSTMENT_FORK = "no_adjustment"
-
-
-def _flip_comparisons(
+def _claim_comparisons(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, Mapping[str, Any]]]:
-    """The comparison forks of ``hid`` that can cost a point for another answer: every comparison
-    fork with a result except ``no_adjustment``, whichever name the plan kept for it."""
-    forks = (plan.robustness.get(hid) or {}).get("forks") or []
-    left_out = {
-        f["name"] for f in forks if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
-    }
-    return [(n, r) for n, r in adjustment_comparisons(plan, hid, results) if n not in left_out]
+    """The forks of ``hid`` whose sealed purpose is ``adjustment_comparison`` and that have a
+    result: the only ones that can cost a point for another answer. A ``reported_only`` fork never
+    bears on the claim."""
+    return _results_of(plan, hid, results, (ADJUSTMENT_COMPARISON,))
 
 
 def depends_on_adjustment(
@@ -785,8 +774,7 @@ def scale_disagreement(rule: Mapping[str, Any], result: Mapping[str, Any] | None
         f"{_place_words(planned, sesoi)}; on the scale the researcher stated the margin in "
         f"({other['said']}), the average marginal effect is {other['value']:.3g} points, "
         f"{CI_LEVEL:.0%} interval [{other['ci_low']:.3g}, {other['ci_high']:.3g}] (computed once), "
-        f"and it lies {_place_words(stated, other['margin'])} points. The two scales disagree "
-        "about the size, so the claim does not say where the effect lies against the margin."
+        f"and it lies {_place_words(stated, other['margin'])} points."
     )
 
 
@@ -794,16 +782,16 @@ def _compared(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> tuple[Mapping[str, Any], Mapping[str, Any], list[tuple[str, Mapping[str, Any], bool]]] | None:
     """The program and the estimate of the planned set of ``hid``, and each comparison fork that
-    can cost a point (every one but ``no_adjustment``) that computed, with its estimate and
-    whether its number can be held against the margin (False on another scale, where only zero
-    is read); None without a planned estimate."""
+    can cost a point (every one but ``no_adjustment`` and ``wide_adjustment``) that computed,
+    with its estimate and whether its number can be held against the margin (False on another
+    scale, where only zero is read); None without a planned estimate."""
     hypothesis = next((h for h in plan.hypotheses if h["id"] == hid), None)
     main = (results.get(hypothesis["program"]["experiment_id"]) if hypothesis else None) or {}
     if hypothesis is None or main.get("estimate") is None:
         return None
     found = [
         (name, result["estimate"], not _on_another_scale(plan, hypothesis, result))
-        for name, result in _flip_comparisons(plan, hid, results)
+        for name, result in _claim_comparisons(plan, hid, results)
         if result.get("estimate") is not None
     ]
     return hypothesis["program"], main["estimate"], found
@@ -828,10 +816,9 @@ def adjustment_flip_note(
     """The sentence for a hypothesis whose comparison fork places the effect elsewhere against the
     margin than the planned set (``margin_place`` of the two intervals; against zero when the plan
     states no margin or the fork is on another scale): the planned set and each such fork with
-    their covariates, estimates, intervals and places, and the advice that the planned result may
-    not hold. None when every comparison leaves the claim where it was. The ``no_adjustment``
-    fork is left out: it shows the confounding the planned set removes. Every number comes from
-    the results."""
+    their covariates, estimates, intervals and places. None when every comparison leaves the claim
+    where it was. The ``no_adjustment`` fork is left out: it shows the confounding the planned set
+    removes. Every number comes from the results."""
     compared = _compared(plan, hid, results)
     if compared is None:
         return None
@@ -853,11 +840,6 @@ def adjustment_flip_note(
             f"{_interval(estimate)}{side}, {where}: it places the effect elsewhere than the "
             "planned set."
         )
-    exposure = ", ".join(program.get("exposure") or [])
-    parts.append(
-        "The planned result may not hold. Decide which of these variables were measured before "
-        f"{exposure}; the verdict of the planned set stands as the locked table gave it."
-    )
     return " ".join(parts)
 
 
@@ -866,7 +848,7 @@ def adjustment_move_note(
 ) -> str | None:
     """The sentence for a hypothesis whose comparison fork moves the estimate out of the planned
     interval (``depends_on_adjustment``) but leaves the effect where the planned set places it:
-    both estimates, where the effect stays, and that the move costs nothing. None when no fork
+    both estimates and where the effect stays. None when no fork
     moves, or when one changes the claim (``adjustment_flip_note`` speaks then). Two intervals
     inside the margin are no move, as before. ``no_adjustment`` is left out."""
     compared = _compared(plan, hid, results)
@@ -896,7 +878,6 @@ def adjustment_move_note(
             f"{_interval(estimate)}: the estimate moves from {planned['value']:.4g} to "
             f"{estimate['value']:.4g} and stays {where}."
         )
-    parts.append("The claim does not change with the adjustment, so the move bears on no claim.")
     return " ".join(parts)
 
 
@@ -1085,13 +1066,12 @@ def flags(
     ``negative_control`` is the control program's result; entries of another hypothesis are
     ignored. A flag never changes the verdict. ``not_robust`` is raised by a fork whose verdict
     places the effect elsewhere against the margin than the main verdict, not by a fork that only
-    names the same place with another word (``trivial`` against ``equivalent``). A comparison
-    fork (a set of covariates that code adds, or any fork with another set of covariates than its
-    main program) raises no ``not_robust``;
-    ``depends_on_adjustment`` reads it. A fork that was not
-    computed is no evidence either way, so it does not raise ``not_robust``. The permutation p
-    cannot be below the result's ``permutation_floor``; when that is not below alpha, the two p
-    values cannot be compared and ``permutation_disagrees`` is not raised."""
+    names the same place with another word (``trivial`` against ``equivalent``). Only a fork
+    sealed as a ``robustness_check`` raises it: a ``reported_only`` or ``adjustment_comparison``
+    fork raises no ``not_robust``, and ``depends_on_adjustment`` reads the comparison. A fork that
+    was not computed is no evidence either way, so it does not raise ``not_robust``. The
+    permutation p cannot be below the result's ``permutation_floor``; when that is not below
+    alpha, the two p values cannot be compared and ``permutation_disagrees`` is not raised."""
     raised: list[str] = []
     if any(
         f["hypothesis_id"] == hypothesis_id

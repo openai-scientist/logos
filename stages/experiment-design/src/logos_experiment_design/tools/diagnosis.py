@@ -24,7 +24,7 @@ from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import names, programs, releases
-from logos_experiment_design.plan import current_diagnosis
+from logos_experiment_design.plan import current_diagnosis, main_program
 from logos_experiment_design.plan import label_reason as plan_label_reason
 from logos_experiment_design.report.interpretation import interpretation
 from logos_experiment_design.science import diagnosis as science
@@ -91,6 +91,48 @@ RELATIONS_TEXT = (
     "rank correlations among the variables other than the outcome; the outcome is independent of "
     "all of them"
 )
+#: What the twin cannot check, as data, in either depth. The twin keeps the released marginals and
+#: rank correlations of the other columns and draws the outcome independent of them, so it carries
+#: no relation of the real data between the outcome and the other columns: the size and sign of its
+#: estimate say nothing of the data's.
+TWIN_CANNOT_CHECK = [
+    "the bias of the estimate: the outcome is independent of the other columns on the twin",
+    "an unmeasured or mistimed confounder",
+    "a relation between the outcome and the other columns that the release did not state",
+]
+
+
+def twin_scope(light: bool) -> dict[str, Any]:
+    """What this diagnosis checks on the twin and what it cannot: the light one only runs the
+    program on rows shaped like the release; the full one also measures the error rates and the
+    power of the test at a planted strength."""
+    checks = ["the program compiles and runs on rows shaped like the release"]
+    if light:
+        return {
+            "depth": "light",
+            "checks": checks,
+            "not_measured": ["the error rates and the power of the test"],
+            "cannot_check": TWIN_CANNOT_CHECK,
+        }
+    return {
+        "depth": "full",
+        "checks": [*checks, "the error rates and the power of the test at a planted strength"],
+        "not_measured": [],
+        "cannot_check": TWIN_CANNOT_CHECK,
+    }
+
+
+def twin_fidelity(program: Any, frame: Any, answer: dict[str, Any]) -> dict[str, Any]:
+    """How far ``frame`` is from the release it was drawn from, or why that was not computed."""
+    # a log transform tames the tails, so a logged column is not held to the raw spread
+    logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
+    measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
+    try:
+        return {**twin.fidelity(frame, answer), **science_label.spread_gap(frame, answer, measured)}
+    except (KeyError, ValueError, TypeError) as error:
+        return {"not_computed": f"{type(error).__name__}: {error}"}
+
+
 ALL_ROWS_TEXT = (
     "; this run has no split, so they come from every row, and the program's filters apply to "
     "the stand-in rows"
@@ -235,7 +277,9 @@ def _needed(
     Every release keeps the ``rows`` argument of the main release."""
     found: dict[str, list[tuple[str, dict[str, Any], dict[str, Any]]]] = {}
     for hid in ids:
-        main = mapping(ws, "programs")[hid]
+        program = main_program(ws, hid)
+        assert program is not None
+        main = program.model_dump(mode="json")
         main_args = releases.relations_args(ws, main)
         held = {c["name"] for c in main_args["columns"]}
         rows = [("main", main, main_args)]
@@ -312,8 +356,9 @@ def _diagnose_one(
     settings = ctx.settings
     limits = limits_of(ws)
     variables = ws.get("variables")
-    program = programs.current(ws, hid)
-    assert program is not None
+    current = programs.current(ws, hid)
+    program = main_program(ws, hid)
+    assert current is not None and program is not None
     rule = mapping(ws, "decision_rules")[hid]
     seed = settings.golden_seed
 
@@ -326,7 +371,7 @@ def _diagnose_one(
         card = twin.twin_card(answer, variables, limits.min_cell)
         return release, card, answer, twin_size(ws, int(answer["complete"]))
 
-    status: dict[str, Any] = {"program_sha256": programs.sha(program), "forks": {}}
+    status: dict[str, Any] = {"program_sha256": programs.sha(current), "forks": {}}
     release, card, answer, n = twin_of(rows[0][2])
     exposures = releases.exposures_of_all(ws)
     sent = program.model_copy(
@@ -348,7 +393,7 @@ def _diagnose_one(
     # every different program of this hypothesis that did not compute: set_aside needs two
     failed = (mapping(ws, "compile_status").get(hid) or {}).get("failed_shas") or []
     status["failed_shas"] = sorted(
-        {*failed, programs.repair_sha(program)} if status["main"] != "ok" else failed
+        {*failed, programs.repair_sha(current)} if status["main"] != "ok" else failed
     )
     fork_programs = dict(programs.fork_programs(ws, hid))
     for name, _, args in rows[1:]:
@@ -409,32 +454,21 @@ def _diagnose_one(
             noncentrality.twin_r2(wide, answer, fit),
         )
     big = twin.draw_twin(answer, card, entry["big_n"], seed)
-    # a log transform tames the tails, so a logged column is not held to the raw spread
-    logged = {v for t in program.transforms if t.kind == "log" for v in t.variables}
-    measured = [v for v in dict.fromkeys([*program.exposure, *program.outcome]) if v not in logged]
     entry["twin"] = {
         "releases": [release["id"]],
         # the rows the golden twin has: repeated units shrink it to the rows that carry as much
         # information as the clustered ones
         "n": (entry.get("repeated_units") or {}).get("n_effective", n),
         "seed": seed,
-        "fidelity": {
-            **twin.fidelity(big, answer),
-            **science_label.spread_gap(big, answer, measured),
-        },
+        "fidelity": twin_fidelity(program, big, answer),
+        "scope": twin_scope(light=False),
         "relations": RELATIONS_TEXT
         + (ALL_ROWS_TEXT if no_split(ws) and program.population else "")
         + (EXPOSURE_FILTER_TEXT if sent.population != program.population else ""),
     }
     entry["label_limits"] = science_label.label_limits(
-        power=entry["power"]["value"],
-        mcse=entry["power"]["mcse"],
-        reps=entry["power"]["reps"],
-        min_power=settings.min_power,
-        mcse_factor=settings.power_mcse_factor,
         fidelity=entry["twin"]["fidelity"],
         sd_max=settings.twin_sd_max,
-        alpha=None if rule["direction"] == science.EQUIVALENCE else diagnosis_settings.alpha,
     )
     entry["split"] = split_entry(ws, analysed, entry["power"]["value"], entry)
     return entry
@@ -450,8 +484,8 @@ def settle_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> bool:
     if rule is not None and (intent := intent_ceiling(ws, hid)) is not None:
         ws.note_decided(
             f"{hid}: label {must}: you said this is {'an' if intent == 'exploratory' else 'a'} "
-            f"{intent} analysis; power alone gave {power_label(ws, hid, entry)}. A confirmatory "
-            "intent would never raise a label that power made exploratory."
+            f"{intent} analysis; the diagnosis alone gave {power_label(ws, hid, entry)}. A "
+            "confirmatory intent would never raise a label a limit made exploratory."
         )
     if rule is None or rule.get("label") == must:
         return False
@@ -488,12 +522,25 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
             return refuse(reason)
         if hid not in mapping(ws, "programs"):
             return refuse(f"{hid}: set the program first")
-        if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is None:
-            return refuse(
-                f"{hid}: no smallest effect that matters is stated yet, and the diagnosis needs "
-                "it; ask_margin asks the researcher"
-            )
+    rules = mapping(ws, "decision_rules")
+    no_margin = [hid for hid in ids if (rules.get(hid) or {}).get("sesoi") is None]
+    ids = [hid for hid in ids if hid not in no_margin]
     done: dict[str, Any] = {}
+    # no smallest effect that matters: nothing is wrong, the power just has no effect to be
+    # measured at, so the call says what the design already has and what a margin would add
+    unpowered = {
+        hid: (
+            "no power computed: no smallest effect that matters is stated. The program "
+            + (
+                "was already checked on a twin table. "
+                if current_diagnosis(ws, hid)
+                else "has no check on a twin table yet; set it again to run it. "
+            )
+            + "The plan can go on without a margin; ask_margin only when the researcher can "
+            "say which size would matter to them."
+        )
+        for hid in no_margin
+    }
     # a light diagnosis (the twin and the golden output, no power) is diagnosed in full
     stored = [
         hid
@@ -520,6 +567,8 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
         if settle_label(ws, hid, entry):
             done[hid]["label_set_by_code"] = label_for(ws, hid, entry)
     result: dict[str, Any] = {"diagnosed": done}
+    if unpowered:
+        result["not_powered"] = unpowered
     if stored:
         result["stored"] = (
             f"{', '.join(stored)}: the diagnosis already matches the program, SESOI, direction and "

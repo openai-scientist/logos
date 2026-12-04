@@ -1,7 +1,33 @@
 import numpy as np
 import pytest
+from logos_tables.fdr import benjamini_hochberg, fdr_keep
+from statsmodels.stats.multitest import multipletests
 
 from logos_analysis.multiplicity import holm, holm_by_group
+
+
+@pytest.mark.parametrize(
+    "p_values",
+    [
+        [0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216],
+        [0.01, 0.04, 0.03, 0.2, 0.9],
+        [0.5, 0.5, 0.5],  # ties
+        [0.03],
+        [0.2, 0.0, 1.0, 0.04],
+    ],
+)
+def test_benjamini_hochberg_matches_the_statsmodels_adjusted_p_and_the_decision(p_values):
+    reference = multipletests(p_values, alpha=0.05, method="fdr_bh")
+    assert benjamini_hochberg(p_values) == pytest.approx(reference[1], abs=1e-12)
+    assert fdr_keep(p_values, 0.05) == reference[0].tolist()
+
+
+def test_benjamini_hochberg_has_no_adjusted_p_for_no_tests_and_refuses_a_non_probability():
+    assert benjamini_hochberg([]) == []
+    with pytest.raises(ValueError):
+        benjamini_hochberg([0.1, float("nan")])
+    with pytest.raises(ValueError):
+        benjamini_hochberg([1.2])
 
 
 def test_holm_adjusts_step_down_and_keeps_the_order_monotone():

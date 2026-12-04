@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from logos_contract.handoff_decisions import ANY_VALUE
 from pydantic import BaseModel
 
+from ..answering import refusal as answer_refusal
 from .host import HarnessHost
 
 if TYPE_CHECKING:
@@ -102,12 +104,46 @@ class Workspace:
         versions = self._versions.get(name)
         return versions[-1] if versions else None
 
-    def put(self, name: str, value: Any, actor: Actor) -> int:
+    def answer_of(self, ref: str) -> Any | None:
+        """The researcher's answer the run's gate ``ref`` (``gate:<id>``) was answered with; None
+        when the run holds no such answer."""
+        held = getattr(self._ctx, "gate_answers", None) or {}
+        return held.get(ref.removeprefix("gate:")) if ref.startswith("gate:") else None
+
+    def put(
+        self,
+        name: str,
+        value: Any,
+        actor: Actor,
+        *,
+        answer_ref: str = "",
+        answer: Any | None = None,
+        said: str = "",
+        quote: str = "",
+    ) -> int:
+        """Add a version of ``name``. A put as ``Actor.user`` is the researcher's own act and must
+        be given the answer it rests on, by the rule of ``answering.refusal`` that also decides a
+        decision: ``answer`` (their answer at a gate, whose chosen option may set nothing or this
+        object) or ``answer_ref`` ``gate:<id>`` of an answer this run holds, or ``quote:<what>``
+        with ``said`` (their words) and ``quote`` (what of them the value holds). Without it the
+        value is written as the agent's and the reason is kept as a decided line, which the stage
+        review shows."""
+        if actor is Actor.user:
+            ref = answer_ref or (answer.ref(name) if answer is not None else "")
+            if answer is None:
+                answer = self.answer_of(ref)
+            if why := answer_refusal(
+                ref, name, ANY_VALUE, value, answer=answer, said=said, quote=quote
+            ):
+                self.note_decided(f"{name} is not recorded as the researcher's: {why}")
+                actor = Actor.agent
         with self._lock:
             versions = self._versions.setdefault(name, [])
             value = _as_reloaded(value)
             versions.append(value)
             version = len(versions)
+            if self._journal is not None:
+                self._journal.record_version(name, value)
             self._put_log.append(name)
             if actor is Actor.user and name not in self._user_puts:
                 self._user_puts.append(name)
@@ -121,11 +157,14 @@ class Workspace:
             watcher(name)
         return version
 
-    def update(self, name: str, change: Callable[[Any | None], Any], actor: Actor) -> int:
+    def update(
+        self, name: str, change: Callable[[Any | None], Any], actor: Actor, **given: Any
+    ) -> int:
         """Put ``change(current value)`` as the next version, with no other put between the read
-        and the write: two writers that each change one field of an object both keep theirs."""
+        and the write: two writers that each change one field of an object both keep theirs.
+        ``given`` is the answer of ``put``."""
         with self._lock:
-            return self.put(name, change(self.get(name)), actor)
+            return self.put(name, change(self.get(name)), actor, **given)
 
     def exclusive(self) -> Any:
         """The lock every put takes, for a caller that reads an object and writes it back (or
@@ -174,6 +213,11 @@ class Workspace:
         """A copy of the stage's decision log, oldest first; empty without a journal."""
         return list(self._journal.state.entries) if self._journal is not None else []
 
+    def review_stop_reason(self) -> str | None:
+        """Why the stage's independent review stopped, including before hand-off."""
+        review = self._journal.state.review if self._journal is not None else None
+        return (review or {}).get("stopped")
+
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
         if name in self._user_puts:
@@ -192,6 +236,10 @@ class CheckResult:
     ok: bool
     reason: str = ""
     not_applicable: bool = False
+    #: One sentence, written by code with its count (``0 records``, ``no column named``), saying
+    #: that a met row (green, or not applicable over a gap) holds nothing. The row stays met;
+    #: the loop shows the fact, opens one task to fill it and states it as a limit.
+    empty: str = ""
 
 
 class ItemState(StrEnum):
@@ -275,6 +323,10 @@ class ContractItem:
     #: so when its repair ends unmet it is left as a stated limit and the items that need it go on.
     #: An item with a boundary must be met, and goes to the researcher when it cannot be.
     boundary: str = ""
+    #: Active seconds and tokens this item leaves for the work that follows, as an outcome's
+    #: ``reserve`` does, so an item that runs between two outcomes cannot spend what the later one
+    #: was kept.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
 
     @property
     def plain_label(self) -> str:
@@ -300,6 +352,16 @@ class ContractOutcome:
     budget_share: float | None = None
     #: The most turns of one task of this outcome. ``None``: the setting ``outcome_max_turns``.
     turns: int | None = None
+    #: The share of the stage's time limit after which the tasks of this outcome end, so the
+    #: outcomes that follow keep the rest of it. ``None``: only the limit of the stage and of one
+    #: task apply.
+    ends_at: float | None = None
+    #: Active seconds and tokens this outcome leaves for the work that follows.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
+    #: The names of the stage's tools the task of this outcome is not offered. Each tool offered
+    #: costs its schema in every turn of the task, so a task leaves out the tools of work that
+    #: belongs to another outcome. ``()``: it is offered them all.
+    withheld: tuple[str, ...] = ()
 
 
 class ItemStatus(BaseModel):
@@ -307,6 +369,8 @@ class ItemStatus(BaseModel):
     state: ItemState
     reason: str = ""
     spent_tokens: int = 0
+    #: What ``CheckResult.empty`` said of a met row; empty when the row holds something.
+    empty: str = ""
 
 
 def evaluate(
@@ -336,7 +400,11 @@ def evaluate(
         else:
             state = ItemState.green if checked.ok else ItemState.red
         result[item.key] = ItemStatus(
-            key=item.key, state=state, reason=checked.reason, spent_tokens=spent
+            key=item.key,
+            state=state,
+            reason=checked.reason,
+            spent_tokens=spent,
+            empty=checked.empty if state is not ItemState.red else "",
         )
     return result
 
@@ -351,6 +419,17 @@ def no_unreferenced_digits(text: str, allowed: Callable[[str], bool]) -> CheckRe
         if not allowed(number):
             return CheckResult(False, f"number {number} is not taken from a computed value")
     return CheckResult(True)
+
+
+def prose_numbers(text: str, names: Iterable[str] = (), typed: Iterable[str] = ()) -> CheckResult:
+    """Fail on a research number an agent wrote in prose. A number inside a name that identifies
+    an object (``names``: a column such as G3, a hypothesis such as H1, a node such as n01) names
+    it and is not a result, and a number the researcher typed themselves (``typed``) is theirs.
+    Every other number outside a ``{{ref:...}}`` fails."""
+    for name in sorted({n for n in names if any(c.isdigit() for c in n)}, key=len, reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", text)
+    theirs = {number for words in typed for number in _NUMBER.findall(words)}
+    return no_unreferenced_digits(text, lambda number: number in theirs)
 
 
 def references_resolve(refs: Iterable[str], known: set[str]) -> CheckResult:

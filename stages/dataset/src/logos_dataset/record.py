@@ -117,6 +117,50 @@ def pair_table(pairs: Sequence[PairFitness]) -> list[str]:
     return [*lines, "", *notes] if notes else lines
 
 
+def computed_lines(snapshot: DatasetSnapshot) -> list[str]:
+    """What the stage computed that the stages after it and the report read: the smallest effect
+    the confirmation rows detect for each pair, whether the leakage check found a column that
+    gives the outcome away, and how unevenly each candidate confounder is spread across the
+    exposure and how it relates to both ends. Each line states what the snapshot holds."""
+    lines = [
+        f"- Smallest effect the confirmation rows detect, {p.exposure} → {p.outcome}: "
+        f"{p.mde:.3g} ({plain(p.mde_unit or 'unit not stated')})"
+        for p in snapshot.pair_fitness
+        if p.mde is not None
+    ]
+    leakage = next(
+        (
+            c
+            for c in (snapshot.ida_summary or {}).get("checks", [])
+            if c.get("check_id") == "leakage"
+        ),
+        None,
+    )
+    if leakage is not None:
+        found = leakage.get("n_findings")
+        lines.append(
+            "- Leakage check: "
+            + (
+                f"{found} columns flagged as giving the outcome away"
+                if leakage["result"] == "found"
+                else "no column found that gives the outcome away"
+                if leakage["result"] == "none_found"
+                else f"not applicable ({plain(str(leakage.get('reason', '')))})"
+            )
+        )
+    for lead in snapshot.leads:
+        both = []
+        if lead.exposure_smd is not None:
+            both.append(f"standardised difference across the exposure {lead.exposure_smd:.2g}")
+        both.append(f"p={lead.p_value:.2g} with {lead.target}")
+        if lead.other_end and lead.other_p_value is not None:
+            both.append(f"p={lead.other_p_value:.2g} with {lead.other_end}")
+        if lead.given and lead.given_p_value is not None:
+            both.append(f"p={lead.given_p_value:.2g} given {', '.join(lead.given)}")
+        lines.append(f"- Candidate confounder {lead.column}: " + "; ".join(both))
+    return lines
+
+
 def row_flow(card: DataCard, snapshot: DatasetSnapshot) -> list[FlowStep]:
     """The rows from the file to the parts the analysis uses. The counts are those the snapshot
     publishes: a count between 1 and ``min_cell - 1`` is withheld."""
@@ -302,6 +346,8 @@ NONE_BY_NATURE = {
 #: researcher's own data, which has no licence or release of anyone else's.
 NO_VALUE_UNPUBLISHED = ("citation", "doi", "source_url")
 NO_VALUE_OWN = ("licence", "release")
+#: Parts only published data has; the documentation stating one proposes the data as published.
+PUBLISHED_PARTS = ("doi", "citation", "licence", "source_url")
 #: Text that says nothing was said, typed as if it were an answer.
 _PLACEHOLDER = re.compile(
     r"^\W*(not\s+(stated|specified|provided|given|available|known|mentioned|applicable)\b"
@@ -329,9 +375,7 @@ def states_of(provenance: Mapping[str, Any] | None) -> dict[str, str]:
     said and ``unknown`` for one nobody said. An absence is never confirmed."""
     said = provenance or {}
     return {
-        k: str(
-            said.get(STATE_PREFIX + k) or ("unknown" if text == NOT_STATED else "confirmed")
-        )
+        k: str(said.get(STATE_PREFIX + k) or ("unknown" if text == NOT_STATED else "confirmed"))
         for k, text in _stated(provenance).items()
     }
 
@@ -350,9 +394,7 @@ def provenance_lines(
         note = ""
         if states.get(k) == "proposed":
             quote = " ".join(str(quotes.get(k) or "").split())
-            if k == "data_kind":
-                source = "code reads an upload as your own data; say so, or correct it"
-            elif not quote:
+            if not quote:
                 source = "from the record of the source"
             elif k == "citation":  # the quote is the citation itself
                 source = "the documentation states it"

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from logos_contract.handoff_dataset import Finding
 
 from logos_dataset.data.pair_fitness import (
     PairFacts,
@@ -71,6 +72,8 @@ def _facts(**changes) -> PairFacts:
         time_columns=[],
         analysis_unit=None,
         skipped_checks=[],
+        read_clear=[{"columns": ["g"], "counts": {"n_units": 40, "n_rows": 200}}],
+        groupings=["g"],
     )
     return replace(base, **changes)
 
@@ -103,6 +106,40 @@ def test_a_skipped_check_leaves_every_dimension_that_reads_it_unknown(
     assert getattr(pair, dimension).status == "unknown"
     assert reason in getattr(pair, dimension).reason and check_id in getattr(pair, dimension).reason
     assert pair.claim_ceiling == "association"
+
+
+@pytest.mark.parametrize(
+    ("changes", "status", "reason"),
+    [
+        ({}, "ok", ""),  # positive control: a group was read and nothing resembled
+        ({"groupings": []}, "unknown", "no grouping of rows is stated"),
+        ({"read_clear": []}, "unknown", "g was not read as a group of rows (not_read)"),
+        (
+            {
+                "read_clear": [],
+                "skipped_checks": [
+                    {"check_id": "cluster_icc", "columns": ["g"], "reason": "too_few_rows_per_unit"}
+                ],
+            },
+            "unknown",
+            "g was not read as a group of rows (too_few_rows_per_unit)",
+        ),
+        (
+            {  # the analysis unit covers the stated group that was not read
+                "read_clear": [],
+                "groupings": ["u"],
+                "repeated": [{"column": "u", "n_units": 50, "n_rows": 1000}],
+                "analysis_unit": "u",
+            },
+            "ok",
+            "",
+        ),
+    ],
+    ids=["read clear", "none stated", "none read", "not checkable", "covered"],
+)
+def test_the_cluster_dimension_is_ok_only_when_a_stated_group_was_read(changes, status, reason):
+    pair = _one(_facts(**changes))
+    assert pair.cluster.status == status and reason in pair.cluster.reason
 
 
 @pytest.mark.parametrize("dimension", ["positivity", "cluster", "measurement", "missing"])
@@ -157,6 +194,14 @@ def test_a_pair_that_cannot_show_an_association_stays_descriptive(changes):
     assert _one(_facts(**changes)).claim_ceiling == "descriptive"
 
 
+def test_a_count_code_could_not_make_is_carried_as_unknown_and_lowers_no_ceiling():
+    uncounted = _one(replace(_facts(), complete={}))
+    assert uncounted.sample_strength.status == "unknown"
+    assert uncounted.claim_ceiling == "association"
+    counted = _one(_facts(variables=_vars(y=_scale(8)), complete={("x", "y"): 8}, n_rows=8))
+    assert counted.sample_strength.status == "limited" and counted.claim_ceiling == "descriptive"
+
+
 def test_an_unconfirmed_statement_about_the_sample_gives_no_ok():
     stated = {"design": "cross_section", "sampling": "census", "represents": "yes"}
     pair = _one(_facts(attributes=stated))
@@ -169,3 +214,54 @@ def test_a_small_count_is_not_written_in_a_reason():
     strength = _one(_facts(variables=variables)).sample_strength.reason
     assert "under 2.5 events" in strength and "1.5" not in strength
     assert "fewer than 5 of 1000" in _one(_facts(complete={("x", "y"): 997})).missing.reason
+
+
+def _finding(check_id: str, columns: list[str], statistic: str, value: float = 0.3) -> Finding:
+    return Finding(
+        id=f"{check_id}:{columns}:{statistic}",
+        check_id=check_id,
+        category="plausibility",
+        columns=columns,
+        statistic={"name": statistic, "value": value},
+    )
+
+
+@pytest.mark.parametrize(
+    ("findings", "reasons"),
+    [
+        # both ends of a scale on one column are two findings and one reason
+        (
+            [
+                _finding("floor_ceiling", ["y"], "floor_share"),
+                _finding("floor_ceiling", ["y"], "ceiling_share"),
+            ],
+            ["check floor_ceiling reports a problem with y"],
+        ),
+        # control: another check or another column is its own reason
+        (
+            [
+                _finding("floor_ceiling", ["y"], "floor_share"),
+                _finding("floor_ceiling", ["x"], "floor_share"),
+                _finding("leakage", ["y", "x"], "share"),
+            ],
+            [
+                "check floor_ceiling reports a problem with y",
+                "check floor_ceiling reports a problem with x",
+                "check leakage reports a problem with y, x",
+            ],
+        ),
+        # a pile under floor_ceiling_share and the zeros an outcome is reported with are no defect
+        ([_finding("floor_ceiling", ["y"], "floor_share", 0.05)], []),
+        ([_finding("floor_ceiling", ["y"], "zero_share")], []),
+        (
+            [_finding("floor_ceiling", ["y"], "ceiling_share", 0.15)],
+            ["check floor_ceiling reports a problem with y"],
+        ),
+    ],
+    ids=["both_ends", "distinct", "small_pile", "zeros", "at_the_share"],
+)
+def test_a_measurement_problem_is_one_reason_per_check_and_columns(findings, reasons):
+    measurement = _one(_facts(findings=findings)).measurement
+    assert (measurement.status == "limited") is bool(reasons)
+    if reasons:
+        assert measurement.reason.split("; ") == reasons

@@ -10,10 +10,8 @@ import pytest
 from logos_contract.actions import Level
 from logos_contract.artifacts.discovery import Candidate, CandidateFile
 from logos_contract.base import InteractionMode
-from logos_engine.context import AskOption
 from logos_engine.harness import Workspace, bound_workspace
 
-from logos_dataset.plain import CONFIRMS_TERMS, kept_or_original
 from logos_dataset.prelude import PRELUDE
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.tools.public import (
@@ -110,23 +108,3 @@ def test_an_import_while_the_researcher_is_away_asks_only_when_the_licence_is_no
     with bound_workspace(ws):
         assert import_hint(ImportArgs(candidate_id="C1", reason="x" * 12)) is None
         assert import_hint(ImportArgs(candidate_id="C2", reason="x" * 12)) is Level.must_ask
-
-
-@pytest.mark.parametrize(
-    ("rewritten", "kept"),
-    [
-        (f"{CONFIRMS_TERMS} Use the Survey C1 file as the run's dataset?", True),
-        ("Use the Survey C1 file as the run's dataset?", False),  # the statement was dropped
-    ],
-)
-def test_a_plain_rewrite_keeps_what_approving_an_import_records(rewritten, kept):
-    """The import sends the researcher's approval as their statement about the terms, so the
-    question they approve has to say so: a rewrite without the sentence is not shown."""
-    question = f"Import C1 from Zenodo as the run's dataset? {CONFIRMS_TERMS}"
-    options = [
-        AskOption(id="approve", label="Import it (recommended)", description="Use this file."),
-        AskOption(id="reject", label="Do not import", description="Pick another one."),
-    ]
-    said = {"question": rewritten, "options": [o.model_dump() for o in options]}
-    shown, _ = kept_or_original(question, options, "Import", said)
-    assert shown == (rewritten if kept else question)

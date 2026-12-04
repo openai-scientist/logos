@@ -22,13 +22,28 @@ from logos_tables.masks import (
     settled_mask,
     valid_mask,
 )
+from logos_tables.numeric_anomalies import holds_suspect_code
 from logos_tables.options import ProfileOptions
 from logos_tables.reading import Loaded
 from logos_tables.scales import Scale, read_scale
 
 # id, uuid or key as a whole token: "ID", "user_id", "ResponseId"; not "Paid", "valid", "Android".
 _ID_NAME = re.compile(r"(?i:(?:^|_)(?:id|uuid|key))$|[a-z](?:Id|ID)$")
-_PII_NAME = re.compile(r"(?i)e-?mail|phone|name|address|(?<![a-z])ip(?![a-z])")
+_PII_NAME = re.compile(r"(?i)e-?mail|phone|address|(?<![a-z])ip(?![a-z])")
+# A column that is named as a name hides its values: showing a person's name is the harm, hiding
+# the levels of a treatment is not. Only a name of a known harmless thing (a file, a site, a drug)
+# is hidden when most of its values differ, as a person's names do.
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_NAME_WORDS = frozenset(("nm", "nombre"))
+_HARMLESS = frozenset(
+    (
+        "file", "host", "sheet", "table", "column", "variable", "domain", "path", "class", "group",
+        "treatment", "site", "drug", "product", "brand", "category", "medication", "country",
+        "city", "region", "school", "hospital", "clinic", "department", "study", "project",
+        "item", "scale", "arm", "city", "state", "company", "species", "test", "method",
+    )
+)  # fmt: skip
+_NAME_DISTINCT_SHARE = 0.2
 _EMAIL = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 _PHONE = r"^\+?[\d\s().-]{9,}$"
 _URL = r"^(?:https?://|www\.)\S+$"
@@ -53,8 +68,6 @@ _FLAG_ORDER = (
     "possible_strata",
     "date",
 )
-_NINES = re.compile(r"^-?9+(\.0+)?$")
-_FENCE = 3.0
 _WEIGHT_NAME = re.compile(r"(?i)(^|_)(w|wt|wgt|weight|pweight|finalwt|perwt)\d*($|_)")
 _CLUSTER_NAME = re.compile(r"(?i)(psu|cluster|clust|school|village|household|hh_?id)")
 _STRATA_NAME = re.compile(r"(?i)strat")
@@ -65,7 +78,6 @@ _STRATA_MAX_LEVELS = 100
 _OPEN_TAIL_SHARE = 0.2
 _OPEN_WORDS = 2
 _MEASURE_ASSUMED_MIN_LEVELS = 3  # two levels are the same on every scale
-_EVEN_RUNS = 2.0  # most times the rows of a common value may outnumber those of a rare one
 _TAIL_PERCENTILES = (1, 99)
 
 
@@ -90,21 +102,10 @@ def _significant(value: float) -> float:
 
 
 def _possible_missing_code(numbers: pd.Series | None) -> bool:
-    """A column whose lowest or highest cell is a run of nines (``-99``, ``9999``) far outside
-    the other values. An age of 99 among ages 20 to 60 is not flagged; ``-99`` is."""
-    if numbers is None or len(numbers) < 4:
-        return False
-    for extreme in (numbers.min(), numbers.max()):
-        if not _NINES.match(number_text(float(extreme))):
-            continue
-        rest = numbers[numbers != extreme]
-        if rest.empty:
-            continue
-        q1, q3 = np.percentile(rest.to_numpy(), [25, 75])
-        spread = _FENCE * (q3 - q1)
-        if extreme < q1 - spread or extreme > q3 + spread:
-            return True
-    return False
+    """A column that holds a value a missing-code finding would name: a shared value at an end far
+    from the rest (``-99``, ``9999``), a short row of nines or 97/98 above the rest, or a 0 below
+    every other value. Only a candidate: the data dictionary and the researcher say what it is."""
+    return numbers is not None and len(numbers) >= 4 and holds_suspect_code(numbers)
 
 
 def _possible_weight(name: str, cells: Cells) -> bool:
@@ -122,6 +123,8 @@ def _summary(cells: Cells, n_rows: int, n_distinct: int | None, floor: int) -> S
         "n_distinct": n_distinct,
     }
     numbers = cells.numbers
+    if numbers is not None:
+        base["n_zero"] = int((numbers == 0).sum())
     if numbers is None or numbers.empty or len(numbers) < floor:
         return Summary(**base)
     return Summary(**base, **number_statistics(numbers))
@@ -209,8 +212,26 @@ def _open_ended(cells: Cells, n_distinct: int, settings: ProfileOptions) -> bool
     return bool((words * tail).sum() / tail.sum() >= _OPEN_WORDS)
 
 
-def _pii(name: str, cells: Cells) -> bool:
-    if _PII_NAME.search(name):
+def _name_column(name: str, cells: Cells, n_distinct: int | None) -> bool:
+    """Whether ``name`` says the column holds names: a word that is ``name``, ``nm``, ``nombre`` or
+    ends in ``name`` (``fname``, ``studentname``). The column is hidden unless the word before it
+    is a harmless thing (``site_name``, ``filename``), which hides only when at least a fifth of the
+    values differ."""
+    words = [w.lower() for w in _WORDS.findall(name)]
+    for i, w in enumerate(words):
+        if w in _NAME_WORDS or w.endswith("name"):
+            stem = w[:-4] if w.endswith("name") else ""
+            before = stem or (words[i - 1] if i else "")
+            if before not in _HARMLESS:
+                return True
+            return bool(
+                n_distinct and cells.n_valid and n_distinct / cells.n_valid >= _NAME_DISTINCT_SHARE
+            )
+    return False
+
+
+def _pii(name: str, cells: Cells, n_distinct: int | None) -> bool:
+    if _PII_NAME.search(name) or _name_column(name, cells, n_distinct):
         return True
     if cells.vtype != "string" or cells.text_codes or cells.text is None or cells.text.empty:
         return False
@@ -375,7 +396,7 @@ def _variable(
         and n_distinct / cells.n_valid > _NEAR_UNIQUE
     ):
         flags.append("near_unique")
-    if _pii(name, cells):
+    if _pii(name, cells, n_distinct):
         flags.append("possible_pii")
     if cells.vtype == "numeric" and _possible_missing_code(cells.numbers):
         flags.append("possible_missing_code")
@@ -431,18 +452,6 @@ def _label_scale(cells: Cells, kind: str, measure: str, measure_source: str) -> 
     return read_scale(list(cells.text.value_counts().index))
 
 
-def _numbers_the_file(numbers: pd.Series) -> bool:
-    """True when whole numbers climb through the file by one step size and the values hold about
-    as many rows each: a position or a period in the order of the file. A running total climbs by
-    uneven steps, and in a file sorted by a count the rows pile up around its usual values."""
-    if not numbers.is_monotonic_increasing:
-        return False
-    if numbers.drop_duplicates().diff().dropna().nunique() != 1:
-        return False
-    rare, common = np.percentile(numbers.value_counts().to_numpy(), [25, 75])
-    return bool(common <= _EVEN_RUNS * rare)
-
-
 def _measure(
     name: str,
     cells: Cells,
@@ -462,9 +471,9 @@ def _measure(
         integers = bool((cells.numbers % 1 == 0).all())
         if integers and (n_distinct or 0) <= settings.ordinal_max_levels:
             return "ordinal", "code"
-        from_start = float(cells.numbers.min()) in (0.0, 1.0)
-        if integers and from_start and not _numbers_the_file(cells.numbers):
-            return "count", "code"  # whole numbers from 0 or 1 with many values: a count
+        # whole numbers with many values are not a count by that fact: a concentration or a
+        # thickness is recorded in whole units too. Code proposes a number scale; what the numbers
+        # are is the agent's reading of the meaning.
         return "scale", "code"
     return "nominal", "code"
 

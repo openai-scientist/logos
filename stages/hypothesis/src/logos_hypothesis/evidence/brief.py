@@ -41,8 +41,12 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis import ledger, snapshot_view
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import placed_effects, prior_effect_range
-from logos_hypothesis.evidence.models import Card
+from logos_hypothesis.evidence.evidence_map import (
+    indirect_card_ids,
+    prior_effect_range,
+    refuted_effects,
+    size_exclusions,
+)
 from logos_hypothesis.falsification import sesoi_suggestion
 
 WRITE_BRIEF = ActionType(name="hypothesis.write_brief", group=ActionGroup.content_judgment)
@@ -128,16 +132,6 @@ def _concept_columns(ws: Workspace) -> dict[str, list[str]]:
     }
 
 
-def _placed_cards(ws: Workspace) -> list[dict[str, Any]]:
-    """The cards as the map counts them: without the effects judged unsupported or off concept."""
-    found = placed_effects(
-        [Card.model_validate(c) for c in ws.get("cards") or []],
-        ws.get("quote_support"),
-        ws.get(CONCEPT_MATCH),
-    )
-    return [c.model_dump(mode="json") for c in found]
-
-
 def size_range(
     ws: Workspace, exposure: str, outcome: str, exposure_columns: list[str] | None = None
 ) -> dict[str, Any] | None:
@@ -156,13 +150,16 @@ def size_range(
     )
     if cell is None:
         return None
+    concepts = ws.get(CONCEPT_MATCH)
     found = prior_effect_range(
-        _placed_cards(ws),
+        ws.get("cards") or [],
         list(cell.get("card_ids") or []),
         exposure,
         outcome,
         None,
         exposure_columns,
+        indirect_card_ids(ws.get("appraisals"), concepts),
+        excluded=refuted_effects(ws.get("quote_support"), concepts) | size_exclusions(concepts),
     )
     if found is None or sesoi_suggestion(found).get("value") is None:
         return None
@@ -344,7 +341,9 @@ def check_brief(ws: Workspace) -> CheckResult:
         return CheckResult(False, "the evidence map is not built yet, so there is no cell to brief")
     if not ws.get("cards"):
         return CheckResult(
-            True, "no study was included, so no claim can rest on a card", not_applicable=True
+            True,
+            "the review has no evidence cards for the brief",
+            empty="0 cards: no direction, effect range or third variable was briefed",
         )
     held = {(e["exposure"], e["outcome"]): e for e in ws.get(OBJECT) or []}
     missing = [
@@ -378,8 +377,8 @@ def brief_gaps(ws: Workspace) -> list[str]:
         return []
     if not ws.get("cards"):
         return [
-            "brief: no study was included, so the field gives no common cause, mediator, "
-            "collider, direction or size for any pair"
+            "brief: no evidence card was available to assess third-variable roles, direction "
+            "or size for any pair"
         ]
     found: list[str] = []
     for e in ws.get(OBJECT) or []:

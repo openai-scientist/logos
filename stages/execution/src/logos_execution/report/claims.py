@@ -4,6 +4,7 @@ and the item of the plan. Each failed requirement lowers the claim of the hypoth
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,12 @@ from logos_contract.handoff_dataset import (
     SCALE_SHIFT,
     UNIT_BREAK,
     PairFitness,
+)
+from logos_contract.handoff_decisions import (
+    PRIOR_LOOK,
+    PRIOR_LOOK_SUBJECT,
+    Decision,
+    in_force,
 )
 
 from logos_execution.data.tables import column_facts
@@ -83,55 +90,35 @@ PRIOR_KNOWLEDGE_NOT_RECORDED = "prior_knowledge_not_recorded"
 COVARIATE_WAIVED = "covariate_waived"
 
 
-#: The next step that can meet a failed requirement, and why, by kind. A requirement that only other
-#: rows can meet collects data; one that a plan can meet (the rows it chooses, the covariates it
-#: adjusts for, the design it emulates) revises the plan, because a new test of the same plan would
-#: fail it again; one that only rows the researcher has not seen can meet is a replication.
+#: The next step that can meet a failed requirement, with the fixed label of the failure, by
+#: kind. A requirement that only other rows can meet collects data; one that a plan can meet (the
+#: rows it chooses, the covariates it adjusts for, the design it emulates) revises the plan; one
+#: that only rows the researcher has not seen can meet is a replication. The label says what
+#: failed; the reasoning about the step is the agent's, in its finding.
 MUST_STEPS: dict[str, tuple[str, str]] = {
-    DATASET_FITNESS: (
-        "collect_more_data",
-        "the table cannot carry the claim, so only data that can will settle it",
-    ),
-    EMULATION_NOT_HELD: (
-        "revise_plan",
-        "the design does not emulate the target trial, so a new test of the same design would "
-        "not either",
-    ),
+    DATASET_FITNESS: ("collect_more_data", "the table cannot carry the claim"),
+    EMULATION_NOT_HELD: ("revise_plan", "the design does not emulate the target trial"),
     POPULATION_LIMITED: (
         "collect_more_data",
-        "the outcome sets the population the question names and no filter can choose it, so only "
-        "rows of that population can settle the claim",
+        "the outcome sets the population the question names and no filter can choose it",
     ),
     POPULATION_NOT_FILTERED: (
         "revise_plan",
-        "the question names a population that the plan did not choose, so the next plan chooses "
-        "its rows; a new test of the same plan would speak for every row again",
+        "the question names a population that the plan did not choose",
     ),
-    POPULATION_DIFFERS: (
-        "revise_plan",
-        "the plan keeps other rows than the question names, so the next plan keeps the rows the "
-        "question names or the question names the rows the agent chose; a new test of the same "
-        "plan would speak for the same other rows",
-    ),
+    POPULATION_DIFFERS: ("revise_plan", "the plan keeps other rows than the question names"),
     COVARIATE_WAIVED: (
         "revise_plan",
-        "the estimate is not adjusted for covariates the requirement asks for, so a new test of "
-        "the same plan would leave them out again",
+        "the estimate is not adjusted for covariates the requirement asks for",
     ),
     PRIOR_KNOWLEDGE_NOT_RECORDED: (
         "replicate",
-        "what the researcher knew of these rows is not recorded, so only rows they have not seen "
-        "can settle the claim",
+        "what the researcher knew of these rows is not recorded",
     ),
 }
 #: The step of a ``dataset_fitness`` failure that comes from an anomaly of a column the hypothesis
-#: reads: a plan can repair the column or read another, and a new test of the same plan meets the
-#: anomaly again.
-ANOMALY_STEP = (
-    "revise_plan",
-    "an anomaly of a column the hypothesis reads can be repaired or avoided by the plan, and a new "
-    "test of the same plan would meet it again",
-)
+#: reads, with the label of the failure.
+ANOMALY_STEP = ("revise_plan", "an anomaly of a column the hypothesis reads")
 
 
 @dataclass(frozen=True)
@@ -151,7 +138,7 @@ class FailedMust:
         """The step that can meet the requirement, and why."""
         return self.step or MUST_STEPS.get(
             self.kind,
-            ("replicate", "only a new test that meets the requirement can settle the claim"),
+            ("replicate", "a requirement of an earlier stage is not met"),
         )
 
 
@@ -170,8 +157,7 @@ _CEILING_WORDS = {DESCRIPTIVE: "a description", ASSOCIATION: "an association"}
 _PAIR_LIMITS = (*(name for name in INTERNAL_DIMENSIONS if name != "timing"), "generalisation")
 DATA_LIMITS_NOT_ASSESSED = (
     "The limits of the data were not assessed: this dataset snapshot records no screening findings "
-    "and no fitness of the exposure and outcome pairs, so the absence of limits here does not mean "
-    "the data have none."
+    "and no fitness of the exposure and outcome pairs."
 )
 
 
@@ -232,6 +218,21 @@ def held_claim_of(plan: AnalysisPlan, hypothesis: dict[str, Any]) -> str:
     return held_claim(hypothesis.get("claim_type", ""), ceiling_of(plan, hypothesis["id"]))
 
 
+#: The package's claim kind of a held claim, and the objective that goes with it.
+_CLAIM_FRAME = {
+    "descriptive": ("descriptive", "comparison"),
+    "association": ("association", "comparison"),
+    "causal": ("causal", "causal_effect"),
+    "prediction": ("predictive", "prediction"),
+}
+
+
+def claim_frame(held: str) -> tuple[str, list[str]]:
+    """The ``claim_kind`` and the ``classification.objectives`` of a held claim."""
+    kind, objective = _CLAIM_FRAME.get(held, ("descriptive", "comparison"))
+    return kind, [objective]
+
+
 def ceiling_notes(claim_type: str, ceiling: str | None) -> list[str]:
     """A note on the grade when the claim type says more than its ceiling: it names the claim the
     text may state instead. The claim is already held at the ceiling, so the note bears on none."""
@@ -240,20 +241,57 @@ def ceiling_notes(claim_type: str, ceiling: str | None) -> list[str]:
     return [f"the {claim_type} claim can go only as far as {_CEILING_WORDS[ceiling]}"]
 
 
-def _pair_limits(pair: PairFitness) -> list[str]:
-    """The reason of each side of ``pair`` that is not ``ok``."""
-    sides = (getattr(pair, name) for name in _PAIR_LIMITS)
-    return [side.reason for side in sides if side.status != "ok" and side.reason]
+def computed_strength(estimate: Mapping[str, Any] | None) -> str | None:
+    """The rows per parameter of a computed model, from its own numbers: its rows (``n_used``) over
+    its parameters (``n_used`` less ``residual_df``). None without both counts."""
+    n_used = (estimate or {}).get("n_used")
+    residual = (estimate or {}).get("residual_df")
+    if not isinstance(n_used, int) or not isinstance(residual, int) or n_used - residual < 1:
+        return None
+    parameters = n_used - residual
+    return (
+        f"{n_used / parameters:.1f} complete rows per parameter of the computed model "
+        f"({n_used} rows, {parameters} parameters)"
+    )
 
 
-def data_limits(snapshot: DatasetSnapshot, plan: AnalysisPlan | None = None) -> list[str]:
+def _pair_limits(pair: PairFitness, strength: bool = True) -> list[str]:
+    """The reason of each side of ``pair`` that is not ``ok``; ``strength`` False leaves out the
+    sample strength, which a computed model supersedes."""
+    sides = (n for n in _PAIR_LIMITS if strength or n != "sample_strength")
+    return [
+        side.reason
+        for side in (getattr(pair, name) for name in sides)
+        if side.status != "ok" and side.reason
+    ]
+
+
+def data_limits(
+    snapshot: DatasetSnapshot,
+    plan: AnalysisPlan | None = None,
+    computed: Sequence[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = (),
+) -> list[str]:
     """The limits of the data as notes for a grade: the dataset stage's limits of the whole table
     and its reasons for each pair, each shown once in the results. A snapshot whose pairs hold on
     every side and whose table has no limit has none; one that states neither limits nor pairs
-    assessed nothing, and says so, because no limit must not read as clean."""
+    assessed nothing, and says so, because no limit must not read as clean. ``computed`` holds the
+    program and the estimate of each main result computed: for its pair the dataset stage's sample
+    strength, counted before any covariate was chosen, gives way to the model's own rows per
+    parameter."""
     if not snapshot.table_limits and not snapshot.pair_fitness:
         return [DATA_LIMITS_NOT_ASSESSED]
-    of_pairs = (r for pair in snapshot.pair_fitness for r in _pair_limits(pair))
+    covered = {
+        (e, o)
+        for program, estimate in computed
+        if computed_strength(estimate)
+        for e in program.get("exposure") or []
+        for o in program.get("outcome") or []
+    }
+    of_pairs = (
+        r
+        for pair in snapshot.pair_fitness
+        for r in _pair_limits(pair, (pair.exposure, pair.outcome) not in covered)
+    )
     found = [*snapshot.table_limits, *of_pairs]
     if plan is not None:
         # a limit that a later record settles (the plan's covariates, a confirmed measurement)
@@ -267,6 +305,7 @@ def data_limits(snapshot: DatasetSnapshot, plan: AnalysisPlan | None = None) -> 
                 found,
             )
         ]
+    found += [s for _, estimate in computed if (s := computed_strength(estimate))]
     return list(dict.fromkeys(found))
 
 
@@ -309,6 +348,41 @@ def assumption_notes(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> l
     return [*_named_anomalies(snapshot, hypothesis, _ASSUMED_ANOMALIES), *one_read]
 
 
+def declared_prior(
+    prior: Mapping[str, Any], records: Sequence[Decision]
+) -> Mapping[str, Any]:
+    """The prior knowledge of a hypothesis: the locked plan's, or, when the plan holds no
+    declaration, the researcher's ``prior_look`` record in force, made after the lock. The locked
+    plan is never changed; the declaration is the researcher's word and no system record
+    corroborates it."""
+    if prior.get("status") == "recorded":
+        return prior
+    said = in_force(records, PRIOR_LOOK, PRIOR_LOOK_SUBJECT)
+    if said is None or said.by != "researcher":
+        return prior
+    return {
+        "status": "recorded",
+        "text": said.reason,
+        "declared_by": said.by,
+        "declared_at_stage": said.stage,
+        "verified": False,
+    }
+
+
+def with_declared_prior(plan: AnalysisPlan, records: Sequence[Decision]) -> AnalysisPlan:
+    """``plan`` as the claim is judged now: a hypothesis whose locked plan holds no prior-knowledge
+    declaration takes the researcher's ``prior_look`` record in force (made after the lock), so the
+    claim assessment states the limit. The locked plan, its hash and the verdict are untouched."""
+    changed = False
+    hypotheses = []
+    for h in plan.hypotheses:
+        prior = h.get("prior_knowledge") or {}
+        found = declared_prior(prior, records)
+        changed = changed or found is not prior
+        hypotheses.append({**h, "prior_knowledge": found} if found is not prior else h)
+    return plan.model_copy(update={"hypotheses": hypotheses}) if changed else plan
+
+
 def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[FailedMust]:
     """The failed requirements of one hypothesis, at most one of each kind. ``hypothesis`` is its
     item of the plan. The data fail a requirement only when the table can carry no claim (too few
@@ -346,8 +420,7 @@ def failed_musts(snapshot: DatasetSnapshot, hypothesis: dict[str, Any]) -> list[
             FailedMust(
                 COVARIATE_WAIVED,
                 "experiment_design",
-                "the researcher asked to leave covariates out of the adjustment, so the estimate "
-                "is not adjusted for them: "
+                "the researcher asked to leave covariates out of the adjustment: "
                 + "; ".join(f"{name} ({reason})" for name, reason in sorted(waived.items())),
             )
         )

@@ -22,6 +22,7 @@ from logos_contract.handoff_decisions import (
     role_of,
     role_subject,
 )
+from logos_engine.context import Answer
 from logos_engine.decisions import record
 from logos_execution.report.assessment import assess
 from logos_execution.report.judge import claim_inputs, settle_next_step
@@ -95,14 +96,14 @@ CASES = [
         ("supported", [], "write_paper", []),
     ),
     (
-        # nobody stated the smallest effect that matters: the estimate stands with its interval
-        # and no verdict of supported
+        # nobody stated the smallest effect that matters: the supported direction stands and the
+        # code says its practical size is not assessed
         "no margin was stated",
         "supported",
         [],
         {"severity": "confirmed"},
         [],
-        ("inconclusive", ["no_margin"], "write_paper", []),
+        ("supported", ["no_margin"], "write_paper", []),
         {"sesoi": None},
     ),
     (
@@ -135,6 +136,16 @@ def _records(premises):
             by=by,
             stage="experiment_design",
             reason="" if by == "researcher" else f"{column} is plausibly assessed before",
+            answer_ref=f"gate:order-{column}" if by == "researcher" else None,
+            answer=Answer(
+                option_id="before",
+                label="before",
+                text="",
+                by="researcher",
+                gate_id=f"order-{column}",
+            )
+            if by == "researcher"
+            else None,
             evidence_refs=[PASSAGE] if how == "grounded" else [],
             time_reading=(
                 TimeReading(ref=PASSAGE, tier="before", agrees=True) if how == "grounded" else None

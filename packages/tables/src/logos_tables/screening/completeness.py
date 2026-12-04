@@ -18,11 +18,13 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from logos_contract.disclosure import is_small
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 from scipy.stats import chi2, chi2_contingency
 from scipy.stats import t as t_dist
 
+from logos_tables.fdr import fdr_keep
 from logos_tables.screening.logit import auc, coded, fit, log_likelihood
 from logos_tables.screening.model import (
     DECIMALS,
@@ -48,6 +50,7 @@ _NOT_ESTIMABLE = "not_estimable"  # a covariance matrix is singular or the itera
 _NO_PATTERNS = "no_missing_pattern"
 _TOO_FEW_COLUMNS = "too_few_columns"  # fewer than two numeric columns that vary, cells missing
 _TOO_MANY_COLUMNS = "too_many_columns"  # columns with missing cells past the limit of the test
+_TOO_FEW_CORE_COLUMNS = "too_few_core_columns"  # too few columns most rows answer to see a stop
 _NO_PREDICTORS = "no_predictors"  # no column could be tested against a missing mask
 
 
@@ -268,7 +271,8 @@ def break_off(table: Table) -> list[Found]:
     stops = _stops(table)
     rows = len(table.frame)
     if stops is None or rows == 0:
-        return []
+        # too few columns answered by most rows to tell where a form ends: nothing was judged
+        return [Skip([], _TOO_FEW_CORE_COLUMNS)]
     stopped = int(stops.stopped.sum())
     if stopped < max(a.min_cell, a.break_off_share_min * rows):
         return []
@@ -300,7 +304,7 @@ def _parts(
         "n_stopped": int(at_stop.sum()),
         "n_left_blank": int((left & ~at_stop).sum()),
     }
-    return dict.fromkeys(counts) if any(0 < n < min_cell for n in counts.values()) else counts
+    return dict.fromkeys(counts) if any(is_small(n, min_cell) for n in counts.values()) else counts
 
 
 def blank_kinds(table: Table) -> list[Found]:
@@ -576,17 +580,6 @@ def _scored_all(
     return [(float(statistic[k]), df) if 0 < ones[k] < n else None for k in range(masks.shape[1])]
 
 
-def _benjamini_hochberg(p_values: list[float], alpha: float) -> list[bool]:
-    order = np.argsort(p_values)
-    ranked = np.asarray(p_values)[order]
-    limit = alpha * np.arange(1, len(ranked) + 1) / len(ranked)
-    passing = np.flatnonzero(ranked <= limit)
-    keep = np.zeros(len(ranked), dtype=bool)
-    if passing.size:
-        keep[order[: passing.max() + 1]] = True
-    return keep.tolist()
-
-
 def missing_model(table: Table) -> list[Found]:
     """For each column with missing cells, the columns that tell its missing rows from the others.
 
@@ -626,7 +619,7 @@ def missing_model(table: Table) -> list[Found]:
             else []
         )
     p_values = chi2.sf([r[0] for _, _, r in tests], [r[1] for _, _, r in tests]).tolist()
-    keep = _benjamini_hochberg(p_values, a.missing_model_alpha)
+    keep = fdr_keep(p_values, a.missing_model_alpha)
     chosen: dict[str, list[tuple[float, str]]] = {}
     for (target, name, (score, _)), passed in zip(tests, keep, strict=True):
         if passed:

@@ -89,6 +89,11 @@ class BankParity(ContractModel):
 #: cases, 469 steps, 6 contexts and 190 check cases for each release.
 PARITY_PASSED: tuple[BankParity, ...] = (
     BankParity(
+        release="2026.11.11",
+        bankCommit="8805c0e1ef76f6aa1081f956d1007a164d1ccb5d",
+        cases=8585,
+    ),
+    BankParity(
         release="2026.11.12",
         bankCommit="f5bc0366178daca024d535f5dfc7e5035853f5c0",
         cases=8585,

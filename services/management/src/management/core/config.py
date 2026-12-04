@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     model_gateway_lease_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
     model_gateway_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
     model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
+    # How long a reasoning model thinks per call. Engines send it to reasoning models only; a
+    # model profile's own ``extra.reasoning_effort`` wins. None: the provider's default applies.
+    model_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     engines: dict[str, EngineSettings] = Field(default_factory=dict)
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
     # The AI PI service. A URL cannot be known here, so the code default is none; the deployments

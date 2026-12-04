@@ -1,0 +1,23 @@
+Source of pima_diabetes.csv
+===========================
+
+Original study data: Pima Indians Diabetes Database, National Institute of Diabetes and Digestive and
+Kidney Diseases (US); donated to the UCI Machine Learning Repository by Vincent Sigillito (1990).
+Reference: Smith, J.W., Everhart, J.E., Dickson, W.C., Knowler, W.C. and Johannes, R.S. (1988). Using the
+ADAP learning algorithm to forecast the onset of diabetes mellitus. Proc. Symp. Comput. Appl. Med. Care,
+261-265.
+No licence file came with the download; the table is a widely mirrored public research dataset.
+
+Downloaded copy (public mirror, raw, no header):
+  URL        https://raw.githubusercontent.com/jbrownlee/Datasets/master/pima-indians-diabetes.data.csv
+  retrieved  2026-11-24
+  raw file   raw/pima-indians-diabetes.data.csv
+  sha256     6bfe5d0f379d17a0e0819b996407e3c09bf80febd4287f2ed212190dfff154af
+
+Prepared table (header line added, nothing else changed):
+  file       pima_diabetes.csv
+  rows       768 (268 with diabetes = 1)
+  sha256     604bdfaeaecb2c035c3ca112979410b579d4cbfb8029b6c513c9e7fc55b253f4
+
+Tried first and not used: the Rdatasets copy (vincentarelbundock.github.io/Rdatasets/csv/mlbench/
+PimaIndiansDiabetes.csv) answered HTTP 404; the file was deleted.

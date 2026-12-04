@@ -2,11 +2,16 @@
 
 from typing import Self
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from pydantic import BaseModel, Field, model_validator
 
 
 class DatasetSettings(BaseModel):
-    min_cell: int = Field(5, ge=1)  # a category with fewer rows shows no count
+    # the outcome task states the scientific objective in place of a list of items to turn green,
+    # the agent may record research leads (``record_leads``) for the stages after it, put a
+    # question of its own to the researcher (ask_researcher) and write its own stage review account
+    outcome_tasks: bool = True
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)  # a category with fewer rows shows no count
     high_missing: float = Field(0.5, gt=0, le=1)  # missing share above which a column is flagged
     # a model rewrites each question of a gate in plain words for a beginner; code keeps the rewrite
     # only when it says the same thing (numbers, column names, option ids), else the words of code
@@ -122,14 +127,10 @@ class DatasetSettings(BaseModel):
     )  # preference for a contrast counted as extreme
     positivity_share_max: float = Field(0.05, gt=0, le=1)  # share of extreme rows reported
     positivity_min_rows_per_parameter: float = Field(10.0, gt=0)  # below it, no conclusion
-    # a pair of numeric columns with one unit is a consistency candidate when the rarer order holds
-    # for more than none and at most this share of the rows where both are present
-    order_violation_max: float = Field(0.15, gt=0, lt=0.5)
     # rules between columns that code proposes from the table (cross_rules); every value below is a
     # starting value, tried on a table with planted contradictions and on real tables
     cross_rule_min_rows: int = Field(30, ge=1)  # fewest rows a rule is read on
-    # share of the rows a rule may break and still be a candidate; the pair order uses
-    # order_violation_max
+    # share of the rows a rule may break and still be a candidate
     cross_rule_violation_max: float = Field(0.15, gt=0, lt=0.5)
     # a column empty at a level of a gate column: most share of that level that is filled
     cross_gate_violation_max: float = Field(0.02, gt=0, lt=0.5)
@@ -219,9 +220,9 @@ class DatasetSettings(BaseModel):
     discover_max_bytes: int = Field(200_000_000, ge=1)
 
     # the harness settings the stage runs with: the screening, the questions and the reads of one
-    # turn run beside each other; the stage ends its repairs at its time limit; code puts right an
-    # argument that differs from an allowed value only in case; a tool answer names the items it
-    # changed; a task after one that ran out starts from what that one left
+    # turn run beside each other; a model call that hangs is ended at its call limit; code puts
+    # right an argument that differs from an allowed value only in case; a tool answer names the
+    # items it changed; a task after one that ran out starts from what that one left
     concurrency: int = Field(2, ge=1, le=8)
     enforce_budgets: bool = True
     normalize_arguments: bool = True

@@ -29,6 +29,7 @@ _TEMPLATES: dict[str, dict[str, str]] = {
     "en": {
         "agent.turn": "Turn {turn} is done; the assistant is reading what it produced and choosing "
         "the next step.",
+        "agent.compact": "Turn {turn}: the earlier turns were folded into a summary to make room.",
         "agent.tool": "One action finished.",
         "agent.tool.failed": "One action failed ({cause}); the assistant reads the error and tries "
         "another way.",
@@ -50,6 +51,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "review.clean": "Review round {round}: {findings} remarks, none blocks the next step.",
         "review.blocking": "Review round {round}: {findings} remarks, {blocking} must be fixed "
         "before going on.",
+        "review.incomplete": "The independent review did not receive every answer.",
+        "review.unavailable": "Provider unavailable.",
+        "review.timeout": "The review deadline expired.",
+        "review.no_answer": "The review model gave no usable answer.",
+        "review.failed_reviewer": "Independent review incomplete ({reviewer}). {reason}",
         "review.stable.clean": "Last review of the settled version: nothing blocks.",
         "review.stable.blocking": "Last review of the settled version: {blocking} must be fixed.",
         "item.green": "Check {key} is met.",
@@ -62,8 +68,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "provider_unavailable": "The model service is not answering; waiting {wait} s, then the "
         "run goes on (pause {pauses} of {limit}).",
         "run_reused": "Continuing from the earlier run: {count} finished step(s) are reused.",
+        "run_reused_checkpoint": "Continuing from the earlier run's saved workspace ({step}).",
         "run_revising": "Revising from the earlier run: {count} finished step(s) are reused and "
         "{findings} remark(s) are to be addressed.",
+        "run_revising_workspace": "Revising from the earlier run: its workspace of {count} "
+        "object(s) is reused and {findings} remark(s) are to be addressed.",
         "step.work": "Starting the work: writing and repairing each item of this stage.",
         "step.review": "Moving on to the review and the hand-off.",
         "assumption": 'Running on its own, the assistant took "{default}" for the question: '
@@ -104,6 +113,7 @@ _TEMPLATES: dict[str, dict[str, str]] = {
     },
     "vi": {
         "agent.turn": "Xong lượt {turn}: trợ lý đang đọc kết quả và chọn bước tiếp theo.",
+        "agent.compact": "Lượt {turn}: các lượt trước đã được gộp thành bản tóm tắt để lấy chỗ.",
         "agent.tool": "Một thao tác đã chạy xong.",
         "agent.tool.failed": "Một thao tác lỗi ({cause}); trợ lý đọc lỗi và thử cách khác.",
         "agent.done.finished": "Xong phần việc này sau {turns} lượt.",
@@ -125,6 +135,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "tiếp theo.",
         "review.blocking": "Rà soát lần {round}: {findings} nhận xét, trong đó {blocking} điểm "
         "cần sửa trước khi đi tiếp.",
+        "review.incomplete": "Rà soát độc lập chưa nhận đủ phản hồi.",
+        "review.unavailable": "Lỗi nhà cung cấp.",
+        "review.timeout": "Đã hết hạn rà soát.",
+        "review.no_answer": "Mô hình rà soát chưa đưa ra câu trả lời dùng được.",
+        "review.failed_reviewer": "Rà soát độc lập chưa hoàn tất ({reviewer}). {reason}",
         "review.stable.clean": "Rà soát lần cuối khi bản đã ổn định: không có điểm nào chặn.",
         "review.stable.blocking": "Rà soát lần cuối khi bản đã ổn định: còn {blocking} điểm cần "
         "sửa.",
@@ -138,8 +153,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "provider_unavailable": "Dịch vụ mô hình tạm không phản hồi; chờ {wait} giây rồi chạy "
         "tiếp (lần chờ {pauses}/{limit}).",
         "run_reused": "Tiếp tục từ lần chạy trước: dùng lại {count} bước đã xong.",
+        "run_reused_checkpoint": "Tiếp tục từ workspace đã lưu của lần chạy trước ({step}).",
         "run_revising": "Sửa lại từ lần chạy trước: dùng lại {count} bước đã xong, còn {findings} "
         "nhận xét cần xử lý.",
+        "run_revising_workspace": "Sửa lại từ lần chạy trước: dùng lại không gian làm việc "
+        "({count} đối tượng), còn {findings} nhận xét cần xử lý.",
         "step.work": "Bắt đầu làm việc: viết và sửa từng mục của giai đoạn này.",
         "step.review": "Chuyển sang rà soát và bàn giao.",
         "assumption": "Chạy tự động, trợ lý chọn «{default}» cho câu hỏi: {question}",

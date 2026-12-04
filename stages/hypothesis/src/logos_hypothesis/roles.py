@@ -165,14 +165,31 @@ def _problems(answer: ReadingAnswer, columns: list[str], refs: set[str]) -> list
     ):
         problems.append(f"answer each listed column once and no other: {', '.join(extra)}")
     for c in answer.columns:
-        for key in ROLE_PARTS:
-            source = getattr(c.parts, key).source
-            if source and source not in refs:
-                problems.append(
-                    f"{c.column}.{key} cites {source!r}, which is no passage of the task; leave "
-                    "the source empty when you assume it"
-                )
+        problems += _item_problems(c, refs)
     return problems
+
+
+def _item_problems(c: ColumnReading, refs: set[str]) -> list[str]:
+    problems = []
+    for key in ROLE_PARTS:
+        source = getattr(c.parts, key).source
+        if source and source not in refs:
+            problems.append(
+                f"{c.column}.{key} cites {source!r}, which is no passage of the task; leave "
+                "the source empty when you assume it"
+            )
+    return problems
+
+
+def _standing(answer: ReadingAnswer, columns: list[str], refs: set[str]) -> list[ColumnReading]:
+    """The columns that stand on their own: listed, answered once, each source a passage of the
+    task. A column that fails is read again at the next step; the others are kept."""
+    said = [c.column for c in answer.columns]
+    return [
+        c
+        for c in answer.columns
+        if c.column in columns and said.count(c.column) == 1 and not _item_problems(c, refs)
+    ]
 
 
 def read(ctx: RunContext, ws: Workspace) -> list[str]:
@@ -200,9 +217,9 @@ def read(ctx: RunContext, ws: Workspace) -> list[str]:
             finish=Finish(ReadingAnswer, check),
             repairs=1,
         )
-        if result.output is None or _problems(result.output, todo, refs):
+        if result.output is None:
             continue
-        for c in result.output.columns:
+        for c in _standing(result.output, todo, refs):
             subject = role_subject(exposure, outcome, c.column)
             readings[subject] = {
                 "role": role_of(c.parts),

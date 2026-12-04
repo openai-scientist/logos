@@ -55,7 +55,14 @@ _HYPOTHESIS_FIELDS = (
 #: exploration-derived hypothesis), ``population`` (who it is about, the question map's population
 #: rows) and ``construct_fit`` (how each concept is measured). Kept as given when present, left
 #: out when absent.
-_HYPOTHESIS_WHEN_PRESENT = ("inquiry", "exploration", "population", "construct_fit", "intent")
+_HYPOTHESIS_WHEN_PRESENT = (
+    "inquiry",
+    "exploration",
+    "population",
+    "construct_fit",
+    "intent",
+    "approved_by",
+)
 
 
 def _read[M: (DatasetSnapshot, HypothesisSet)](
@@ -71,7 +78,9 @@ def _read[M: (DatasetSnapshot, HypothesisSet)](
     try:
         return model.model_validate(json.loads(file.path.read_bytes()))
     except (ValueError, ValidationError) as exc:  # JSON errors and pydantic's ValidationError
-        raise StepError(INVALID_PARAMS, f"{what} is not valid: {exc}") from exc
+        raise StepError(
+            INVALID_PARAMS, f"{what} (artifact {file.ref.artifact_id}) is not valid: {exc}"
+        ) from exc
 
 
 def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
@@ -82,12 +91,6 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
             f"{hid} has claim type {entry['claim_type']!r}; "
             f"the plan knows {', '.join(CLAIM_TYPES)}.",
         )
-    for field in ("exposure", "outcome"):
-        if not entry[field]:
-            raise StepError(
-                INVALID_PARAMS,
-                f"{hid} names no {field} variable. Run the hypothesis stage again to fill it.",
-            )
     return {
         "id": hid,
         **{field: entry[field] for field in _HYPOTHESIS_FIELDS},
@@ -96,6 +99,36 @@ def _hypothesis(position: int, entry: dict[str, Any]) -> dict[str, Any]:
         # absent when no card covers the claim
         **({"prior_art_summary": found} if (found := entry.get("prior_art_summary")) else {}),
     }
+
+
+def _testable(
+    ws: Workspace, hypothesis_set: HypothesisSet, artifact: str, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The hypotheses of the set the plan can design, with ids by position in the set. A
+    secondary one that names no exposure or no outcome variable cannot be designed: it is left out
+    and the plan says so (a decision the researcher can reverse by sending the set back). The
+    primary is the researcher's choice, so when it names none the stage stops, naming the set, and
+    the hypothesis stage is sent back to fill it."""
+    built = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    usable = [h for h in built if h["exposure"] and h["outcome"]]
+    broken = [h["id"] for h in built if h.get("primary") and h not in usable]
+    if broken or not usable:
+        raise StepError(
+            INVALID_PARAMS,
+            f"The set {hypothesis_set.id} (artifact {artifact}) gives "
+            + (f"its primary hypothesis {', '.join(broken)}" if broken else "no hypothesis")
+            + " no exposure or no outcome variable, so there is nothing to design. "
+            "Run the hypothesis stage again to fill them.",
+        )
+    for h in built:
+        if h not in usable:
+            missing = " and ".join(f for f in ("exposure", "outcome") if not h[f])
+            ws.note_decided(
+                f"{h['id']} is left out of the plan: the hypothesis set "
+                f"{hypothesis_set.id} (artifact {artifact}) gives it no {missing} variable. "
+                "To reverse: run the hypothesis stage again so it names its columns."
+            )
+    return usable
 
 
 def _tried(ctx: RunContext) -> int | None:
@@ -140,6 +173,26 @@ def _round(
     return kept or hypotheses
 
 
+def _missing_code_answers(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The codes the researcher read as missing at the data step, by column: the numbers of a
+    ``suspect_code`` answer marked ``missing``. A ``keep`` answer and no answer give nothing."""
+    found = []
+    for c in body.get("confirmations") or []:
+        if c["kind"] != "suspect_code":
+            continue
+        codes = []
+        for value, said in ((c.get("answer") or {}).get("values") or {}).items():
+            try:
+                number = float(value)
+            except ValueError:
+                continue
+            if said == "missing" and number not in codes:
+                codes.append(number)
+        if codes:
+            found.append({"column": c["column"], "codes": sorted(codes)})
+    return found
+
+
 def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     """Read the snapshot and the hypothesis set; write the objects built from them."""
     snapshot = _read(ctx, names.SNAPSHOT, DatasetSnapshot, "the dataset snapshot", "dataset")
@@ -148,7 +201,8 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     )
     body = snapshot.model_dump(mode="json")
     entries = [h.model_dump(mode="json") for h in hypothesis_set.hypotheses]
-    hypotheses = [_hypothesis(i, e) for i, e in enumerate(entries, start=1)]
+    held = ctx.input(names.HYPOTHESIS_SET)
+    hypotheses = _testable(ws, hypothesis_set, held.ref.artifact_id if held else "", entries)
     hypotheses = _round(ctx, ws, hypotheses)
     rows = {r["column"]: r for r in body["dictionary"]}
     unknown = sorted(
@@ -185,7 +239,9 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
-    research_ledger.seed(ws, hypothesis_set.ledger)
+    research_ledger.seed(ws, hypothesis_set.ledger, ledger.earlier_entries(ctx))
+    if hypothesis_set.evidence_cards:
+        put(ws, "evidence_cards", hypothesis_set.evidence_cards, Actor.code)
     put(ws, "hypotheses", hypotheses, Actor.code)
     ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)
@@ -223,6 +279,8 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     put(ws, "limits", {name: getattr(ctx.settings, name) for name in LIMIT_FIELDS}, Actor.code)
+    if ctx.settings.outcome_tasks:
+        put(ws, "design_outcome_task", True, Actor.code)
     put(
         ws,
         "prior_unseals",
@@ -235,16 +293,32 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         "split",
         {
             k: split.get(k)
-            for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
+            for k in (
+                "kind",
+                "fractions",
+                "sizes",
+                "parts",
+                "n_rows",
+                "n_complete",
+                "mask_digest",
+                "method",
+            )
         }
         | {
             "required_n": split.get("required_n"),
             "unit_column": split.get("unit_column"),
+            "copy_rule": split.get("copy_rule"),
             "analysis_unit": split.get("analysis_unit"),
             "outcomes": split.get("outcomes") or [],
         },
         Actor.code,
     )
+    # In a confirmation round the researcher meets the state of the confirmation rows before any
+    # question: the agent reads it here, and the lock question offers the plan on every row.
+    from logos_experiment_design.tools.lock import partition_facts  # noqa: PLC0415
+
+    if (facts := partition_facts(ws)) is not None:
+        put(ws, "partition", facts, Actor.code)
     put(
         ws,
         "validation_sources",
@@ -277,6 +351,9 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         ],
         Actor.code,
     )
+    # the codes the researcher read as missing at the data step, by column: only an answer of
+    # "missing" is kept, so a "keep" answer and no answer change nothing
+    put(ws, "missing_code_answers", _missing_code_answers(body), Actor.code)
     # A scale_shift finding lists the column first, then the column whose levels mark the rows.
     put(
         ws,

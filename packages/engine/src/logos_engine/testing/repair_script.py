@@ -16,7 +16,8 @@ Script = Mapping[str, Sequence[Sequence[Turn]]]
 
 #: The item of a task: the repair words, or the line a task the item states itself carries.
 _ITEM = re.compile(r"^(?:Repair contract item|Task of contract item) (\w+)\.", re.MULTILINE)
-_OUTCOME = "Items of the outcome:\n"
+#: The rows of an outcome: its items, or the feedback rows of an outcome that states its own goal.
+_OUTCOME = re.compile(r"^(?:Items|Feedback rows) of the outcome:\n", re.MULTILINE)
 _ASKED = ('"queued"', '"refused"')
 GIVE_UP = "the researcher has to decide this"
 
@@ -30,9 +31,9 @@ def task_items(task: str) -> list[str]:
     or each red item of its outcome that is part of the task."""
     if found := _ITEM.search(task):
         return [found.group(1)]
-    if _OUTCOME not in task:
+    if (rows := _OUTCOME.search(task)) is None:
         return []
-    lines = task.split(_OUTCOME, 1)[1].splitlines()
+    lines = task[rows.end() :].splitlines()
     return [
         line[2:].split(":", 1)[0]
         for line in takewhile(lambda line: line.startswith("- "), lines)

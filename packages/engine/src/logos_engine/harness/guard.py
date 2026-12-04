@@ -7,8 +7,10 @@ optionally the stored records the reviewer may read to check a claim of the obje
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal
 
@@ -19,6 +21,8 @@ from ..agent import AgentLimits, Finish, Tool, json_object, run_agent, run_call
 from ..context import RunContext
 from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
+from ..narrate import narrate
+from ..provider import CallDeadline, ProviderUnavailable
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace, revision_tools
 from .requests import open_of, unanswered
@@ -127,7 +131,9 @@ _ADDRESS_RULE = (
     "listed after the output (the decision the problem is in, or the one it rests on), or, when "
     "the decision is missing, as <kind>:<subject> of the premise that is missing (adjustment_set "
     "with a hypothesis id, covariate_role with exposure->outcome:column, or column_time with a "
-    "column). A finding that names no record is not confirmed."
+    "column). A finding about the analysis or the estimated quantity of a hypothesis names "
+    "analysis:<hypothesis id> or estimand:<hypothesis id>, not its adjustment set. A finding "
+    "that names no record is not confirmed."
 )
 
 
@@ -137,7 +143,11 @@ def _field(finding: HarnessFinding, object_name: str) -> str:
 
 def _why(result: Any) -> str:
     error = getattr(result, "error", None)
-    return f"{type(error).__name__}: {str(error)[:200]}" if error else "no readable answer"
+    if error:
+        return f"{type(error).__name__}: {str(error)[:200]}"
+    if result.metrics.get("truncated_replies"):
+        return "the model hit its output limit and did not return a complete review"
+    return "no readable answer"
 
 
 def _record_failure(ws: Workspace, name: str, why: str) -> None:
@@ -209,18 +219,15 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
     )
 
 
-def _read_limits(ctx: RunContext) -> tuple[int, int]:
+def _read_limits(ctx: RunContext) -> tuple[int | None, int]:
     """The turns of reading and the tokens of a review that reads, from the stage's settings."""
     from .spec import HarnessSettings  # spec imports this module
 
     settings = getattr(ctx, "settings", None)
     turns = getattr(settings, "review_read_turns", None)
-    tokens = getattr(settings, "review_read_tokens", None)
-    defaults = HarnessSettings()
-    return (
-        defaults.review_read_turns if turns is None else turns,
-        defaults.review_read_tokens if tokens is None else tokens,
-    )
+    if turns is None:
+        turns = HarnessSettings().review_read_turns
+    return turns, max(1, ctx.budget.remaining)
 
 
 def _records_note(records: Mapping[str, Any]) -> str:
@@ -257,15 +264,20 @@ def object_guard(
     max_chars: int,
     records: Records | None = None,
     addresses: Addresses | None = None,
+    call_options: dict[str, Any] | None = None,
+    outage_as_gap: bool = False,
+    review_deadline_sec: float | None = None,
 ) -> Reviewer:
     """A reviewer of the object ``render(ws)`` returns (``None``: nothing to review). Findings are
     anchored at ``<object_name>.<path>``. With ``records``, one review is one agent run that may
-    read those records with ``read_record`` (read-only, bounded by the settings
-    ``review_read_turns`` and ``review_read_tokens``); with none, or when ``records`` returns
+    read those records with ``read_record`` (read-only; the setting ``review_read_turns``
+    caps its turns when set, the run budget otherwise); with none, or when ``records`` returns
     nothing, it is one call as before. With ``addresses``, the reviewer is shown those decision
     records by id and each finding names the one it bears on (``record_id``); verification
     rejects a finding that names no known record or missing premise (``decisions.address``), as
-    it rejects one whose path is not shown."""
+    it rejects one whose path is not shown. A caller that sets ``outage_as_gap`` records an
+    incomplete review when the provider is unavailable. ``call_options`` bound each model call,
+    and ``review_deadline_sec`` also bounds the entire reviewer invocation."""
     from ..decisions import address, review_view  # the decisions module imports the harness
 
     reply_json = (
@@ -294,7 +306,7 @@ def object_guard(
     def held(ws: Workspace) -> list[Any]:
         return list(addresses(ws)) if addresses is not None else []
 
-    async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
+    async def judge(ctx: RunContext, options: dict[str, Any] | None) -> list[HarnessFinding]:
         ws = current_workspace()
         obj = render(ws)
         if obj is None:
@@ -310,7 +322,7 @@ def object_guard(
             )
         readable = dict(records(ws)) if records is not None else {}
         turns, tokens = _read_limits(ctx)
-        if readable and turns > 0:
+        if readable and (turns is None or turns > 0):
             result = await run_agent(
                 ctx,
                 step,
@@ -322,7 +334,10 @@ def object_guard(
                 finish=Finish(shape, lambda *_: []),
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
-                limits=AgentLimits(max_turns=turns + 2, max_tokens=tokens),
+                limits=AgentLimits(
+                    max_turns=None if turns is None else turns + 2, max_tokens=tokens
+                ),
+                call_options=options,
             )
         else:
             result = await run_call(
@@ -333,10 +348,16 @@ def object_guard(
                 task=task,
                 finish=Finish(shape, lambda *_: [], from_text=json_object),
                 max_tokens=_REVIEW_TOKENS,
+                call_options=options,
             )
         if result.output is None:
             # a reviewer that gave no answer did not review: recorded, never a clean review
-            _record_failure(ws, name, _why(result))
+            if outage_as_gap and isinstance(result.error, CallDeadline):
+                raise result.error
+            reason = _why(result)
+            if outage_as_gap and not result.error and not result.metrics.get("truncated_replies"):
+                reason = narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
+            _record_failure(ws, name, reason)
             return []
         return [
             HarnessFinding(
@@ -350,6 +371,29 @@ def object_guard(
             )
             for f in result.output.findings
         ]
+
+    async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
+        options = call_options
+        if review_deadline_sec is not None:
+            options = {
+                **(options or {}),
+                "deadline_at": time.monotonic() + review_deadline_sec,
+            }
+        try:
+            async with asyncio.timeout(review_deadline_sec) as deadline:
+                return await judge(ctx, options)
+        except (CallDeadline, ProviderUnavailable, TimeoutError) as error:
+            if not outage_as_gap:
+                raise
+            if isinstance(error, TimeoutError) and not deadline.expired():
+                raise
+            reason = (
+                narrate(ctx, "review.unavailable", "Provider unavailable.")
+                if isinstance(error, ProviderUnavailable)
+                else narrate(ctx, "review.timeout", "The review deadline expired.")
+            )
+            _record_failure(current_workspace(), name, reason)
+            return []
 
     async def check(ctx: RunContext, finding: HarnessFinding) -> Verification:
         ws = current_workspace()
@@ -371,7 +415,7 @@ Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[Revision
 
 
 def agent_fix(
-    system_prompt: str, render: Render, *, turns: int, close_requests: bool = False
+    system_prompt: str, render: Render, *, turns: int | None, close_requests: bool = False
 ) -> Fix:
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
     top-level fields of the rendered object whose text changed, and the agent's finish note: the
@@ -419,9 +463,7 @@ def agent_fix(
             if before.get(path) != after.get(path)
         )
         said = result.output.note.strip() if result.output is not None else ""
-        ran_out = (
-            close_requests and result.stopped in ("tokens", "turns") and bool(open_of(ws))
-        )
+        ran_out = close_requests and result.stopped in ("tokens", "turns") and bool(open_of(ws))
         return Revision(changed, said, ran_out)
 
     return fix

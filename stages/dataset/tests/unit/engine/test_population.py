@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.actions import Level, PermissionPolicy, Presence, Preset
+from logos_engine.answering import under_answer
 from logos_engine.harness import Actor, bound_workspace
 from logos_engine.harness.permissions import effective_level
 
@@ -85,7 +86,7 @@ def test_accepting_the_stage_confirms_what_the_question_showed_and_nothing_else(
     _map(ctx, ws, _who("Employed"), _covariate(), question=PEOPLE)
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
     assert set(by_kind.values()) == {"agent"}  # control: the map alone confirms nothing
-    with bound_workspace(ws):
+    with bound_workspace(ws), under_answer("gate:accept"):
         accepted_at_the_end(ws)
     after = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
     assert after["population"] == after["exposure"] == after["outcome"] == "researcher"
@@ -104,7 +105,8 @@ EARLIER = "Confirmed: RemoteWork is the exposure, JobSat the outcome."
 
 def _typed(ctx, ws, said):
     ctx.revision = SimpleNamespace(notes=[NOTE])
-    ws.put("researcher_notes", {"notes": [EARLIER, NOTE]}, Actor.user)
+    with under_answer("gate:note"):
+        ws.put("researcher_notes", {"notes": [EARLIER, NOTE]}, Actor.user)
     return call(ctx, ws, "confirm_roles", said=said)
 
 

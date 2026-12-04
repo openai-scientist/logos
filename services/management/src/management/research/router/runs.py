@@ -73,6 +73,7 @@ from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.quality import run_quality
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
+from management.research.run_outcome import run_outcome
 from management.research.schemas.runs import (
     RUN_ERRORS,
     ConfigSnapshotItem,
@@ -103,6 +104,7 @@ async def _item(db: AsyncSession, run: ResearchRun, app_state) -> RunItem:
     item.quality = await run_quality(db, app_state, run)
     item.recovery = await recovery_for(db, run)
     item.recovery.advice = await run_advice(db, run)
+    item.outcome = await run_outcome(db, app_state, run, item, item.recovery)
     return item
 
 

@@ -21,6 +21,9 @@ class Ctx:
         self.events: list[str] = []
 
     def ask(self, question, options, recommended, why, action="", counted=True):
+        # The engine's own bound on a question's options (``RunContext.ask_async``).
+        if not 2 <= len(options) <= 3:
+            raise ValueError(f"options must hold 2 or 3 entries, not {len(options)}")
         self.asked.append((question, [o.id for o in options], recommended))
         if not self.answers:
             raise AskLimitReached("no more")
@@ -71,14 +74,34 @@ def test_code_ranks_by_hard_rules_then_the_verifier_then_the_other_rules_then_ch
     ]
 
 
-def test_auto_takes_the_recommended_way_and_stops_on_a_hard_rule(tmp_path):
+def test_auto_takes_a_plan_with_its_failing_rule_kept_and_stops_on_a_written_section(tmp_path):
     feedback = Feedback(tmp_path)
     ctx = Ctx(InteractionMode.auto)
     taken, decision = _show(ctx, feedback, "P2", [_option("built")])
     assert taken == "built" and decision.approved and decision.by == "agent"
-    with pytest.raises(StepError, match="P3"):
-        _show(ctx, feedback, "P3", [_option("built", key="P3", hard=1)])
-    assert checkpoints.load_state(ctx, feedback)["P3"]["status"] == "evaluated_fail"
+    # a plan checkpoint goes on, its failing rule kept as a limit, not a stop of the stage
+    _, plan = _show(ctx, feedback, "P3", [_option("built", key="P3", hard=1)])
+    entry = checkpoints.load_state(ctx, feedback)["P3"]
+    assert plan.approved and plan.by == "agent"
+    assert entry["h_failed"] == 1 and entry["accepted_hard"] == 1
+    # a written section keeps its hard rule as a stop
+    with pytest.raises(StepError, match="S:results"):
+        _show(ctx, feedback, "S:results", [_option("built", key="S:results", hard=1)])
+    assert checkpoints.load_state(ctx, feedback)["S:results"]["status"] == "evaluated_fail"
+
+
+@pytest.mark.parametrize("keep_failing", [True, False])
+def test_the_argument_plan_goes_on_with_its_failing_rule_only_when_it_is_kept(
+    tmp_path, keep_failing
+):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(InteractionMode.auto)
+    checkpoints.evaluated(ctx, feedback, "P1", _card("P1", hard=1), "d")
+    assert checkpoints.answered(ctx, feedback, "P1", "agent", keep_failing=keep_failing) is (
+        keep_failing
+    )
+    entry = checkpoints.load_state(ctx, feedback)["P1"]
+    assert entry.get("accepted_hard") == (1 if keep_failing else None)
 
 
 def test_only_the_researcher_approves_and_only_after_the_checkpoints_before(tmp_path):
@@ -249,6 +272,63 @@ def test_when_every_way_breaks_a_hard_rule_code_recommends_building_it_again(tmp
     assert ctx.asked[0][1][-1] == "again" and ctx.asked[0][2] == "again"
     # Built again, the plan holds its hard rules and is the one recommended.
     assert ctx.asked[1][2] == "built" and taken == "built" and decision.approved
+
+
+def test_a_rebuild_that_breaks_the_same_rule_is_not_recommended_again_and_none_is_offered_last(
+    tmp_path,
+):
+    feedback = Feedback(tmp_path)
+    ctx = Ctx(answers=[("again", ""), ("built", "")])
+    taken, decision = run_checkpoint(
+        ctx,
+        feedback,
+        "P4",
+        "Take it?",
+        lambda note: ([(_option("built", key="P4", hard=1), "plan")], {}),
+    )
+    # The first round recommends a rebuild; the same failure again recommends keeping the way,
+    # which the researcher's answer approves with the failing rule on record.
+    assert ctx.asked[0][2] == "again" and ctx.asked[1][2] == "built"
+    assert taken == "plan" and decision.approved
+    assert checkpoints.load_state(ctx, feedback)["P4"]["accepted_hard"] == 1
+    # With no rebuild left, "again" is not offered at all, and a note stops the stage at the
+    # gate instead of leaving the plan unapproved for the draft to refuse.
+    stuck = Ctx(answers=[("again", ""), ("other", "x"), ("other", "y")])
+    with pytest.raises(StepError) as raised:
+        run_checkpoint(
+            stuck,
+            Feedback(tmp_path / "other"),
+            "P4",
+            "Take it?",
+            lambda note: ([(_option("built", key="P4", hard=1), "plan")], {}),
+        )
+    assert raised.value.code == "CHECKPOINT_UNAPPROVED"
+    assert "again" not in stuck.asked[-1][1]
+    # Leaving it unapproved, the one other choice then, stops the stage the same way.
+    left = Ctx(answers=[("again", ""), ("again", ""), ("unapproved", "")])
+    with pytest.raises(StepError) as raised:
+        run_checkpoint(
+            left,
+            Feedback(tmp_path / "left"),
+            "P4",
+            "Take it?",
+            lambda note: ([(_option("built", key="P4", hard=1), "plan")], {}),
+        )
+    assert raised.value.code == "CHECKPOINT_UNAPPROVED"
+    assert left.asked[-1][1] == ["built", "unapproved"]
+    # A plan that breaks no rule, with one way and no rebuild left, is offered "unapproved" as
+    # its second choice, never a rebuild.
+    clean = Ctx(answers=[("built", "")])
+    checkpoints.checkpoint(
+        clean,
+        Feedback(tmp_path / "clean"),
+        "P4",
+        "Take it?",
+        [_option("built", key="P4")],
+        {},
+        again="last",
+    )
+    assert clean.asked[-1][1] == ["built", "unapproved"]
 
 
 def test_built_again_for_a_hard_rule_it_is_told_what_fails_and_mends_only_that(tmp_path):

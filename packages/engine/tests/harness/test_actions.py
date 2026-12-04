@@ -1,8 +1,8 @@
 import pytest
 from logos_contract.actions import CATALOGUE, ActionType
 
-from logos_engine.context import Answer
 from logos_engine.harness import Actor, InboxKind, Outcome
+from logos_engine.testing.gate import answered
 
 
 def _action(group: str) -> ActionType:
@@ -58,7 +58,7 @@ async def test_a_pinned_approval_runs_only_when_the_researcher_gave_it(
         ctx.replies, ctx.by = ["approve"], by
         out = await pipeline.submit(lock, {}, Actor.agent, _mark(done))
     else:
-        answer = Answer(option_id="approve", label="Approve", text="", by=by)
+        answer = answered(ctx, option_id="approve", label="Approve", text="", by=by)
         out = await pipeline.submit(lock, {}, Actor.agent, _mark(done), answer=answer)
     assert out is outcome and done == ran
 

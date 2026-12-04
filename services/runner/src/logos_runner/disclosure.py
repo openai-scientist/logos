@@ -8,7 +8,9 @@ levels, not rows: ``round_levels`` says how it shows.
 
 A ``table`` job's answers lose the earliest and latest year at both levels; at ``strict`` every
 count is rounded to 10 and every share to two decimals. The statistics of a column follow the
-same rules as a summary. A count between 1 and ``min_cell - 1`` still shows at ``standard``."""
+same rules as a summary. The level is a release policy the researcher sets; it comes after the S3
+rule (``logos_contract.disclosure``), which the firewall applies first, so no level shows a count
+that rule refuses."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from logos_analysis.counts import round_count, round_levels
 from logos_contract import Disclosure, JobRequest, JobResult
 from logos_contract.artifacts import Summary, Variable
+from logos_contract.disclosure import DEFAULT_MIN_CELL, binary_ones_small
 from logos_contract.jobs import ProfileResult, Recomputed
 
 if TYPE_CHECKING:
@@ -130,7 +133,26 @@ def _statistics(found: dict | None, strict: bool) -> dict | None:
     return {**rest, "min": found["p1"], "max": found["p99"]}
 
 
-def _answer(found: dict, strict: bool) -> dict:
+def _marginal_statistics(entry: dict, strict: bool, min_cell: int) -> dict | None:
+    """The statistics of a column of a ``marginals`` answer as the level shows them, and no mean or
+    sd of a 0/1 column that gives back a small count of the cells that hold 1."""
+    shown = _statistics(entry["statistics"], strict)
+    stats = entry["statistics"]
+    value = {
+        k: None if stats.get(k) is None else _signed_value(stats[k]) for k in ("mean", "min", "max")
+    }
+    if shown is not None and binary_ones_small(
+        value["mean"], value["min"], value["max"], entry.get("n"), min_cell, entry.get("distinct")
+    ):
+        shown = {**shown, "mean": None, "sd": None}
+    return shown
+
+
+def _signed_value(number: dict) -> float:
+    return -number["abs"] if number["negative"] else number["abs"]
+
+
+def _answer(found: dict, strict: bool, min_cell: int = DEFAULT_MIN_CELL) -> dict:
     shown = _table(found, strict)
     if strict and "distinct" in found:
         filled = found["filled"]
@@ -146,11 +168,17 @@ def _answer(found: dict, strict: bool) -> dict:
             }
     if "statistics" in found:
         shown["statistics"] = {c: _statistics(s, strict) for c, s in found["statistics"].items()}
+    for column, entry in (found.get("marginals") or {}).items():
+        stats = entry.get("statistics") if isinstance(entry, dict) else None
+        if stats is not None:
+            shown["marginals"][column]["statistics"] = _marginal_statistics(entry, strict, min_cell)
     return shown
 
 
-def table_answers(answers: list[dict], level: Disclosure) -> list[dict]:
-    return [_answer(a, level == "strict") for a in answers]
+def table_answers(
+    answers: list[dict], level: Disclosure, min_cell: int = DEFAULT_MIN_CELL
+) -> list[dict]:
+    return [_answer(a, level == "strict", min_cell) for a in answers]
 
 
 def disclose(result: JobResult, request: JobRequest, tails: Tails) -> JobResult:
@@ -162,5 +190,7 @@ def disclose(result: JobResult, request: JobRequest, tails: Tails) -> JobResult:
     elif request.kind == "profile" and result.recomputed is not None:
         update["recomputed"] = recomputed(result.recomputed, tails, level)
     elif request.kind == "table" and result.table is not None:
-        update["table"] = table_answers(result.table, level)
+        floors = [c.args.get("min_cell") for c in request.table.calls] if request.table else []
+        floor = max([f for f in floors if isinstance(f, int)], default=DEFAULT_MIN_CELL)
+        update["table"] = table_answers(result.table, level, floor)
     return result.model_copy(update=update)

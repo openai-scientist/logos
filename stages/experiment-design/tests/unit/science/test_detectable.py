@@ -74,7 +74,12 @@ def test_correlation_mde_matches_the_fisher_z_reference(n, alpha, power, sidedne
         correlation_request(n, alpha=alpha, target_power=power, sidedness=sidedness),
         frozenset({"correlation_mde"}),
     )
-    tail = 2 if sidedness == "two_sided" else 1
-    z = stats.norm.isf(alpha / tail) + stats.norm.ppf(power)
+    two_sided = sidedness == "two_sided"
+    critical = stats.norm.isf(alpha / (2 if two_sided else 1))
+
+    def reach(z):  # the power of a z test of mean z, both tails when two-sided
+        return stats.norm.sf(critical - z) + (stats.norm.cdf(-critical - z) if two_sided else 0.0)
+
+    z = brentq(lambda s: reach(s) - power, 0.0, 20.0, xtol=1e-13)
     assert result.status == "computed"
     assert result.mde == pytest.approx(math.tanh(z / math.sqrt(n - 3)), abs=1e-9)

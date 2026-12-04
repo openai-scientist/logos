@@ -58,22 +58,31 @@ def held(ws: Workspace) -> list[Decision]:
 
 
 def note(ws: Workspace, **fields: Any) -> str | None:
-    """Write one record; why it was refused, or None when it was written or added nothing."""
+    """Write one record; why it was refused, or None when it was written or added nothing. A
+    researcher's record no answer of theirs allows is written as the agent's, and the stage
+    review lists why."""
     try:
-        decisions.note(ws, upstream(ws), stage=STAGE, **fields)
+        made = decisions.note(
+            ws, upstream(ws), stage=STAGE, **decisions.citing_the_running_answer(ws, fields)
+        )
     except decisions.DecisionRefused as refused:
         return str(refused)
+    if fields.get("by") == "researcher" and made.by != "researcher":
+        ws.note_decided(
+            f"Not recorded as the researcher's: {made.kind} of {made.subject}: {made.reason}"
+        )
     return None
 
 
-def statement_frame(ws: Workspace) -> statements.Frame | None:
+def statement_frame(ws: Workspace) -> statements.Frame:
     """What the researcher's own words may settle at a question of this stage: the order of a
     column, the role of a third column for a hypothesis's pair, a cause of both that no column
-    measures and a margin, on the columns of the snapshot and the hypotheses so far. None before
-    there is a hypothesis: no pair to speak of yet."""
+    measures and a margin, on the columns of the snapshot and the hypotheses so far. Before there
+    is a hypothesis there is no pair to speak of, and the words are read only for what the
+    researcher says they have already seen."""
     hypotheses = [h for h in ws.get("hypotheses") or [] if h.get("variables")]
     if not hypotheses:
-        return None
+        return statements.declarations_frame(STAGE, upstream)
     rows = (ws.get("snapshot") or {}).get("dictionary") or []
     pairs = list(
         dict.fromkeys(
@@ -348,6 +357,7 @@ def record_kind(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
 def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
     """Record the decisions of a stored hypothesis; why any of them was refused."""
     hid, cards = h["id"], [f"card:{c}" for c in h.get("card_ids") or []]
+    requested = [f"request:{h['requested_by']}"] if h.get("requested_by") else []
     refused = [
         note(
             ws,
@@ -356,7 +366,7 @@ def record_hypothesis(ws: Workspace, h: dict[str, Any], by: str) -> list[str]:
             value=h["prediction"],
             by=by,
             reason=str(h.get("direction_reason") or ""),
-            evidence_refs=cards,
+            evidence_refs=[*cards, *requested],
         ),
     ]
     refused += record_kind(ws, h, by)

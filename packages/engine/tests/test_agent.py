@@ -1,5 +1,6 @@
 """The generic agent loop: bounded, code-checked finish, never crashes the run."""
 
+import pytest
 from logos_contract import ModelConfig, ModelRole
 from pydantic import BaseModel
 
@@ -117,9 +118,10 @@ async def test_ids_not_seen_are_rejected_and_fed_back():
     assert "unseen ids: p9" in rejected["content"]
 
 
-async def test_token_limit():
+@pytest.mark.parametrize("max_turns", [12, None])  # None: only the tokens bound the task
+async def test_token_limit(max_turns):
     ctx = StubCtx([tool_reply(("search", {"query": "sleep"}), usage=(60, 50))])
-    result = await go(ctx, AgentLimits(max_tokens=200))
+    result = await go(ctx, AgentLimits(max_turns=max_turns, max_tokens=200))
     assert result.stopped == "tokens" and result.output is None
     assert len(result.trace.calls) == 1  # the second reply crossed the cap before its tools ran
 

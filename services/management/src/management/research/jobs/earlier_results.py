@@ -16,6 +16,7 @@ from logos_contract.artifacts import claim_scope
 from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, EvidenceBundle
 from sqlalchemy import select
 
+from management.core.errors import APIError
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.jobs.prior_unseals import (
     DESIGN_ENGINE_KEY,
@@ -23,7 +24,7 @@ from management.research.jobs.prior_unseals import (
     unsealed_on_same_data,
 )
 from management.research.models import ResearchRun, StageRun
-from management.research.seal import latest_artifact, latest_seal
+from management.research.seal import latest_artifact, latest_seal, run_split_digest
 
 EXECUTION_ENGINE_KEY = "execution"
 BUNDLE_SCHEMA = HANDOFF_SCHEMAS[EvidenceBundle]
@@ -95,6 +96,18 @@ def _found(bundle: EvidenceBundle | None, experiment_id: str | None) -> dict[str
     }
 
 
+async def _rows_of(db, app_state, run: ResearchRun) -> str | None:
+    """The digest of the split of a run: its seal's, else the one of its data card. The hypothesis
+    stage runs before any seal, and the split is drawn from the file, so the card gives it."""
+    seal = await latest_seal(db, run)
+    if seal is not None and seal.split_mask_sha256:
+        return seal.split_mask_sha256
+    try:
+        return await run_split_digest(db, app_state, run)
+    except APIError:  # a card that cannot be read leaves the rows unknown
+        return None
+
+
 async def _results_of(db, app_state, run_id: UUID, rows: str | None) -> list[EarlierResult]:
     """The claims of one earlier run with what its report found; empty when its plan is
     unreadable."""
@@ -117,8 +130,7 @@ async def _results_of(db, app_state, run_id: UUID, rows: str | None) -> list[Ear
         .limit(1)
     )
     earlier_run = await db.get(ResearchRun, run_id)
-    seal = await latest_seal(db, earlier_run)
-    theirs = seal.split_mask_sha256 if seal is not None else None
+    theirs = await _rows_of(db, app_state, earlier_run)
     found = []
     for hypothesis in plan.hypotheses:
         program = hypothesis.get("program") or {}
@@ -151,8 +163,7 @@ async def earlier_results(db, app_state, run: ResearchRun) -> list[EarlierResult
     own = [run_id for run_id, owner in earlier if owner == run.created_by_user_id]
     if not own:
         return []
-    seal = await latest_seal(db, run)
-    rows = seal.split_mask_sha256 if seal is not None else None
+    rows = await _rows_of(db, app_state, run)
     found: list[EarlierResult] = []
     for run_id in own:
         found.extend(await _results_of(db, app_state, run_id, rows))

@@ -31,6 +31,7 @@ MAJOR: Severity = "major"
 MINOR: Severity = "minor"
 TOO_FEW_ROWS = "too_few_rows"
 NO_EXPLORATION_ROWS = "no_exploration_rows"  # the split leaves no row for a check to read
+NO_OUTCOME = "no_outcome_named"  # a check that relates columns to an outcome has none to read
 NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
 CHECK_FAILED = "check_failed"  # the check raised; its message may quote a cell, so it stays here
 NOT_FINITE = "not_finite"  # the number a finding rests on is not a finite number
@@ -51,12 +52,16 @@ class ScreeningArgs(BaseModel):
     # for an outcome, the columns that measure the same thing earlier: a 0 of the outcome beside a
     # positive value of one of them may be a missing value
     earlier: dict[str, list[str]] = {}
-    # when set, a check that reads an outcome beside other columns reads only these rows: the
-    # exploration part of the split, so the rows that confirm never shape which columns are named
+    # when set, every check that reads the values of a column reads only these rows: the
+    # exploration part of the split, so the rows that confirm never shape a finding; a check that
+    # reads only which cells are empty still counts them on every row
     rows: Rows | None = None
     identifiers: list[str] = []  # columns that name a row or a unit and are no measurement
     # columns whose values hold several answers or free text: their values name no group of rows
     not_groups: list[str] = []
+    # columns someone stated group rows (units sharing a context): the only candidates of the
+    # cluster check
+    groupings: list[str] = []
     min_cell: int = Field(ge=1)
     threads: int = Field(1, ge=1)  # checks that run side by side; the findings do not depend on it
     max_levels: int = Field(ge=2)  # most levels of a column read as categories
@@ -168,7 +173,17 @@ class Skip:
     reason: str
 
 
-Found = Hit | Skip
+@dataclass(frozen=True)
+class Clear:
+    """A check that read ``columns`` and found nothing: the counts it read and the largest value of
+    its statistic. It is no finding; it says that the absence of one is a reading, not a gap."""
+
+    columns: list[str]
+    counts: dict[str, int | None]
+    statistic: dict[str, Any] | None = None
+
+
+Found = Hit | Skip | Clear
 
 
 @dataclass(frozen=True)
@@ -180,6 +195,8 @@ class Check:
     reads_outcome: bool = False  # given the values of an outcome beside every other column
     own_column: bool = False  # given an outcome's values to read that column alone
     needs_shapes: bool = False  # reads the shape of each column: it cannot run without them
+    # reads only which cells are empty: it counts them on every row, also when ``rows`` is set
+    mask_only: bool = False
 
 
 def shown_share(count: int, rows: int, min_cell: int) -> float:

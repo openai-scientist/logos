@@ -57,6 +57,8 @@ def _add(
     project_id: UUID,
     run_id: UUID | None,
     actor_user_id: UUID | None,
+    dataset_id: UUID | None = None,
+    note: str | None = None,
 ) -> None:
     db.add(
         Notification(
@@ -65,6 +67,8 @@ def _add(
             project_id=project_id,
             run_id=run_id,
             actor_user_id=actor_user_id,
+            dataset_id=dataset_id,
+            note=note,
         )
     )
     notifications_changed(db, recipient_user_id)
@@ -106,8 +110,12 @@ async def notify_project_members(
     roles: Iterable[ProjectRole] | None = None,
     exclude_user_id: UUID | None = None,
     only_user_id: UUID | None = None,
+    dataset_id: UUID | None = None,
+    note: str | None = None,
 ) -> None:
     """Notify the project's active members, in the caller's transaction.
+
+    A dataset notice (``dataset_id``) is in-app only: it has no email.
 
     People removed from the project and suspended users get nothing, also when
     ``only_user_id`` names them. Members who turned this kind of notice off get no in-app
@@ -171,9 +179,16 @@ async def notify_project_members(
     for user_id in recipients:
         if user_id not in muted:
             _add(
-                db, user_id, kind, project_id=project_id, run_id=run_id, actor_user_id=actor_user_id
+                db,
+                user_id,
+                kind,
+                project_id=project_id,
+                run_id=run_id,
+                actor_user_id=actor_user_id,
+                dataset_id=dataset_id,
+                note=note,
             )
-        if email:
+        if email and dataset_id is None:
             db.add(
                 NotificationEmail(
                     recipient_user_id=user_id,

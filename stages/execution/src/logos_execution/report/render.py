@@ -4,14 +4,18 @@ every number it prints is a number of the bundle."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
+from logos_analysis.planned_power import planned_power_words
 from logos_analysis.registry.core import CI_LEVEL
 from logos_contract.handoff import AnalysisPlan, ConfirmationTier, EvidenceBundle, Lock
+from logos_engine.ask_text import show_marks
 
 from logos_execution.data.missingness import SHIFTED_WHO
 from logos_execution.data.screen import order_words
-from logos_execution.report.claims import held_claim
+from logos_execution.report.claims import declared_prior, held_claim
+from logos_execution.report.evidence import evidence_of
 from logos_execution.report.finding_md import _tree_section
 from logos_execution.report.flags import words_of
 from logos_execution.report.forecast import COIN_FLIP_SCORE, NOT_RUN, mean_score, score_forecasts
@@ -84,6 +88,109 @@ def fmt_p(value: Any) -> str:
     if isinstance(value, int | float) and not isinstance(value, bool) and value < P_FLOOR:
         return f"< {P_FLOOR}"
     return fmt(value)
+
+
+def _margin_lines(bundle: EvidenceBundle, hid: str) -> list[str]:
+    """The locked range of smallest effects of interest against the confirmatory interval: for each
+    point the bound of the interval on the predicted side and whether it clears the point. The
+    verdict is read against the plan's one margin; this table changes none."""
+    found = next(
+        (
+            e
+            for e in bundle.robustness
+            if e.get("kind") == "margin_sensitivity" and e["hypothesis_id"] == hid
+        ),
+        None,
+    )
+    if found is None:
+        return []
+    rows = [
+        [p["id"], p["value"], p["kind"], p["source"], p["bound"], p["clears"]]
+        for p in found["points"]
+    ]
+    return [
+        "",
+        f"Smallest effects of interest locked in the plan, against the {_LEVEL} interval "
+        f"(direction {fmt(found.get('direction'))}):",
+        "",
+        *_table(["Point", "Value", "Kind", "Source", "Interval bound", "Clears"], rows),
+    ]
+
+
+def _computed_lines(bundle: EvidenceBundle, plan: AnalysisPlan) -> list[str]:
+    """Facts the run already holds, in one place and with no reading: the balance of each
+    covariate between the exposure groups, the detectable effect and the power at the locked
+    points, the falsification the plan wrote, the independence checks and the contrasts of the
+    exploration tree."""
+    lines = ["## What was computed", ""]
+    start = len(lines)
+    for figure in bundle.tables_and_figures:
+        if figure.get("kind") != "balance":
+            continue
+        rows = sorted(figure.get("rows") or [], key=lambda r: -abs(r["smd"]))
+        limit = figure.get("reference")
+        lines.append(
+            f"- Balance, {figure['figure_id']} (standardised difference, flagged above "
+            f"{fmt(limit)}):"
+        )
+        lines += [
+            f"  - {r['covariate']}: {fmt(r['smd'])}"
+            + (" (above)" if limit is not None and abs(r["smd"]) > limit else "")
+            for r in rows
+        ]
+    for hypothesis in plan.hypotheses:
+        rule = hypothesis.get("decision_rule") or {}
+        hid = hypothesis["id"]
+        if rule.get("mde") is not None:
+            lines.append(
+                f"- {hid}: detectable effect {fmt(rule['mde'])} at power "
+                f"{fmt(rule.get('mde_power'))}"
+            )
+        curve = rule.get("power_curve")
+        if isinstance(curve, dict):
+            curve = [{k: v} for k, v in curve.items()]
+        for point in curve if isinstance(curve, list) else []:
+            lines.append(
+                f"- {hid}: power at the locked points: "
+                + (_pairs(point) if isinstance(point, dict) else fmt(point))
+            )
+        if hypothesis.get("falsification"):
+            lines.append(
+                f"- {hid}: falsification written in the plan: {hypothesis['falsification']}"
+            )
+    for e in bundle.robustness:
+        if e.get("kind") == "negative_control":
+            state = "not computed" if e.get("estimate") is None else f"p value {fmt_p(e['p'])}"
+            lines.append(f"- {e['hypothesis_id']}: negative control, {state}")
+    for result in bundle.confirmatory_results:
+        for d in result.get("diagnostics") or []:
+            if d.get("check") == "few_clusters":
+                lines.append(
+                    f"- {result['experiment_id']}: independence check few_clusters, "
+                    f"value {fmt(d.get('value'))}, bad: {fmt(d.get('bad'))}"
+                )
+    tree = bundle.research_tree
+    for c in (tree.contrasts or []) if tree is not None else []:
+        span = c["range"]
+        lines.append(
+            f"- {c['hypothesis_id']}: estimates ({c.get('metric')}) across {span['nodes']} "
+            f"exploration nodes range {fmt(span['min'])} to {fmt(span['max'])}; "
+            f"opposite to the planned direction: {fmt(c['opposite_to_planned'])}"
+        )
+        for n in c["nodes"]:
+            change = (
+                f"kept {fmt(n['covariates_kept'])}; dropped {fmt(n['covariates_dropped'])}; "
+                f"added {fmt(n['covariates_added'])}"
+                if "covariates_kept" in n
+                else f"reads beyond the program {fmt(n.get('reads_beyond_program'))}"
+            )
+            lines.append(f"  - {n['node_id']}: {fmt(n['estimate'])}; {change}")
+        for n in c.get("sample_changing") or []:
+            lines.append(
+                f"  - {n['node_id']} (other rows, n {fmt(n.get('n_used'))}, outside the range): "
+                f"{fmt(n['estimate'])}"
+            )
+    return [*lines, ""] if len(lines) > start else []
 
 
 def _cell(value: Any) -> str:
@@ -170,8 +277,9 @@ def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
     """The power the plan diagnosed beside the power of the standard error the run got, both at
     the SESOI; none when the verdict has no realised power."""
     found = verdict.get("realised_power")
+    said = planned_power_words(verdict.get("planned_power"))
     if not found:
-        return []
+        return ["", f"Design power, {said}."] if said else []
     planned = (
         f"the plan diagnosed {found['planned']:.3g}"
         if found.get("planned") is not None
@@ -181,6 +289,7 @@ def _realised_power_lines(verdict: dict[str, Any]) -> list[str]:
         "",
         f"Power at the SESOI {found['sesoi']:.3g}: {planned}; "
         f"the standard error of this run ({found['se']:.3g}) gives {found['realised']:.3g}.",
+        *([f"Design power, {said}."] if said else []),
     ]
 
 
@@ -194,10 +303,10 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
     rv_q, rv_qa = found["rv_q"], found["rv_qa"]
     subject = "the association after adjustment" if association else "the exposure coefficient"
     lines = [
-        f"- Robustness value: an unmeasured confounder that explains {_share(rv_q)} of the "
-        f"remaining variance of both the exposure and the outcome would bring {subject} "
+        f"- Robustness value: {_share(rv_q)} of the remaining variance of both the exposure and "
+        f"the outcome brings {subject} "
         + (
-            f"to zero; {_share(rv_qa)} would make it insignificant at the 5% level."
+            f"to zero; {_share(rv_qa)} makes it insignificant at the 5% level."
             if rv_qa > 0
             else f"to zero. {subject[0].upper()}{subject[1:]} is already insignificant at the 5% "
             "level on this fit."
@@ -230,7 +339,15 @@ def _unmeasured_robustness_lines(found: dict[str, Any], association: bool) -> li
         "",
     ]
     if found.get("largest"):
-        lines.append(f"  The measured covariate that moves it most is {found['largest']}.")
+        # the bound is ranked only among the covariates it could be computed for: one without a
+        # bound may move the estimate more, so the sentence never ranks over it
+        missing = [b["covariate"] for b in bounds if "gap" in b]
+        lines.append(
+            f"  Of the covariates with a computed bound, the one that moves it most is "
+            f"{found['largest']}; {', '.join(missing)} has no bound, so this does not rank it."
+            if missing
+            else f"  The measured covariate that moves it most is {found['largest']}."
+        )
     return lines
 
 
@@ -241,9 +358,9 @@ def _unmeasured_benchmark_lines(found: dict[str, Any]) -> list[str]:
         return []
     largest = found["largest"]
     return [
-        f"- Strongest measured covariate: an unmeasured confounder would need a risk ratio of "
-        f"{fmt(largest['evalue'])} with both the exposure and the outcome to move the estimate as "
-        f"far as leaving out {largest['covariate']} does.",
+        f"- Strongest measured covariate: {largest['covariate']}; leaving it out moves the "
+        f"estimate as much as a confounder of risk ratio {fmt(largest['evalue'])} with both the "
+        "exposure and the outcome.",
     ]
 
 
@@ -264,7 +381,7 @@ def _confounding_sensitivity_lines(
     ]
     found = verdict.get("identification")
     if found:
-        lines.append(f"- Identification: {found['reason']}.")
+        lines.append(f"- Identification: {str(found['reason']).rstrip().rstrip('.')}.")
     if block["status"] != "computed":
         reasons = {fmt(block[k].get("reason")) for k in ("robustness", "benchmark_evalue")}
         return lines + [f"- Not computed: {'; '.join(sorted(reasons))}."]
@@ -284,17 +401,17 @@ def _not_fresh_lines(verdict: dict[str, Any]) -> list[str]:
     if label.get("earlier_runs"):
         lines.append(
             f"Not fresh: {fmt(label['earlier_runs'])} earlier run(s) on this dataset file already "
-            "saw the result of this claim, so this run is not an independent test of it."
+            "saw the result of this claim."
         )
     elif label.get("seen_runs"):
         lines.append(
             f"Second look: {fmt(label['seen_runs'])} earlier run(s) on this dataset file already "
-            "saw these rows for another question, so this run is not a fresh test of them."
+            "saw these rows for another question."
         )
     if label.get("unreadable_run_ids"):
         lines.append(
             "Earlier run(s) on this dataset file unsealed results whose claims could not be read "
-            f"({fmt(label['unreadable_run_ids'])}), so this claim may not be fresh."
+            f"({fmt(label['unreadable_run_ids'])})."
         )
     return lines
 
@@ -445,11 +562,9 @@ def _range_tried(e: dict[str, Any]) -> str:
         f"{fmt(max(values))}, a spread of {fmt(moved / e['sesoi'])} of the margin "
         f"{fmt(e['sesoi'])}. "
         + (
-            f"The shift moves {SHIFTED_WHO}, so it moves the contrast itself; it does not rule "
-            "out a larger shift or other mechanisms"
+            f"The shift moves {SHIFTED_WHO}; larger shifts and other mechanisms were not tried"
             if e.get("shift") == "by_exposure"
-            else "Only the imputed outcome is shifted, so this check moves a slope little unless "
-            "missingness is linked to the exposure; it does not rule out other mechanisms"
+            else "Only the imputed outcome is shifted; other mechanisms were not tried"
         )
     )
 
@@ -551,6 +666,74 @@ def _sensitivity_entry_lines(e: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _limit_lines(bundle: EvidenceBundle, plan: AnalysisPlan, lang: str = "en") -> list[str]:
+    """What the plan and the grade record as limits of each main result, said as they were
+    recorded: the timing left unconfirmed, the empty adjustment set with its reason, a missing
+    smallest effect that matters, the power and exploratory reason, the dag's limits, the rows a
+    complete-case rule leaves out, and the notes of the grade (the data's own limits). A part with
+    nothing recorded prints nothing."""
+    mains = {v["hypothesis_id"] for v in bundle.verdicts}
+    lines: list[str] = []
+    for h in plan.hypotheses:
+        hid = h["id"]
+        if hid not in mains:
+            continue
+        entry = plan.robustness.get(hid) or {}
+        found: list[str] = []
+        if entry.get("timing_unconfirmed"):
+            found.append(
+                f"timing not confirmed for {fmt(entry['timing_unconfirmed'])}: the order of "
+                "these columns with the exposure is the plan's default, not the researcher's"
+            )
+        if entry.get("timing_cannot_tell"):
+            found.append(
+                f"the researcher could not place {fmt(list(entry['timing_cannot_tell']))} in time"
+            )
+        program = h.get("program") or {}
+        if not program.get("covariates"):
+            why = "; ".join(h.get("covariate_notes") or []) or "the plan records no reason"
+            found.append(f"the adjustment set is empty: {why}")
+        rule = h.get("decision_rule") or {}
+        if rule.get("sesoi") is None:
+            found.append("no smallest effect that matters was set before the lock")
+        if h.get("label") == "exploratory" and h.get("label_reason"):
+            found.append(f"labelled exploratory: {h['label_reason']}")
+        found += [
+            str(limit.get("text") or limit)
+            for limit in (h.get("dag") or {}).get("limitations") or []
+        ]
+        if str(program.get("missing_data") or "complete_case") == "complete_case":
+            found.append(say("left_out_complete_case", lang))
+        found += (bundle.grade.get(hid) or {}).get("notes") or []
+        found = list(dict.fromkeys(found))
+        if found:
+            lines += [f"### {hid}", ""] + [f"- {text}" for text in found] + [""]
+    return [say("r_limits", lang), "", *lines] if lines else []
+
+
+def _attempted_sensitivity(bundle: EvidenceBundle, lang: str) -> str:
+    """The sensitivity checks the search tried on the exploration rows and how they ended, so a
+    check that failed or computed nothing is stated and never missing; empty when none was tried."""
+    tree = bundle.research_tree
+    nodes = [
+        n
+        for n in (tree.nodes if tree is not None else [])
+        if n.stage == "robust" or n.kind == "robustness"
+    ]
+    if not nodes:
+        return ""
+    failed = [n for n in nodes if n.status == "buggy"]
+    reasons = Counter(n.reason_code or n.error or "unknown" for n in failed)
+    return say(
+        "r_robust_attempted",
+        lang,
+        n=fmt(len(nodes)),
+        failed=fmt(len(failed)),
+        reasons="; ".join(f"{why} x{count}" for why, count in sorted(reasons.items())) or "-",
+        empty=fmt(sum(1 for n in nodes if n.status != "buggy" and n.estimate is None)),
+    )
+
+
 def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
     lines = [say("r_robustness", lang), ""]
     entries = bundle.robustness
@@ -571,7 +754,11 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
         )
     else:
         lines.append("No robustness forks or replications ran.")
+    if attempted := _attempted_sensitivity(bundle, lang):
+        lines += ["", attempted]
     lines.append("")
+    for e in (e for e in entries if e.get("kind") == "negative_control_gap" and not e["variable"]):
+        lines.append(f"- Negative control for {e['hypothesis_id']}: none run; {fmt(e['reason'])}.")
     for e in (e for e in entries if e.get("kind") == "negative_control"):
         if e.get("estimate") is None:
             lines.append(
@@ -596,9 +783,8 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
         lines.append(
             f"- Confounding E-value for {e['hypothesis_id']}: {fmt(e['point'])} for the estimate, "
             f"{fmt(e['interval'])} for the interval limit nearest zero. Contrast: "
-            f"{fmt(e.get('contrast'))} ({scale}). An unmeasured confounder would "
-            "need a risk ratio at least this large with both the exposure and the outcome, "
-            "beyond the measured covariates, to explain the estimate away."
+            f"{fmt(e.get('contrast'))} ({scale}). The risk ratio is the one with both the "
+            "exposure and the outcome, beyond the measured covariates."
         )
     lines += [
         f"- No confounding E-value for {e['hypothesis_id']}: {fmt(e['reason'])}."
@@ -638,7 +824,7 @@ def _robustness_lines(bundle: EvidenceBundle, lang: str = "en") -> list[str]:
     for e in (e for e in entries if e.get("kind") == "post_hoc"):
         if e.get("analysis") == "rival":
             lines.append(
-                f"- Post hoc (not part of the plan): {e['hypothesis_id']}, rival "
+                f"- Rival test named in the locked plan: {e['hypothesis_id']}, rival "
                 f"{name_of(e['rival'])}: {finding(e)}"
             )
             continue
@@ -732,10 +918,8 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
         )
     if later := found.get("outcome_side"):
         lines.append(
-            "Not tested, and never used to adjust a candidate, because the dictionary or the "
-            "timeline places them at or after the outcome, so each may be a consequence of it: "
-            + ", ".join(later)
-            + "."
+            "Not tested, and never used to adjust a candidate: the dictionary or the "
+            "timeline places them at or after the outcome: " + ", ".join(later) + "."
         )
     shown = found.get("candidates") or []
     lines += ["Screen candidates:" if shown else "Screen candidates: none."]
@@ -750,9 +934,7 @@ def _screen_lines(bundle: EvidenceBundle) -> list[str]:
         if weak := c.get("attenuated"):
             lines.append(
                 f"  Adjusting also for {', '.join(weak['columns'])} took the estimate from "
-                f"{fmt(weak['before'])} to {fmt(weak['after'])} on the same {fmt(weak['n'])} rows. "
-                "Such a column may be a common cause or a step on the way, so the tests of the "
-                "tier adjusted for it too."
+                f"{fmt(weak['before'])} to {fmt(weak['after'])} on the same {fmt(weak['n'])} rows."
             )
     return [*lines, ""]
 
@@ -763,7 +945,18 @@ def _candidate_lines(bundle: EvidenceBundle) -> list[str]:
     ledger = bundle.tried_ledger
     if not ledger:
         screened = any(d.get("kind") == "exposure_screen" for d in bundle.diagnostics)
-        lines += ["No subgroup procedure was tried." if screened else "Nothing was tried.", ""]
+        tree = bundle.research_tree
+        directions = (tree.counts.get("tried", 0) if tree is not None else 0) or 0
+        if screened:
+            none = "No subgroup procedure was tried."
+        elif directions:
+            none = (
+                "No subgroup procedure was tried after the unseal; the "
+                f"{directions} directions of the search are under the search section."
+            )
+        else:
+            none = "Nothing was tried."
+        lines += [none, ""]
     else:
         lines += [
             "Every procedure tried after the unseal, with its signal (the largest |z| of an "
@@ -910,20 +1103,27 @@ def _method_lines(bundle: EvidenceBundle) -> list[str]:
     if clustered:
         lines += [
             "",
-            "Clustered means the table holds several rows of one unit. Those rows are not "
-            "independent, so treating them as independent would make the interval too narrow.",
+            "Clustered means the table holds several rows of one unit.",
         ]
     return ["## Standard errors", "", *lines, ""] if lines else []
 
 
-def _prior_knowledge_step(plan: AnalysisPlan, lang: str = "en") -> str:
-    """The recorded answer to what the researcher had already seen of the data, in one line."""
+def _prior_knowledge_step(plan: AnalysisPlan, records: Any = (), lang: str = "en") -> str:
+    """The recorded answer to what the researcher had already seen of the data, in one line; a
+    declaration made after the lock counts."""
     prior = (plan.hypotheses[0].get("prior_knowledge") if plan.hypotheses else None) or {}
+    prior = declared_prior(prior, records)
     status = prior.get("status")
+    asked_not = any(
+        g.get("kind") == "question_not_asked" and g.get("field") == "prior_knowledge"
+        for g in plan.open_gaps
+    )
     if status == "recorded":
         what = say("r_prior_recorded", lang)
     elif status == "none_seen":
         what = say("r_prior_none_seen", lang)
+    elif asked_not:
+        what = say("r_prior_not_asked", lang)
     else:
         what = say("r_prior_not_recorded", lang)
     return say("r_prior_step", lang, what=what)
@@ -942,12 +1142,16 @@ def _main_rows(bundle: EvidenceBundle) -> int | None:
 
 
 def _split_step(
-    split: dict[str, Any] | None, lang: str = "en", main_rows: int | None = None
+    split: dict[str, Any] | None,
+    lang: str = "en",
+    main_rows: int | None = None,
+    computed: bool = True,
 ) -> str | None:
     """The split of the rows into the part used now and the rows kept back, with the counts the
     dataset stage recorded; none when the snapshot recorded no parts. ``main_rows`` is the rows
     the main analysis used: when the plan left rows of the part out, the line says so instead of
-    counting them as used."""
+    counting them as used. When no planned result was computed (``computed`` false) no planned
+    analysis used the confirmation rows, and the line says they are held."""
     parts = (split or {}).get("parts")
     if not split or not parts:
         return None
@@ -956,12 +1160,44 @@ def _split_step(
         say("r_split_by_unit", lang, unit=unit) if split.get("method") == "by_unit" and unit else ""
     )
     used, kept = parts.get("confirmation", 0), parts.get("reserve", 0)
+    if not computed:
+        return say(
+            "r_split_held",
+            lang,
+            by_unit=by_unit,
+            explored=fmt(parts.get("exploration", 0)),
+            held=fmt(used),
+        )
     left_out = main_rows is not None and main_rows < used
     if not kept:
         key = "r_split_all_left_out" if left_out else "r_split_all"
-        return say(key, lang, used=fmt(used), main=fmt(main_rows))
+        if key == "r_split_all" and parts.get("exploration"):
+            key = "r_split_all_explored"  # the table's other rows were not in the analyses
+        explored = fmt(parts.get("exploration", 0))
+        return say(key, lang, used=fmt(used), main=fmt(main_rows), explored=explored)
     key = "r_split_left_out" if left_out else "r_split"
     return say(key, lang, by_unit=by_unit, used=fmt(used), kept=fmt(kept), main=fmt(main_rows))
+
+
+#: The correction names a plan can record, as printed.
+_CORRECTIONS = {
+    "holm": "Holm",
+    "bonferroni": "Bonferroni",
+    "bh": "Benjamini-Hochberg",
+    "fdr_bh": "Benjamini-Hochberg",
+    "benjamini-hochberg": "Benjamini-Hochberg",
+}
+
+
+def _family_line(plan: AnalysisPlan, family: int, lang: str) -> str:
+    """The step line of the correction across a family: the correction the plan records."""
+    recorded = str(plan.family_structure.get("secondary_correction") or "not recorded")
+    return say(
+        "r_road_family",
+        lang,
+        family=fmt(family),
+        correction=_CORRECTIONS.get(recorded.lower(), recorded),
+    )
 
 
 def _road_lines(
@@ -975,24 +1211,34 @@ def _road_lines(
     absence changes how the result reads."""
     lines = [say("r_road_head", lang), ""]
     if "analysis-lock" in bundle.pinned:
-        lines.append(say("r_road_locked", lang))
-    lines.append(_prior_knowledge_step(plan, lang))
+        # a lock pin says when this run's plan was fixed, not that no earlier run saw the rows
+        seen = any(v.get("not_fresh") for v in bundle.verdicts)
+        lines.append(say("r_road_locked_seen" if seen else "r_road_locked", lang))
+    lines.append(_prior_knowledge_step(plan, bundle.decisions, lang))
     if bundle.ended_blind:
         # nothing was computed, so no line may say a result was computed or a hypothesis tested
         lines.append(say("r_road_blind_end", lang))
-    elif plan.hypotheses and all(
-        (h.get("split_choice") or {}).get("kind") == "exploratory_all" for h in plan.hypotheses
+    elif (
+        plan.hypotheses
+        and all(
+            (h.get("split_choice") or {}).get("kind") == "exploratory_all" for h in plan.hypotheses
+        )
+        and (rows := _main_rows(bundle)) is not None
     ):
-        lines.append(say("r_road_exploratory_all", lang))
+        # the rows are those the executed program used, not the rows the choice names
+        lines.append(say("r_road_exploratory_all", lang, rows=fmt(rows)))
+    elif not bundle.confirmatory_results:
+        lines.append(say("r_road_no_confirmatory", lang))
     else:
         lines.append(say("r_road_blind", lang))
-    if step := _split_step(split, lang, _main_rows(bundle)):
+    computed = bool(bundle.confirmatory_results)
+    if step := _split_step(split, lang, _main_rows(bundle), computed):
         lines.append(step)
     family = len(plan.family_structure.get("order") or [])
-    if bundle.ended_blind:
-        pass  # no hypothesis was tested, so no line on the correction across a family
+    if not computed:
+        pass  # no planned hypothesis was tested, so no line on the correction across a family
     elif family > 1:
-        lines.append(say("r_road_family", lang, family=fmt(family)))
+        lines.append(_family_line(plan, family, lang))
     else:
         lines.append(say("r_road_single", lang))
     if checked := _validations(bundle):
@@ -1139,7 +1385,8 @@ _INTERPRETATION_NOTE = (
 
 
 def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
-    """``text`` with each mark replaced by its value and unit; a mark with no value stays."""
+    """``text`` with each mark replaced by its value and unit; a mark with no value stays. A
+    source or general-knowledge mark the agent wrote reads as the researcher sees it elsewhere."""
 
     def value(match: re.Match[str]) -> str:
         fact = facts.get(match.group(1))
@@ -1148,7 +1395,12 @@ def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
         unit = str(fact.get("unit") or "")
         return f"{fmt(fact.get('value'))}{f' {unit}' if unit else ''}"
 
-    return _MARK.sub(value, text)
+    return _MARK.sub(value, show_marks(text))
+
+
+def _case(text: str) -> str:
+    """A case the agent wrote, without its own leading "If", which the line already says."""
+    return re.sub(r"^\s*if\s+", "", text, flags=re.IGNORECASE)
 
 
 def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> list[str]:
@@ -1174,7 +1426,8 @@ def _interpretation_lines(interpretation: dict[str, Any] | None, hid: str) -> li
             made_by = str(a["made_by"]).replace("_", " ")
             out.append(f"- {say(a['assumption'])} (assumed by: {made_by}){refs(a)}")
             out += [
-                f"  - If {say(x['case'])}: {say(x['reading'])}{refs(x)}" for x in a["alternatives"]
+                f"  - If {_case(say(x['case']))}: {say(x['reading'])}{refs(x)}"
+                for x in a["alternatives"]
             ]
             out.append(f"  - What would settle it: {say(a['settles'])}")
         out.append("")
@@ -1237,6 +1490,42 @@ def _no_reading_lines(interpretation: dict[str, Any] | None) -> list[str]:
     return out
 
 
+def _evidence_lines(bundle: EvidenceBundle, plan: AnalysisPlan, language: str) -> list[str]:
+    """The evidence state of every hypothesis of the plan as a fact label: the state, the cause
+    code and the facts of the cause."""
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    verdicts = {v["experiment_id"]: v for v in bundle.verdicts}
+    lines = [say("r_evidence", language), ""]
+    for h in plan.hypotheses:
+        eid = h["program"]["experiment_id"]
+        found = evidence_of(verdicts.get(eid), results.get(eid), eid)
+        cause = found["cause"]
+        facts = "".join(f"; {key}: {fmt(value)}" for key, value in cause["facts"].items())
+        lines.append(
+            say(
+                "r_evidence_line",
+                language,
+                hid=h["id"],
+                state=say(f"evidence_{found['state']}", language),
+                code=cause["code"],
+                facts=facts,
+            )
+        )
+    return [*lines, ""]
+
+
+def _answer_lines(interpretation: dict[str, Any] | None, language: str) -> list[str]:
+    """Each reading's short answer, at the top of the record: what was learned comes before how
+    it was checked and what it lacks."""
+    facts = {f["key"]: f for f in (interpretation or {}).get("facts") or []}
+    out = [
+        f"- {r['hypothesis_id']}: {_resolved(r['answer']['text'], facts)}"
+        for r in (interpretation or {}).get("readings") or []
+        if r.get("answer")
+    ]
+    return [say("r_answer", language), "", *out, ""] if out else []
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1259,6 +1548,7 @@ def results_md(
         say("r_bundle_line", language, id=bundle.id, version=bundle.version),
         "",
     ]
+    out += _answer_lines(bundle.interpretation, language)
     out += _road_lines(bundle, plan, split, language)
     out += _tree_lines(bundle, language)
     out += _method_lines(bundle)
@@ -1270,16 +1560,22 @@ def results_md(
             results.get(verdict["experiment_id"]) or {},
             bundle.grade[verdict["hypothesis_id"]],
             plan_items.get(verdict["hypothesis_id"]) or {},
-            _adjustment_lines(
-                plan_items.get(verdict["hypothesis_id"]) or {},
-                results.get(verdict["experiment_id"]) or {},
-                plan,
-                bundle,
-            ),
+            [
+                *_adjustment_lines(
+                    plan_items.get(verdict["hypothesis_id"]) or {},
+                    results.get(verdict["experiment_id"]) or {},
+                    plan,
+                    bundle,
+                ),
+                *_margin_lines(bundle, verdict["hypothesis_id"]),
+            ],
         )
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
     out += _no_reading_lines(bundle.interpretation)
+    out += _computed_lines(bundle, plan)
+    out += _evidence_lines(bundle, plan, language)
     out += _robustness_lines(bundle, language)
+    out += _limit_lines(bundle, plan, language)
     out += [say("r_deviations", language), ""]
     out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or [
         say("r_none_recorded", language)

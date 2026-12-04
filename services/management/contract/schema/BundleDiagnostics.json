@@ -1,4 +1,125 @@
 {
+  "$defs": {
+    "BundleError": {
+      "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; a search bundle that lacks a hook adds the hook's name from the closed list of\nfour; the text of the exception leaves only after the runner dropped every number and quoted\nliteral from it, so a value of the data cannot ride on it.",
+      "properties": {
+        "hook": {
+          "anyOf": [
+            {
+              "enum": [
+                "fit_outcome",
+                "predict_outcome",
+                "fit_exposure",
+                "predict_exposure"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hook"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "module": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,60}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Module"
+        },
+        "phase": {
+          "enum": [
+            "load",
+            "import",
+            "analyze",
+            "control"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "Error",
+            "BadOutput",
+            "undeclared_column",
+            "ArithmeticError",
+            "AssertionError",
+            "AttributeError",
+            "ConnectionError",
+            "FileNotFoundError",
+            "FloatingPointError",
+            "ImportError",
+            "IndentationError",
+            "IndexError",
+            "KeyError",
+            "LinAlgError",
+            "LookupError",
+            "MemoryError",
+            "MissingDataError",
+            "ModuleNotFoundError",
+            "NameError",
+            "NotImplementedError",
+            "OSError",
+            "OverflowError",
+            "PatsyError",
+            "PerfectSeparationError",
+            "PermissionError",
+            "RecursionError",
+            "RuntimeError",
+            "StopIteration",
+            "SyntaxError",
+            "SystemExit",
+            "TimeoutError",
+            "TypeError",
+            "UnboundLocalError",
+            "ValueError",
+            "ZeroDivisionError"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase"
+      ],
+      "title": "BundleError",
+      "type": "object"
+    }
+  },
   "$id": "urn:research-contract:BundleDiagnostics",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "What the harness measured on the held-out folds of a search bundle. The harness computes\nevery field from the predictions the bundle's hooks gave; the bundle reports no score. A field\nthe bundle's hooks could not give is none.",
@@ -20,6 +141,17 @@
       "default": null,
       "title": "Exposure Cv Loss"
     },
+    "fold_error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundleError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "fold_failures": {
       "minimum": 0,
       "title": "Fold Failures",
@@ -35,7 +167,8 @@
         "enum": [
           "no_exposure",
           "exposure_not_binary",
-          "no_covariate"
+          "no_covariate",
+          "exposure_not_numeric"
         ],
         "type": "string"
       },
@@ -89,6 +222,49 @@
       ],
       "default": null,
       "title": "Smd Max"
+    },
+    "status": {
+      "additionalProperties": {
+        "enum": [
+          "computed",
+          "not_applicable",
+          "not_computed",
+          "failed",
+          "indeterminate"
+        ],
+        "type": "string"
+      },
+      "default": {},
+      "propertyNames": {
+        "enum": [
+          "exposure_cv_loss",
+          "overlap_outside_share",
+          "smd_max"
+        ]
+      },
+      "title": "Status",
+      "type": "object"
+    },
+    "status_reason": {
+      "additionalProperties": {
+        "enum": [
+          "no_fold_scored",
+          "exposure_levels",
+          "non_finite",
+          "too_few_rows"
+        ],
+        "type": "string"
+      },
+      "default": {},
+      "propertyNames": {
+        "enum": [
+          "exposure_cv_loss",
+          "overlap_outside_share",
+          "smd_max"
+        ]
+      },
+      "title": "Status Reason",
+      "type": "object"
     }
   },
   "required": [

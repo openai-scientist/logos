@@ -6,7 +6,12 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import HYPOTHESIS_HYPOTHESES, PLATFORM_DATASET, PLATFORM_EXPERIMENT_RESULT
+from logos_contract import (
+    HYPOTHESIS_HYPOTHESES,
+    PLATFORM_DATASET,
+    PLATFORM_EXPERIMENT_RESULT,
+    OutputDecl,
+)
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
@@ -325,6 +330,65 @@ async def test_a_limit_a_stage_stated_reaches_the_manifest_and_the_report(
             assert held_value in report
 
 
+@pytest.mark.asyncio
+async def test_a_later_round_with_no_result_package_leaves_the_last_delivered_package_and_says_so(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/research-package"
+        first_design = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        first = await add_stage(harness, run["id"], "execution", "execution")
+        delivered = [
+            await add_artifact(
+                harness,
+                run["id"],
+                stage,
+                name,
+                blob(body),
+                version=1,
+                schema_id=schema,
+            )
+            for stage, name, body, schema in (
+                (first_design, "plan.json", PLAN, PLAN_SCHEMA),
+                (first, "bundle.json", BUNDLE, BUNDLE_SCHEMA),
+                (first, "result.json", RESULT_PACKAGE, PLATFORM_EXPERIMENT_RESULT),
+            )
+        ]
+        # a send-back supersedes both stages, and the round it starts ends with no result package
+        later_design = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        later = await add_stage(harness, run["id"], "execution", "execution")
+        for stage, name, body, schema in (
+            (later_design, "plan.json", {**PLAN, "round": 3}, PLAN_SCHEMA),
+            (later, "bundle.json", {**BUNDLE, "round": 3}, BUNDLE_SCHEMA),
+        ):
+            await add_artifact(
+                harness, run["id"], stage, name, blob(body), version=1, schema_id=schema
+            )
+        async with harness.factory() as db:
+            for stage_id, status, iteration in (
+                (first_design, "SUPERSEDED", 2),
+                (first, "SUPERSEDED", 2),
+                (later_design, "ACCEPTED", 3),
+                (later, "ACCEPTED", 3),
+            ):
+                row = await db.get(StageRun, stage_id)
+                row.status, row.iteration = status, iteration
+            await db.commit()
+
+        package = (await client.get(base)).json()["data"]
+
+        async with harness.factory() as db:
+            held = {
+                a.sha256
+                for a in await db.scalars(select(RunArtifact).where(RunArtifact.id.in_(delivered)))
+            }
+        assert {f["sha256"] for f in package["files"]} == held
+        assert [x["item"] for x in package["stated_limits"]] == ["later_rounds_without_package"]
+
+
 # --- a run that ends at Execution, and a manuscript asked for afterwards ----------------------
 
 PLAN_SCHEMA = "experiment_design.plan/v1"
@@ -335,8 +399,16 @@ FLOW_ENGINES = {
     for key in (*RESEARCH, "writing")
 }
 FLOW_PIPELINES = {
-    "research": [{"stage_key": key, "engine": key} for key in RESEARCH],
-    "dataset_first": [{"stage_key": key, "engine": key} for key in (*RESEARCH, "writing")],
+    "research": [
+        {"stage_key": key, "engine": key}
+        | ({"loop_back_to": ["hypothesis", "experiment_design"]} if key == "execution" else {})
+        for key in RESEARCH
+    ],
+    "dataset_first": [
+        {"stage_key": key, "engine": key}
+        | ({"loop_back_to": ["hypothesis", "experiment_design"]} if key == "execution" else {})
+        for key in (*RESEARCH, "writing")
+    ],
     "manuscript": [{"stage_key": "writing", "engine": "writing"}],
 }
 
@@ -370,6 +442,15 @@ def _flow_fakes(harness):
     fakes["experiment_design"].primary_content = blob(PLAN)
     fakes["execution"].primary_content = blob(BUNDLE)
     fakes["execution"].extra_artifacts = [(PLATFORM_EXPERIMENT_RESULT, blob({"results": []}))]
+    execution = fakes["execution"].capabilities
+    fakes["execution"].capabilities = execution.model_copy(
+        update={
+            "output_schemas": [
+                *execution.output_schemas,
+                OutputDecl(schema=PLATFORM_EXPERIMENT_RESULT),
+            ]
+        }
+    )
     return fakes
 
 
@@ -382,7 +463,7 @@ class Flow:
     def url(self, run_id, tail=""):
         return f"{PROJECTS}/{self.projects[run_id]}/runs/{run_id}{tail}"
 
-    async def start(self, pipeline):
+    async def start(self, pipeline, mode=None):
         """A run of `pipeline` in a project of its own, so no other run shapes its inputs."""
         project = await create_project(self.client, self.session)
         version = (await upload_dataset(self.client, self.session, project["id"])).json()["data"][
@@ -397,6 +478,7 @@ class Flow:
                 "dataset_version_id": version["id"],
                 "problem": "Does study time affect exam performance?",
                 "intent": {"kind": "test", "text": "Check whether study time explains scores"},
+                **({"interaction_mode": mode} if mode else {}),
             },
             headers=self.headers,
         )
@@ -434,7 +516,7 @@ class Flow:
                 .limit(1)
             )
 
-    async def finish(self, run_id, key):
+    async def finish(self, run_id, key, *, accept=True):
         row = await self.newest(run_id, key)
         stage_url = self.url(run_id, f"/stages/{row.id}")
         await self.fakes[key].open_review_gate(row.engine_run_id)
@@ -444,6 +526,8 @@ class Flow:
             f"{stage_url}/gates/{gate}", json={"action": "approve"}, headers=self.headers
         )
         assert approved.status_code == 200, approved.text
+        if not accept:
+            return
         body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
         accepted = await self.client.post(f"{stage_url}/accept", json=body, headers=self.headers)
         assert accepted.status_code == 200, accepted.text
@@ -525,9 +609,16 @@ async def test_a_research_run_completes_at_execution_and_a_manuscript_reads_its_
     assert download.status_code == 200 and json.loads(download.content) == BUNDLE
     assert (await flow.newest(manuscript, "writing")).status == "RUNNING"
     async with flow.harness.factory() as db:
+        # the package's files are copied onto the run itself; a stage's own inputs (the project
+        # view the Platform builds for it) belong to that stage
         copies = list(
-            await db.scalars(select(RunArtifact).where(RunArtifact.run_id == UUID(manuscript)))
+            await db.scalars(
+                select(RunArtifact).where(
+                    RunArtifact.run_id == UUID(manuscript), RunArtifact.stage_run_id.is_(None)
+                )
+            )
         )
+        assert copies
         assert {c.artifact_metadata["package_hash"] for c in copies} == {package_hash}
         assert {c.artifact_metadata["source_run_id"] for c in copies} == {source}
 
@@ -540,6 +631,155 @@ async def test_a_research_run_completes_at_execution_and_a_manuscript_reads_its_
     assert again.json()["data"]["run_id"] != manuscript
     assert await flow.run_status(source) == "completed"
     assert await flow.package(source) == package_hash
+
+
+async def handoff_stops(flow, run_id):
+    events = (await flow.client.get(flow.url(run_id, "/events"))).json()["data"]
+    return [
+        e["payload"]
+        for e in events
+        if e["type"] == "attention.required"
+        and e["payload"].get("reason") == "next_stage_input_missing"
+    ]
+
+
+async def test_a_research_run_that_ends_without_a_result_package_says_so_and_can_still_be_accepted(
+    flow,
+):
+    handed = await flow.start("research")
+    await flow.through_execution(handed)
+    assert await handoff_stops(flow, handed) == []  # positive control: a package was made
+
+    flow.fakes["execution"].extra_artifacts = []
+    bare = await flow.start("research")
+    await flow.through_execution(bare)  # accepting still works
+    stops = await handoff_stops(flow, bare)
+    assert [s["missing"] for s in stops] == [[PLATFORM_EXPERIMENT_RESULT]]
+    assert "target_stage_key" not in stops[0]
+    assert await flow.run_status(bare) == "completed"
+    # the run read says what was learned; a run with a package has no such card (positive control)
+    assert (await flow.client.get(flow.url(handed))).json()["data"]["outcome"] is None
+    shown = (await flow.client.get(flow.url(bare))).json()["data"]
+    learned = shown["outcome"]["learned"]
+    assert shown["case"]["problem"]["text"] in learned[0]
+    assert any("hours" in line and "score" in line for line in learned[1:])
+    assert shown["outcome"]["stopped"] and shown["outcome"]["next_step"]
+
+    # an explore round whose researcher chose findings: they go back to the design stage
+    chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
+    flow.fakes["execution"].primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    explored = await flow.start("research")
+    await flow.through_execution(explored)
+    (stop,) = await handoff_stops(flow, explored)
+    assert stop["target_stage_key"] == "experiment_design"
+    assert stop["repair"] is None
+
+
+# a run that goes on to writing stops the same way: the writing stage takes no explore round
+@pytest.mark.parametrize("pipeline", ["research", "dataset_first"])
+async def test_an_auto_run_that_explored_stops_at_the_design_stage_for_the_researcher(
+    flow, pipeline
+):
+    chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
+    execution = flow.fakes["execution"]
+    execution.extra_artifacts = []
+    execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    run = await flow.start(pipeline, mode="auto")
+    for key in RESEARCH:
+        row = await flow.newest(run, key)
+        await flow.fakes[key].open_review_gate(row.engine_run_id)  # auto: publishes at once
+        if key != "execution":
+            body = {"selection": {"hypothesis_ids": ["H1"]}} if key == "hypothesis" else {}
+            accepted = await flow.client.post(
+                flow.url(run, f"/stages/{row.id}/accept"), json=body, headers=flow.headers
+            )
+            assert accepted.status_code == 200, accepted.text
+
+    events = (await flow.client.get(flow.url(run, "/events"))).json()["data"]
+    (stop,) = await handoff_stops(flow, run)
+    assert stop["target_stage_key"] == "experiment_design"
+    assert await flow.run_status(run) != "completed"
+    ended = [
+        e
+        for e in events
+        if e["type"] == "decision.recorded" and e["payload"].get("action") == "end"
+    ]
+    assert ended == []
+
+    sender = await flow.newest(run, "execution")
+    sent = await flow.client.post(
+        flow.url(run, f"/stages/{sender.id}/send-back"),
+        json={"target_stage_key": "experiment_design", "note": "lock it", "artifact_ids": []},
+        headers=flow.headers,
+    )
+    assert sent.status_code == 200, sent.text
+    design = await flow.newest(run, "experiment_design")
+    assert design.config_snapshot["inputs"]["chosen_findings"] == [chosen]
+    assert await flow.run_status(run) not in {"completed", "failed"}
+
+
+@pytest.mark.parametrize("broken", ["dataset", "hypothesis", "experiment_design", "execution"])
+async def test_a_failure_at_any_research_stage_still_tells_the_researcher_where_they_stand(
+    flow, broken
+):
+    run = await flow.start("research")
+    for key in RESEARCH[: RESEARCH.index(broken)]:
+        await flow.finish(run, key)
+    row = await flow.newest(run, broken)
+    await flow.fakes[broken].fail(row.engine_run_id, "ENGINE_BROKE", "the engine broke")
+
+    shown = (await flow.client.get(flow.url(run))).json()["data"]
+    assert shown["status"] == "failed"
+    outcome = shown["outcome"]
+    assert shown["case"]["problem"]["text"] in outcome["learned"][0]
+    assert outcome["stopped"] and outcome["next_step"]
+    # what the finished design would compare is kept once it exists
+    planned = any("hours" in line and "score" in line for line in outcome["learned"][1:])
+    assert planned == (broken == "execution")
+
+
+async def test_a_send_back_after_a_confirm_round_goes_on_with_the_findings_it_confirmed(flow):
+    chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
+    execution = flow.fakes["execution"]
+    execution.extra_artifacts = []
+    execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    await flow.harness.set_platform(max_iterations=5)
+    run = await flow.start("research")
+    await flow.through_execution(run)  # the explore round: the researcher chose a finding
+
+    async def send_back_to_design():
+        sender = await flow.newest(run, "execution")
+        response = await flow.client.post(
+            flow.url(run, f"/stages/{sender.id}/send-back"),
+            json={"target_stage_key": "experiment_design", "note": "again", "artifact_ids": []},
+            headers=flow.headers,
+        )
+        assert response.status_code == 200, response.text
+        design = await flow.newest(run, "experiment_design")
+        return design.config_snapshot["inputs"]["chosen_findings"]
+
+    assert await send_back_to_design() == [chosen]
+    await flow.finish(run, "experiment_design", accept=False)
+    before = await flow.newest(run, "experiment_design")
+    revision = await flow.client.post(
+        flow.url(run, f"/stages/{before.id}/send-back"),
+        json={
+            "target_stage_key": "experiment_design",
+            "mode": "revise",
+            "note": "Clarify the reason for the adjustment already planned.",
+        },
+        headers=flow.headers,
+    )
+    assert revision.status_code == 200, revision.text
+    after = await flow.newest(run, "experiment_design")
+    assert after.config_snapshot["inputs"]["chosen_findings"] == [chosen]
+
+    await flow.finish(run, "experiment_design")
+    execution.extra_artifacts = [(PLATFORM_EXPERIMENT_RESULT, blob({"results": []}))]
+    execution.primary_content = blob(BUNDLE)  # the confirm round names no finding of its own
+    await flow.finish(run, "execution")
+
+    assert await send_back_to_design() == [chosen]
 
 
 async def test_a_manuscript_asked_on_a_package_that_changed_is_refused(flow):
@@ -857,3 +1097,121 @@ async def test_a_reply_posted_to_selection_marks_a_locked_answer_and_computes_no
     assert await counts() == before
     assert {key: len(fake.requests) for key, fake in flow.fakes.items()} == requests
     assert await flow.run_status(source) == "completed"
+
+
+def _selection(gate: str, experiment_id: str, at: str) -> dict:
+    return {
+        "id": gate,
+        "kind": "answer_selected",
+        "subject": "H1",
+        "value": {"experiment_id": experiment_id, "columns": ["sleep"], "order": "before"},
+        "by": "researcher",
+        "reason": "the order the researcher gave",
+        "answer_ref": gate,
+        "status": "confirmed",
+        "stage": "platform",
+        "at": at,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_last_delivered_package_is_read_under_the_answers_of_its_own_round(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/research-package"
+        first_design = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        first = await add_stage(harness, run["id"], "execution", "execution")
+        for stage, name, body, schema in (
+            (first_design, "plan.json", PLAN, PLAN_SCHEMA),
+            (first, "bundle.json", CONDITIONAL, BUNDLE_SCHEMA),
+            (first, "result.json", RESULT_PACKAGE, PLATFORM_EXPERIMENT_RESULT),
+        ):
+            await add_artifact(
+                harness, run["id"], stage, name, blob(body), version=1, schema_id=schema
+            )
+        # a later round ends with no result package, and the researcher answered again in it
+        later_design = await add_stage(harness, run["id"], "experiment_design", "experiment_design")
+        later = await add_stage(harness, run["id"], "execution", "execution")
+        for stage, name, body, schema in (
+            (later_design, "plan.json", PLAN, PLAN_SCHEMA),
+            (later, "bundle.json", CONDITIONAL, BUNDLE_SCHEMA),
+        ):
+            await add_artifact(
+                harness, run["id"], stage, name, blob(body), version=1, schema_id=schema
+            )
+        async with harness.factory() as db:
+            for stage_id, status, iteration in (
+                (first_design, "SUPERSEDED", 2),
+                (first, "SUPERSEDED", 2),
+                (later_design, "ACCEPTED", 3),
+                (later, "ACCEPTED", 3),
+            ):
+                row = await db.get(StageRun, stage_id)
+                row.status, row.iteration = status, iteration
+            for stage_id, experiment_id, at in (
+                (first, "H1-fork", "2026-01-01T00:00:00+00:00"),
+                (later, "H1-main", "2026-01-02T00:00:00+00:00"),
+            ):
+                gate = f"answer_selected:H1#{experiment_id}"
+                db.add(
+                    StageDecision(
+                        stage_run_id=stage_id,
+                        gate_id=gate,
+                        action="answer_gate",
+                        actor="user",
+                        status="applied",
+                        payload={"answer_selected": _selection(gate, experiment_id, at)},
+                    )
+                )
+            await db.commit()
+
+        package = (await client.get(base)).json()["data"]
+
+        # the package is the one delivered in round 2: only the answer given then is in force
+        found = [
+            d["value"]["experiment_id"]
+            for d in package["decisions"]
+            if d.get("record_kind") == "answer_selected" and d.get("subject") == "H1"
+        ]
+        assert found == ["H1-fork"]
+
+
+@pytest.mark.asyncio
+async def test_a_send_back_carries_findings_when_none_were_sent_and_none_when_they_were_cleared(
+    flow,
+):
+    chosen = {"node_id": "n02", "hypothesis_id": "H1", "line": "H1: the planned analysis"}
+    execution = flow.fakes["execution"]
+    execution.extra_artifacts = []
+    execution.primary_content = blob({**BUNDLE, "chosen_findings": [chosen]})
+    await flow.harness.set_platform(max_iterations=5)  # three send-backs below
+    run = await flow.start("research")
+    await flow.through_execution(run)
+
+    async def send_back_to_design():
+        sender = await flow.newest(run, "execution")
+        response = await flow.client.post(
+            flow.url(run, f"/stages/{sender.id}/send-back"),
+            json={"target_stage_key": "experiment_design", "note": "again", "artifact_ids": []},
+            headers=flow.headers,
+        )
+        assert response.status_code == 200, response.text
+        design = await flow.newest(run, "experiment_design")
+        return design.config_snapshot["inputs"]["chosen_findings"]
+
+    assert await send_back_to_design() == [chosen]
+    await flow.finish(run, "experiment_design")
+    # a round that sent no selection goes on with the findings it confirmed (positive control)
+    execution.extra_artifacts = [(PLATFORM_EXPERIMENT_RESULT, blob({"results": []}))]
+    execution.primary_content = blob(BUNDLE)
+    await flow.finish(run, "execution")
+    assert await send_back_to_design() == [chosen]
+    await flow.finish(run, "experiment_design")
+    # a round whose researcher cleared the selection sent an empty one: nothing is carried
+    execution.primary_content = blob({**BUNDLE, "chosen_findings": []})
+    await flow.finish(run, "execution")
+    assert await send_back_to_design() == []

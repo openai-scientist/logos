@@ -5,6 +5,7 @@ from .agent import (
     AgentObserver,
     AgentResult,
     Call,
+    Compaction,
     Finish,
     Reply,
     Tool,
@@ -20,6 +21,7 @@ from .agent import (
     run_call,
     run_call_blocking,
 )
+from .agent_trace import AgentTrace, build_trace, trace_of
 from .budget import BudgetExhausted, StageCapReached, TokenBudget
 from .context import (
     REVIEW_FINDINGS_FILE,
@@ -48,6 +50,7 @@ from .llm import (
     model_client,
     settle_attempts,
 )
+from .note import NOTE_TOOL, note_tool
 from .provider import (
     ProviderError,
     ProviderMalformed,
@@ -81,6 +84,12 @@ __all__ = [
     "llm_config_from",
     "model_client",
     "settle_attempts",
+    "AgentTrace",
+    "Compaction",
+    "NOTE_TOOL",
+    "build_trace",
+    "note_tool",
+    "trace_of",
     "Finish",
     "Reply",
     "Tool",

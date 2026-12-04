@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from logos_analysis.frame import missing_codes
 from logos_analysis.program import prepare
-from logos_contract.artifacts import DataCard, IndexedExperiment
+from logos_contract.artifacts import DataCard, IndexedExperiment, MissingCodes
 from logos_tables.checks import DataCheck, failing_mask
 from logos_tables.numeric_anomalies import far_from_middle
 
@@ -118,7 +118,14 @@ def _read_as_missing(request: dict[str, Any], program: IndexedExperiment) -> Any
             for r in program.drop_rows
             if r.variable == request["column"] and r.value == float(value)
         ),
-        None,
+        next(
+            (
+                r
+                for r in program.missing_codes
+                if r.variable == request["column"] and float(value) in r.codes
+            ),
+            None,
+        ),
     )
 
 
@@ -136,7 +143,8 @@ def _fork_with_rows(
     """The fork of a code the main program leaves out: the main program on the rows the rule
     leaves in, and the rows it took out. ``rows_added`` counts the rows the fork reads and the
     main program does not; under the minimum cell it is hidden, and so is ``n_used``."""
-    wider = program.model_copy(update={"drop_rows": [r for r in program.drop_rows if r != rule]})
+    field = "missing_codes" if isinstance(rule, MissingCodes) else "drop_rows"
+    wider = program.model_copy(update={field: [r for r in getattr(program, field) if r != rule]})
     unit = unit_column(frame)
     both = [
         prepare(p, card, frame, seed, keep, unit_column=unit, merge_rare_below=merge_rare_below)
@@ -167,6 +175,7 @@ def _fork_with_rows(
         "rows_added": added if shown else f"<{limits.min_cell}",
         "n_used": result["n_used"] if shown else None,
         "estimate": result["estimate"],
+        "se_method": result.get("se_method"),
         "permutation_p": result.get("permutation_p"),
         "fallback": result.get("fallback"),
     }
@@ -229,6 +238,7 @@ def fork_body(
         "rows_left_out": left_out if shown else f"<{limits.min_cell}",
         "n_used": result["n_used"] if shown else None,
         "estimate": result["estimate"],
+        "se_method": result.get("se_method"),
         "permutation_p": result.get("permutation_p"),
         "fallback": result.get("fallback"),
         **(

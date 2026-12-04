@@ -10,18 +10,21 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN, Seal, SplitKind
+from logos_contract import Seal, SplitKind
 from logos_contract.artifacts import (
     DATASET_DATA_CARD,
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     DataCard,
+    ExperimentIndex,
 )
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan
 from sqlalchemy import select
 
 from management.authority.models import AuthorityReceipt
 from management.authority.service import digest_of, record_decision
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
+from management.research import partitions
 from management.research.case import load
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal, RunnerJob
@@ -118,9 +121,12 @@ def reads_confirmation(request: dict[str, Any]) -> bool:
     return False
 
 
-async def plan_chose_every_row(app_state, plan: RunArtifact) -> bool:
-    """Whether the accepted plan records the researcher's choice of every row with no confirmation
-    part, on every hypothesis."""
+async def plan_chose_every_row(db, app_state, stage_run) -> bool:
+    """Whether the analysis plan the stage published records the researcher's choice of every row
+    with no confirmation part, on every hypothesis."""
+    plan = await latest_artifact(db, stage_run, HANDOFF_SCHEMAS[AnalysisPlan])
+    if plan is None:
+        return False
     body = b"".join([chunk async for chunk in app_state.file_store.open(plan.storage_key)])
     try:
         hypotheses = json.loads(body).get("hypotheses")
@@ -194,16 +200,23 @@ async def confirmation_touched(db, app_state, run) -> str | None:
     return None
 
 
-async def seal_confirmatory(db, app_state, run, plan: RunArtifact) -> bool:
+async def seal_confirmatory(db, app_state, run, stage_run) -> bool:
     """Whether the seal about to be written holds a confirmatory part. False when the run already
     unsealed an earlier lock (its confirmation rows were opened, so nothing confirms on them), or
     when the plan records the choice of every row and nothing of the confirmation part was read;
     the accept is refused when the plan records the choice and something was."""
-    if not await plan_chose_every_row(app_state, plan):
+    if not await plan_chose_every_row(db, app_state, stage_run):
         opened = await db.scalar(
             select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
         )
-        return opened is None
+        if opened is not None:
+            return False
+        # the one place a confirmatory seal is decided: not on rows another run already opened
+        if spent := await partitions.spent_part(
+            db, run, snapshot_sha256=load(run).dataset.snapshot_sha256
+        ):
+            raise spent.error()
+        return True
     if reason := await confirmation_touched(db, app_state, run):
         raise APIError(
             409,
@@ -227,7 +240,7 @@ async def plan_explores(db, app_state, stage_run) -> bool:
     """Whether the plan this stage published is an exploration round: it reads the exploration
     rows only and fixes nothing for the confirmation part. A plan with no ``row_mode`` (or any
     other value) is a confirmation plan, so only the word ``explore`` opts out of the lock."""
-    plan = await latest_artifact(db, stage_run, EXPERIMENT_DESIGN_EXP_PLAN)
+    plan = await latest_artifact(db, stage_run, HANDOFF_SCHEMAS[AnalysisPlan])
     if plan is None:
         return False
     body = b"".join([chunk async for chunk in app_state.file_store.open(plan.storage_key)])
@@ -263,7 +276,7 @@ async def write_seal(
         snapshot_sha256=case.dataset.snapshot_sha256,
         card_sha256=case.dataset.card_sha256,
         split_mask_sha256=await _split_digest(db, app_state, run, case.dataset.card_sha256),
-        confirmatory=await seal_confirmatory(db, app_state, run, plan),
+        confirmatory=await seal_confirmatory(db, app_state, run, stage_run),
     )
     receipt = await record_decision(
         db,
@@ -278,6 +291,15 @@ async def write_seal(
     seal.receipt_id = receipt.id
     db.add(seal)
     await db.flush()
+    if seal.confirmatory:
+        await partitions.append(
+            db,
+            run,
+            part=partitions.CONFIRMATION,
+            state="sealed",
+            snapshot_sha256=seal.snapshot_sha256,
+            rows=seal.split_mask_sha256 or partitions.UNKNOWN_ROWS,
+        )
     return seal
 
 
@@ -295,6 +317,36 @@ def to_contract(row: ResearchSeal) -> Seal:
         confirmatory=row.confirmatory,
         created_at=row.created_at.astimezone(UTC) if row.created_at else datetime.now(UTC),
     )
+
+
+async def sealed_outcomes(db, app_state, run) -> list[str]:
+    """The outcomes of the run's locked analysis while its results are sealed: those of the
+    experiment index the newest confirmatory seal fixed, and none once any lock of the run was
+    unsealed. Only the Platform knows this, so a table job is bound to it here."""
+    seal = await latest_seal(db, run)
+    if seal is None or not seal.confirmatory:
+        return []
+    if await db.scalar(
+        select(EnvelopeUnseal.id).where(EnvelopeUnseal.research_run_id == run.id).limit(1)
+    ):
+        return []
+    index = await db.scalar(
+        select(RunArtifact)
+        .where(
+            RunArtifact.run_id == run.id,
+            RunArtifact.schema_id == EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
+            RunArtifact.sha256 == seal.spec_sha256,
+        )
+        .limit(1)
+    )
+    if index is None:
+        return []
+    body = b"".join([chunk async for chunk in app_state.file_store.open(index.storage_key)])
+    try:
+        found = ExperimentIndex.model_validate_json(body)
+    except ValueError:  # pydantic's ValidationError is a ValueError
+        return []
+    return sorted({name for e in found.experiments for name in e.outcome})
 
 
 async def latest_seal(db, run) -> ResearchSeal | None:

@@ -19,10 +19,12 @@ from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.artifacts import carried_from
 from logos_contract.handoff_decisions import ORIGIN_PART
 from logos_engine import Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
     HarnessTool,
+    answer_ref,
     answer_text,
     answered_by,
     bound_workspace,
@@ -46,7 +48,15 @@ from logos_dataset.record import (
 from logos_dataset.tools.common import on
 from logos_dataset.tools.data_source import DATA_SOURCE, typed_words
 from logos_dataset.tools.dictionary import attributes_question, confirm_attributes
-from logos_dataset.workspace import PRIMARY, dictionary_of, put, short_list, sources_of
+from logos_dataset.workspace import (
+    PRIMARY,
+    agent_question,
+    agent_words,
+    dictionary_of,
+    put,
+    short_list,
+    sources_of,
+)
 
 SET_PROVENANCE = ActionType(
     name="dataset.set_provenance", group=ActionGroup.content_judgment, floor=Level.must_ask
@@ -272,6 +282,10 @@ def proposals(ws: Any) -> dict[str, tuple[str, str]]:
     held = ws.get(DATA_SOURCE) or {}
     for part, text in (held.get("fields") or {}).items():
         found[part] = (text, held["sources"][part])
+    if "data_kind" not in found:  # a published source stated in a document makes it published
+        stated = next((p for p in record.PUBLISHED_PARTS if p in found), None)
+        if stated is not None:
+            found["data_kind"] = ("published", found[stated][1])
     return found
 
 
@@ -397,17 +411,18 @@ def _has_part(stored: dict[str, str]) -> bool:
     return any(stored.get(STATE_PREFIX + name) == "confirmed" for name in FIELDS)
 
 
-def _record(ws: Any, stored: dict[str, str]) -> set[str]:
-    """Write the researcher's answer; the same approval confirms the statements about the source
-    the question showed. Returns the attribute statements still not known."""
-    put(ws, "provenance", stored, Actor.user)
+def _record(ws: Any, stored: dict[str, str], **given: Any) -> set[str]:
+    """Write the researcher's answer, given as ``given`` (``Workspace.put``); the same approval
+    confirms the statements about the source the question showed. Returns the attribute
+    statements still not known."""
+    put(ws, "provenance", stored, Actor.user, **given)
     read = ws.get(PROPOSED) or {}
     if read.get("parts"):  # approved with this screen: what code read stays, as what was read
         put(ws, PROPOSED, {**read, "read": read["parts"], "parts": {}, "shown": True}, Actor.code)
     attributes = ws.get("source_attributes")
     # the researcher saw these statements in this question: code asks again only for new wording
     put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": _stamp(attributes)}, Actor.code)
-    return confirm_attributes(ws, attributes)[1] if attributes else set()
+    return confirm_attributes(ws, attributes, **given)[1] if attributes else set()
 
 
 PROVENANCE_ASKED = "provenance_asked"
@@ -430,29 +445,32 @@ def _unshown(ws: Any) -> bool:
     return bool(read.get("parts")) and not read.get("shown")
 
 
-def ask_provenance(ctx: Any, ws: Any) -> None:
+def ask_provenance(ctx: Any, ws: Any, said: str = "") -> bool:
     """Ask where the data came from in the first pass, by code, when the agent did not: the same
     question set_provenance puts, with the same prefill, asked once and uncounted. Only the
     researcher's approval of it as shown records it; a researcher who is away and an agent's
     answer record nothing, and the agent may ask again. Words the researcher typed at it (or at
     any other provenance question) are read into parts by code and shown back on a screen of
-    their own, with the quote of each part; a typed correction there is read again."""
+    their own, with the quote of each part; a typed correction there is read again. Returns whether
+    a question was put to the researcher: a run that asks only what it owes does not put this one,
+    and the stage's decision is recorded so the question counts as met, not as asked."""
     attributes = ws.get("source_attributes")
     stamp = _stamp(attributes)
     asked = ws.get(PROVENANCE_ASKED)
     open_attributes = bool(attributes) and not attributes.get("confirmed")
     if not _unshown(ws):
         if asked and asked.get("attributes") == stamp:
-            return  # asked about these statements already
+            return False  # asked about these statements already
         # a recorded answer is asked again only for statements about the source nobody confirmed
         if ws.get("provenance") is not None and not open_attributes:
-            return
+            return False
     if owed(ctx):
         _decide(ws)
-        return
+        put(ws, PROVENANCE_ASKED, {"asked": False, "attributes": stamp}, Actor.code)
+        return False
     if policy_for(ctx.request).presence is Presence.away:
-        return
-    question, options, answer = _present(ctx, ws)
+        return False
+    question, options, answer = _present(ctx, ws, said)
     put(ws, PROVENANCE_ASKED, {"asked": True, "attributes": stamp}, Actor.code)
     for _ in range(READ_ROUNDS):
         said = (answer.text or "").strip()
@@ -464,10 +482,12 @@ def ask_provenance(ctx: Any, ws: Any) -> None:
             break
         question, options, answer = _present(ctx, ws)
     if answer.by == "researcher" and answer.option_id == PROVENANCE_ACCEPT:
-        _record(ws, _stored(_merged(ws, ProvenanceArgs())))
+        with under_answer(answer.ref("provenance")):
+            _record(ws, _stored(_merged(ws, ProvenanceArgs())), answer=answer)
     elif answer.by == "researcher" and answer.option_id != PROVENANCE_LEAVE:
         why = "a typed answer that states no part of the record is not an approval of it"
         ctx.assume(question, [o.label for o in options], options[1].label, why)
+    return True
 
 
 def _decide(ws: Any) -> None:
@@ -485,28 +505,44 @@ def _decide(ws: Any) -> None:
             else (stored[name] if stored.get(STATE_PREFIX + name) == "confirmed" else NOT_STATED)
             for name in FIELDS
         }
-        put(ws, "provenance", _stored(parts), Actor.user)
+        with under_answer("quote:provenance"):  # each part is the researcher's words, quoted
+            put(
+                ws,
+                "provenance",
+                _stored(parts),
+                Actor.user,
+                answer_ref="quote:provenance",
+                said=str(read.get("words") or ""),
+                quote=next((str(p.get("quote") or "") for p in said.values()), ""),
+            )
         put(ws, PROPOSED, {**read, "read": said, "parts": {}, "shown": True}, Actor.code)
     stored = ws.get("provenance") or {}
-    proposed = [
-        record.label(part) for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"
-    ]
-    if proposed:
+    open_ = [part for part in prefill(ws) if stored.get(STATE_PREFIX + part) != "confirmed"]
+    # a part is read from a document or a catalogue only when it is quoted or proposed from one;
+    # the others are what the agent assumed, with no document behind them
+    quoted = {*proposals(ws), "collected_how", "collected_when"}
+    said = []
+    if documented := [record.label(p) for p in open_ if p in quoted]:
+        said.append(f"a document or catalogue states {short_list(documented)}")
+    if assumed := [record.label(p) for p in open_ if p not in quoted]:
+        said.append(f"the stage assumed {short_list(assumed)} with no document behind it")
+    if said:
         ws.note_decided(
-            f"Where the data came from: the documents state {short_list(proposed)}; these stay "
-            "proposals, not confirmed by you, and a part nobody stated stays a limit. To confirm "
-            "or correct one, say it in your note."
+            f"Where the data came from: {'; '.join(said)}; these stay proposals, not confirmed by "
+            "you, and a part nobody stated stays a limit. To confirm or correct one, say it in "
+            "your note."
         )
 
 
-def _present(ctx: Any, ws: Any) -> tuple[str, list[AskOption], Any]:
+def _present(ctx: Any, ws: Any, said: str = "") -> tuple[str, list[AskOption], Any]:
     """Put the question with the parts as they stand now; the question, its options and the
-    answer."""
+    answer. ``said`` is the agent's own question: the parts follow it as the facts they approve."""
     read = ws.get(PROPOSED)
     if read:
         put(ws, PROPOSED, {**read, "shown": True}, Actor.code)
     with bound_workspace(ws):
-        question = _describe(ProvenanceArgs())
+        parts = _describe(ProvenanceArgs())
+    question = agent_question(said, parts) if said else parts
     options = [
         AskOption(
             id=PROVENANCE_ACCEPT,
@@ -526,7 +562,9 @@ def _present(ctx: Any, ws: Any) -> tuple[str, list[AskOption], Any]:
         PROVENANCE_ACCEPT,
         "only you know where the data came from; a model must not guess it",
         header="Where the data came from",
+        action="dataset.confirm_provenance",
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+        **agent_words(ws, said, parts),
     )
     return question, options, answer
 
@@ -570,7 +608,7 @@ def _set_provenance(ctx: RunContext, args: ProvenanceArgs) -> dict[str, Any]:
             "note": "no part of where the data came from is stated, so nothing is recorded and "
             "the data card says not stated by the researcher",
         }
-    open_ = _record(ws, stored)
+    open_ = _record(ws, stored, answer_ref=answer_ref())
     return accepted(
         recorded=True,
         **{name: stored[name] for name in FIELDS},

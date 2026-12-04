@@ -15,7 +15,8 @@ from typing import Any
 
 from logos_engine.harness import Workspace
 
-from logos_dataset.workspace import findings_of, question_columns
+from logos_dataset.finding_text import zero_left_out
+from logos_dataset.workspace import findings_of, scope_columns
 
 CHECK = "outcome_zero_missing"
 #: The kind of the recorded answer, and the two things the researcher can say.
@@ -31,7 +32,7 @@ def due(ws: Workspace) -> list[dict[str, Any]]:
     """One item per outcome of the question that the screening found 0 where an earlier column of
     its group is above 0: ``column``, the ``earlier`` columns, and ``n_zero`` of ``n_rows`` (None
     when the count is hidden under the minimum cell)."""
-    asked = set(question_columns(ws))
+    asked = set(scope_columns(ws))
     found: dict[str, dict[str, Any]] = {}
     for f in findings_of(ws):
         if f["check_id"] != CHECK or len(f["columns"]) != 2 or f["columns"][0] not in asked:
@@ -83,11 +84,7 @@ def doubted(ws: Workspace) -> list[dict[str, Any]]:
 def limit_of(item: dict[str, Any]) -> str:
     """The limit a doubted item states for the question."""
     if item["status"] == EXCLUDE:
-        return (
-            f"{_where(item)}, and you read those 0s as missing: the table keeps them, because an "
-            f"outcome keeps its values, so the main analysis of {item['column']} still counts them "
-            "and a second analysis leaves them out"
-        )
+        return f"{_where(item)}, and you read those 0s as missing: {zero_left_out(item['column'])}"
     return (
         f"{_where(item)}; nobody has said whether those 0s are real scores, so they stay as real "
         f"0s and the analysis of {item['column']} is also run without them"
@@ -98,8 +95,9 @@ def reason_of(item: dict[str, Any]) -> str:
     """The reason of the sensitivity request of a doubted item."""
     if item["status"] == EXCLUDE:
         return (
-            f"{_where(item)}; the researcher reads those 0s as missing, so a later stage analyses "
-            f"{item['column']} without the rows that hold 0"
+            f"{_where(item)}; the researcher reads those 0s as missing, so a later stage's main "
+            f"analysis of {item['column']} leaves the rows that hold 0 out and a second analysis "
+            "reads them back in"
         )
     return (
         f"{_where(item)}; such a 0 may stand for a measure that was never taken, so a later "

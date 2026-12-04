@@ -66,6 +66,35 @@ def test_an_outcome_reports_its_few_zeros_and_the_same_values_elsewhere_report_n
     assert "grade" not in hits("floor_ceiling", frame, plain)
 
 
+@pytest.mark.parametrize(
+    ("ends", "bounds", "n_at_floor"),
+    [
+        ([], None, None),  # a continuous outcome: its one lowest row is no floor
+        ([2.5] * 8, None, 8),  # eight rows hold the lowest value: a pile
+        ([], (2.5, 9.0), None),  # control: a declared bound that no row reaches is no pile
+        ([2.5], (2.5, 9.0), 1),  # one row at a declared bound is a pile
+    ],
+)
+def test_an_outcome_end_is_reported_when_a_bound_or_a_pile_holds_rows_there(
+    ends, bounds, n_at_floor
+):
+    values = np.random.default_rng(8).normal(6, 1, 400).clip(3, 8.5).round(3)
+    values = np.concatenate([values[values > 2.5][: 400 - len(ends)], ends])
+    frame = pd.DataFrame({"y": values})
+    args = call(numeric=["y"], outcomes=["y"], **({"bounds": {"y": bounds}} if bounds else {}))
+    found = [
+        f
+        for f in answer(frame, args)["findings"]
+        if f["check_id"] == "floor_ceiling" and f["statistic"]["name"] == "floor_share"
+    ]
+    if n_at_floor is None:
+        assert found == []
+    else:
+        [floor] = found
+        hidden = n_at_floor < args["min_cell"]
+        assert floor["counts"]["n_at_end"] == (None if hidden else n_at_floor)
+
+
 def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_nothing_else_is():
     rng = np.random.default_rng(5)
     first = rng.integers(8, 18, 400)
@@ -78,8 +107,18 @@ def test_an_outcome_that_is_zero_beside_a_positive_earlier_measure_is_named_and_
     [named] = [f for f in found if f["check_id"] == "outcome_zero_missing"]
     assert named["columns"] == ["last", "first"]
     assert named["counts"]["n_zero"] == 12
-    bare = call(numeric=["first", "last"], outcomes=["last"])  # control: no earlier column
+    bare = call(numeric=["first", "last"], outcomes=["last"])  # no earlier column: not judged
     assert "last" not in hits("outcome_zero_missing", frame, bare)
+    skipped = [
+        s for s in answer(frame, bare)["not_applicable"] if s["check_id"] == "outcome_zero_missing"
+    ]
+    assert skipped == [
+        {"check_id": "outcome_zero_missing", "columns": ["last"], "reason": "no_earlier_measure"}
+    ]
+    clean = pd.DataFrame({"first": first, "last": first})  # control: judged, and nothing found
+    result = answer(clean, args)
+    assert not [f for f in result["findings"] if f["check_id"] == "outcome_zero_missing"]
+    assert not [s for s in result["not_applicable"] if s["check_id"] == "outcome_zero_missing"]
 
 
 def test_the_whipple_index_matches_r_and_finds_only_the_heaped_column():
@@ -99,6 +138,16 @@ def test_a_rare_class_matches_r_and_a_small_count_is_hidden():
     assert hidden["counts"]["n_minor"] is None
     assert hidden["statistic"]["value"] == pytest.approx(5 / 200, abs=1e-6)
     assert hits("rare_event", args=call(rare_event_share=0.001)) == {}
+
+
+@pytest.mark.parametrize(
+    ("values", "flagged"),
+    [([0] * 500 + [1] * 268, False), ([0] * 500 + [1] * 200 + [2] * 68, True)],
+)
+def test_an_outcome_of_two_values_has_no_floor_or_ceiling_and_one_of_three_does(values, flagged):
+    frame = pd.DataFrame({"y": values})
+    args = call(numeric=["y"], outcomes=["y"])
+    assert ("y" in hits("floor_ceiling", frame, args)) is flagged
 
 
 def test_the_answer_passes_the_output_firewall():

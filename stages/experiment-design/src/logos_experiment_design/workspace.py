@@ -12,14 +12,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from logos_contract import Inputs, PriorUnseal, SplitKind
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
-from logos_contract.handoff_decisions import settled_order
+from logos_contract.handoff_decisions import (
+    PRIOR_LOOK,
+    PRIOR_LOOK_SUBJECT,
+    in_force,
+    settled_order,
+)
 from logos_engine.decisions import of_workspace
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, CheckResult, Workspace, prose_numbers
 
 from logos_experiment_design.settings import ExperimentDesignSettings
 
@@ -67,8 +72,9 @@ LIMIT_FIELDS = (
 )
 
 
-def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent) -> None:
-    ws.put(name, json.loads(json.dumps(value, default=str)), actor)
+def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent, **given: Any) -> None:
+    """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
+    ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
 
 
 def digest(value: Any) -> str:
@@ -119,6 +125,13 @@ def variables_of(ws: Workspace) -> dict[str, dict[str, Any]]:
     return {row["column"]: row for row in ws.get("variables") or []}
 
 
+def number_free(ws: Workspace, text: str) -> CheckResult:
+    """Whether the agent's words hold no research number: a number inside a column name or a
+    hypothesis id names an object, and a number the researcher typed is theirs."""
+    names = [*variables_of(ws), *(h["id"] for h in hypotheses_of(ws))]
+    return prose_numbers(text, names, ws.researcher_words(with_approved=True))
+
+
 def findings_of(ws: Workspace) -> list[Finding]:
     """The facts the dataset stage's code measured about the table."""
     return [Finding.model_validate(f) for f in ws.get("findings") or []]
@@ -166,6 +179,23 @@ def timeline_of(ws: Workspace) -> Timeline:
     return _AnsweredTimeline(
         **dataset_timeline(ws).model_dump(),
         answered=frozenset((a, b) for a, b in [*said, *before, *after]),
+    )
+
+
+def proposed_not_before(ws: Workspace, name: str, exposure: Iterable[str]) -> bool:
+    """Whether the dataset stage proposed ``name`` in the tier of an exposure or a later one. A
+    proposal never puts a column into a set (``timeline_of`` reads only confirmed orders), but it
+    is enough to leave one out of a comparison set that would hold a mediator or a collider."""
+    timeline = dataset_timeline(ws)
+    column = timeline.columns.get(name)
+    if column is None or column.status != "proposed" or column.value not in timeline.tiers:
+        return False
+    at = timeline.tiers.index(str(column.value))
+    return any(
+        (first := timeline.columns.get(e)) is not None
+        and first.value in timeline.tiers
+        and at >= timeline.tiers.index(str(first.value))
+        for e in exposure
     )
 
 
@@ -253,8 +283,7 @@ def exploration_rows(ws: Workspace) -> int | None:
     counts = [int(a["n_rows"]) for a in (ws.get("first_answers") or {}).values() if a.get("n_rows")]
     if counts:
         return max(counts)
-    size = (split_of(ws).get("sizes") or {}).get("exploration")
-    return int(size) if size else None
+    return part_rows(ws, "exploration") or None
 
 
 SPLIT_CHOICE = "split_choice"
@@ -265,6 +294,20 @@ def split_choice_of(ws: Workspace) -> dict[str, Any]:
     """The researcher's answer about the split (``{kind, option, power, reason}``); empty until
     they answered. Only a researcher's recorded reply counts."""
     return dict(ws.get(SPLIT_CHOICE) or {})
+
+
+def part_rows(ws: Workspace, name: str, *, complete: bool = False) -> int | None:
+    """The rows the split drew into ``name``, as the dataset stage counted them, else the planned
+    share. ``complete`` asks for the rows a test can use: when some rows of the file miss a cell
+    of the question, the drawn count would overstate them, so the planned share of the complete
+    rows is the count. None when neither is known."""
+    split = split_of(ws)
+    drawn, planned = (split.get("parts") or {}).get(name), (split.get("sizes") or {}).get(name)
+    incomplete = split.get("n_rows") is not None and split.get("n_rows") != split.get("n_complete")
+    if complete and incomplete and planned:
+        return int(planned)
+    found = drawn if drawn is not None else planned
+    return None if found is None else int(found)
 
 
 def split_kind(ws: Workspace) -> str:
@@ -292,8 +335,22 @@ NOT_ASKED = "the researcher was not asked, or did not reply"
 
 def prior_knowledge_of(ws: Workspace) -> dict[str, Any]:
     """The researcher's reply about the data they have already seen. Without a reply the plan
-    says the knowledge is not recorded; an agent's text is never a reply."""
+    says the knowledge is not recorded; an agent's text is never a reply. A statement of theirs,
+    at any question of this stage or an earlier one, that they have seen data or results of the
+    file (a ``prior_look`` record) is recorded with their words whatever the reply here, with the
+    stage they said it at and that it is their declaration, not a check: no system record
+    corroborates it, so ``verified`` is false."""
     stored = ws.get("prior_knowledge")
+    said = in_force(of_workspace(ws), PRIOR_LOOK, PRIOR_LOOK_SUBJECT)
+    if said is not None and said.by == "researcher" and (stored or {}).get("status") != "recorded":
+        return {
+            "status": "recorded",
+            "text": said.reason,
+            "reason": "",
+            "declared_by": said.by,
+            "declared_at_stage": said.stage,
+            "verified": False,
+        }
     if stored is None:
         return {"status": "not_recorded", "text": "", "reason": NOT_ASKED}
     return dict(stored)
@@ -340,16 +397,15 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
 
 
 def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]:
-    """Every limit that keeps the label exploratory: those the diagnosis recorded (power within
-    its Monte Carlo error of min_power, a twin whose spread falls short of the release) and those
-    of a result that may be seen."""
+    """Every limit that keeps the label exploratory: those the diagnosis recorded (a twin whose
+    spread falls short of the release) and those of a result that may be seen."""
     return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
 
 
 def intent_ceiling(ws: Workspace, hid: str) -> str | None:
     """What the student said the analysis of ``hid`` is for, when that is less than a test
     (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
-    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered.
+    ``confirmatory`` intent, or none, sets no ceiling and never raises a label a limit lowered.
     A confirmation round that tests a finding the researcher chose for ``hid`` sets none either:
     its rows are untouched and the plan is locked first; the answer stays a limit
     (``chosen.intent_limit``)."""
@@ -438,17 +494,19 @@ READABLE = (
     "estimand_approval", "estimands", "exposure_copies", "external_validation", "families",
     "findings", "forecasts",
     "hypotheses", "hypothesis_variables", "inputs", "limits", "lock", "lock_renders", "measures",
-    "not_studied", "plan_requirements", "population_limitations", "population_requirements",
-    "question_population",
+    "not_studied", "partition", "plan_requirements", "population_limitations",
+    "population_requirements", "question_population",
     "prior_knowledge", "prior_unseals", "programs", "protocols", "releases",
     "robustness", "sensitivity_requests", "set_aside",
     "snapshot", "split", "split_choice", "student_forecasts", "tail_choices", "timing",
     "unit_breaks", "unit_breaks_kept", "unit_shifts", "unit_waivers", "validation_sources",
     "variables", "waivers",
-    "outcome_floors", "floor_choices",
+    "outcome_floors", "floor_choices", "missing_code_answers",
     "family_menu", "first_answers", "lock_reminded", "teach_back", "round",
-    "tried_designs", "workbench",
-    "workbench_gaps", "population_choices", "negative_control_choices", "fork_choices",
+    "tried_designs", "workbench", "research_ledger", "evidence_cards",
+    "workbench_gaps", "derived_choices", "population_choices", "negative_control_choices",
+    "fork_choices",
+    "rival_untested",
     "bank_design", "design_choice", "threat_readings", "study_question",
 )  # fmt: skip
 

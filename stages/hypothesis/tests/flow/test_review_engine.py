@@ -19,6 +19,7 @@ from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.decisions import in_force
 from logos_engine.harness import Budgets, CheckResult
 from logos_engine.harness.loop import TIME_LIMIT
+from logos_engine.provider import CallDeadline, ProviderUnavailable
 from logos_engine.quotes import normalise_quote
 from logos_engine.testing import EngineHarness, RepairScript
 from logos_engine.testing.backoff import Backoff
@@ -28,7 +29,7 @@ from logos_hypothesis.engine import build_spec
 from logos_hypothesis.evidence.models import EvidenceMap, Prisma
 from logos_hypothesis.evidence.protocol import ACCEPT_PROTOCOL, DRAFT_PROTOCOL, FROZEN
 from logos_hypothesis.evidence.search import check_prisma
-from logos_hypothesis.hypotheses import SET_BY_POLICY
+from logos_hypothesis.hypotheses import SELECT_SET, SET_BY_POLICY
 from logos_hypothesis.kit import Kit
 from logos_hypothesis.literature.models import Paper, SearchReport, make_paper_id
 
@@ -48,7 +49,12 @@ ROUND_1 = "Remote work Job satisfaction"
 ROUND_2 = "Remote work Pay"
 ROUND_3 = "telework Pay"
 TELEWORK = [
-    {"key": "remote", "label": "Remote work", "columns": ["RemoteWork"], "terms": ["telework"]}
+    {
+        "key": "remote",
+        "label": "Remote work",
+        "columns": ["RemoteWork"],
+        "terms": ["Remote work", "telework"],
+    }
 ]
 
 # -- the literature -------------------------------------------------------------------------------
@@ -168,10 +174,22 @@ PROTOCOL = {
         "comparator": "working on site",
         "outcome": "job satisfaction and pay",
     },
-    "exposures": [{"key": "remote", "label": "Remote work", "columns": ["RemoteWork"]}],
+    "exposures": [
+        {
+            "key": "remote",
+            "label": "Remote work",
+            "columns": ["RemoteWork"],
+            "terms": ["Remote work"],
+        }
+    ],
     "outcomes": [
-        {"key": "satisfaction", "label": "Job satisfaction", "columns": ["JobSat"]},
-        {"key": "pay", "label": "Pay", "columns": ["ConvertedCompYearly"]},
+        {
+            "key": "satisfaction",
+            "label": "Job satisfaction",
+            "columns": ["JobSat"],
+            "terms": ["Job satisfaction"],
+        },
+        {"key": "pay", "label": "Pay", "columns": ["ConvertedCompYearly"], "terms": ["Pay"]},
     ],
     "inclusion": ["empirical study of developers"],
     "exclusion": ["editorial", "not about developers"],
@@ -211,28 +229,31 @@ H2 = hypothesis(
     "Remote developers earn more.", "pay", [TITLES[2], TITLES[5]], "ConvertedCompYearly"
 )
 
-REASON = "the stopping rule asks for another round"
+REASON = "telework is another term for the exposure in pay studies"
 OUTCOME_SIDES = [{"outcome": "satisfaction", "good": "up"}, {"outcome": "pay", "good": "up"}]
+EXTRACT = [
+    {
+        "record_id": card_id(title).removeprefix("card-"),
+        "kind": "cell",
+        "reason": "Its estimate could inform the predicted direction of the exposure.",
+    }
+    for title in INCLUDED
+]
+FIRST_ROUND = {"reason": "the first round", "extract": EXTRACT}
+TWO_ROUNDS = [
+    [
+        ("review_round", FIRST_ROUND),
+        ("write_protocol", {**PROTOCOL, "exposures": TELEWORK, "amendment_reason": REASON}),
+        ("lock_protocol", {}),
+        ("review_round", {"queries": [ROUND_3], "reason": REASON}),
+    ]
+]
 
 # contract item -> the tool calls of each turn of its repair task
 SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
     "protocol": [[("write_protocol", PROTOCOL)], [("lock_protocol", {})]],
     # no queries: the first round searches the strings the locked protocol holds
-    "search_log": [[("review_round", {"reason": "the first round"})]],
-    "stopping": [
-        [
-            (
-                "write_protocol",
-                {
-                    **PROTOCOL,
-                    "exposures": TELEWORK,
-                    "amendment_reason": REASON,
-                },
-            )
-        ],
-        [("lock_protocol", {})],
-        [("review_round", {"queries": [ROUND_3], "reason": REASON})],
-    ],
+    "search_log": [[("review_round", FIRST_ROUND)]],
     "evidence_map": [[("build_map", {"outcome_sides": OUTCOME_SIDES})]],
     "selected_gaps": [[("record_gap_choice", {"ids": ["G1"], "reason": "It is the top gap."})]],
     "hypotheses": [
@@ -241,6 +262,7 @@ SCRIPT: dict[str, list[list[tuple[str, dict[str, Any]]]]] = {
         [("check_prior_art", {"hypothesis_id": "H1"})],
         [("write_rivals", {})],
         [("confirm_covariate_roles", {})],
+        [("record_research_ideas", {"ideas": []})],  # nothing worth doing next: said, not skipped
     ],
     "selected_set": [
         [("write_rivals", {})],
@@ -299,7 +321,10 @@ class ScriptedReview:
 
     def _repair(self, messages: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
         if self.repair is None:  # every task of an item plays the same turns
-            self.repair = RepairScript({item: [turns] for item, turns in SCRIPT.items()})
+            turns = {**SCRIPT}
+            if "brief" in turns:
+                turns["evidence_map"] = [*turns["evidence_map"], *turns["brief"]]
+            self.repair = RepairScript({item: [plan] for item, plan in turns.items()})
         return self.repair.turn(messages)
 
     def _answer(self, system: str, task: str) -> dict[str, Any]:
@@ -348,6 +373,11 @@ class ScriptedReview:
                     "include": include,
                     "score": score,
                     "reason": reason,
+                    # an included record names the cell it bears on
+                    "cells": [shown["cells"][0]["id"]] if include else [],
+                    "purpose": "It reports evidence on the work setting and outcome."
+                    if include
+                    else None,
                 }
             )
         return {"decisions": decisions}
@@ -602,7 +632,10 @@ def assert_review(files: dict[str, tuple[Any, Any]]) -> None:
     }
 
 
-async def test_light_run_publishes_four_artifacts_with_every_contract_item_green(tmp_path):
+async def test_light_run_publishes_four_artifacts_with_every_contract_item_green(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(SCRIPT, "search_log", TWO_ROUNDS)
     h, model = await start(tmp_path)
     async with h:
         await run_light(h)
@@ -621,7 +654,9 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         states = last_states(h)
         # a systematic review writes no brief; every other item is green
         assert states.pop("brief") == "not_applicable"
-        assert set(states.values()) == {"green"} and len(states) == 10
+        # the run has no dataset, so no hypothesis can come from exploration rows
+        assert states.pop("data_hypotheses") == "not_applicable"
+        assert set(states.values()) == {"green"} and len(states) == 11
         assert_review(files)
         story = StageStory.model_validate(files["story.json"][1])
         assert story.decisions and {f.kind for f in story.figures} >= {
@@ -867,7 +902,10 @@ async def test_a_brief_publishes_its_premises_with_their_cards_and_states_what_i
     assert in_force(selected.decisions, roles[0], roles[1] + "Age").status == "proposed"
 
 
-async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_path, monkeypatch):
+async def test_auto_run_keeps_the_agents_selection_as_its_assumption_with_no_gate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(SCRIPT, "search_log", TWO_ROUNDS)
     # the top gap alone is chosen: the first hypothesis sits on its cell, the second is a theory
     off_the_gap = {**H2, "basis": "theory", "mechanism": "Remote work widens the labour market."}
     monkeypatch.setitem(
@@ -879,18 +917,18 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         await h.wait_phase(run, "published", timeout=60)
         await h.wait_delivered(run)
         files = uploaded(h)
-        # no selection was made, so the stage hands over every hypothesis and records why
+        # the agent's selection stands: it is not a point the researcher answers in auto mode, so
+        # the set is met and handed over with no gate and no gap that says it waits
         handed = HypothesisSet.model_validate(files["hypothesis_set.json"][1])
         assert [x.id for x in handed.hypotheses] == ["H1", "H2"]
         gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert "ready_to_select_set" in gaps
-        assert any(g.startswith("selected_set:") for g in gaps)
-        assert any("handed over without a valid selection" in g for g in gaps)
-        # it waits for the away researcher: one repair task, then no more
-        assert last_states(h)["selected_set"] == "red"
+        assert not any(g.startswith("selected_set:") for g in gaps)
+        assert not any("handed over without a valid selection" in g for g in gaps)
+        assert last_states(h)["selected_set"] == "green"
         # a systematic review writes no brief
         assert last_states(h)["brief"] == "not_applicable"
-        other = ("selected_set", "brief")
+        other = ("selected_set", "brief", "data_hypotheses")
+        assert last_states(h)["data_hypotheses"] == "not_applicable"  # no dataset
         assert {k: v for k, v in last_states(h).items() if k not in other} == {
             k: "green" for k in last_states(h) if k not in other
         }
@@ -899,8 +937,8 @@ async def test_auto_run_ends_with_the_selection_waiting_for_the_researcher(tmp_p
         assert [x.id for x in artifact.hypotheses] == ["H1", "H2"]  # all proposed ones
         assert h.platform.types().count("run.gate_opened") == 0
         # the away researcher states no claim, and the run records that it assumed so
-        claim, gap_choice, by_policy = h.platform.of_type("hypothesis.assumption")
-        assert claim.payload["question"].startswith("Does the student state a claim")
+        _, gap_choice, by_policy = h.platform.of_type("hypothesis.assumption")
+        assert workspace_object(h, "student_claim")["status"] == "skipped"
         assert gap_choice.payload["question"].startswith("Which gaps")
         # and that the set it handed over was chosen by the policy, not approved by a researcher
         assert by_policy.payload["question"] == SET_BY_POLICY
@@ -1067,46 +1105,129 @@ class CostlyFirstScreen(ScriptedReview):
         return reply
 
 
-async def test_a_budget_stop_in_the_middle_of_screening_still_reaches_cards_and_publishes(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("tokens", [100_000, 0])
+async def test_a_token_budget_that_ends_the_screening_is_stated_as_a_limit_of_the_review(
+    tmp_path, monkeypatch, tokens
 ):
+    """The run's budget is the only ceiling. When the first screening call uses all of it, the
+    stage ends on what it holds and the review states why; with no such call (the control), the
+    review is not cut and holds no limit."""
     monkeypatch.setitem(
         SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
     )
-    model = CostlyFirstScreen(60_000)
+    h = budget_harness(tmp_path, CostlyFirstScreen(tokens))
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        if tokens:
+            limit = workspace_object(h, "review_limit")
+            assert "token budget" in limit["reason"]
+        else:
+            assert not list(h.runs_root.rglob("review_limit.v*.json"))
+            assert workspace_object(h, "cards")
+
+
+class TimedOutSecondScreen(ScriptedReview):
+    """The batch of the first screener that holds the fifth record always runs out of its
+    deadline; the others answer."""
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        if messages[0]["content"].startswith("You are the first screener") and (
+            TITLES[4] in messages[1]["content"]
+        ):
+            raise CallDeadline("the call outlasted its limit")
+        return super().complete(messages, tools, **kw)
+
+
+async def test_a_screening_batch_that_runs_out_of_time_leaves_the_other_batches_and_the_cards(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setitem(SCRIPT, "hypotheses", [[("propose_hypothesis", H1)]])
+    model = TimedOutSecondScreen()
     kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
     h = EngineHarness(
         build_spec(kit),
         tmp_path / "runs",
         client_factory=lambda role, _config, _usage, _settings: model,
-        token_cap=100_000,
+        token_cap=1_000_000,
         settings={
             "literature_inter_query_delay_sec": 0,
             "min_screened": 1,
             "review_depth": "systematic",
             "screening_batch": 2,
             "screening_concurrency": 1,
-            "search_budget_share": 0.5,
+        },
+    )
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        screened = {s["record_id"] for s in workspace_object(h, "screening")}
+        # the batch that cannot finish stays unscreened and pending; every other batch is kept
+        assert len(screened) == 6
+        assert workspace_object(h, "cards")
+
+
+class CostlyFirstCard(ScriptedReview):
+    """The first evidence card costs ``tokens``: the token budget ends the reading after it."""
+
+    def __init__(self, tokens: int) -> None:
+        super().__init__()
+        self.tokens = tokens
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kw: Any):
+        reply = super().complete(messages, tools, **kw)
+        if messages[0]["content"].startswith("You fill one evidence card") and self.tokens:
+            reply, self.tokens = dataclasses.replace(reply, usage=Usage(self.tokens, 0)), 0
+        return reply
+
+
+async def cards_read_before_a_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, priority: list[str]
+) -> tuple[list[str], dict[str, Any]]:
+    """The cards stored when the reserve cuts the reading after its first part of two, and the
+    limit the cut recorded."""
+    monkeypatch.setitem(
+        SCRIPT,
+        "search_log",
+        [[("review_round", {**FIRST_ROUND, "priority": priority})]],
+    )
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    model = CostlyFirstCard(100_000)
+    kit = Kit(literature=lambda _ctx, _settings: FixtureLiterature())
+    h = EngineHarness(
+        build_spec(kit),
+        tmp_path,
+        client_factory=lambda role, _config, _usage, _settings: model,
+        token_cap=100_000,
+        settings={
+            "literature_inter_query_delay_sec": 0,
+            "min_screened": 1,
+            "review_depth": "systematic",
+            "card_concurrency": 1,
         },
     )
     async with h:
         run = await h.create("auto", inputs=create_inputs(h))
         await h.wait_phase(run, "published", timeout=60)
         await h.wait_delivered(run)
-        files = uploaded(h)
-        # the first batch (the first two studies) is screened and kept; the other six records
-        # of the round are counted as not screened, and the stage goes on with what it has
-        cards = workspace_object(h, "cards")
-        assert sorted(c["card_id"] for c in cards) == sorted(card_id(t) for t in TITLES[:2])
-        assert [n["reason"] for n in workspace_object(h, "not_screened")] == ["budget"] * 6
-        base = LiteratureBase.model_validate(files["literature_base.json"][1])
-        prisma = Prisma.model_validate(base.prisma_flow)
-        assert (prisma.screened, prisma.not_screened, prisma.included) == (2, 6, 2)
-        assert prisma.identified - prisma.duplicates_removed == 8
-        assert check_prisma(prisma, 8) == []
-        gaps = files["hypotheses.json"][0].metadata["gaps"]
-        assert any(g.startswith("Not screened: 6 of the 8") for g in gaps)
-        assert "hypothesis_set.json" in files
+        limit = workspace_object(h, "review_limit")
+        assert limit["reason"]
+        return [c["card_id"] for c in workspace_object(h, "cards")], limit
+
+
+async def test_a_cut_keeps_the_records_the_agent_put_first(tmp_path, monkeypatch):
+    wanted = card_id(TITLES[2])
+    first, plain = await cards_read_before_a_cut(tmp_path / "plain", monkeypatch, [])
+    # control: without a priority the first record of the screening is read before the budget ends
+    assert wanted[5:] not in [c[5:] for c in first] and len(first) == 1
+    assert (plain["order"], plain["priority"]) == ("screening", None)
+    second, chosen = await cards_read_before_a_cut(tmp_path / "chosen", monkeypatch, [wanted[5:]])
+    assert wanted in second and len(second) == 1
+    # the limit says whose order the reading followed, so the map can say it
+    assert (chosen["order"], chosen["priority"]) == ("agent", {"listed": 1, "read": 1})
 
 
 #: A review item that turns red only once the selection is stored, as the appraisals of dropped
@@ -1140,8 +1261,8 @@ def budget_harness(tmp_path: Path, model: ScriptedReview) -> EngineHarness:
             "min_screened": 1,
             "review_depth": "systematic",
             "screening_batch": 2,
+            "max_search_rounds": 1,
             "screening_concurrency": 1,
-            "search_budget_share": 0.5,
         },
     )
 
@@ -1160,7 +1281,7 @@ async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the
     monkeypatch.setitem(
         SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
     )
-    h = budget_harness(tmp_path, CostlyFirstScreen(60_000))
+    h = budget_harness(tmp_path, ScriptedReview())
     async with h:
         run = await h.create("light", inputs=create_inputs(h), permission_policy=POLICY)
         gate = await selection_gate(h, run, ["G1"])
@@ -1177,7 +1298,6 @@ async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the
         ]
         assert refused and all(p["reason"] == FROZEN for p in refused)
         assert {name: workspace_object(h, name) for name in REVIEW_OBJECTS} == before
-        assert last_states(h)["stopping"] == "not_applicable"
         asked = [
             e
             for e in h.platform.of_type("hypothesis.ask_user")
@@ -1188,10 +1308,10 @@ async def test_after_the_approval_a_repair_task_cannot_rewrite_the_review_of_the
 
 
 async def test_positive_control_before_the_approval_with_budget_left_the_protocol_is_amended(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
-    """The same review with tokens left and no selection yet: the stopping rule asks for a
-    second round, and its repair task amends, locks and searches again."""
+    """The agent can amend, lock and search again before the selection is approved."""
+    monkeypatch.setitem(SCRIPT, "search_log", TWO_ROUNDS)
     h, _ = await start(tmp_path)
     async with h:
         await run_light(h)
@@ -1281,6 +1401,74 @@ async def test_a_claim_is_h1_in_the_students_words_before_the_review_and_a_brief
             assert not list(h.runs_root.rglob("hypotheses.v*.json"))
 
 
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_stated_claim_is_not_put_as_a_set_alone_before_the_hypotheses_are_weighed(
+    tmp_path, monkeypatch, refused
+):
+    """H1 is written by code from the researcher's words, and the literature review is settled
+    with it standing: the set is still the agent's to propose, so the one question about the set
+    comes after the task of the hypotheses, offers H2 beside H1, and is asked once. A set they
+    refuse with no words is answered: code puts its own set once, and no set twice."""
+    monkeypatch.setitem(SCRIPT, "brief", [[("write_brief", BRIEF)]])
+    # the claim is H1, so the task of the hypotheses proposes the second before it selects both
+    monkeypatch.setitem(
+        SCRIPT,
+        "literature_hypotheses",
+        [
+            [("propose_hypothesis", H2)],
+            [("propose_hypothesis", {**H1, "basis": "question"})],
+            [("write_rivals", {})],
+            [("confirm_covariate_roles", {})],
+            [
+                (
+                    "select_set",
+                    {
+                        "ids": ["H1", "H2", "H3"],
+                        "primary": "H3",
+                    },
+                )
+            ],
+        ],
+    )
+    h, _ = await start(tmp_path, {"brief_search_rounds": 1, "min_studies_per_cell": 2})
+    async with h:
+        case = {
+            "intent": {"kind": "test", "text": "Check what I believe about remote work"},
+            "problem": {"text": STUDENT_WORDS},
+        }
+        run = await h.create("light", inputs=entry_inputs(h, **case), permission_policy=POLICY)
+        gate = await selection_gate(h, run)
+        if [o["option_id"] for o in gate["options"]][:2] == ["leave", "confirm"]:
+            left = await h.answer(run, gate["gate_id"], action="answer", option_id="leave")
+            assert left.status_code == 200, left.text
+            gate = await next_gate(h, run, gate)
+        assert gate["action"] == SELECT_SET
+        calls = by_code_calls(h)
+        assert "record_case_claim" in calls and "select_set" not in calls
+        if refused:
+            # the agent's set is refused: code puts its own once, which is refused too, and the
+            # stage ends with the set it holds instead of asking a third time
+            for turn in range(2):
+                no = await h.answer(run, gate["gate_id"], action="answer", option_id="reject")
+                assert no.status_code == 200, no.text
+                if turn == 0:
+                    gate = await next_gate(h, run, gate)
+                    assert gate["action"] == SELECT_SET
+            await h.wait_phase(run, "published", timeout=60)
+        else:
+            answered = await h.answer(run, gate["gate_id"], action="answer", option_id="approve")
+            assert answered.status_code == 200, answered.text
+            await h.wait_phase(run, "published", timeout=60)
+            # the set the researcher approved holds H2 beside the claim they stated
+            assert {"H1", "H2"} <= set(workspace_object(h, "selected_set")["ids"])
+        asked = [
+            e
+            for e in h.platform.of_type("run.gate_opened")
+            if e.payload.get("action") == SELECT_SET
+        ]
+        assert len(asked) == (2 if refused else 1)
+
+
 class LookupLiterature(FixtureLiterature):
     """The fixture literature, with a lookup that knows one DOI."""
 
@@ -1326,3 +1514,203 @@ async def test_a_reference_with_a_doi_is_the_first_record_of_the_search_from_the
     assert (log[0]["source"], log[0]["query"], log[0]["round"]) == ("researcher", f"doi:{seed}", 1)
     assert log[0]["record_ids"] == [records[0]["record_id"]]
     assert records[0]["doi"] == seed
+
+
+async def test_a_record_is_read_deeply_only_for_a_reason_the_agent_states(tmp_path, monkeypatch):
+    named = card_id(TITLES[0])[5:]
+    monkeypatch.setitem(
+        SCRIPT,
+        "search_log",
+        [
+            [
+                (
+                    "review_round",
+                    {
+                        "reason": "the first round",
+                        "screen": [named, EXTRACT[1]["record_id"]],
+                        "extract": [EXTRACT[1]],
+                        "deep": [
+                            {
+                                "record_id": named,
+                                "kind": "mechanism",
+                                "reason": "its methods may show how the exposure acts",
+                            }
+                        ],
+                    },
+                )
+            ]
+        ],
+    )
+    related = {
+        **H2,
+        "card_ids": [card_id(TITLES[0])],
+        "confounders": H1["confounders"],
+        "basis": "theory",
+        "mechanism": "Remote work widens the labour market.",
+    }
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", related)]]
+    )
+    h, _ = await start(tmp_path)
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=60)
+        await h.wait_delivered(run)
+        cards = {c["record_id"]: c for c in workspace_object(h, "cards")}
+        base = LiteratureBase.model_validate(uploaded(h)["literature_base.json"][1])
+        assert base.prisma_flow["not_screened_by_reason"]["deferred"] > 0
+        assert {s["record_id"] for s in base.screening} == {named, EXTRACT[1]["record_id"]}
+        assert any(
+            gap["outcome"] == "pay" and gap["study_count"] == 0 and gap["status"] == "evidence_gap"
+            for gap in base.prisma_flow["method"]["coverage_gaps"]
+        )
+        handed = HypothesisSet.model_validate(uploaded(h)["hypothesis_set.json"][1])
+        pay = next(h for h in handed.hypotheses if h.outcome == ["ConvertedCompYearly"])
+        assert pay.evidence_trail[0]["card_ids"] == [card_id(TITLES[0])]
+        assert pay.prior_effect_range is None
+        assert (
+            cards[named]["deep_reason"] == "mechanism: its methods may show how the exposure acts"
+        )
+        abstract_only = EXTRACT[1]["record_id"]
+        assert cards.keys() == {named, abstract_only}
+        assert cards[abstract_only]["extraction_reason"] == f"cell: {EXTRACT[1]['reason']}"
+        assert "deep_reason" not in cards[abstract_only]
+        unread = workspace_object(h, "fulltext_unread")
+        assert named not in unread or unread[named] != "no_deep_reading_stated"
+        assert unread[abstract_only] == "no_deep_reading_stated"
+
+
+async def test_a_revision_of_a_review_the_budget_cut_goes_on_from_its_workspace(
+    tmp_path, monkeypatch
+):
+    """The first run ends on its token budget with the review cut short. The revision starts from
+    that workspace: the record and one event say so, no search runs again and the protocol is the
+    one the first run locked."""
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    h = budget_harness(tmp_path, CostlyFirstScreen(100_000))
+    async with h:
+        first = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(first, "published", timeout=60)
+        await h.wait_delivered(first)
+        searched = len(workspace_object(h, "search_log"))
+        feedback = [
+            {
+                "source_stage_key": "experiment_design",
+                "note": "go on",
+                "findings": [
+                    {
+                        "finding_id": "f1",
+                        "anchor": {"locator": "section 1"},
+                        "severity": "major",
+                        "issue": "problem 1",
+                        "author": "pi",
+                    }
+                ],
+            }
+        ]
+        inputs = {
+            **create_inputs(h),
+            "prior_engine_run_id": first,
+            "revision": True,
+            "feedback": feedback,
+        }
+        second = await h.create("auto", stage_run_id="sr-2", inputs=inputs)
+        await h.wait_phase(second, "published", timeout=60)
+        events = await h.events(second)
+        record = h.manager.runs[second].store.record
+        revising = [e for e in events if e["type"] == "hypothesis.run_revising"]
+        assert record.revision_reused
+        (said,) = revising
+        assert said["payload"]["workspace_objects"] > 0 and said["payload"]["findings"] == 1
+        # the earlier search stands: the revision runs none again
+        assert len(workspace_object(h, "search_log")) == searched
+
+        def actions(found: list[dict[str, Any]]) -> set[str]:
+            return {e["payload"]["action"] for e in found if e["type"] == "hypothesis.action"}
+
+        # control: the first run locked a protocol and searched; the revision goes on to the
+        # hypotheses and does neither again
+        assert "hypothesis.accept_protocol" in actions(await h.events(first))
+        assert not {"hypothesis.review_round", "hypothesis.accept_protocol"} & actions(events)
+        assert "hypothesis.propose" in actions(events)
+
+
+@pytest.mark.parametrize("revision", [False, True])
+async def test_a_stopped_run_reuses_its_literature_workspace(tmp_path, revision):
+    h, _ = await start(tmp_path)
+    async with h:
+        inputs = {**create_inputs(h), "revision": revision}
+        first = await h.create("light", inputs=inputs, permission_policy=POLICY)
+        gate = await selection_gate(h, first)
+        assert gate["action"] == SELECT_SET
+        first_events = await h.events(first)
+        literature = {
+            "hypothesis.search_progress",
+            "hypothesis.screen_progress",
+            "hypothesis.cards_progress",
+        }
+        assert literature <= {e["type"] for e in first_events}
+        assert (await h.cancel(first)).status_code == 200
+        second = await h.create(
+            "light",
+            stage_run_id="sr-2",
+            permission_policy=POLICY,
+            inputs={**inputs, "prior_engine_run_id": first},
+        )
+        await h.wait_phase(second, "awaiting_researcher", timeout=60)
+        assert (await h.state(second))["open_gate"]["action"] == SELECT_SET
+        assert literature.isdisjoint(e["type"] for e in await h.events(second))
+        assert (await h.pause(second)).status_code == 200
+        await h.wait_phase(second, "paused")
+        assert (await h.resume(second)).status_code == 200
+        resumed = await h.wait_phase(second, "awaiting_researcher")
+        resumed_gate = resumed["open_gate"]
+        assert resumed_gate["action"] == SELECT_SET
+        approved = await h.answer(
+            second, resumed_gate["gate_id"], action="answer", option_id="approve"
+        )
+        assert approved.status_code == 200, approved.text
+        await h.wait_phase(second, "published", timeout=20)
+        await h.wait_delivered(second)
+        assert literature.isdisjoint(e["type"] for e in await h.events(second))
+        assert LiteratureBase.model_validate(uploaded(h)["literature_base.json"][1]).evidence_cards
+
+        fresh = await h.create(
+            "light", stage_run_id="sr-3", inputs=inputs, permission_policy=POLICY
+        )
+        await h.wait_phase(fresh, "awaiting_researcher", timeout=60)
+        assert (await h.state(fresh))["open_gate"]["action"] != SELECT_SET
+
+
+@pytest.mark.parametrize("failure", ["timeout", "length"])
+async def test_an_unfinished_skeptic_is_reported_without_a_pause(tmp_path, monkeypatch, failure):
+    class FailingReview(ScriptedReview):
+        def complete(self, messages, tools, **kwargs):
+            if "an independent reviewer" in messages[0]["content"]:
+                if failure == "timeout":
+                    raise ProviderUnavailable("model call outlasted its deadline: timed out")
+                return Reply(content='{"findings": [', usage=Usage(10, 5), finish_reason="length")
+            return super().complete(messages, tools, **kwargs)
+
+    build_harness = engine.build_harness
+    # The pre-selection path already treats outages as gaps. Exercise the final reviewer here.
+    monkeypatch.setattr(
+        engine,
+        "build_harness",
+        lambda kit: dataclasses.replace(build_harness(kit), reviewed_actions={}),
+    )
+    monkeypatch.setitem(
+        SCRIPT, "hypotheses", [[("propose_hypothesis", H1)], [("propose_hypothesis", H3)]]
+    )
+    h, _ = await start(tmp_path, model=FailingReview())
+    async with h:
+        run = await h.create("auto", inputs=create_inputs(h))
+        await h.wait_phase(run, "published", timeout=20)
+        await h.wait_delivered(run)
+        events = await h.events(run)
+        events += await h.events(run, after=events[-1]["source_seq"])
+        assert not any(e["type"] == "hypothesis.provider_unavailable" for e in events)
+        reviews = [e["payload"] for e in events if e["type"] == "hypothesis.review"]
+        assert reviews and all(r["review_complete"] is False for r in reviews)

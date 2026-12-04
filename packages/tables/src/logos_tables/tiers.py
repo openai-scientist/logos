@@ -16,6 +16,11 @@ I3 is refused before unseal unless the ask reads a table whose exposure is scram
 is a call of ``EXPLORATION_READS`` over the exploration rows alone: those rows are set aside to be
 read, and no confirmation or reserve row is among them.
 
+Once the run has a split, and until its Lock, a call that reads the values of a column
+(``reads_values``) reads the exploration rows and no others, whatever its tier: until the question
+names an outcome every column may be one (``logos_tables.firewall.answer_gated``). Counts of empty
+cells and of rows, hashes and the draw of the split read the whole table.
+
 A column that only picks or keys rows (``OP_SELECTS``) is not read jointly: a completeness filter
 only counts rows, and the unit column of ``unit_icc`` is a key, so the share of the outcome between
 units is the structure of the outcome's own variance (I2). Such a column raises the tier when it is
@@ -278,6 +283,18 @@ PARTIAL = "partial_association"
 #: The operations that read the outcome with the design of a program, as the partial association
 #: does: I4 on the exploration rows alone, I5 on any other.
 DIAGNOSES = frozenset({"residuals", "influence", "spread", "form"})
+
+
+#: The operations that are given the exploration rows as their ``rows`` argument rather than as the
+#: only rows of the table, because their answer also counts the empty cells of every row.
+COUNTS_EVERY_ROW = frozenset({"screening"})
+
+
+def reads_values(call: TableCall) -> bool:
+    """Whether ``call`` reads the values of a column: a group of ``OP_READS`` holds one. Counts of
+    rows and of empty cells, hashes and the whole table read no group. A call that draws a split
+    itself (its ``split`` argument) reads its rows as it states them."""
+    return "split" not in call.args and any(OP_READS[call.op](call.args))
 
 
 def _scans_exploration(call: TableCall) -> bool:

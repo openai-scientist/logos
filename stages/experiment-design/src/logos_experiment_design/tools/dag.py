@@ -11,7 +11,7 @@ from logos_engine.context import RunContext
 from logos_engine.harness import HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import adjustment, ledger
+from logos_experiment_design import adjustment, derived, ledger
 from logos_experiment_design.science.dag import (
     backdoor_problems,
     dag_problems,
@@ -115,15 +115,12 @@ def order_is_open(ws: Workspace, hid: str, name: str) -> bool:
 
 def _ordered(ws: Workspace, hid: str, name: str, agent: bool = True) -> bool:
     """Whether ``name`` may stand before the exposure: the timeline, with the researcher's
-    answers, says so, or, with ``agent``, nobody ordered it either way and an agent's order of it
-    stands on a checked ground (``ledger.standing_orders``), or the researcher's own role admits
-    it; such an order stays a premise. A role an agent stated in parts places nothing: it is a
-    proposal the timing question puts to the researcher."""
+    answers, says so, or, with ``agent``, nobody ordered it either way. An order only the agent
+    argues for stays a premise the plan states (``timing_agent_order``) and a comparison without
+    the column holds; the only bar is an order someone confirmed against it."""
     if _placed_before(ws, hid, name):
         return True
-    if not agent or not order_is_open(ws, hid, name):
-        return False
-    return name in ledger.standing_orders(ws, hid) or ledger.researcher_admits(ws, hid, name)
+    return agent and order_is_open(ws, hid, name)
 
 
 def _unplaced_problem(ws: Workspace, hid: str, dag: dict[str, Any]) -> list[str]:
@@ -157,6 +154,11 @@ def barred_reason(
         return "it is a key"
     if name in adjustment.near_copies_of(ws, {outcome}):
         return "it is a near copy of the outcome"
+    if (made := derived.choice_of(ws, hid)) is not None and name in made["variables"]:
+        return (
+            f"the exposure {made['into']} is {derived.formula(made)}, so {name} is the exposure "
+            "under its own name"
+        )
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
     if name in adjustment.exposure_copies_of(ws, exposure):
         return "it is a copy of the exposure: " + adjustment.COPY_REASON
@@ -172,9 +174,6 @@ def barred_reason(
                 f"it came after {' or '.join(exposure)}: {ground_words(late)}; adjusting for it "
                 "would hide part of the effect"
             )
-        problem = ledger.role_problem(ws, hid, name) if agent else None
-        if problem and order_is_open(ws, hid, name):
-            return f"{NOT_PLACED}, and an agent's word cannot place it: {problem}"
         return NOT_PLACED
     return None
 
@@ -286,7 +285,7 @@ def dag_issues(ws: Workspace, hid: str, dag: dict[str, Any] | None) -> list[str]
     exposure, outcome = _variables_of_claim(ws, hid, hypothesis)
     found = _answer_problems(ws, dag, exposure)
     if not found:
-        found = dag_problems(dag, exposure, outcome, set(variables_of(ws)))
+        found = dag_problems(dag, exposure, outcome, set(derived.known_of(ws)))
     barred = list(dag.get("barred_confounders") or [])
     if not found:
         found = [

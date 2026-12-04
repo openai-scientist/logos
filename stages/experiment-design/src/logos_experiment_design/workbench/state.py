@@ -10,6 +10,8 @@ from typing import Any
 
 from logos_engine.harness import Actor, Workspace
 
+from logos_experiment_design.workbench.gap_words import at_word, kind_label
+
 #: The workspace object that marks the finished build of the design; the prelude step writes it.
 KEY = "workbench"
 #: The gaps of the design, each ``{kind, field, text}``.
@@ -19,6 +21,7 @@ FIRST_ANSWERS = "first_answers"
 #: The designs tried on the exploration rows beside the design of the plan, by hypothesis: each
 #: ``{covariates, by, ...}`` with the estimate and interval of a first answer.
 TRIED = "tried_designs"
+PENDING_MARGINS = "pending_margin_questions"
 #: The families each hypothesis may use, each with the state of its second path.
 MENU = "family_menu"
 
@@ -35,6 +38,11 @@ NEEDS_EVENT = frozenset({"logistic_regression"})
 REVIEW_FINDING_OPEN = "review_finding_open"
 NO_EXPLORATION_ROWS = "no_exploration_rows"
 FAMILY_NOT_CHOSEN = "family_not_chosen"
+#: A rival that names no column of the table; closed once the agent made a design for it or said
+#: why none can tell it from the hypothesis.
+RIVAL_WITHOUT_COLUMN = "rival_without_column"
+#: A rival the hypothesis stage found distinguishable that the plan holds no test or reason for.
+RIVAL_NOT_TESTED = "rival_not_tested"
 #: Code built a family that adjusts in place of the pick, which the timing rule would refuse.
 FAMILY_REPLACED = "family_replaced"
 #: The researcher was not asked which columns came before the exposure.
@@ -77,6 +85,7 @@ def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
     researcher was asked, because the plan then holds their reply, or that they gave none; a part
     the agent can make leaves it while what it made holds (``choices.DONE_WHEN``), and comes back
     when a rebuild makes it stale."""
+    from logos_experiment_design import rival_tests  # noqa: PLC0415
     from logos_experiment_design.workbench.choices import DONE_WHEN  # noqa: PLC0415
 
     return [
@@ -84,6 +93,10 @@ def gaps_of(ws: Workspace) -> list[dict[str, Any]]:
         for gap in ws.get(GAPS) or []
         if (gap["kind"] not in ASKED_SINCE or ws.get(ASKED_SINCE[gap["kind"]]) is None)
         and not (gap["kind"] in DONE_WHEN and DONE_WHEN[gap["kind"]](ws))
+        and not (
+            gap["kind"] in (RIVAL_WITHOUT_COLUMN, RIVAL_NOT_TESTED)
+            and rival_tests.gap_closed(ws, gap)
+        )
     ]
 
 
@@ -93,16 +106,20 @@ def stored_gaps(ws: Workspace) -> list[dict[str, Any]]:
     return list(ws.get(GAPS) or [])
 
 
-def gap_line(gap: dict[str, Any]) -> str:
-    """``kind at field: text``, without the id the text opens with when the field already names
-    it (``H1: ...`` under ``H1``, ``H1.rows``)."""
+def gap_text(gap: dict[str, Any]) -> str:
+    """The text of the gap, without the id it opens with when the field already names it
+    (``H1: ...`` under ``H1``, ``H1.rows``)."""
     head, _, rest = gap["text"].partition(": ")
-    text = (
+    return (
         rest
         if rest and (gap["field"] == head or gap["field"].startswith(f"{head}."))
         else gap["text"]
     )
-    return f"{gap['kind']} at {gap['field']}: {text}"
+
+
+def gap_line(gap: dict[str, Any]) -> str:
+    """``kind at field: text``, for the stage report and the work log, where the key is a handle."""
+    return f"{kind_label(gap['kind'])} {at_word()} {gap['field']}: {gap_text(gap)}"
 
 
 def add_gap(ws: Workspace, kind: str, field: str, text: str) -> None:

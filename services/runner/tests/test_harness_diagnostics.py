@@ -69,6 +69,59 @@ def test_a_continuous_exposure_has_no_overlap_or_balance_and_says_why():
     assert binary["not_applicable"] == {}
 
 
+@pytest.mark.parametrize(
+    ("yes", "no", "exposed_is_yes"),
+    [("yes", "no", True), ("a", "b", False)],  # the level that sorts last is the exposed one
+)
+def test_a_coded_binary_exposure_gives_the_overlap_and_balance_of_its_0_1_coding(
+    yes, no, exposed_is_yes
+):
+    data = frame()
+    coded = data.assign(a=np.where(data["a"] == 1, yes, no))
+    # a constant probability of 0.97 for the exposed level: every row is outside the bounds, and
+    # the weights are constant within a group, so the balance is the plain standardised gap of x
+    constant = {
+        "fit_exposure": lambda train: 0.97,
+        "predict_exposure": lambda model, test: np.full(len(test), model),
+    }
+    found = harness.diagnose(hooks(**constant), coded, search(folds=4))
+    x = data["x"].to_numpy()
+    group = data["a"].to_numpy() == 1
+    spread = math.sqrt((np.var(x[group], ddof=1) + np.var(x[~group], ddof=1)) / 2)
+    assert found["smd_max"] == pytest.approx(abs(x[group].mean() - x[~group].mean()) / spread)
+    assert found["overlap_outside_share"] == 1.0
+    hit = group if exposed_is_yes else ~group
+    assert found["exposure_cv_loss"] == pytest.approx(
+        float(-np.mean(np.where(hit, math.log(0.97), math.log(0.03))))
+    )
+    assert found["status"] == {
+        "exposure_cv_loss": "computed",
+        "overlap_outside_share": "computed",
+        "smd_max": "computed",
+    }
+    assert found["not_applicable"] == {} and found["fold_failures"] == 0
+
+
+def test_a_measure_that_could_apply_but_was_not_computed_says_so_and_never_reads_as_zero():
+    data = frame().assign(
+        a=lambda d: np.where(d["a"] == 1, "yes", np.where(d.index < 20, "no", "n"))
+    )
+    found = harness.diagnose(hooks(), data, search(folds=4))  # three levels: no 0/1 coding
+    assert found["overlap_outside_share"] is None and found["smd_max"] is None
+    assert found["status"] == dict.fromkeys(
+        ("exposure_cv_loss", "overlap_outside_share", "smd_max"), "not_computed"
+    )
+    assert set(found["status_reason"].values()) == {"exposure_levels"}
+    # control: an exposure that does not exist is not_applicable, not not_computed
+    none = harness.diagnose(hooks(), frame(), search(folds=4, exposure=None))
+    assert set(none["status"].values()) == {"not_applicable"}
+    # a group too small to judge is indeterminate
+    few = frame().assign(a=lambda d: (d.index == 0).astype(int))
+    found = harness.diagnose(hooks(), few, search(folds=4))
+    assert found["status"]["smd_max"] == "indeterminate"
+    assert found["status_reason"]["smd_max"] == "too_few_rows"
+
+
 def test_the_cv_losses_equal_the_closed_form_of_leave_one_out_means():
     data = frame()
     found = harness.diagnose(hooks(), data, search())

@@ -80,6 +80,7 @@ from logos_analysis.verdict import (
     direction_of,
     rules_out,
     same_margin_claim,
+    unsealed_before,
     weak_confirmation,
 )
 
@@ -1024,15 +1025,27 @@ def _computations(result: Mapping[str, Any]) -> tuple[str, int | None, int | Non
 
 
 def _question(
-    snapshot: Mapping[str, Any], hypothesis: Mapping[str, Any], given: str | None
+    snapshot: Mapping[str, Any],
+    hypothesis: Mapping[str, Any],
+    given: str | None,
+    given_by: str | None = None,
 ) -> tuple[str, str]:
-    """The researcher's question: the words the run was started with, else the question the
-    snapshot's question map holds; the hypothesis statement only when neither is held."""
-    asked = given or next(
+    """The question and who wrote it. The words the researcher typed when the run started are
+    theirs (``given_by`` is None for a caller that does not say, kept as theirs). A question the
+    dataset stage proposed, and one in the snapshot's question map, are the model's: the map's
+    question is the later of the two and holds the columns the researcher confirmed, so it stands
+    before a proposed one. A question the hypothesis stage pinned is the model's too, and it is the
+    one the run answers, so it stands before the map. The hypothesis statement only when none is
+    held."""
+    mapped = next(
         (q.get("question") for q in _list(snapshot.get("question_map")) if q.get("question")), None
     )
-    if asked:
-        return str(asked), "researcher"
+    if given and given_by in (None, "researcher"):
+        return str(given), "researcher"
+    if given and given_by == "hypothesis_proposed":
+        return str(given), "model"
+    if mapped or given:
+        return str(mapped or given), "model"
     return str(hypothesis.get("statement") or ""), "model"
 
 
@@ -1382,6 +1395,7 @@ def claim_kind_of(
     open_columns: Sequence[str],
     conditional: bool,
     sensitivity: Mapping[str, Any] | None = None,
+    unsealed: bool = False,
 ) -> tuple[str, str]:
     """The kind of claim a finding makes and why, in words. A describing or comparing question
     makes that claim and no other. An effect is claimed only on an identification the records
@@ -1397,7 +1411,7 @@ def claim_kind_of(
         return _CLAIM_OF_KIND[kind], ""
     if kind != "effect":
         return "associates", ""
-    if weak := weak_confirmation(hypothesis):
+    if weak := weak_confirmation(hypothesis, unsealed):
         return "associates", f"{weak}, so the claim stays an association with its interval."
     hid = str(hypothesis.get("id"))
     all_rivals = [_dict(r) for r in _list(hypothesis.get("rivals"))]
@@ -1462,6 +1476,7 @@ def decided_by_of(
     open_columns: Sequence[str],
     conditional: bool,
     sensitivity: Mapping[str, Any] | None = None,
+    unsealed: bool = False,
 ) -> list[str]:
     """What decided the claim kind of ``claim_kind_of``, one line each, from the same records and
     the one rule of ``logos_analysis.rivals``: the question kind when it limits the claim to
@@ -1476,7 +1491,7 @@ def decided_by_of(
             if record is not None
             else f"{said}: the hypothesis does not claim a cause"
         ]
-    if weak := weak_confirmation(hypothesis):
+    if weak := weak_confirmation(hypothesis, unsealed):
         return [weak]
     hid = str(hypothesis.get("id"))
     all_rivals = [_dict(r) for r in _list(hypothesis.get("rivals"))]
@@ -1612,6 +1627,7 @@ def build_findings(
     reviews: Sequence[FindingReview] = (),
     records: Sequence[Decision] = (),
     question: str | None = None,
+    question_by: str | None = None,
 ) -> list[ResearchFinding]:
     """One finding per hypothesis of the plan whose main program has a verdict in ``bundle``. The
     claim, its codes and its next step are the main verdict's ``assessment`` and ``next_step``;
@@ -1699,8 +1715,9 @@ def build_findings(
         rules_out = bound_of(hypothesis, led, state)
         settles = settling_step(state, decisive, verdict, claim)
         sensitivity = sensitivity_of(bundle, hid)
+        unsealed = unsealed_before(verdict)
         kind, identification = claim_kind_of(
-            records, hypothesis, codes, held_open, bool(conditional), sensitivity
+            records, hypothesis, codes, held_open, bool(conditional), sensitivity, unsealed
         )
         stands_on_word = (
             kind == "effect"
@@ -1721,11 +1738,12 @@ def build_findings(
             group_estimates(bundle, hid, str(outcome)) if kind in ("describes", "compares") else []
         )
         others = {str(h.get("id")) for h in _list(plan.get("hypotheses"))} - {hid}
+        said = _question(snapshot, hypothesis, question, question_by)
         found.append(
             ResearchFinding(
                 hypothesis_id=hid,
-                question=_question(snapshot, hypothesis, question)[0],
-                question_by=_question(snapshot, hypothesis, question)[1],  # type: ignore[arg-type]
+                question=said[0],
+                question_by=said[1],  # type: ignore[arg-type]
                 claim=claim,
                 codes=codes,
                 reason=_withheld_reason(assessment),
@@ -1792,7 +1810,7 @@ def build_findings(
                 claim_kind=kind,  # type: ignore[arg-type]
                 identification=identification,
                 decided_by=decided_by_of(
-                    records, hypothesis, codes, held_open, bool(conditional), sensitivity
+                    records, hypothesis, codes, held_open, bool(conditional), sensitivity, unsealed
                 ),
                 estimates=estimates,
             )

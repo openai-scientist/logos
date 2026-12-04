@@ -78,30 +78,28 @@ def rtm_proposals(
     exposures: Collection[str],
     outcomes: Collection[str],
     *,
-    groups: Sequence[Collection[str]],
     before: Collection[str],
     after: Collection[str],
 ) -> list[dict[str, Any]]:
     """The regression-to-the-mean rivals code proposes for an exposure and its outcome: a column
-    that is an earlier measure of the outcome (the same ``measurement_groups`` entry of the source
-    attributes, the same measure and the same unit in the dictionary; a column in no group entry,
-    or in another one, gives no proposal, whatever its concept) and is dated by a grounded order.
-    ``groups`` is the columns of each entry. ``before`` and ``after`` are the columns whose
-    order with the exposure a decision record or the timeline settles. Before: the rival names the
-    column and ``rtm_closed`` says when adjusting for it closes the rival. After: the column cannot
-    be adjusted for, so the rival names none and keeps it as ``after_exposure``, a stated limit. A
-    column whose order nobody grounded gives no proposal. A proposal is a rival to test, not a
-    finding: over-firing costs a refit and never a claim."""
+    that is an earlier measure of the outcome (the same stated ``series`` in the dictionary with a
+    smaller stated ``occasion``; a column with no series, in another one, or with an occasion
+    nobody stated, gives no proposal, whatever its measure, unit, group of columns or concept)
+    and is dated by a grounded order. ``before`` and ``after`` are the columns
+    whose order with the exposure a decision record or the timeline settles. Before: the rival
+    names the column and ``rtm_closed`` says when adjusting for it closes the rival. After: the
+    column cannot be adjusted for, so the rival names none and keeps it as ``after_exposure``, a
+    stated limit. A column whose order nobody grounded gives no proposal. A proposal is a rival to
+    test, not a finding: over-firing costs a refit and never a claim."""
     rows = {str(r.get("column")): r for r in dictionary}
 
     def same(outcome: str, column: str) -> bool:
-        if not any(outcome in g and column in g for g in groups):
-            return False
         a, b = rows[outcome], rows[column]
-        return all(
-            str(a.get(key) or "").strip().casefold() == str(b.get(key) or "").strip().casefold()
-            for key in ("measure", "unit")
-        )
+        series = str(a.get("series") or "").strip().casefold()
+        if not series or series != str(b.get("series") or "").strip().casefold():
+            return False
+        now, then = a.get("occasion"), b.get("occasion")
+        return all(isinstance(o, int) and o >= 1 for o in (now, then)) and then < now
 
     proposals: list[dict[str, Any]] = []
     for outcome in outcomes:
@@ -198,9 +196,14 @@ def kept_rows(records: Sequence[Decision], hid: str) -> Mapping[str, Any] | None
 
 
 def _cut_on(rows_kept: Mapping[str, Any]) -> set[str]:
-    """The columns some row rule of ``rows_kept`` filters on."""
+    """The columns some row rule of ``rows_kept`` filters on, and the columns the program requires
+    a value in (``complete_on``): a row without one is dropped, which selects on it as a filter
+    does."""
     rules = [*(rows_kept.get("filters") or []), *(rows_kept.get("population") or [])]
-    return {str(rule.get("variable")) for rule in rules if isinstance(rule, Mapping)}
+    return {
+        *(str(rule.get("variable")) for rule in rules if isinstance(rule, Mapping)),
+        *(str(c) for c in rows_kept.get("complete_on") or []),
+    }
 
 
 def closed_by(
@@ -222,7 +225,8 @@ def closed_by(
     - reverse_order: closed when the records settle that each exposure of ``pairs`` came before
       its outcome, or when the exposure was assigned at random.
     - selection: closed when it names columns and no row rule of ``rows_kept`` (read from the
-      records when None) filters on one of them. Rows the records do not hold leave it open.
+      records when None) filters on one of them or requires a value in one (``complete_on``).
+      Rows the records do not hold leave it open.
     """
     kind = str(rival.get("kind") or "")
     if kind not in LOWERS_KIND:

@@ -60,17 +60,16 @@ NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
 
 
 def power_label(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
-    """The label the diagnosis alone allows: exploratory when its power is below min_power, or when
-    a limit of the diagnosis applies, or when the result may be seen (the researcher looked at the
-    data, or the claim is not fresh)."""
-    below = entry["power"]["value"] < limits_of(ws).min_power
-    return "exploratory" if below or label_limits_of(ws, hid, entry) else "confirmatory"
+    """The label the diagnosis alone allows: exploratory when a limit of the diagnosis applies, or
+    when the result may be seen (the researcher looked at the data, or the claim is not fresh). The
+    power sets no label: it is stated beside the claim."""
+    return "exploratory" if label_limits_of(ws, hid, entry) else "confirmatory"
 
 
 def label_for(ws: Workspace, hid: str, entry: dict[str, Any]) -> str:
-    """The weaker of the label the power allows and what the student said the analysis is for: an
-    exploratory or descriptive intent keeps the label exploratory, and a confirmatory intent never
-    raises a label the power made exploratory."""
+    """The weaker of the label the diagnosis allows and what the student said the analysis is for:
+    an exploratory or descriptive intent keeps the label exploratory, and a confirmatory intent
+    never raises a label the diagnosis made exploratory."""
     if intent_ceiling(ws, hid) is not None:
         return "exploratory"
     return power_label(ws, hid, entry)
@@ -197,9 +196,11 @@ def _log_odds_convention(ws: Workspace, hid: str) -> tuple[float | None, str]:
     return float(f"{small / per:.4g}"), ""
 
 
-def _published(ws: Workspace, hid: str) -> tuple[float, str] | None:
-    """The smallest published |r| of the cited cards for the pair and the card that reports it, or
-    None when the cards report none on a scale the metric reads."""
+def _published(ws: Workspace, hid: str) -> tuple[float, str, bool] | None:
+    """The smallest published |r| of the cited cards for the pair, the card that quotes that very
+    effect and whether that card is indirect evidence; or None when the cards report none on a
+    scale the metric reads. A range stored without the effect it came from falls back to its
+    extreme closest to zero and its first card, which it cannot tell apart."""
     found = (hypothesis_of(ws, hid) or {}).get("prior_effect_range") or {}
     if "correlation" not in str(found.get("measure") or "") or not found.get("card_ids"):
         return None
@@ -208,23 +209,27 @@ def _published(ws: Workspace, hid: str) -> tuple[float, str] | None:
         return None
     if metric == "linear_coefficient" and _numeric_exposure(ws, hid) is None:
         return None
-    r = min(abs(found["low"]), abs(found["high"]))
-    return (r, str(found["card_ids"][0])) if 0 < r < 1 else None
+    own = found.get("smallest") or {}
+    if own.get("card_id") and own.get("value") is not None:
+        r, card, indirect = abs(own["value"]), str(own["card_id"]), bool(own.get("indirect"))
+    else:
+        r = min(abs(found["low"]), abs(found["high"]))
+        card, indirect = str(found["card_ids"][0]), bool(found.get("indirect"))
+    return (r, card, indirect) if 0 < r < 1 else None
 
 
-def literature_value(ws: Workspace, hid: str) -> tuple[float | None, str | None]:
-    """The SESOI that a published correlation for the pair gives, and the card that reports it; or
-    (None, None) when the cited cards report none on a scale the metric reads. The margin is the
-    smallest published |r|, at most the conventional small r, put on the scale of the metric as the
-    convention puts the small r."""
+def literature_value(ws: Workspace, hid: str) -> tuple[float | None, str | None, bool]:
+    """The SESOI that a published correlation for the pair gives, the card that reports that very
+    effect and whether the card is indirect evidence; or (None, None, False) when the cited cards
+    report none on a scale the metric reads, or when the published size is above the conventional
+    small r: the margin is then the convention itself, and the source is the convention. The margin
+    is the smallest published |r|, put on the scale of the metric as the convention puts the small
+    r."""
     published = _published(ws, hid)
-    if published is None:
-        return None, None
-    # a published effect is what others found, not the least that matters: it may only tighten the
-    # conventional margin, or a large published r would call a real smaller effect negligible
-    r = min(published[0], SMALL_R)
-    value, _ = convention_value(ws, hid, float(f"{r:.4g}"))
-    return value, published[1]
+    if published is None or published[0] > SMALL_R:
+        return None, None, False
+    value, _ = convention_value(ws, hid, float(f"{published[0]:.4g}"))
+    return value, published[1], published[2]
 
 
 def capped_correlation(ws: Workspace, hid: str) -> float | None:

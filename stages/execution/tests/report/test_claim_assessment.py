@@ -13,7 +13,6 @@ from logos_contract.runs import Inputs
 
 from logos_execution import judging
 from logos_execution.report.assessment import assess, execution_status, with_layers
-from logos_execution.report.headline import column_meanings, forks_words
 from logos_execution.report.judge import judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
@@ -67,23 +66,49 @@ def test_two_computations_that_differ_are_inconclusive_whatever_the_verdict(verd
 
 def test_a_supported_verdict_with_every_condition_holding_is_a_supported_claim():
     found = assess(COMPUTED, "supported")
-    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/10")
+    assert (found["value"], found["codes"], found["rule_id"]) == ("supported", [], "assessment/12")
 
 
 @pytest.mark.parametrize(
-    ("verdict", "all_rows", "value"),
+    ("verdict", "all_rows", "value", "coded"),
     [
-        ("supported", True, "exploratory"),
-        ("supported", False, "supported"),  # control: a split run keeps its verdict
-        ("contradicted", True, "unsupported"),  # control: only a supported verdict changes
+        ("supported", True, "exploratory", True),
+        ("supported", False, "supported", False),  # control: a split run keeps its verdict
+        # the ceiling holds both ways: a negative verdict on every row keeps its value and carries
+        # the code and the words, never a refutation that nobody tested
+        ("contradicted", True, "unsupported", True),
+        ("contradicted", False, "unsupported", False),
     ],
 )
-def test_a_supported_verdict_on_every_row_is_an_exploratory_claim_and_never_supported(
-    verdict, all_rows, value
+def test_a_verdict_on_every_row_is_an_exploratory_claim_and_never_a_confirmed_one(
+    verdict, all_rows, value, coded
 ):
     found = assess(COMPUTED, verdict, all_rows=all_rows)
     assert found["value"] == value
-    assert ("exploratory_all" in found["codes"]) is (value == "exploratory")
+    assert ("exploratory_all" in found["codes"]) is coded
+    assert ("not a confirmed refutation" in found["reason"]) is (coded and verdict != "supported")
+
+
+@pytest.mark.parametrize(
+    ("given", "code"),
+    [
+        ({"weak": "The researcher looked at this data before the lock"}, "weak_confirmation"),
+        ({"not_fresh": True}, "not_fresh"),
+        ({"claim": {"margin": False}}, "no_margin"),
+    ],
+)
+def test_a_negative_verdict_under_any_ceiling_of_a_supported_one_carries_its_code(given, code):
+    found = assess(COMPUTED, "contradicted", **given)
+    assert (found["value"], found["codes"]) == ("unsupported", [code])
+    assert assess(COMPUTED, "contradicted")["codes"] == []  # control: no ceiling, no code
+
+
+def test_a_supported_verdict_with_no_margin_is_a_supported_direction_with_its_code():
+    found = assess(COMPUTED, "supported", claim={"margin": False})
+    assert (found["value"], found["codes"]) == ("supported", ["no_margin"])
+    # the other ceilings still hold: with no margin a result on every row is not confirmed
+    held = assess(COMPUTED, "supported", claim={"margin": False}, all_rows=True)
+    assert (held["value"], held["codes"]) == ("exploratory", ["exploratory_all", "no_margin"])
 
 
 def test_a_flag_that_lowers_the_grade_stays_supported_with_its_code():
@@ -394,6 +419,22 @@ def test_rows_dropped_for_an_unseen_level_are_a_weakness_of_the_grade_only_when_
     assert len(weaknesses(1)) == len(weaknesses(0)) + 1
 
 
+def test_a_code_of_the_claim_that_holds_it_below_an_effect_bears_on_the_grade_as_well(monkeypatch):
+    raw = s.plan_json()
+    rival = {"kind": "confounder", "statement": "a common cause", "columns": [], "handled": False}
+    first = next(h for h in raw["hypotheses"] if h["id"] == "H1")
+    first["rivals"] = [rival]
+    verdicts, ws = assessed(monkeypatch, AnalysisPlan.model_validate(raw), mains(None))
+    codes = verdicts["H1-main"]["assessment"]["codes"]
+    grade = ws["grades"]["H1-main"]
+    assert "rivals_open" in codes
+    assert "claim" in {b["kind"] for b in grade["bearing"]} and grade["grade"] != "A"
+    # positive control: the same plan with no rival has no such code and no such limit
+    clear, ws = assessed(monkeypatch, AnalysisPlan.model_validate(s.plan_json()), mains(None))
+    assert "rivals_open" not in clear["H1-main"]["assessment"]["codes"]
+    assert "claim" not in {b["kind"] for b in ws["grades"]["H1-main"]["bearing"]}
+
+
 def test_a_main_result_with_an_estimate_and_no_second_computation_counts_as_computed_once(
     monkeypatch,
 ):
@@ -477,38 +518,3 @@ def test_the_wire_records_carry_the_layers_and_not_tested_copies_layer_one(monke
     # the fields round-trip through the wire model
     again = EvidenceRecord.model_validate(main.model_dump(mode="json"))
     assert again.assessment == main.assessment
-
-
-# -- the gate words: a column's meaning and what the forks show ----------------------------------
-
-MEANING = "Whether the student receives paid extra classes in the subject."
-
-
-def test_a_meaning_the_researcher_did_not_confirm_is_a_suggestion():
-    model = {"column": "paid", "meaning": MEANING, "source_marks": {"meaning": "model"}}
-    meanings = column_meanings([model, {"column": "G3"}])
-    assert meanings["paid"] == {"text": MEANING.rstrip("."), "state": "suggested"}
-    assert meanings["G3"]["state"] == "none"
-    # positive control: the researcher's own meaning is confirmed
-    own = column_meanings([{**model, "source_marks": {"meaning": "researcher"}}])
-    assert own["paid"]["state"] == "confirmed"
-
-
-def test_the_forks_sentence_counts_the_planted_intervals_against_the_margin():
-    rule = {"sesoi": 1.0, "direction": "> 0", "metric": "linear_coefficient"}
-
-    def fork(low, high):
-        return {
-            "metric": "linear_coefficient",
-            "value": (low + high) / 2,
-            "ci_low": low,
-            "ci_high": high,
-        }
-
-    none = forks_words(rule, [fork(0.2, 0.9), fork(-0.5, 2.0)])
-    assert "Of 2 sensitivity runs, none has" in none and "margin of 1" in none
-    one = forks_words(rule, [fork(1.2, 2.0), fork(0.2, 0.9)])
-    assert "Of 2 sensitivity runs, 1 has" in one
-    # a fork on another metric, or a rule with no margin, is left out
-    assert forks_words(rule, [{**fork(1.2, 2.0), "metric": "log_odds_ratio"}]) == ""
-    assert forks_words({**rule, "sesoi": None}, [fork(1.2, 2.0)]) == ""

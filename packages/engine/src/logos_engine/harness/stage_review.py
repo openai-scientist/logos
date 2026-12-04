@@ -8,13 +8,14 @@ from pathlib import PurePosixPath
 
 from logos_contract.actions import PermissionPolicy, Presence, Preset
 
-from ..ask_text import with_background
+from ..answering import under_answer
+from ..ask_text import ASK_MAX_CHARS, with_background
 from ..budget import StageCapReached
 from ..context import Answer, AskOption
 from ..narrate import narrate
 from . import requests
 from .actions import APPROVE, ASK_SUFFIX, DecisionEntry, InboxItem, InboxKind, Outcome
-from .checkpoint import Checkpoint
+from .checkpoint import Checkpoint, in_language
 from .contract import Actor, ItemState, Workspace
 from .host import HarnessHost
 from .journal import Journal, StageReview
@@ -225,6 +226,41 @@ VERDICT_READY = "This stage is ready to accept."
 VERDICT_OPEN = "{n} thing{s} to know before you accept this stage:"
 MORE_IN_REPORT = "- and {n} more in the stage report"
 _POINT_CHARS = 170
+#: With the agent's account first, each limit is shorter so the prompt still fits the gate.
+_OWN_POINT_CHARS = 110
+#: The room the gate keeps for a decision mark and the line that points to the report.
+_ACCOUNT_TAIL = 40
+#: The shortest account the gate still has room for, whatever code's limits take.
+_ACCOUNT_FLOOR = 200
+
+
+def own_limits(unmet: Sequence[str], risks: Sequence[str]) -> str:
+    """Code's limits that follow the agent's account at the gate: what is not finished and the
+    problems the review left open, at most ``POINTS_MAX`` of them and then a count (S6)."""
+    limits = [
+        *(f"Not finished: {_open_item(u, _OWN_POINT_CHARS)}" for u in unmet),
+        *(f"Open problem: {short_text(r, _OWN_POINT_CHARS)}" for r in risks),
+    ]
+    body = "\n".join(f"- {p}" for p in limits[:POINTS_MAX])
+    if len(limits) > POINTS_MAX:
+        body += "\n" + MORE_IN_REPORT.format(n=len(limits) - POINTS_MAX)
+    return body
+
+
+def account_room(unmet: Sequence[str], risks: Sequence[str]) -> int:
+    """The characters the agent's account may take. The gate shows ``ASK_MAX_CHARS`` and cuts the
+    end, and code's limits follow the account, so the account gets what they leave: that is the
+    one bound, and it is the gate's, not a length chosen for the account."""
+    limits = own_limits(unmet, risks)
+    return max(_ACCOUNT_FLOOR, ASK_MAX_CHARS - _ACCOUNT_TAIL - len(limits) - 1)
+
+
+def _account(reply: str) -> str:
+    """The part of ``reply`` the researcher reads first: the agent's own account, written in their
+    language, when it gave one; else what the tools did. The tools' tally, with the words of each
+    rule that refused a call (written for the agent), stays whole in the background."""
+    _, found, said = reply.partition(f"\n{AGENT_SAYS} ")
+    return said.strip() if found and said.strip() else reply
 
 
 def question_words(
@@ -238,6 +274,7 @@ def question_words(
     reply: str = "",
     asked: Sequence[str] = (),
     decided: Sequence[str] = (),
+    own: str = "",
 ) -> str:
     """The question the student reads: a one-line verdict and at most ``POINTS_MAX`` things they
     should know or still owe, in this order: the agent's answer to their note, their requests
@@ -245,9 +282,17 @@ def question_words(
     has not shown before (``decided``), what the stage's own code decided (``summary``), and the
     problems the independent review left open. Everything else (the actions the agent took
     alone, the other findings, the rounds, what accepting leaves) follows a background line:
-    the record and the stage report keep it, and the options say what each choice does."""
+    the record and the stage report keep it, and the options say what each choice does.
+
+    With ``own`` (the agent's account of its work, in the run's language) it opens the question
+    in place of the verdict and the points; code's limits follow it: what is not finished and the
+    problems the review left open, at most ``POINTS_MAX`` of them and then a count (S6)."""
+    if own:
+        body = "\n".join(x for x in (own.strip(), own_limits(unmet, risks)) if x)
+        full = _full_words(lines, risks, rounds, last, unmet, summary, reads, reply, asked, decided)
+        return with_background(body, full)
     points = [
-        *([f"{REPLY_LABEL} {short_text(reply, _POINT_CHARS)}"] if reply else []),
+        *([f"{REPLY_LABEL} {short_text(_account(reply), _POINT_CHARS)}"] if reply else []),
         *asked,
         *(f"Not finished: {_open_item(u, _POINT_CHARS)}" for u in unmet),
         *decided,
@@ -448,8 +493,17 @@ async def ask_stage_review(
     split_note: bool = False,
     on_approved: Callable[[Workspace, str], None] | None = None,
     owes: Callable[[Workspace], bool] | None = None,
+    account: Callable[[str, int], Awaitable[str]] | None = None,
+    limits: Callable[[Workspace], list[str]] | None = None,
 ) -> None:
-    """``on_approved`` gets the workspace and the id of the gate when the researcher accepts, before
+    checkpoints = in_language(checkpoints, getattr(ctx, "language", "en"))
+    """``account`` (the run's ``outcome_tasks``) writes the agent's own account of the stage from
+    the facts code gives it and the room the gate leaves it (``account_room``), in the run's
+    language, or returns nothing; the question then opens with that account and code's limits
+    follow it (``question_words``). Without it, or when it returns nothing, the question is code's.
+    ``limits`` gives the stage's table limits, which join the facts the account is written from.
+
+    ``on_approved`` gets the workspace and the id of the gate when the researcher accepts, before
     ``on_accepted``: what the stage handed over without an approval is theirs from then on.
 
     ``owes`` says whether the stage still hands over a decision of the researcher that nobody has
@@ -539,7 +593,6 @@ async def ask_stage_review(
     left_asked = left_done = False  # the question came again, once, after a request was left open
 
     while not review.closed:
-        requests.settle(ws)
         did = done_lines(state.inbox, checkpoints)
         shown_before = set(ws.get(DECIDED_SHOWN) or [])
         fresh = [x for x in state.decided if x not in shown_before]
@@ -563,6 +616,26 @@ async def ask_stage_review(
         risks = [r["failure_scenario"] for r in (state.review or {}).get("known_risks", [])]
         if fresh:
             ws.put(DECIDED_SHOWN, sorted(shown_before | set(fresh)), Actor.code)
+        asked_lines = requests.lines(ws, words=requests.checkpoint_words(checkpoints))
+        own = ""
+        if account is not None:
+            facts = "\n".join(
+                [
+                    *(f"- did: {x}" for x in did),
+                    *(f"- decided: {x}" for x in decided),
+                    *(f"- decided in place of a question: {x}" for x in fresh),
+                    *(f"- not finished: {x}" for x in unmet.values()),
+                    *(f"- open problem: {x}" for x in risks),
+                    *(f"- limit of the table: {x}" for x in (limits(ws) if limits else [])),
+                    *(f"- your request state: {x}" for x in asked_lines),
+                    *(
+                        [f"- answer to the researcher's note: {review.reply}"]
+                        if review.reply
+                        else []
+                    ),
+                ]
+            )
+            own = await account(facts, account_room(list(unmet.values()), risks))
         answer = await ctx.ask_async(
             question_words(
                 did,
@@ -573,8 +646,9 @@ async def ask_stage_review(
                 decided,
                 reads,
                 review.reply,
-                requests.lines(ws, words=requests.checkpoint_words(checkpoints)),
+                asked_lines,
                 fresh,
+                own,
             ),
             _options(last, framed=bool(header)),
             APPROVE,
@@ -607,10 +681,11 @@ async def ask_stage_review(
             review.closed = review.accepted = True
             if asked_again:
                 settle_once()
-            if on_approved is not None:
-                on_approved(ws, answer.gate_id)
-            if on_accepted is not None:
-                on_accepted(ws)
+            with under_answer(answer.ref("stage_review")):
+                if on_approved is not None:
+                    on_approved(ws, answer.gate_id)
+                if on_accepted is not None:
+                    on_accepted(ws)
             break
         if note is None:
             # accepting over an open request: the agent answers each one first, then the
@@ -630,7 +705,7 @@ async def ask_stage_review(
             from_note = [r["id"] for r in made]
         review.rounds += 1
         review.notes.append(note)
-        ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user)
+        ws.put(RESEARCHER_NOTES, {"notes": list(review.notes)}, Actor.user, answer=answer)
         journal.save()
         if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
             # the researcher's own words, read by code before the agent revises
@@ -686,7 +761,6 @@ async def ask_stage_review(
             review.closed = True
             settle_once()
         journal.save()
-    requests.settle(ws)
     if requests.open_of(ws) or requests.unfinished(ws):
         # what the researcher asked and the stage did not close is a blocking finding of the
         # stage: the Platform carries it forward as an obligation

@@ -233,6 +233,18 @@ class Recovery(BaseModel):
     )
 
 
+class RunOutcome(BaseModel):
+    """What a run that ended without a result package still tells the researcher, in the run's
+    language."""
+
+    learned: list[str] = Field(
+        description="What the finished stages produced: the question, the hypotheses, what the "
+        "plan would compare and adjust for. No computed number of a result."
+    )
+    stopped: str = Field(description="Where and why the run stopped.")
+    next_step: str = Field(description="What the researcher can do now.")
+
+
 class RunItem(BaseModel):
     id: str
     project_id: str
@@ -269,6 +281,11 @@ class RunItem(BaseModel):
     tokens_used: int
     failure_message: str | None
     recovery: Recovery | None = None
+    outcome: RunOutcome | None = Field(
+        default=None,
+        description="Set on single-run reads of a run that failed, stopped, used up its budget "
+        "or completed on a stage gap, with no result package; null otherwise and in the run list.",
+    )
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None

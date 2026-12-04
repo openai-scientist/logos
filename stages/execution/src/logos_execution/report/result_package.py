@@ -14,12 +14,13 @@ the seeds and the file digests instead of computing them again.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from logos_analysis.frame import card_bounds
+from logos_analysis.frame import card_bounds, merged_label
+from logos_analysis.planned_power import planned_power
 from logos_analysis.program import outcome_sources
 from logos_analysis.registry.contract import CONTRACTS, differs_in_outcome_units
 from logos_analysis.registry.core import CI_LEVEL
@@ -31,14 +32,22 @@ from logos_contract.artifacts import (
     check_result_package,
 )
 from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
-from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, EvidenceBundle, Lock
+from logos_contract.handoff import (
+    AnalysisPlan,
+    DatasetSnapshot,
+    EvidenceBundle,
+    Lock,
+    content_hash,
+)
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
-from logos_contract.handoff_finding import answer_words, next_step_words
+from logos_engine.ask_text import show_marks
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
 from logos_execution import handoff, search
+from logos_execution.data.lockcheck import program_hash
 from logos_execution.data.tables import column_facts, primary_source
+from logos_execution.names import HYPOTHESIS_SET, LITERATURE
 from logos_execution.programs import MAIN, slots
 from logos_execution.report.artifact_records import artifact_records
 from logos_execution.report.assessment import (
@@ -48,25 +57,47 @@ from logos_execution.report.assessment import (
 )
 from logos_execution.report.claims import (
     NOT_FILTERED,
+    claim_frame,
     data_limits,
+    declared_prior,
     every_row_words,
     held_claim_of,
 )
-from logos_execution.report.contribution import contribution, contribution_findings, differences
+from logos_execution.report.contribution import contribution_findings, differences
+from logos_execution.report.evidence import evidence_of
 from logos_execution.report.figure_rows import (
     estimate_figures,
     outcome_figures,
     sensitivity_figures,
+    set_figures,
     tree_figures,
 )
 from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
-from logos_execution.report.judge import ADJUSTMENT_FLIPS, NO_ADJUSTMENT_FORK, SCALES_DISAGREE
+from logos_execution.report.judge import (
+    ADJUSTMENT_FLIPS,
+    FORK_REPORTED_ONLY,
+    SCALES_DISAGREE,
+    fork_purposes,
+)
+from logos_execution.report.knowledge import data_intelligence, scientific_foundation
+from logos_execution.report.paper_facts import (
+    comparison_rows,
+    data_status,
+    filter_steps,
+    flows_and_groups,
+    readiness,
+    row_counts,
+    timing_item,
+    timing_words,
+    undefined_rows,
+)
+from logos_execution.report.plain_names import PlainNames
 from logos_execution.report.references import METHODS, methods_used
 from logos_execution.report.replication_code import independence_words, replication_code
 from logos_execution.report.sensitivity import confounding_sensitivity
 from logos_execution.report.strobe import strobe_coverage
 from logos_execution.report.student_loops import forecast_scores, next_study
-from logos_execution.report_words import say
+from logos_execution.report_words import TEMPLATES, say
 from logos_execution.sensitive import FLAG as SENSITIVE_FLAG
 from logos_execution.sensitive import FRAMING
 from logos_execution.workspace import (
@@ -77,6 +108,7 @@ from logos_execution.workspace import (
     mapping,
     plan_of,
     snapshot_of,
+    upstream_of,
 )
 
 PACKAGE_FILE = "experiment_result.json"
@@ -200,21 +232,56 @@ def _text(value: Any) -> str:
 
 
 def _label(hypothesis: Mapping[str, Any]) -> str:
-    """The class of a hypothesis's analyses: confirmatory when the plan labels it so, and when it
-    tests a finding the researcher chose after the experiment tree (the plan was locked before
-    rows no try touched); the plan's own label reason stays a limit beside it."""
-    if hypothesis.get("chosen_analyses"):
-        return "confirmatory"
+    """The class of a hypothesis's analyses: the one the locked plan labels it, never stronger. A
+    chosen finding lifts the first-round intent when the plan is built, so the plan's label
+    already says it; the package does not lift it again."""
     return "confirmatory" if hypothesis.get("label") == "confirmatory" else "exploratory"
 
 
+def _lock_holds(plan: AnalysisPlan, lock: Lock | None) -> bool:
+    """Whether the plan in hand is the plan the lock fixed: its hash, its pin and its programs
+    are the ones the lock records. With no lock (an exploration round) nothing was fixed."""
+    if lock is None:
+        return False
+    try:
+        return (
+            content_hash(plan) == lock.spec_hash
+            and lock.pinned.get(plan.id) == lock.spec_hash
+            and program_hash(plan) == lock.program_hash
+        )
+    except Exception:  # noqa: BLE001 - a plan that cannot be hashed was not shown to be locked
+        return False
+
+
+def _design_class(
+    plan: AnalysisPlan, locked: bool, estimate: Mapping[str, Any] | None, on_confirmation: bool
+) -> str | None:
+    """How a computed analysis was made, from records only. None when it has no estimate.
+    ``exploratory`` when the plan's round ran on the exploration rows. ``confirmatory`` when the
+    plan is a confirmation round, the lock holds for it and ``on_confirmation`` (the envelope
+    holds the receipt of the locked program's computation, or the released confirmation of a
+    chosen analysis). Otherwise None: the records do not establish it. The plan's label, its
+    power and the verdict play no part."""
+    if (estimate or {}).get("value") is None:
+        return None
+    if plan.row_mode == "explore":
+        return "exploratory"
+    return "confirmatory" if locked and on_confirmation else None
+
+
 def _chosen_rows(
-    h: Mapping[str, Any], main: dict[str, Any], searched: Sequence[Mapping[str, Any]], lang: str
+    h: Mapping[str, Any],
+    main: dict[str, Any],
+    searched: Sequence[Mapping[str, Any]],
+    lang: str,
+    design: Callable[[Mapping[str, Any] | None], str | None],
 ) -> list[dict[str, Any]]:
     """The analyses of the findings the researcher chose for ``h``: a registry node that is the
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
-    confirmatory analysis, run once in the sandbox, so its ``computation`` is computed once, it
-    has no decision and its ``result`` is the released estimate or why there is none."""
+    analysis of the class of the main one, run once in the sandbox, so its ``computation`` is
+    computed once when it has an estimate and not computed when it has none, it has no decision
+    and its ``result`` is the released estimate or why there is none. ``searched`` is the search
+    as the replication package holds it."""
     rows = []
     released = {r["node_id"]: r for r in searched if r.get("chosen")}
     for a in h.get("chosen_analyses") or []:
@@ -225,24 +292,39 @@ def _chosen_rows(
         method = a.get("method") or {}
         confirm = (released.get(a["analysis_id"]) or {}).get("confirm") or {}
         estimate = (confirm.get("released") or {}).get("estimate")
+        computed = (estimate or {}).get("value") is not None
         rows.append(
             {
                 **main,
                 "analysis_id": a["analysis_id"],
-                "analysis_class": "confirmatory",
+                "analysis_class": main["analysis_class"],
+                # the estimand, comparison and interval are the main program's: the own code
+                # states none of its own
+                "estimand": say("own_code_not_stated", lang),
+                "comparison": say("own_code_not_stated", lang),
+                "interval": say("own_code_not_stated", lang),
+                # its own record, not the main analysis's: this one is judged on its own estimate
+                "design_class": design(estimate),
                 "method": say(
                     "analysis_method_code",
                     lang,
                     sha=str(method.get("code_sha256") or "")[:12],
                     modules=", ".join(method.get("imports") or []) or say("nothing", lang),
+                    main=main["analysis_id"],
                 ),
                 "multiplicity": None,
                 "decision": None,
                 "node_ids": [a["node_id"]],
-                "computation": "computed once",
+                "computation": (
+                    {"agreed": "agreed", "computations_differ": "differs"}.get(
+                        (released.get(a["analysis_id"]) or {}).get("computation"), "computed once"
+                    )
+                    if computed
+                    else "not computed"
+                ),
                 "result": (
                     {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
-                    if estimate
+                    if computed
                     else {
                         "reason": (confirm.get("released") or {}).get("reason")
                         or confirm.get("failure")
@@ -354,9 +436,18 @@ _PRIOR_WORDS = {
 
 
 def _prior_words(hid: str, prior: Mapping[str, Any], lang: str = "en") -> str:
-    """The prior-knowledge status of ``hid``; the researcher's own words are not carried, because
-    no wording of them is recorded for the package."""
+    """The prior-knowledge status of ``hid``; a declaration carries the researcher's own words
+    (their quote), the stage they said it at, and that no system record checks it."""
     said = say(_PRIOR_WORDS.get(str(prior.get("status")), "prior_not_recorded"), lang)
+    if prior.get("status") == "recorded" and prior.get("text"):
+        return say(
+            "prior_declared",
+            lang,
+            hid=hid,
+            said=said,
+            quote=" ".join(str(prior["text"]).split()),
+            stage=prior.get("declared_at_stage") or say("prior_stage_unknown", lang),
+        )
     return say("prior_line", lang, hid=hid, said=said)
 
 
@@ -472,6 +563,71 @@ def _preprocessing(
     ]
 
 
+_PROGRAM_FIELDS = (
+    "family",
+    "method_version",
+    "outcome",
+    "exposure",
+    "reference_level",
+    "event_level",
+    "covariates",
+    "rows",
+    "population",
+    "drop_rows",
+    "missing_codes",
+    "complete_on",
+    "alpha",
+    "sesoi",
+    "sesoi_source",
+)
+
+
+def _program_config(entry: Mapping[str, Any], card: DataCard | None) -> dict[str, Any]:
+    """The configuration of a locked program, copied from its entry of the replication package.
+    Each transform says whether it learns a value from the rows."""
+    program = entry["program"]
+    return {
+        "experiment_id": entry["experiment_id"],
+        **{name: program[name] for name in _PROGRAM_FIELDS if program.get(name) is not None},
+        "transforms": [
+            {
+                "kind": t["kind"],
+                "variables": list(t.get("variables") or []),
+                "levels": list(t.get("levels") or []),
+                "into": t.get("into"),
+                "learns": any(_learns(str(t["kind"]), v, card) for v in t.get("variables") or []),
+            }
+            for t in program.get("transforms") or []
+        ],
+        "program_sha256": entry.get("program_sha256"),
+        "computation_sha256": entry.get("computation_sha256"),
+    }
+
+
+def _merge_rule(plan: AnalysisPlan, cards: Mapping[str, DataCard] | None) -> dict[str, Any] | None:
+    """The rule by which rare levels were merged and the label the card gives each merged column,
+    for the columns the programs read. None when the cards merged nothing. The levels merged and
+    their counts are withheld by the card and not named."""
+    found: list[dict[str, str]] = []
+    threshold: int | None = None
+    for h in plan.hypotheses:
+        card = (cards or {}).get(h["id"])
+        if card is None:
+            continue
+        program = h["program"]
+        for column in dict.fromkeys(
+            [*(program.get("exposure") or []), *(program.get("covariates") or [])]
+        ):
+            variable = card.variable(column)
+            label = merged_label(variable) if variable is not None else None
+            if label is not None:
+                threshold = card.min_cell if threshold is None else min(threshold, card.min_cell)
+                found.append({"hypothesis_id": h["id"], "variable": column, "label": label})
+    if not found or threshold is None:
+        return None
+    return {"rule": "levels_below_min_cell_merged", "min_cell": threshold, "columns": found}
+
+
 def _known_at(snapshot: DatasetSnapshot, columns: Sequence[str], lang: str = "en") -> str | None:
     """When the columns became known, from the timeline's confirmed tiers: the tier when they
     share one, else the tiers in order from the earliest to the latest. None when the timeline
@@ -521,17 +677,19 @@ def _input_groups(
                 hid=hid,
                 suffix=suffix,
             )
-        found.append(
-            {
-                "group_id": f"{hid}-{suffix}",
-                "name": say("group_name", lang, name=say(name, lang), names=", ".join(names)),
-                "columns": len(names),
-                "column_names": names,
-                "known_at": known,
-                "used": True,
-                "note": None,
-            }
-        )
+        group = {
+            "group_id": f"{hid}-{suffix}",
+            "name": say("group_name", lang, name=say(name, lang), names=", ".join(names)),
+            "columns": len(names),
+            "column_names": names,
+            "known_at": known,
+            "used": True,
+            "note": None,
+        }
+        if known is None:
+            timeline = snapshot.timeline.model_dump(mode="json") if snapshot.timeline else None
+            group["note"] = timing_words(timing_item(group, timeline))
+        found.append(group)
     return found
 
 
@@ -696,17 +854,55 @@ def _outcome_end_descriptives(
     return found
 
 
+def _analysed(comparisons: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The rows each primary estimate used, as a fact of the data: ``analysed`` for the only
+    primary estimate, else ``analysed_<analysis>`` for each."""
+    used = {
+        c["analysis_id"]: c["n_used"]
+        for c in comparisons
+        if c["role"] == "primary" and c.get("n_used") is not None
+    }
+    if len(used) == 1:
+        return {"analysed": next(iter(used.values()))}
+    return {f"analysed_{analysis}": n for analysis, n in used.items()}
+
+
+def _factors(hypotheses: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The exposure of each hypothesis as a factor with the levels its estimand contrasts; a
+    hypothesis whose estimand names no levels has no factor."""
+    found: list[dict[str, Any]] = []
+    for h in hypotheses:
+        contrast = ((h.get("estimand") or {}).get("exposure") or {}).get("contrast")
+        if isinstance(contrast, list) and contrast:
+            found.append(
+                {
+                    "factor_id": f"{h['id']}-exposure",
+                    "name": _text(h["program"]["exposure"]),
+                    "role": "treatment",
+                    "levels": [str(c) for c in contrast],
+                }
+            )
+    return found
+
+
 def _specification(
     plan: AnalysisPlan,
-    lock: Lock,
+    lock: Lock | None,
+    sha256: str,
     snapshot: DatasetSnapshot,
     question: str | None,
     missing: _Missing,
     warnings: list[str],
     cards: Mapping[str, DataCard] | None = None,
     searched: Sequence[Mapping[str, Any]] = (),
+    records: Sequence[Decision] = (),
+    requests: Sequence[Mapping[str, Any]] = (),
+    results: Mapping[str, Mapping[str, Any]] | None = None,
+    receipts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     lang = missing.language
+    results, receipts = results or {}, receipts or {}
+    locked = _lock_holds(plan, lock)
     planned = plan.hypotheses
     lead = next((h for h in planned if h.get("role") == "primary"), planned[0])
     labels = {_label(h) for h in planned}
@@ -717,9 +913,7 @@ def _specification(
     if not question:
         missing.note("missing_title", "protocol.specification", "missing_title_action")
         question = _NOT_PROVIDED
-    claim = {"causal": "causal", "prediction": "predictive"}.get(
-        held_claim_of(plan, lead), "descriptive"
-    )
+    claim, objectives = claim_frame(held_claim_of(plan, lead))
     metrics: list[dict[str, Any]] = []
     treatments: list[dict[str, Any]] = []
     hypotheses: list[dict[str, Any]] = []
@@ -800,6 +994,18 @@ def _specification(
                     else None
                 ),
                 "metric_ids": [metric_id],
+                # every rival the plan holds, whoever put it forward
+                "rivals": [
+                    {
+                        "kind": r.get("kind"),
+                        "statement": r.get("statement"),
+                        "by": r.get("by"),
+                        "columns": list(r.get("columns") or []),
+                        "handled": r.get("handled"),
+                        "settled_by": r.get("settled_by"),
+                    }
+                    for r in h.get("rivals") or []
+                ],
             }
         )
         decision = None
@@ -812,6 +1018,14 @@ def _specification(
         main_analysis = {
             "analysis_id": f"{hid}-analysis",
             "analysis_class": _label(h),
+            "design_class": _design_class(
+                plan,
+                locked,
+                (results.get(program["experiment_id"]) or {}).get("estimate"),
+                bool(receipts.get(program["experiment_id"]))
+                and not (results.get(program["experiment_id"]) or {}).get("amendment"),
+            ),
+            "analysis_class_reason": _or_none(h.get("label_reason")),
             "hypothesis_ids": [hid],
             "metric_id": metric_id,
             "estimand": _measure(h, lang),
@@ -836,23 +1050,28 @@ def _specification(
             ),
             "failure_policy": say("failure_policy", lang),
             "decision": decision,
+            "sesoi_state": rule.get("sesoi_state"),
         }
         analyses.append(main_analysis)
-        analyses += _chosen_rows(h, main_analysis, searched, lang)
+        analyses += _chosen_rows(
+            h,
+            main_analysis,
+            searched,
+            lang,
+            lambda estimate: _design_class(plan, locked, estimate, True),
+        )
         rules.append(
             _decision_words(hid, _label(h), rule, rule.get("alpha"), lang)
             + _margin_source(plan.decisions, hid, lang)
         )
         exclusions.append(_exclusion_rule(hid, program, lang))
-        prior_of = h.get("prior_knowledge") or {}
-        prior.append(_prior_words(hid, prior_of, lang))
-        if prior_of.get("text"):
-            missing.note(
-                "missing_prior_wording",
-                "protocol.specification.prior_knowledge",
-                "missing_prior_action",
-                hid=hid,
-            )
+        known = declared_prior(h.get("prior_knowledge") or {}, records)
+        prior.append(_prior_words(hid, known, lang))
+    if (snapshot.split.get("parts") or {}).get("confirmation"):
+        # the dataset stage describes every column alone on every row; a relation of an outcome
+        # with another column is refused on the rows that confirm until the unseal
+        # (``logos_tables.tiers``)
+        prior.append(say("data_exposure", lang))
     for entry in plan.set_aside:
         hypotheses.append(
             {
@@ -886,7 +1105,7 @@ def _specification(
     return {
         "ees_id": plan.id,
         "version": plan.version,
-        "sha256": lock.spec_hash,
+        "sha256": sha256,
         "document_artifact_id": None,
         "title": question,
         "question": question,
@@ -898,17 +1117,17 @@ def _specification(
         ),
         "claim_kind": claim,
         "classification": {
-            "objectives": ["comparison"],
+            "objectives": objectives,
             "methods": ["observational_evaluation"],
             "strategy": labels.pop() if len(labels) == 1 else "confirmatory",
             "result_kinds": ["empirical_finding"],
             "templates": [],
             # the study's design among the Writing Bank's, as the plan chose it before the lock
-            **({"design": plan.design["design"]} if plan.design else {}),
+            **({"design": design} if (design := (plan.design or {}).get("design")) else {}),
         },
         "assurance_target": None,  # set from the bundle once the results are read
         "units": [],
-        "factors": [],
+        "factors": _factors(planned),
         "inputs": inputs,
         "treatments": treatments,
         "metrics": metrics,
@@ -918,6 +1137,8 @@ def _specification(
         "exclusion_rule": "; ".join(exclusions),
         "prior_knowledge": prior,
         **({"outcome": outcome} if outcome is not None else {}),
+        **({"merge_rule": rule} if (rule := _merge_rule(plan, cards)) is not None else {}),
+        **({"researcher_requests": asked} if (asked := list(requests)) else {}),
         # every family is fitted as locked: nothing is tuned on the data
         "tuning": "none",
         "preprocessing": _preprocessing(plan, cards, lang),
@@ -1116,6 +1337,13 @@ def _other_estimates(
     return found
 
 
+def _power_at_sesoi(hypothesis: Mapping[str, Any]) -> float | None:
+    """The planned power at the stated smallest effect of interest; None when none is stated or
+    the plan computed none (the candidate points stay in ``planned_power``)."""
+    found = planned_power(hypothesis)
+    return found["points"][0]["power"] if found and found["kind"] == "at_sesoi" else None
+
+
 def _trust(
     plan: AnalysisPlan,
     comparisons: Sequence[Mapping[str, Any]],
@@ -1139,7 +1367,8 @@ def _trust(
             "exclude_zero": sum(
                 c["ci_low"] is not None and not c["ci_low"] <= 0 <= c["ci_high"] for c in own
             ),
-            "power_at_sesoi": (h.get("split_choice") or {}).get("power"),
+            "power_at_sesoi": _power_at_sesoi(h),
+            "planned_power": planned_power(h),
             "failed_checks": [
                 c["check_id"]
                 for c in checks
@@ -1162,7 +1391,7 @@ def _next_step_of(
     for name, step, why in NEXT_STEP_FLAGS:
         if name in flags:
             return step, why
-    power = (hypothesis.get("split_choice") or {}).get("power")
+    power = _power_at_sesoi(hypothesis)
     wanted = (hypothesis.get("decision_rule") or {}).get("mde_power")
     if power is not None and wanted is not None and power < wanted:
         return (
@@ -1231,7 +1460,7 @@ def resolve_marks(
 
     def walk(node: Any) -> Any:
         if isinstance(node, str):
-            return _MARK.sub(fill, node)
+            return _MARK.sub(fill, show_marks(node))
         if isinstance(node, list):
             return [walk(x) for x in node]
         if isinstance(node, dict):
@@ -1340,9 +1569,11 @@ def _figures(
     run_ids: set[str],
     units: Mapping[str, str],
     hypothesis_of: Mapping[str, str],
+    snapshot: DatasetSnapshot,
     lang: str = "en",
 ) -> list[dict[str, Any]]:
     questions = {s["id"]: s.get("question") or s["id"] for s in plan.figure_slots}
+    plain = PlainNames(snapshot.dictionary, lang=lang)
     found: list[dict[str, Any]] = []
     for figure in bundle.tables_and_figures:
         key, data = figure.get("chart_key"), figure.get("data") or {}
@@ -1382,16 +1613,39 @@ def _figures(
     labels = {
         c["comparison_id"]: say("figure_primary", lang)
         if c["role"] == "primary"
-        else str(c["label"])
+        else _fork_label(str(c["label"]), lang)
         for c in comparisons
+    }
+    sets = {
+        hid: record
+        for figure in bundle.tables_and_figures
+        if figure.get("chart_key") == "figure_sets"
+        for hid, record in (figure["data"].get("hypotheses") or {}).items()
     }
     return [
         *found,
-        *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids),
-        *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels),
-        *tree_figures(tree, {h["id"] for h in [*plan.hypotheses, *plan.set_aside]}),
+        *outcome_figures(tables, descriptives, units, hypothesis_of, run_ids, plain),
+        *estimate_figures(comparisons, analyses, hypothesis_of, units, tree, labels, lang),
+        *tree_figures(tree, {h["id"] for h in [*plan.hypotheses, *plan.set_aside]}, lang=lang),
         *sensitivity_figures(confounding_sensitivity(plan, bundle, compared), labels),
+        *set_figures(
+            sets,
+            bundle.robustness,
+            comparisons,
+            analyses,
+            hypothesis_of,
+            run_ids,
+            units,
+            plain,
+            lang,
+        ),
     ]
+
+
+def _fork_label(name: str, lang: str) -> str:
+    """The words for a comparison design the plan names by a code, else its name with spaces."""
+    key = f"figure_fork_{name}"
+    return say(key, lang) if key in TEMPLATES else name.replace("_", " ")
 
 
 def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -1424,7 +1678,7 @@ def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str
 
 def result_package(
     plan: AnalysisPlan,
-    lock: Lock,
+    lock: Lock | None,
     snapshot: DatasetSnapshot,
     bundle: EvidenceBundle,
     run_record: Mapping[str, Any] | None,
@@ -1435,22 +1689,59 @@ def result_package(
     cards: Mapping[str, DataCard] | None = None,
     artifacts: Sequence[Mapping[str, Any]] = (),
     language: str = "en",
+    hypothesis_set: Mapping[str, Any] | None = None,
+    literature: Mapping[str, Any] | None = None,
 ) -> ExperimentResultPackage | None:
     """The package, or None when the plan has no hypothesis to state results for.
 
     ``run_record`` is the record of when the run started, its runs, attempts and environment; None
     when the run kept none. ``question`` is the researcher's problem in words. ``models`` names the
     model of each role of each stage; the package holds provider and model id only. The sentences
-    code writes into it are in ``language``."""
+    code writes into it are in ``language``. ``hypothesis_set`` and ``literature`` are the earlier
+    stage's objects as the run received them, None when it received none; the package states what
+    they hold and names what is absent."""
     if not plan.hypotheses:
         return None
+    # what the plan in hand hashes to, and the digest of its programs: the lock's when there is one
+    spec_sha = lock.spec_hash if lock else content_hash(plan)
+    programs_sha = lock.program_hash if lock else program_hash(plan)
+    if plan.row_mode == "explore" and lock is None:
+        # an exploration round with no lock fixed nothing and held nothing sealed: every analysis
+        # of it is exploratory, whatever label the plan gave a hypothesis for the confirm round
+        plan = plan.model_copy(
+            update={"hypotheses": [{**h, "label": "exploratory"} for h in plan.hypotheses]}
+        )
     lang = language
     missing, warnings = _Missing(lang), []
     record = dict(run_record or {})
     spec = _specification(
-        plan, lock, snapshot, question, missing, warnings, cards, searched=bundle.search
+        plan,
+        lock,
+        spec_sha,
+        snapshot,
+        question,
+        missing,
+        warnings,
+        cards,
+        searched=bundle.search or bundle.replication_package.get("search") or [],
+        records=bundle.decisions,
+        requests=[
+            e
+            for e in (
+                x if isinstance(x, Mapping) else x.model_dump(mode="json") for x in bundle.ledger
+            )
+            if e.get("kind") == "open_question"
+        ],
+        results={r["experiment_id"]: r for r in bundle.confirmatory_results},
+        receipts=bundle.replication_package.get("envelope_result_sha256") or {},
     )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
+    flows, groups = flows_and_groups(bundle.tables_and_figures)
+    spec["preprocessing"] += filter_steps(
+        [s.entry_id for s in slots(plan) if s.kind == MAIN],
+        flows,
+        undefined_rows(bundle.tables_and_figures),
+    )
     labels = {h["id"]: _label(h) for h in plan.hypotheses}
     seeds = (bundle.replication_package.get("seeds") or {}).get("programs") or {}
     receipts = bundle.replication_package.get("envelope_result_sha256") or {}
@@ -1470,7 +1761,7 @@ def result_package(
     started = _when(record.get("started_at"))
     if started is None:
         missing.note("missing_start", "execution.started_at", "missing_start_action")
-        started = _when(lock.locked_at) or clock
+        started = (_when(lock.locked_at) if lock else None) or clock
     kept = {r["run_id"]: r for r in record.get("runs") or []}
     runs: list[dict[str, Any]] = []
     jobs: list[dict[str, Any]] = []
@@ -1525,11 +1816,13 @@ def result_package(
     # The draw counts from the digest of the primary file. Without one the seed field (an integer
     # in the contract) holds the run's base seed and the digest is already named missing.
     primary_sha = str(primary_source(snapshot).get("sha256"))
-    draw_seed = split_seed(primary_sha) if _SHA.match(primary_sha) else base_seed(lock)
+    draw_seed = (
+        split_seed(primary_sha) if _SHA.match(primary_sha) else (base_seed(lock) if lock else 0)
+    )
     design = {
-        "matrix_id": f"MX-{lock.program_hash[:8]}",
+        "matrix_id": f"MX-{programs_sha[:8]}",
         "ees_version": plan.version,
-        "sha256": lock.program_hash,
+        "sha256": programs_sha,
         "generation_mode": "full",
         "jobs": jobs,
         "randomization": {
@@ -1541,8 +1834,12 @@ def result_package(
                     "split_id": _SPLIT_ID,
                     "seed": draw_seed,
                     "method": str(split_method or _NOT_PROVIDED),
-                    "hash": lock.split_digest,
-                    "n_train": 0,
+                    "hash": lock.split_digest
+                    if lock
+                    else str(snapshot.split.get("mask_digest") or _NOT_PROVIDED),
+                    # the exploration rows searched before the lock, and the confirmation rows
+                    # held sealed until it; facts holds every part by name
+                    "n_train": int(parts.get("exploration") or 0),
                     "n_test": int(parts.get(_SPLIT_ID) or 0),
                     "facts": {k: v for k, v in parts.items() if isinstance(v, int | float)},
                 }
@@ -1559,6 +1856,31 @@ def result_package(
     }
     comparisons: list[dict[str, Any]] = []
     failed: dict[str, dict[str, Any]] = {}
+    locked = {p["experiment_id"]: p for p in bundle.replication_package.get("programs") or []}
+    fitted = {
+        r["experiment_id"]: r["design"]
+        for r in (*bundle.confirmatory_results, *bundle.robustness)
+        if r.get("experiment_id") and r.get("design")
+    }
+    lead_program = {h["id"]: h["program"]["experiment_id"] for h in plan.hypotheses}
+
+    def program_facts(entry_id: str, hid: str) -> dict[str, Any]:
+        """What a checker needs to compute the estimate of ``entry_id`` again: its locked program,
+        its covariates and how each variable entered the fit. A comparison with no program of its
+        own (a fork on other rows) reads the covariates of the program it forks."""
+        own = locked.get(entry_id)
+        source = own or locked.get(lead_program.get(hid, ""))
+        return {
+            **(
+                {"program": _program_config(own, (cards or {}).get(hid))} if own is not None else {}
+            ),
+            **(
+                {"covariates": list(source["program"].get("covariates") or [])}
+                if source is not None
+                else {}
+            ),
+            **({"design": fitted[entry_id]} if entry_id in fitted else {}),
+        }
 
     def comparison(
         entry_id: str,
@@ -1592,6 +1914,8 @@ def result_package(
                 "method": f"{estimate.get('metric')} ({method or say('se_not_recorded', lang)})",
                 "per_seed": None,
                 "note": note,
+                **comparison_rows(entry_id, estimate, role == "primary", flows, groups),
+                **program_facts(entry_id, hid),
             }
         )
 
@@ -1617,6 +1941,19 @@ def result_package(
                 "robustness",
                 str(fork.get("name") or eid),
                 fork.get("change"),
+                entry.get("se_method"),
+            )
+        elif (
+            entry.get("kind") == "data_doubt_fork"
+            and eid in run_ids
+            and (entry.get("estimate") or {}).get("value") is not None
+        ):
+            comparison(
+                eid,
+                entry["estimate"],
+                "robustness",
+                str(eid),
+                entry.get("rule"),
                 entry.get("se_method"),
             )
         elif entry.get("kind") == "fork" and eid in run_ids and entry.get("not_computed"):
@@ -1702,32 +2039,20 @@ def result_package(
         a.hypothesis_id: a.model_dump(mode="json", exclude={"hypothesis_id"})
         for a in bundle.claim_acceptances
     }
-    rules = {h["id"]: h.get("decision_rule") for h in plan.hypotheses}
     by_id = {h["id"]: h for h in plan.hypotheses}
-    findings = {f.hypothesis_id: f for f in bundle.findings}
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
             continue
         said = v["verdict"] if v["verdict"] in _KEPT_VERDICTS else "not_shown"
         why = v["reason"] if v.get("unresolved") else (v.get("statement") or v["reason"])
-        gained = contribution(
-            v["verdict"],
-            (estimates.get(v["experiment_id"]) or {}).get("estimate"),
-            rules.get(hid) or {},
-        )
-        if gained:
-            why = f"{why} {gained}"
         found = v.get("assessment") or {}
-        finding = findings.get(hid)
-        if (
-            finding is not None
-            and found.get("value") in (*_WITHHELD, "conditional", "exploratory")
-            and v["verdict"] in _KEPT_VERDICTS
+        if found.get("value") in (*_WITHHELD, "conditional", "exploratory") and (
+            v["verdict"] in _KEPT_VERDICTS
         ):
             # the reason is the field a reader of the package is sure to read: a claim withheld
             # or conditional must not travel as the bare verdict of the planned test, so it opens
-            # with the finding's own answer
+            # with the state of the claim assessment
             withheld = (
                 say("verdict_why_prefix", lang, reason=str(found["reason"]).rstrip("."))
                 if found["value"] in _WITHHELD
@@ -1736,9 +2061,8 @@ def result_package(
             why = say(
                 "verdict_planned_alone",
                 lang,
-                answer=answer_words(finding),
+                assessment=say(f"assess_{found['value']}", lang),
                 withheld=withheld,
-                next_step=next_step_words(finding),
                 why=why,
             )
         if note := v.get("adjustment_note"):
@@ -1761,6 +2085,7 @@ def result_package(
         # assessment says inconclusive though the verdict word may still be supported.
         if found := v.get("assessment"):
             entry["assessment"] = {k: found[k] for k in ("value", "codes", "reason")}
+        entry["evidence_state"] = evidence_of(v, estimates.get(v["experiment_id"]))
         second = _second_path_of(estimates.get(v["experiment_id"]))
         if second is not None:
             entry["second_path"] = second
@@ -1800,6 +2125,17 @@ def result_package(
                     "rationale": v.get(_NOTE_OF.get(flag, "")) or words_of(flag),
                 }
             )
+
+    judged = {v["hypothesis_id"]: v for v in verdicts}
+    evidence_states = [
+        {
+            "hypothesis_id": h["id"],
+            "evidence_state": judged[h["id"]]["evidence_state"]
+            if h["id"] in judged
+            else evidence_of(None, None, h["program"]["experiment_id"]),
+        }
+        for h in plan.hypotheses
+    ]
 
     flow = _flow_descriptives(bundle.tables_and_figures, hypothesis_of, run_ids, lang)
     descriptives = [
@@ -1911,6 +2247,11 @@ def result_package(
                 "states": {
                     package_key: states.get(key) or "unknown"
                     for key, package_key in _PACKAGE_FIELDS.items()
+                }
+                | {
+                    key: states.get(key) or "unknown"
+                    for key in ("availability", "ethics")
+                    if kind in ("own_unpublished", "third_party_unpublished")
                 },
                 "availability": _or_none(source.get("availability")),
                 "ethics": _or_none(source.get("ethics")),
@@ -1919,9 +2260,12 @@ def result_package(
                 "columns": int(source.get("columns") or 0),
                 "classes": {},
                 "facts": {
-                    k: v
-                    for k, v in parts.items()
-                    if isinstance(v, int) and source.get("role") == "primary"
+                    **{
+                        k: v
+                        for k, v in parts.items()
+                        if isinstance(v, int) and source.get("role") == "primary"
+                    },
+                    **(_analysed(comparisons) if source.get("role") == "primary" else {}),
                 },
                 **(
                     {"ida_summary": snapshot.ida_summary}
@@ -1934,7 +2278,7 @@ def result_package(
         main_source: Mapping[str, Any] | None = primary_source(snapshot)
     except ValueError:
         main_source = None
-    code = replication_code(lock, main_source)
+    code = replication_code(programs_sha, main_source)
     if environments:
         library_versions = bundle.replication_package.get("library_versions")
         environments = [
@@ -1943,6 +2287,9 @@ def result_package(
         ]
 
     for analysis in spec["analyses"]:
+        if "computation" in analysis:
+            # an own-code analysis: the main program's estimation method is not its method
+            continue
         hid = analysis["hypothesis_ids"][0]
         cited = _reference_of(plan, estimates.get(main_of.get(hid, "")))
         if cited is None:
@@ -1983,13 +2330,19 @@ def result_package(
         )
     target = assurance_target(plan)
     spec["assurance_target"] = target
+    exploration = bundle.research_tree
+    has_exploratory_estimates = (
+        plan.row_mode == "explore"
+        and exploration is not None
+        and any(node.estimate and node.status == "good" for node in exploration.nodes)
+    )
 
     package: dict[str, Any] = {
         "schema": PACKAGE_SCHEMA,
-        "erp_id": f"ERP-{lock.spec_hash[:8]}",
+        "erp_id": f"ERP-{spec_sha[:8]}",
         "version": bundle.version,
         "supersedes_version": bundle.version - 1 if bundle.version > 1 else None,
-        "status": "partial" if verdicts else "blocked",
+        "status": "partial" if verdicts or has_exploratory_estimates else "blocked",
         "generated_at": clock.isoformat(),
         "generated_by": _generated_by(),
         "conventions": {
@@ -2001,13 +2354,17 @@ def result_package(
         },
         "protocol": {
             "specification": spec,
-            "lock": {
-                "ees_version": plan.version,
-                "ees_sha256": lock.spec_hash,
-                "matrix_sha256": lock.program_hash,
-                "frozen_at": (_when(lock.locked_at) or clock).isoformat(),
-                "frozen_by": lock.locked_by,
-            },
+            "lock": (
+                {
+                    "ees_version": plan.version,
+                    "ees_sha256": lock.spec_hash,
+                    "matrix_sha256": lock.program_hash,
+                    "frozen_at": (_when(lock.locked_at) or clock).isoformat(),
+                    "frozen_by": lock.locked_by,
+                }
+                if lock
+                else None
+            ),
             "amendments": [],
             "deviations": deviations,
         },
@@ -2034,11 +2391,15 @@ def result_package(
             "failures": list(failed.values()),
             "added_analyses": added,
             "verdicts": verdicts,
+            "evidence_states": evidence_states,
             "confounding_sensitivity": confounding_sensitivity(plan, bundle, compared),
-            "forecast_scores": forecast_scores(plan, lock, bundle),
+            "forecast_scores": forecast_scores(plan, lock, bundle) if lock else [],
             "next_study": next_study(plan, snapshot, bundle),
             "findings": [f.model_dump(mode="json") for f in bundle.findings],
             "claim_acceptances": [a.model_dump(mode="json") for a in bundle.claim_acceptances],
+            "row_counts": row_counts(
+                int(main_source.get("rows") or 0) if main_source else None, parts
+            ),
         },
         "artifacts": [dict(a) for a in artifacts],
         "figures": _figures(
@@ -2051,14 +2412,27 @@ def result_package(
             run_ids,
             units,
             hypothesis_of,
-            lang,
+            snapshot,
+            # the manuscript is English, so its figures are; the Platform translates a download
+            "en",
         ),
         "provenance": {
             "data": data,
             "code": code,
             "environments": environments,
             "models": [m.model_dump(mode="json") for m in models],
+            "data_status": data_status(
+                data,
+                spec["inputs"],
+                snapshot.timeline.model_dump(mode="json") if snapshot.timeline else None,
+                NOT_ESTABLISHED,
+            ),
+            "trace_artifact_id": next(
+                (a["artifact_id"] for a in artifacts if a.get("kind") == "trace"), None
+            ),
         },
+        "data_intelligence": data_intelligence(snapshot, plan, lang),
+        "scientific_foundation": scientific_foundation(hypothesis_set, literature, plan, lang),
     }
     if not artifacts:
         missing.note("missing_artifacts", "artifacts", "missing_artifacts_action")
@@ -2072,7 +2446,13 @@ def result_package(
             "achieved": assurance_level(plan, bundle),
             "unmet": [],
             "conditions": [
-                *_conditions(plan, snapshot, lang),
+                *_conditions(
+                    plan,
+                    snapshot,
+                    lang,
+                    {r["experiment_id"]: r for r in bundle.confirmatory_results},
+                    spec["analyses"],
+                ),
                 *([independence_words()] if any("second_path" in v for v in verdicts) else []),
             ],
         },
@@ -2118,8 +2498,19 @@ def _failure(
     }
 
 
-def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot, lang: str = "en") -> list[str]:
-    found = data_limits(snapshot, plan)
+def _conditions(
+    plan: AnalysisPlan,
+    snapshot: DatasetSnapshot,
+    lang: str = "en",
+    results: Mapping[str, Mapping[str, Any]] | None = None,
+    analyses: Sequence[Mapping[str, Any]] = (),
+) -> list[str]:
+    computed = [
+        (h["program"], r.get("estimate"))
+        for h in plan.hypotheses
+        if (r := (results or {}).get(h["program"].get("experiment_id")))
+    ]
+    found = data_limits(snapshot, plan, computed)
     for h in plan.hypotheses:
         hid = h["id"]
 
@@ -2149,6 +2540,26 @@ def _conditions(plan: AnalysisPlan, snapshot: DatasetSnapshot, lang: str = "en")
         ]
         if _label(h) == "exploratory" and h.get("label_reason"):
             found.append(say("condition_exploratory", lang, hid=hid, reason=h["label_reason"]))
+        main = next((a for a in analyses if a.get("analysis_id") == f"{hid}-analysis"), None)
+        if main is not None and main.get("design_class") == "confirmatory":
+            # each sentence is written only from a fact the package records
+            said = [say("condition_design_fixed", lang, hid=hid)]
+            if main["analysis_class"] == "exploratory" and main.get("analysis_class_reason"):
+                reason = str(main["analysis_class_reason"]).strip().rstrip(".")
+                said.append(say("condition_design_legacy_class", lang, reason=reason))
+            second = _second_path_of((results or {}).get(h["program"].get("experiment_id")))
+            if second is not None:
+                said.append(
+                    say(
+                        {
+                            "equal": "condition_design_second_agreed",
+                            "differs": "condition_design_second_differs",
+                        }.get(second["status"], "condition_design_second_once"),
+                        lang,
+                    )
+                )
+            said.append(say("condition_design_not_confirmed", lang))
+            found.append(" ".join(said))
     return found
 
 
@@ -2325,11 +2736,7 @@ def _forks_crossing_zero(
         if c["role"] != "robustness" or c["ci_low"] is None or c["ci_high"] is None:
             continue
         hid = str(c["analysis_id"]).removesuffix("-analysis")
-        left_out = {
-            f["name"]
-            for f in (plan.robustness.get(hid) or {}).get("forks") or []
-            if NO_ADJUSTMENT_FORK in (f["name"], *(f.get("also") or []))
-        }
+        left_out = {f["name"] for f, why in fork_purposes(plan, hid) if why == FORK_REPORTED_ONLY}
         base = main.get(c["analysis_id"])
         if c["label"] in left_out or base is None:
             continue
@@ -2362,14 +2769,20 @@ def _gate(
 
 def _finish(package: ExperimentResultPackage, lang: str = "en") -> ExperimentResultPackage:
     """Set the last gate from the check of the package itself, then list the gates not passed. A
-    package that fails its own check is not published: the error is recorded as a gap by
-    ``build_package``."""
+    package that fails its own check is still the package of the run: it is ``blocked``, its last
+    gate fails with the problems and the problems are in the validation warnings, so the failure
+    is stated and no result is lost."""
     problems = check_result_package(package)
-    if problems:
-        raise ValueError("; ".join(problems[:5]))
     gates = list(package.quality.gates)
     gates[-1] = gates[-1].model_copy(
-        update={"status": "passed", "rationale": say("gate_10_passed", lang)}
+        update=(
+            {
+                "status": "failed",
+                "rationale": say("gate_10_failed", lang, problems="; ".join(problems[:5])),
+            }
+            if problems
+            else {"status": "passed", "rationale": say("gate_10_passed", lang)}
+        )
     )
     assurance = package.quality.assurance.model_copy(
         update={
@@ -2380,8 +2793,15 @@ def _finish(package: ExperimentResultPackage, lang: str = "en") -> ExperimentRes
             ]
         }
     )
-    quality = package.quality.model_copy(update={"gates": gates, "assurance": assurance})
-    finished = package.model_copy(update={"quality": quality})
+    validation = package.quality.validation.model_copy(
+        update={"warnings": [*package.quality.validation.warnings, *problems]}
+    )
+    quality = package.quality.model_copy(
+        update={"gates": gates, "assurance": assurance, "validation": validation}
+    )
+    finished = package.model_copy(
+        update={"quality": quality, **({"status": "blocked"} if problems else {})}
+    )
     # the status is the contract's own rule: complete when the check of a complete package holds
     if finished.status == "partial":
         complete = finished.model_copy(update={"status": "complete"})
@@ -2434,17 +2854,196 @@ def _with_search(ws: Workspace, built: ExperimentResultPackage) -> ExperimentRes
     return with_search
 
 
-def build_package(ws: Workspace) -> dict[str, Any] | None:
-    """The package of the run as the engine publishes it, or None when the plan has nothing to
-    state results for. A package that fails its own shape is not published and is recorded as a
-    gap: the computed results of the run stand without it."""
+def tree_analyses(
+    tree: Mapping[str, Any], analyses: Sequence[Mapping[str, Any]], now: datetime
+) -> list[dict[str, Any]]:
+    """One exploratory analysis for each node of the round-1 tree that ran (computed an estimate
+    or failed), outside the plan: the tries that chose what the confirmation tests. Estimand,
+    comparison, interval and unit are those of the hypothesis's planned analysis; the words carry
+    no number. A node that never ran is not an analysis."""
+    planned = {a["analysis_id"]: a for a in analyses}
+    tests = (tree.get("multiplicity") or {}).get("tests")
+    found: list[dict[str, Any]] = []
+    for node in tree.get("nodes") or []:
+        main = planned.get(f"{node.get('hypothesis_id')}-analysis")
+        if main is None or not (node.get("estimate") or node.get("status") == "buggy"):
+            continue
+        ran = "computed an estimate" if node.get("estimate") else "failed before it computed"
+        found.append(
+            {
+                "analysis_id": f"tree-{node['node_id']}",
+                "analysis_class": "exploratory",
+                "hypothesis_ids": [node["hypothesis_id"]],
+                "metric_id": main["metric_id"],
+                "estimand": main["estimand"],
+                "comparison": main["comparison"],
+                "method": f"a try of the search ({node['stage']}, {node['kind']}); its program "
+                "is kept with the round-1 evidence",
+                "interval": main["interval"],
+                "unit_of_analysis": main["unit_of_analysis"],
+                "multiplicity": (
+                    f"{tree['multiplicity'].get('method')} over the tests of the exploration round"
+                    if tests
+                    else None
+                ),
+                "failure_policy": main["failure_policy"],
+                "decision": None,
+                "added_at": now.isoformat(),
+                "reason": f"a direction the search tried on the exploration rows: it {ran} and "
+                f"its status is {node['status']}",
+            }
+        )
+    return found
+
+
+def _with_tree(built: ExperimentResultPackage, tree: Mapping[str, Any]) -> ExperimentResultPackage:
+    """The package with the tries of the round-1 tree as exploratory analyses; the package
+    without them when it fails its own check with them."""
+    rows = tree_analyses(tree, [a.model_dump() for a in built.analyses()], datetime.now(UTC))
+    if not rows:
+        return built
+    try:
+        added = [*built.results.added_analyses, *(AddedAnalysis.model_validate(r) for r in rows)]
+        results = built.results.model_copy(update={"added_analyses": added})
+        with_tree = built.model_copy(update={"results": results})
+        return with_tree if not check_result_package(with_tree) else built
+    except ValueError:
+        return built
+
+
+#: The workspace record of a run that stopped before it finished (a budget, an error, a finish with
+#: no answer): ``{"kind": ..., "reason": ...}``, written by whoever stopped it. The package states
+#: it as a condition of the assurance and is never ``complete``.
+STOP = "stop"
+
+
+def minimal_package(ws: Workspace, reason: str) -> dict[str, Any]:
+    """The package of a run whose result could not be assembled: valid in shape, ``blocked``, with
+    ``assembly failed: <reason>`` as its one condition, the last gate failed and every other
+    group empty or not computed. It holds no number, so it claims nothing."""
+    lang = ws.ctx.language
+    now = datetime.now(UTC).isoformat()
+    line = say("condition_assembly_failed", lang, reason=reason)
+    none = say("not_computed", lang)
+    gates = [_gate(gid, say(f"gate_{gid}", lang), "pending", [], none) for gid, _ in _GATES[:-1]]
+    gates.append(_gate(_GATES[-1][0], say("gate_QG10", lang), "failed", [], line))
+    package: dict[str, Any] = {
+        "schema": PACKAGE_SCHEMA,
+        "erp_id": f"ERP-{(ws.ctx.run_id or 'none')[:8]}",
+        "version": 1,
+        "supersedes_version": None,
+        "status": "blocked",
+        "generated_at": now,
+        "generated_by": _generated_by(),
+        "conventions": {"timezone": "UTC", "notes": []},
+        "protocol": {
+            "specification": {
+                "ees_id": "EES-none",
+                "version": 1,
+                "document_artifact_id": None,
+                "sha256": "0" * 64,
+                "title": none,
+                "question": none,
+                "objective": none,
+                "population": none,
+                "claim_kind": "descriptive",
+                "classification": {
+                    "objectives": [],
+                    "methods": [],
+                    "strategy": "exploratory",
+                    "result_kinds": [],
+                    "templates": [],
+                },
+                "assurance_target": None,
+                "units": [],
+                "factors": [],
+                "inputs": [],
+                "treatments": [],
+                "metrics": [
+                    {
+                        "metric_id": "none",
+                        "name": none,
+                        "definition": none,
+                        "unit": "",
+                        "direction": "higher",
+                        "aggregation": none,
+                        "granularity": none,
+                        "primary": True,
+                        "valid_min": None,
+                        "valid_max": None,
+                    }
+                ],
+                "hypotheses": [],
+                "analyses": [],
+                "decision_rule": none,
+                "exclusion_rule": none,
+                "prior_knowledge": [],
+            },
+            "lock": None,
+            "amendments": [],
+            "deviations": [],
+        },
+        "design": {
+            "matrix_id": "none",
+            "ees_version": 1,
+            "sha256": "0" * 64,
+            "generation_mode": "full",
+            "jobs": [],
+            "randomization": {"method": none, "seeds": [], "splits": []},
+        },
+        "execution": {"started_at": now, "runs": [], "attempts": [], "resource_usage": []},
+        "results": {
+            "observations": [],
+            "descriptives": [],
+            "comparisons": [],
+            "checks": [],
+            "flags": [],
+            "failures": [],
+            "added_analyses": [],
+        },
+        "artifacts": [],
+        "figures": [],
+        "provenance": {"data": [], "code": [], "environments": []},
+        # no data_intelligence or scientific_foundation: this package claims nothing and holds no
+        # record of the earlier stages, because it is built when the run's records could not be
+        # read together
+        "quality": {
+            "gates": gates,
+            "assurance": {
+                "target": None,
+                "achieved": None,
+                "unmet": [f"{g['gate_id']} {g['name']}: {g['status']}" for g in gates],
+                "conditions": [line],
+            },
+            "validation": {"missing_items": [], "checksum_failures": [], "warnings": [line]},
+        },
+    }
+    return ExperimentResultPackage.model_validate(package).model_dump(mode="json", by_alias=True)
+
+
+def assemble(
+    ws: Workspace, bundle: EvidenceBundle | None = None
+) -> tuple[dict[str, Any] | None, EvidenceBundle | None]:
+    """The package and the bundle of the run, built together from the records of the workspace;
+    the one entry the engine calls to publish the result.
+
+    The numbers are the records' (the unsealed results, the exploration results, the diagnostics,
+    the second computation, the trace of the session); the verdict of a program is the locked
+    rule's; the readings and the claim acceptances are the agent's and the researcher's own. A
+    run that stopped before the unseal, or before it finished, still has a package: its status
+    says what is missing (``partial`` can carry computed exploration, never ``complete`` after a
+    ``STOP``), and a
+    package that fails its own check is ``blocked`` with the problems stated. The package is never
+    None: when it cannot be built, ``minimal_package`` is published, ``blocked`` with the reason as
+    a condition, and ``package_gaps`` says why. The bundle is None when it could not be built.
+    ``bundle`` is the bundle of the round when the caller built it (an exploration round's)."""
     case = (ws.ctx.params or {}).get("case") or {}
     question = ((case.get("problem") or {}).get("text")) or None
     try:
-        bundle = handoff.build_bundle(ws)
+        bundle = bundle or handoff.build_bundle(ws)
         built = result_package(
             plan_of(ws),
-            lock_of(ws),
+            lock_of(ws) if ws.get("lock") is not None else None,
             snapshot_of(ws),
             bundle,
             mapping(ws, "run_record") or None,
@@ -2453,32 +3052,65 @@ def build_package(ws: Workspace) -> dict[str, Any] | None:
             cards=_cards(ws),
             artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
             language=ws.ctx.language,
+            hypothesis_set=upstream_of(ws.ctx, HYPOTHESIS_SET),
+            literature=upstream_of(ws.ctx, LITERATURE),
         )
-        if built is not None and (written := ws.get("interpretation")) is not None:
+        if built is None:
+            raise ValueError(say("assembly_no_hypothesis", ws.ctx.language))
+        if (written := ws.get("interpretation")) is not None:
             reading = Interpretation.model_validate(written)
             results = built.results.model_copy(update={"interpretation": reading})
             built = built.model_copy(update={"results": results})
-        if built is not None:
-            built = _with_search(ws, built)
-    except (KeyError, TypeError, ValueError) as exc:
-        reason = f"no result package for the writing stage: {type(exc).__name__}: {str(exc)[:300]}"
-        ws.put(_PACKAGE_GAP, reason, Actor.code)
-        return None
-    if built is None:
-        return None
+        built = _with_search(ws, built)
+        if bundle.research_tree is not None:
+            built = _with_tree(built, bundle.research_tree.model_dump(mode="json", by_alias=True))
+    except Exception as exc:  # noqa: BLE001 - whatever broke the build, the run still has a package
+        reason = f"{type(exc).__name__}: {str(exc)[:300]}"
+        ws.put(_PACKAGE_GAP, f"no full result package for the writing stage: {reason}", Actor.code)
+        return minimal_package(ws, reason), bundle
     package = published(built, ws)
     if bundle.research_tree is not None:
         # the writing stage reads the tree's counts from the package, not from the bundle
         package["research_tree"] = bundle.research_tree.model_dump(mode="json", by_alias=True)
-    return package
+    package["quality"]["readiness"] = readiness(
+        package, snapshot_of(ws).dictionary, say("se_not_recorded", ws.ctx.language)
+    )
+    if stop := ws.get(STOP):
+        line = say(
+            "condition_stopped",
+            ws.ctx.language,
+            kind=stop.get("kind") or "unknown",
+            reason=stop.get("reason") or say("run_no_reason", ws.ctx.language),
+        )
+        package["quality"]["assurance"]["conditions"].append(line)
+        if package["status"] == "complete":
+            package["status"] = "partial"
+    return package, bundle
+
+
+def build_package(ws: Workspace) -> dict[str, Any] | None:
+    """The package of ``assemble`` alone, for an output that publishes only the package."""
+    return assemble(ws)[0]
 
 
 def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
     """The package as the engine publishes it: with its next steps listed, the limit that no blind
     check ran before the unseal, and each quoted fact printed."""
     package = built.model_dump(mode="json", by_alias=True)
-    package["results"]["next_steps"] = _next_steps(package)
     lang = ws.ctx.language
+    package["results"]["next_steps"] = _next_steps(package)
+    choice = mapping(ws, "finding_choice")
+    proposal = choice.get("proposal") or {}
+    if proposal and not choice.get("chosen"):
+        # a study that ends at exploration still says what was learned and what would add to it;
+        # a reference mark names a value the tree holds and is no quoted fact of the package
+        why, test = (
+            re.sub(r"\{\{ref:([^}]*)\}\}", r"\1", str(proposal.get(key) or ""))
+            for key in ("reasons", "next_step")
+        )
+        package["results"]["next_steps"].append(
+            {"what": say("x_next_what", lang), "why": why, "test": test}
+        )
     line = say("condition_no_blind_checks", lang)
     package["quality"]["assurance"]["conditions"].append(line)
     return resolve_marks(package, lang=lang)

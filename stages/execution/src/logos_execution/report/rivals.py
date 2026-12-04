@@ -1,6 +1,6 @@
-"""How the rival explanations of a claim read, in plain words: the name of a rival, why the design
-leaves it open, and what its test after the unseal shows (``rivals.py``). Every number is a number
-of an entry that code computed; the kind of a rival changes only the words."""
+"""How the rival explanations of a claim read, in plain words: the name of a rival and what its
+test after the unseal shows (``rivals.py``). Every number is a number of an entry that code
+computed; what it means for the claim is the agent's reading."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ _KIND_WORDS = {
     "selection": "selection",
     "measurement_error": "measurement error",
 }
-_ON_THE_WAY = ("mediator", "direct_effect")
 
 
 def _num(value: float) -> str:
@@ -38,19 +37,6 @@ def name_of(rival: Mapping[str, Any]) -> str:
     return f"{statement} ({_KIND_WORDS.get(kind, kind.replace('_', ' '))})"
 
 
-def evalue_words(evalue: Mapping[str, Any] | None) -> str | None:
-    """What the E-value of a main result says about a cause no column measures, or None when the
-    result has no E-value."""
-    if not evalue or "gap" in evalue:
-        return None
-    return (
-        "to explain the estimate away, such a cause would need a risk ratio of at least "
-        f"{_num(evalue['point'])} with both the exposure and the outcome, and "
-        f"{_num(evalue['interval'])} to bring the interval to no effect (contrast: "
-        f"{evalue.get('contrast')})"
-    )
-
-
 def _movement(estimate: Mapping[str, Any], planned: Mapping[str, Any]) -> str:
     parts = []
     if planned["value"] != 0:
@@ -63,58 +49,40 @@ def _movement(estimate: Mapping[str, Any], planned: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def _reading(kind: str, test: str, columns: str) -> str:
-    if kind in _ON_THE_WAY and test == "with":
-        return (
-            f"This is the part of the association that does not run through {columns}. Holding "
-            "a step on the way fixed can also open a path through a cause it shares with the "
-            "outcome, so this describes the split and does not prove it."
-        )
-    if kind in _ON_THE_WAY:
-        return (
-            f"The plan holds {columns} fixed, so its estimate already leaves out what runs "
-            "through it."
-        )
-    if test == "with":
-        return f"If {columns} is a cause of both, this is the estimate left once it is held fixed."
-    return f"The difference is what adjusting for {columns} removed from the estimate."
-
-
 def finding(entry: Mapping[str, Any]) -> str:
-    """What the test of one rival shows, labelled post hoc, or why it has none."""
+    """What the test of one rival shows, or why it has none. A designed test is the comparison
+    design the plan locked for the rival, with what each explanation predicted it would show."""
     test = entry["test"]
     if test == "not_testable":
-        return f"not testable on these rows: {entry['reason']}."
+        kept = " The E-value of the main estimate stands beside it." if entry.get("evalue") else ""
+        stage = "hypothesis" if entry.get("by") == "hypothesis" else "design"
+        return (
+            f"the {stage} stage judged that the table cannot tell it from the hypothesis: "
+            f"{entry['reason']}.{kept}"
+        )
     if test == "gap":
         return f"not computed: {entry['reason']}."
     if test == "evalue":
-        return "no column measures it; the E-value of the main result says how strong it would be."
+        return "no column measures it."
     result = entry.get("result") or {}
     estimate, planned = result.get("estimate"), entry["planned"]
     if estimate is None:
         return f"not computed: {result.get('not_computed')}."
-    columns = ", ".join(entry["rival"].get("columns") or [])
     if estimate.get("metric") != planned.get("metric"):
         return (
             f"not compared: the test gives a {estimate.get('metric')} and the plan a "
             f"{planned.get('metric')}."
         )
-    head = (
-        f"with {columns} added to the adjustment the estimate is {_with_interval(estimate)}"
-        if test == "with"
-        else f"without adjusting for {columns} the estimate is {_with_interval(estimate)}"
-    )
+    predicts = entry["predicts"]
     return (
-        f"{head}, against {_with_interval(planned)} in the plan: {_movement(estimate, planned)}. "
-        f"{_reading(str(entry['rival'].get('kind')), test, columns)} Post hoc and computed "
-        f"once ({entry['computed_once']}); it changes no verdict."
+        f"the design '{entry['fork']}', locked with the plan to tell it from the hypothesis, gives "
+        f"{_with_interval(estimate)}, against {_with_interval(planned)} in the plan: "
+        f"{_movement(estimate, planned)}. The hypothesis predicted: {predicts['hypothesis']} The "
+        f"rival predicted: {predicts['rival']} "
+        + (
+            f"Computed once ({entry['computed_once']}); "
+            if entry.get("computed_once")
+            else f"Second computation: {entry['second_path']}; "
+        )
+        + "it changes no verdict."
     )
-
-
-def rival_lines(entries: list[Mapping[str, Any]], hid: str) -> list[str]:
-    """One line for each rival of ``hid``: its name and what its test shows."""
-    return [
-        f"- Rival: {name_of(e['rival'])}. Test: {finding(e)}"
-        for e in entries
-        if e.get("hypothesis_id") == hid
-    ]

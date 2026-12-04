@@ -9,7 +9,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import Inputs, Seal
+from logos_contract import EnvelopeEntry, Inputs, Seal, UnsealRequest, result_sha256
 from logos_contract.artifacts import DATASET_DATA_CARD
 from logos_contract.base import (
     EXECUTION_RESULTS,
@@ -17,17 +17,18 @@ from logos_contract.base import (
     EXPERIMENT_DESIGN_EXPERIMENT_INDEX,
     REVIEW_FINDINGS,
 )
-from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
+from logos_contract.handoff import HANDOFF_SCHEMAS, AnalysisPlan, Lock
 from logos_contract.jobs import JobResult
 from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
 from management.datasets.models import DatasetVersion
+from management.research import partitions
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.jobs.models import ResearchSeal, RunnerJob
-from management.research.models import ResearchRun, RunArtifact, StageRun
+from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
 from management.research.orchestrator import _with_run_seal
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
@@ -84,6 +85,7 @@ SPEC = {
             "controls": [],
             "plan_section": "## Experiment E1",
             "family": "mean_difference",
+            "outcome": ["score"],
             "reference_level": "control",
         }
     ],
@@ -154,8 +156,9 @@ async def _stage(harness, run_id, key):
         )
 
 
-async def _accept(harness, client, session, project, run, fakes, key):
-    """Open the review gate of stage `key`, approve it and accept the stage."""
+async def _accept(harness, client, session, project, run, fakes, key, expect=200):
+    """Open the review gate of stage `key`, approve it and accept the stage; the accept answers
+    `expect`."""
     stage = await _stage(harness, run["id"], key)
     await fakes[key].open_review_gate(stage.engine_run_id)
     base = f"{PROJECTS}/{project['id']}/runs/{run['id']}"
@@ -168,10 +171,11 @@ async def _accept(harness, client, session, project, run, fakes, key):
     )
     assert approved.status_code == 200, approved.text
     accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
-    assert accepted.status_code == 200, accepted.text
+    assert accepted.status_code == expect, accepted.text
+    return accepted
 
 
-async def _sealed_run(env, *, finish=False):
+async def _sealed_run(env, *, finish=False, expect=200):
     """A run whose dataset and experiment design stages are accepted; the execution stage is
     running, or accepted with `finish`."""
     harness, client, session, project, version, fakes = env
@@ -188,11 +192,13 @@ async def _sealed_run(env, *, finish=False):
     )
     assert started.status_code == 201, started.text
     run = started.json()["data"]
-    for key in ("dataset", "experiment_design"):
-        await _accept(harness, client, session, project, run, fakes, key)
+    await _accept(harness, client, session, project, run, fakes, "dataset")
+    accepted = await _accept(
+        harness, client, session, project, run, fakes, "experiment_design", expect
+    )
     if finish:
         await _accept(harness, client, session, project, run, fakes, "execution")
-    return run
+    return run if expect == 200 else accepted
 
 
 async def _seals(harness):
@@ -231,6 +237,20 @@ async def test_the_seal_holds_the_hashes_of_the_plan_the_index_the_card_and_the_
         "fetched_at": None,
         "selection": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("row_mode", "sealed"), [("confirm", True), ("explore", False)]
+)  # confirm is the positive control
+async def test_an_exploration_round_is_accepted_without_a_seal_and_a_confirming_plan_with_one(
+    env, row_mode, sealed
+):
+    harness, _, _, _, _, fakes = env
+    plan = json.dumps({"row_mode": row_mode}).encode()
+    fakes["experiment_design"].extra_artifacts.append((HANDOFF_SCHEMAS[AnalysisPlan], plan))
+    await _sealed_run(env)
+
+    assert len(await _seals(harness)) == int(sealed)
 
 
 LOCK = Lock(
@@ -281,6 +301,234 @@ async def test_a_lock_after_an_unseal_of_the_same_run_is_not_confirmatory_and_is
     assert second.split_mask_sha256 == first.split_mask_sha256
     labelled = fakes["execution"].requests[-1].inputs.prior_unseals
     assert any(run["id"] in p.run_ids for p in labelled) is unsealed
+
+
+async def _unseal(harness, run_id: str, gate: str) -> None:
+    """Hold one confirmatory result of the run's lock and open it with the researcher's approval,
+    through the engine routes."""
+    stage = await _stage(harness, run_id, "execution")
+    async with harness.factory() as db:
+        db.add(
+            StageDecision(
+                stage_run_id=stage.id,
+                gate_id=gate,
+                action="answer_gate",
+                payload={
+                    "option_id": "approve",
+                    "gate_action": "execution.unseal",
+                    "shown_lock_id": LOCK.id,
+                    "shown_entry_ids": ["H1-main"],
+                },
+                actor="user",
+                decided_by_user_id=(await db.get(ResearchRun, UUID(run_id))).created_by_user_id,
+            )
+        )
+        await db.commit()
+    result = {"id": "H1-main"}
+    held = EnvelopeEntry(
+        lock_id=LOCK.id,
+        spec_hash=LOCK.spec_hash,
+        entry_id="H1-main",
+        kind="confirmatory",
+        job_id="job-1",
+        finished_at="2026-11-01T00:00:00.000000Z",
+        result=result,
+        result_sha256=result_sha256(result),
+    )
+    asked = UnsealRequest(
+        lock_id=LOCK.id,
+        spec_hash=LOCK.spec_hash,
+        entry_ids=["H1-main"],
+        approved_by="user",
+        approval_gate_id=gate,
+        contract_status={},
+    )
+    base = f"/api/v1/internal/engines/execution/runs/{stage.id}"
+    async with harness.client() as engine:
+        posted = await engine.post(
+            f"{base}/envelope", json=held.model_dump(mode="json"), headers=ENGINE_KEY
+        )
+        assert posted.status_code == 200, posted.text
+        opened = await engine.post(
+            f"{base}/unseal", json=asked.model_dump(mode="json"), headers=ENGINE_KEY
+        )
+    assert opened.status_code == 200, opened.text
+
+
+#: The file the second run starts from: the first run's own, the same table saved with other line
+#: ends (other bytes, the same data), or a table with another value.
+LATER_FILES = {
+    "same_file": None,
+    "same_data_other_bytes": b"student_id,school,exam_score\r\n1,A,70\r\n2,B,81\r\n",
+    "other_data": b"student_id,school,exam_score\n1,A,70\n2,B,99\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("unsealed", "chose_every_row", "later_file"),
+    [
+        (False, False, "same_file"),  # the first is the positive control
+        (True, False, "same_file"),
+        (True, True, "same_file"),
+        (True, False, "same_data_other_bytes"),
+        (True, False, "other_data"),  # fresh rows: the seal is taken
+    ],
+)
+async def test_a_confirmatory_seal_is_refused_on_rows_an_unseal_opened_and_taken_on_fresh_ones(
+    env, unsealed, chose_every_row, later_file
+):
+    harness, client, session, project, _, fakes = env
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[Lock], LOCK.model_dump_json().encode())
+    )
+    first = await _sealed_run(env)
+    if unsealed:
+        await _unseal(harness, first["id"], "ask_user-1")
+    await _accept(harness, client, session, project, first, fakes, "execution")
+    if chose_every_row:  # the researcher locks the next plan as exploratory, with every row
+        fakes["experiment_design"].extra_artifacts.append(
+            (HANDOFF_SCHEMAS[AnalysisPlan], json.dumps(EVERY_ROW_PLAN).encode())
+        )
+    later = env
+    if (content := LATER_FILES[later_file]) is not None:
+        uploaded = await upload_dataset(
+            client, session, project["id"], name="Again", content=content
+        )
+        later = (*env[:4], uploaded.json()["data"]["latest_version"], env[5])
+
+    refused = unsealed and not chose_every_row and later_file != "other_data"
+    second = await _sealed_run(later, expect=409 if refused else 200)
+
+    seals = await _seals(harness)
+    if chose_every_row:
+        assert [s.confirmatory for s in seals] == [True, False]
+    elif refused:
+        error = second.json()["error"]
+        assert (second.status_code, error["code"], error["reason"]) == (
+            409,
+            "INVALID_STATE",
+            "M05.PARTITION_SPENT",
+        )
+        assert [s.confirmatory for s in seals] == [True]
+        # the cause the refusal carries: the rule, the part and the earlier run
+        async with harness.factory() as db:
+            run = await db.scalar(select(ResearchRun).where(ResearchRun.id != UUID(first["id"])))
+            cause = await partitions.spent_part(db, run, snapshot_sha256=seals[0].snapshot_sha256)
+        assert cause.detail() == {
+            "rule": "partition_spent",
+            "part": "confirmation",
+            "run_ids": [first["id"]],
+            "count": 1,
+        }
+    else:
+        assert [s.confirmatory for s in seals] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("unsealed", "bound"), [(False, ["score"]), (True, [])], ids=["sealed", "unsealed"]
+)
+async def test_a_table_job_of_a_sealed_run_carries_the_outcomes_the_lock_fixed(
+    env, unsealed, bound
+):
+    harness, _, _, _, version, _ = env
+    run = await _sealed_run(env)
+    if unsealed:  # positive control: the guard lets go with the unseal
+        async with harness.factory() as db:
+            db.add(
+                EnvelopeUnseal(
+                    research_run_id=UUID(run["id"]),
+                    lock_id="lock-1",
+                    unsealed_at=datetime.now(UTC),
+                    last_confirmatory_at=datetime.now(UTC),
+                    approved_by="user",
+                )
+            )
+            await db.commit()
+    stage = await _stage(harness, run["id"], "execution")
+    call = {"op": "marginals", "args": {"columns": ["score"]}}
+    async with harness.client() as engine:
+        sent = await engine.post(
+            f"/api/v1/internal/engines/execution/runs/{stage.id}/jobs",
+            json=_job(call, version["id"]),  # no outcome named: the stage claims nothing
+            headers=ENGINE_KEY,
+        )
+    assert sent.status_code == 201, sent.text
+    async with harness.factory() as db:
+        (job,) = (await db.scalars(select(RunnerJob))).all()
+    assert job.request["table"]["blind_outcomes"] == bound
+
+
+CODE = "def analyze(frame):\n    return {}\n"
+
+
+async def _confirm_job(harness, run_id: str, version_id: str):
+    """Commit CODE under the run's lock, then ask for a confirm bundle of it."""
+    stage = await _stage(harness, run_id, "execution")
+    base = f"/api/v1/internal/engines/execution/runs/{stage.id}"
+    result = {"node_id": "node-1", "code_sha256": hashlib.sha256(CODE.encode()).hexdigest()}
+    held = EnvelopeEntry(
+        lock_id=LOCK.id,
+        spec_hash=LOCK.spec_hash,
+        entry_id="commit-1",
+        kind="commit",
+        job_id="job-1",
+        finished_at="2026-11-01T00:00:00.000000Z",
+        result=result,
+        result_sha256=result_sha256(result),
+    )
+    ask = {
+        "kind": "bundle",
+        "dataset_version_id": version_id,
+        "snapshot_sha256": "a" * 64,
+        "bundle": {
+            "filename": "d.csv",
+            "code": CODE,
+            "columns": ["x"],
+            "split": {"fractions": {"exploration": 0.5}},
+            "purpose": "confirm",
+        },
+    }
+    async with harness.client() as engine:
+        posted = await engine.post(
+            f"{base}/envelope", json=held.model_dump(mode="json"), headers=ENGINE_KEY
+        )
+        assert posted.status_code == 200, posted.text
+        return await engine.post(f"{base}/jobs", json=ask, headers=ENGINE_KEY)
+
+
+@pytest.mark.parametrize("opened", [False, True])  # False is the positive control
+async def test_a_confirm_bundle_is_refused_on_rows_another_run_opened_after_its_lock(env, opened):
+    harness, _, _, _, version, fakes = env
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[Lock], LOCK.model_dump_json().encode())
+    )
+    first = await _sealed_run(env, finish=True)
+    second = await _sealed_run(env)  # both locked while the rows were unseen
+    if opened:  # the first run's unseal, as the ledger holds it, comes after the second's lock
+        async with harness.factory() as db:
+            earlier = await db.get(ResearchRun, UUID(first["id"]))
+            await partitions.append(
+                db,
+                earlier,
+                part=partitions.CONFIRMATION,
+                state="unsealed",
+                snapshot_sha256=(await _seals(harness))[0].snapshot_sha256,
+                rows=MASK,
+            )
+            await db.commit()
+
+    sent = await _confirm_job(harness, second["id"], version["id"])
+
+    if opened:
+        error = sent.json()  # the engine-internal body carries the cause as ``detail``
+        assert (sent.status_code, error["code"]) == (409, "INVALID_STATE")
+        assert error["detail"]["rule"] == "partition_spent"
+        assert error["detail"]["part"] == "confirmation"
+    else:
+        assert sent.status_code == 201, sent.text
+        async with harness.factory() as db:
+            (job,) = (await db.scalars(select(RunnerJob))).all()
+        assert job.request["bundle"]["commit_sha256"] == hashlib.sha256(CODE.encode()).hexdigest()
 
 
 async def test_a_stage_after_experiment_design_gets_the_seal_and_earlier_ones_do_not(env):
@@ -515,7 +763,9 @@ async def test_a_plan_that_chose_every_row_is_accepted_only_if_no_confirmation_r
     env, call, open_seal, dataset_job
 ):
     harness, client, session, project, version, fakes = env
-    fakes["experiment_design"].primary_content = json.dumps(EVERY_ROW_PLAN).encode()
+    fakes["experiment_design"].extra_artifacts.append(
+        (HANDOFF_SCHEMAS[AnalysisPlan], json.dumps(EVERY_ROW_PLAN).encode())
+    )
     body = {
         "domains": ["education"],
         "intent": {"kind": "test", "text": "Check whether the school explains exam scores"},

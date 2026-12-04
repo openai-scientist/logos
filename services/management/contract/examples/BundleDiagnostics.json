@@ -1,10 +1,13 @@
 {
   "converged": true,
   "exposure_cv_loss": 0.6,
+  "fold_error": null,
   "fold_failures": 0,
   "folds": 5,
   "not_applicable": {},
   "outcome_cv_loss": 2.0,
   "overlap_outside_share": 0.0,
-  "smd_max": 0.05
+  "smd_max": 0.05,
+  "status": {},
+  "status_reason": {}
 }

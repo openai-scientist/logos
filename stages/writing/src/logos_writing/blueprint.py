@@ -869,32 +869,47 @@ def skeleton(plan: OutlineSection, frame: Frame) -> Skeleton:
         # each citing its prior study.
         locked = [s.statement_id for s in mine if s.type == "comparison"]
         keys += [k for s in mine if s.type == "comparison" for k in s.sources if k not in keys]
-        prior = Slot(
-            "prior studies",
-            ["comparison"],
-            [CITES, *locked],
-            together=True,
-            cites=keys,
-            recalls=recalled(claims_of(hypotheses, mine, message), mine, message),
-            compared=compared,
-        )
-        out.slots.insert(at, prior)
-        # What a comparison grants (the source's population or setting is not this study's) is
-        # what its differences bound: said in the comparison, once, not as a paragraph apart.
-        for doubt in [s for s in out.slots if s.name.startswith(ACKNOWLEDGMENT)]:
-            targets = {
-                x.removeprefix("ACK-").split(".")[0]
-                for x in doubt.statements
-                if x.startswith("ACK-")
-            }
-            if (
-                targets
-                and targets <= set(locked)
-                and len(doubt.statements)
-                == len([x for x in doubt.statements if x.startswith("ACK-")])
-            ):
-                prior.statements += [x for x in doubt.statements if x not in prior.statements]
-                out.slots.remove(doubt)
+        if not keys:
+            # No prior study the paper may cite is compared here: the slot is the authors' own
+            # to complete, a stated limit, not a paragraph no writer can fill.
+            out.slots.insert(
+                at,
+                Slot(
+                    "prior studies",
+                    ["comparison"],
+                    [HOLDS],
+                    together=True,
+                    placeholder=frame.placeholder(plan.section_id, uncited=True),
+                    last=at == len(out.slots),
+                ),
+            )
+        else:
+            prior = Slot(
+                "prior studies",
+                ["comparison"],
+                [CITES, *locked],
+                together=True,
+                cites=keys,
+                recalls=recalled(claims_of(hypotheses, mine, message), mine, message),
+                compared=compared,
+            )
+            out.slots.insert(at, prior)
+            # What a comparison grants (the source's population or setting is not this study's) is
+            # what its differences bound: said in the comparison, once, not as a paragraph apart.
+            for doubt in [s for s in out.slots if s.name.startswith(ACKNOWLEDGMENT)]:
+                targets = {
+                    x.removeprefix("ACK-").split(".")[0]
+                    for x in doubt.statements
+                    if x.startswith("ACK-")
+                }
+                if (
+                    targets
+                    and targets <= set(locked)
+                    and len(doubt.statements)
+                    == len([x for x in doubt.statements if x.startswith("ACK-")])
+                ):
+                    prior.statements += [x for x in doubt.statements if x not in prior.statements]
+                    out.slots.remove(doubt)
     elif frame.cards and plan.section_id == "introduction" and "niche" in spec.moves:
         # With the literature cards, the Introduction says what the prior studies whose own
         # words the paper may cite report, after the context and before the gap: the studies

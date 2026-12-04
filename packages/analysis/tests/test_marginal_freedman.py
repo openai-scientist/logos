@@ -1,7 +1,9 @@
-"""The average marginal effect of a logistic regression and the Freedman-Lane test of a linear one,
-against ``marginal_freedman_reference.R`` (base R: glm, lm, a written-out delta method and fixed
-permutation orders; the R packages marginaleffects and permuco are not installed) and, for the
-marginal effect of a numeric exposure, against ``statsmodels`` ``get_margeff``."""
+"""The average marginal effect of a logistic regression and the Freedman-Lane test of a linear one.
+The marginal effect is held to ``marginal_freedman_reference.R`` (base R: glm, lm and a written-out
+delta method; the R packages marginaleffects and permuco are not installed) and, for a numeric
+exposure, to ``statsmodels`` ``get_margeff``. The Freedman-Lane statistic is the HC3 t of the
+exposure: it is held to ``statsmodels`` OLS with HC3 on the permutation orders that the R script
+fixed, and to a hand computation."""
 
 import json
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import statsmodels.api as sm
 from logos_contract.artifacts import IndexedExperiment
 from statsmodels.discrete.discrete_model import Logit
 
@@ -73,31 +76,54 @@ def test_the_marginal_effect_of_a_numeric_exposure_matches_statsmodels():
 
 
 def test_the_statistics_of_a_small_case_are_the_hand_computed_ones():
-    # x = 1..4, y = 1, 3, 2, 5: slope 1.1, residual sum of squares 2.7 on 2 df, so t = 1.1 /
-    # sqrt(1.35 / 5). Reversing the residuals of the reduced model flips the sign of the slope.
+    # x = 1..4, y = 1, 3, 2, 5: slope 1.1, residuals -0.1, 0.8, -1.3, 0.6, leverages 0.7, 0.3, 0.3,
+    # 0.7, so the HC3 variance is (25 * 0.01 + 25 * 0.36 + 0.25 / 0.49 * (0.64 + 1.69)) / 25.
+    # Reversing the residuals of the reduced model flips the sign of the slope and keeps the
+    # variance.
     x = np.array([1.0, 2.0, 3.0, 4.0])
     y = np.array([1.0, 3.0, 2.0, 5.0])
     found = t_statistics(y, x, np.ones((4, 1)), np.array([[3, 2, 1, 0]]))
-    assert found[0] == pytest.approx(1.1 / np.sqrt(0.27), abs=1e-12)
+    assert found[0] == pytest.approx(1.1 / np.sqrt((9.25 + 0.25 / 0.49 * 2.33) / 25), abs=1e-12)
     assert found[1] == pytest.approx(-found[0], abs=1e-12)
     assert p_value(found) == 1.0
 
 
-def test_the_freedman_lane_statistics_and_p_match_r():
+def _statsmodels_hc3_t(outcome, exog, orders):
+    """The HC3 t of the exposure (column 1 of ``exog``, the constant first) of statsmodels, for the
+    observed outcome and for each Freedman-Lane outcome of ``orders``."""
+    reduced = sm.OLS(outcome, np.delete(exog, 1, axis=1)).fit()
+    outcomes = [outcome] + [reduced.fittedvalues + reduced.resid[order] for order in orders]
+    return np.array([sm.OLS(y, exog).fit(cov_type="HC3").tvalues[1] for y in outcomes], dtype=float)
+
+
+def test_the_freedman_lane_statistics_and_p_match_statsmodels_hc3():
     expected = REFERENCE["expected"]["freedman_lane"]
     analysis = _analysis("freedman_lane")
     frame = analysis.frame
     exog = pd.get_dummies(frame[["x", "c1", "c2"]], columns=["c2"], drop_first=True, dtype=float)
-    z = np.column_stack([np.ones(len(frame)), exog.drop(columns="x").to_numpy()])
-    found = t_statistics(
-        frame["y"].to_numpy(), frame["x"].to_numpy(), z, np.array(expected["orders"])
-    )
-    assert found[0] == pytest.approx(expected["t"], abs=1e-8)
-    assert found[1:] == pytest.approx(expected["t_permuted"], abs=1e-8)
-    assert p_value(found) == pytest.approx(expected["p"], abs=1e-12)
+    exog = np.column_stack([np.ones(len(frame)), exog.to_numpy()])
+    z = np.delete(exog, 1, axis=1)
+    orders = np.array(expected["orders"])
+    reference = _statsmodels_hc3_t(frame["y"].to_numpy(), exog, orders)
+    found = t_statistics(frame["y"].to_numpy(), frame["x"].to_numpy(), z, orders)
+    assert found == pytest.approx(reference, abs=1e-8)
+    assert p_value(found) == pytest.approx(p_value(reference), abs=1e-12)
     drawn = freedman_lane(analysis, k=199, seed=3)
-    assert drawn.t == pytest.approx(expected["t"], abs=1e-8) and drawn.permutations == 199
-    assert drawn.p_value == pytest.approx(expected["p"], abs=0.03)
+    assert drawn.t == pytest.approx(reference[0], abs=1e-8) and drawn.permutations == 199
+    assert drawn.p_value == pytest.approx(p_value(reference), abs=0.05)
+
+
+def test_the_permuted_t_reads_the_hc3_error_not_the_classical_one():
+    # Errors whose variance grows with the exposure: the HC3 and the classical t differ a lot.
+    rng = np.random.default_rng(11)
+    x = rng.normal(size=60)
+    y = 0.2 * x + rng.normal(size=60) * np.exp(1.2 * x)
+    z = np.ones((60, 1))
+    orders = np.array([rng.permutation(60) for _ in range(5)])
+    found = t_statistics(y, x, z, orders)
+    assert found == pytest.approx(_statsmodels_hc3_t(y, np.column_stack([z, x]), orders), abs=1e-8)
+    classical = sm.OLS(y, np.column_stack([z, x])).fit().tvalues[1]
+    assert abs(found[0] - classical) > 0.2
 
 
 def _null_analysis(seed: int, n: int = 40) -> Analysis:

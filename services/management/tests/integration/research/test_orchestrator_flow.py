@@ -1,6 +1,8 @@
 
 import pytest
+from sqlalchemy import select
 
+from management.research.models import StageRun
 from management.research.orchestrator import (
     accept_stage,
     apply_engine_event,
@@ -96,3 +98,23 @@ async def test_a_spent_budget_stops_before_the_next_stage(pipeline):
     run, fakes = await accept_first_stage_with_spend(pipeline, spent=4_000_000)
     assert run.status == "budget_exceeded"
     assert sum(len(fake.requests) for fake in fakes.values()) == 1
+
+
+async def test_stage_run_pins_the_input_artifacts_it_was_handed(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    artifact = await publish(db, run, stage)
+    await accept_stage(
+        db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+    )
+    sent = next(r for fake in fakes.values() for r in fake.requests if r.stage_key != "hypothesis")
+    pinned = {m["artifact_id"]: m for m in sent.inputs.model_dump(by_alias=True)["artifacts"]}
+    second = await db.scalar(
+        select(StageRun).where(
+            StageRun.research_run_id == run.id, StageRun.stage_key == sent.stage_key
+        )
+    )
+    manifest = {m["artifact_id"]: m for m in second.config_snapshot["input_manifest"]}
+    assert str(artifact.id) in manifest
+    assert manifest[str(artifact.id)]["sha256"] == artifact.sha256
+    assert manifest[str(artifact.id)]["version"] == artifact.version
+    assert manifest.keys() == pinned.keys()

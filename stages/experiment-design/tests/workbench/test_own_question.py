@@ -4,7 +4,7 @@ record an alternative it weighed and kept."""
 
 from __future__ import annotations
 
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design.tools.lock import workbench_question_words
 from logos_experiment_design.tools.own_question import OWN_QUESTIONS
@@ -46,6 +46,15 @@ def test_a_number_the_agent_typed_or_a_column_with_no_release_is_refused(tmp_pat
     ctx, ws = _ready(tmp_path)
     typed = world.call(ctx, ws, "ask_researcher", **_question(options=_options(label="Top 5")))
     assert typed["check"] != "accepted" and "digit" in str(typed)
+    # a number inside the name of a column names it; it is not a result
+    ws.put("variables", [*ws.get("variables"), {"column": "Q3"}], Actor.code)
+    named = world.call(
+        ctx,
+        ws,
+        "ask_researcher",
+        **_question(options=_options(label="Top Q3"), released=["JobSat"]),
+    )
+    assert "digit" not in str(named) and "no release shows the levels of JobSat" in str(named)
     unseen = world.call(ctx, ws, "ask_researcher", **_question(released=["JobSat"]))
     assert "no release shows the levels of JobSat" in str(unseen)
     assert ctx.questions == [] and ws.get(OWN_QUESTIONS) is None

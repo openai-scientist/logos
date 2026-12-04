@@ -9,12 +9,14 @@ from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Finish, Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import RunContext
 from logos_engine.framing import frame, nonce_for
 from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answer_text,
     answered_by,
     current_workspace,
@@ -81,8 +83,9 @@ RULES = (
 )
 
 
-def own_roles(ws: Workspace, kinds: tuple[str, ...] = ROLE_KINDS) -> list[str]:
-    """Mark the rows of the map of these kinds as the researcher's; the columns it marked."""
+def own_roles(ws: Workspace, kinds: tuple[str, ...] = ROLE_KINDS, **given: Any) -> list[str]:
+    """Mark the rows of the map of these kinds as the researcher's; the columns it marked.
+    ``given`` is the answer of the researcher the mark rests on (``Workspace.put``)."""
     rows = question_rows(ws)
 
     def mine(r: dict[str, Any]) -> bool:
@@ -94,6 +97,7 @@ def own_roles(ws: Workspace, kinds: tuple[str, ...] = ROLE_KINDS) -> list[str]:
         "question_map",
         [{**r, "coverage_by": "researcher"} if mine(r) else r for r in rows],
         Actor.user,
+        **given,
     )
     return marked
 
@@ -107,7 +111,18 @@ def _pending(ws: Workspace) -> str | None:
     rows = question_rows(ws)
     if any(r["kind"] in ASKED_KINDS and role_row(r) and not _owned(r) for r in rows):
         return None
-    return "the exposure of the map is confirmed by the researcher already, or no column covers it"
+    exposures = [r for r in rows if r["kind"] in ASKED_KINDS]
+    if not exposures:
+        return "the map has no exposure row"
+    if any(r.get("coverage") == "proxy" for r in exposures):
+        return (
+            "the exposure is covered only approximately (a proxy): that is already a stated limit "
+            "of the fitness verdict and there is no column reading to confirm; to change it, map "
+            "the question again with the column that measures it better"
+        )
+    if any(r.get("coverage") == "gap" for r in exposures):
+        return "no column covers the exposure, so there is no column for the researcher to confirm"
+    return "the researcher confirmed the exposure already"
 
 
 def _owned(row: dict[str, Any]) -> bool:
@@ -151,7 +166,7 @@ def _confirm_roles(ctx: RunContext, raw: Any) -> dict[str, Any]:
             "confirmed": False,
             "note": "the researcher did not answer, so the exposure stays the agent's",
         }
-    return accepted(confirmed=own_roles(ws, ASKED_KINDS))
+    return accepted(confirmed=own_roles(ws, ASKED_KINDS, answer_ref=answer_ref()))
 
 
 def _confirm_typed(ctx: RunContext, ws: Workspace, said_text: str) -> dict[str, Any]:
@@ -164,7 +179,13 @@ def _confirm_typed(ctx: RunContext, ws: Workspace, said_text: str) -> dict[str, 
     words = [*(getattr(revision, "notes", None) or ()), *earlier, answer_text()]
     if why := _refusal(ws, said_text, words):
         return refuse(why)
-    return accepted(confirmed=own_roles(ws), said=said_text)
+    with under_answer("quote:researcher_notes"):  # the sentence is theirs, found word for word
+        theirs = {
+            "answer_ref": "quote:researcher_notes",
+            "said": "\n".join(w for w in words if w),
+            "quote": said_text,
+        }
+        return accepted(confirmed=own_roles(ws, **theirs), said=said_text)
 
 
 def _refusal(ws: Workspace, said_text: str, words: list[str]) -> str | None:
@@ -246,7 +267,8 @@ def read_note(ctx: RunContext, ws: Workspace, note: str) -> bool:
     )
     if why:
         return False
-    own_roles(ws)
+    with under_answer("quote:researcher_notes"):  # the sentence is theirs, found word for word
+        own_roles(ws, answer_ref="quote:researcher_notes", said=note, quote=sentence)
     return True
 
 

@@ -8,19 +8,21 @@ a number."""
 from __future__ import annotations
 
 import copy
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AccessRecord, DataCard
+from logos_contract.handoff import QuestionReading
 from logos_engine import Tool
+from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
     Actor,
     HarnessTool,
     Workspace,
+    answer_ref,
     answered_by,
     current_workspace,
     keep_answer,
@@ -68,6 +70,7 @@ from logos_dataset.workspace import (
     population_counts,
     put,
     question_rows,
+    seeks_research_question,
     variable_shown,
 )
 
@@ -103,9 +106,9 @@ _PROPOSE_EXAMPLE = 'propose_questions(notes="the researcher cares about pay and 
 
 
 def _own_question(ws: Workspace) -> str | None:
-    if is_exploring(ws):
+    if seeks_research_question(ws):
         return None
-    return "this run has its own question; there is nothing to propose"
+    return "map the brief first so the stage knows whether it states a question or gives a goal"
 
 
 def _not_chosen(ws: Workspace) -> str | None:
@@ -117,7 +120,7 @@ def _not_chosen(ws: Workspace) -> str | None:
 
 PROPOSE_RULES = (
     ToolRule(
-        "Questions are proposed only when the run has no question of the researcher's own.",
+        "Propose candidates when the researcher gave a goal and left the question open.",
         _own_question,
         "map the question of the researcher with map_question",
     ),
@@ -193,7 +196,11 @@ class Requirement(BaseModel):
 
 
 class MapArgs(BaseModel):
-    question: str = Field(min_length=12)
+    question: str = Field(min_length=12, description="The working question mapped to this table.")
+    input_kind: Literal["goal", "question", "claim"] | None = Field(
+        default=None, description="What the researcher stated in their own words, if clear."
+    )
+    reason: str = Field(default="", description="Why this reading fits their words and the table.")
     requirements: list[Requirement] = Field(min_length=1)
 
 
@@ -230,22 +237,9 @@ def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> Non
         put(ws, "plan_requirements", stored, Actor.agent)
 
 
-def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
-
-
-def _question_refusal(ws: Any, question: str) -> str | None:
-    """The researcher's own question is mapped as the researcher wrote it: a question in other
-    words would map other columns, and the stage would answer a question nobody asked. Case,
-    spacing and punctuation do not count."""
-    own = (ws.get("intent") or {}).get("objective")
-    if is_exploring(ws) or not own or _words(question) == _words(own):
-        return None
-    return f"this run has its own question; map it as the researcher wrote it: {own}"
-
-
 _MAP_SUMMARY = (
-    "Map the question to its requirements (population, exposure, outcome, covariate) and the "
+    "Say whether the brief states a goal, question or claim. Map a working question to its "
+    "requirements (population, exposure, outcome, covariate) and the "
     "dictionary columns that cover each, with coverage exact, proxy, derived or gap. Columns get "
     "their role from the requirement. Code decides the split again."
 )
@@ -276,10 +270,6 @@ class _Map:
 
     def first(self, problem: Callable[[Requirement], str | None]) -> str | None:
         return next((p for r in self.args.requirements if (p := problem(r))), None)
-
-
-def _own_words(call: _Map) -> str | None:
-    return _question_refusal(call.ws, call.args.question)
 
 
 def _distinct(call: _Map) -> str | None:
@@ -452,18 +442,6 @@ def _exact_exposure_places_all(
     return None
 
 
-_LEVEL_PROBLEMS = (
-    _levels_where_allowed,
-    _population_says_who,
-    _levels_of_one_column,
-    _outcome_not_population,
-    _levels_on_card,
-    _levels_as_listed,
-    _population_restricts_rows,
-    _exact_exposure_places_all,
-)
-
-
 def _over_requirements(problem: Callable[..., str | None]) -> Callable[[_Map], str | None]:
     """The check of a rule that each requirement may break: the first problem found."""
 
@@ -475,12 +453,6 @@ def _over_requirements(problem: Callable[..., str | None]) -> Callable[[_Map], s
 
 
 MAP_RULES = (
-    ToolRule(
-        "A run with its own question maps it as the researcher wrote it (case, spacing and "
-        "punctuation do not count).",
-        _own_words,
-        "use the question of the researcher word for word",
-    ),
     ToolRule("Requirement labels are distinct.", _distinct, "give each requirement its own label"),
     ToolRule(
         "A column defines the population once.",
@@ -639,25 +611,50 @@ def set_population(ws: Any) -> None:
                 "levels": answer["levels"],
             }
         )
-    put(ws, "question_map", kept, Actor.user if by == "researcher" else Actor.code)
+    with under_answer(answer.get("answer_ref", "")):
+        put(
+            ws,
+            "question_map",
+            kept,
+            Actor.user if by == "researcher" else Actor.code,
+            **_theirs(answer),
+        )
+
+
+def _theirs(record: dict[str, Any]) -> dict[str, Any]:
+    """The answer a write of the researcher's population answer rests on: the gate it was at."""
+    ref = record.get("answer_ref")
+    return {"answer_ref": ref} if record.get("by") == "researcher" and ref else {}
 
 
 def record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     """Store the answer to who the question is about and put it in the map, with the roles and the
     split that follow from the map. Before a map exists the answer is only stored: the map takes it
     when it is stored (``set_population``)."""
+    with under_answer(answer.get("answer_ref", "")):
+        _record_population(ctx, ws, answer)
+
+
+def _record_population(ctx: RunContext, ws: Any, answer: dict[str, Any]) -> None:
     if not question_rows(ws):
         put(
             ws,
             population.ANSWER,
             answer,
             Actor.user if answer["by"] == "researcher" else Actor.code,
+            **_theirs(answer),
         )
         return
     given_before = _roles_of_map(
         [(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")]
     )
-    put(ws, population.ANSWER, answer, Actor.user if answer["by"] == "researcher" else Actor.code)
+    put(
+        ws,
+        population.ANSWER,
+        answer,
+        Actor.user if answer["by"] == "researcher" else Actor.code,
+        **_theirs(answer),
+    )
     set_population(ws)
     roles = _roles_of_map([(r["kind"], r["column"]) for r in question_rows(ws) if r.get("column")])
     _set_map_roles(ws, roles, given_before)
@@ -716,6 +713,10 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
             rows.append({**base, "column": column, **({"levels": r.levels} if r.levels else {})})
     rows += kept_covariates(ws, rows, args.question.strip())
     put(ws, "question_map", rows)
+    reading = QuestionReading(
+        question=args.question.strip(), input_kind=args.input_kind, reason=args.reason.strip()
+    )
+    put(ws, "question_reading", reading.model_dump(mode="json"), Actor.agent)
     set_population(ws)  # an answer given for these very columns replaces the model's row
     rows = question_rows(ws)
     _store_unplaced(
@@ -733,7 +734,33 @@ def _map_question(ctx: RunContext, raw: Any) -> dict[str, Any]:
         split=split.get("kind"),
         split_reason=split.get("reason"),
         **({"population": population} if population else {}),
+        **_mapping_guidance(ws, rows),
     )
+
+
+#: Exposure columns from which the result of a mapping says what the number costs the literature
+#: stage; the agent decides, there is no cap.
+MANY_EXPOSURES = 5
+
+_COMPARATIVE = (
+    "In a comparative question (beyond, add to, compared with, so với), the block compared "
+    "against is the covariate or baseline, not the exposure; check that the map says so."
+)
+
+
+def _mapping_guidance(ws: Workspace, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Advice the agent reads after a mapping, only when the run gives it a goal; the choice and
+    its reason stay the agent's."""
+    if not limits_of(ws).outcome_tasks:
+        return {}
+    exposures = {r["column"] for r in rows if r.get("kind") == "exposure" and r.get("column")}
+    found = {"guidance": _COMPARATIVE}
+    if len(exposures) >= MANY_EXPOSURES:
+        found["observation"] = (
+            f"{len(exposures)} exposures make {len(exposures)} literature cells; keep them if the "
+            "question needs each, and say why in your note"
+        )
+    return found
 
 
 # -- define_outcome ----------------------------------------------------------------------------
@@ -749,7 +776,8 @@ class OutcomeAlt(BaseModel):
 
 class OutcomeArgs(BaseModel):
     question_id: str | None = Field(
-        None, description="The chosen question, when questions were proposed; otherwise none."
+        None,
+        description="Legacy argument. Leave empty; this tool does not choose the question.",
     )
     column: str = Field(description="The outcome column of the dictionary.")
     alternatives: list[OutcomeAlt] = Field(
@@ -768,8 +796,8 @@ _LEAKAGE_NOT_JUDGED = (
 
 
 _OUTCOME_SUMMARY = (
-    "Define the outcome column (and the chosen question when questions were proposed). The "
-    "researcher approves it. Code then flags columns that predict the outcome almost perfectly, "
+    "Define the working outcome column. The researcher approves it. Code flags columns that "
+    "predict the outcome almost perfectly, "
     "without any effect size."
 )
 _OUTCOME_EXAMPLE = 'define_outcome(question_id="q1", column="ConvertedCompYearly")'
@@ -780,11 +808,6 @@ class _Outcome:
     ws: Workspace
     column: Any
     question_id: Any
-
-    @property
-    def proposed(self) -> list[dict[str, Any]]:
-        return (self.ws.get("questions") or {}).get("questions", [])
-
 
 def _outcome_known(call: _Outcome) -> str | None:
     if unknown_columns(call.ws, [call.column]):
@@ -799,27 +822,16 @@ def _outcome_whole(call: _Outcome) -> str | None:
 
 
 def _question_chosen(call: _Outcome) -> str | None:
-    if is_exploring(call.ws):
-        proposed = {q["id"] for q in call.proposed}
-        if call.question_id not in proposed:
-            return f"choose a proposed question: {', '.join(sorted(proposed)) or 'none proposed'}"
-    elif call.question_id is not None:
-        return "this run has its own question; leave question_id empty"
-    return None
-
-
-def _in_question(call: _Outcome) -> str | None:
-    if not is_exploring(call.ws):
-        return None
-    chosen = next((q for q in call.proposed if q["id"] == call.question_id), None)
-    if chosen is not None and call.column not in chosen["variables"]:
-        return f"{call.column} is not a variable of {call.question_id}; choose one of its variables"
+    if not is_exploring(call.ws) and call.question_id is not None:
+        return "leave question_id empty when defining an outcome column"
     return None
 
 
 def _in_map(call: _Outcome) -> str | None:
     rows = question_rows(call.ws)
-    if rows and call.column not in {r["column"] for r in rows if r["kind"] == "outcome"}:
+    if not is_exploring(call.ws) and rows and call.column not in {
+        r["column"] for r in rows if r["kind"] == "outcome"
+    }:
         return f"{call.column} is not an outcome column of the question map; map the question first"
     return None
 
@@ -836,15 +848,9 @@ OUTCOME_RULES = (
         "take the cut back with write_recipe_step withdraw, or name another column",
     ),
     ToolRule(
-        "A run that proposed questions names one of them as question_id; a run with its own "
-        "question leaves question_id empty.",
+        "Leave question_id empty. In an open run, a legacy question_id has no effect.",
         _question_chosen,
-        "name a proposed question, or leave question_id empty",
-    ),
-    ToolRule(
-        "The column is a variable of the chosen question.",
-        _in_question,
-        "choose one of the variables of the question",
+        "leave question_id empty",
     ),
     ToolRule(
         "Once the question is mapped, the column is an outcome column of the question map.",
@@ -922,21 +928,52 @@ def _outcome_schema(ws: Workspace) -> dict[str, Any]:
     schema = copy.deepcopy(OutcomeArgs.model_json_schema())
     cut = cut_columns(ws)
     columns = [r["column"] for r in dictionary_of(ws) if r["column"] not in cut]
-    if mapped := {r["column"] for r in question_rows(ws) if r["kind"] == "outcome"}:
+    if not is_exploring(ws) and (
+        mapped := {r["column"] for r in question_rows(ws) if r["kind"] == "outcome"}
+    ):
         columns = [c for c in columns if c in mapped]
     enum_of(schema["properties"]["column"], columns)
-    if is_exploring(ws):
-        proposed = (ws.get("questions") or {}).get("questions", [])
-        if ids := [q["id"] for q in proposed]:
-            schema["properties"]["question_id"] = {
-                "type": "string",
-                "enum": ids,
-                "description": "The chosen question.",
-            }
     return schema
 
 
-def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
+#: Who stands behind the outcome now in force: the researcher approved it, the agent chose it and
+#: the researcher has not answered yet, or the agent chose it and nothing asked the researcher.
+OUTCOME_APPROVED = "approved"
+OUTCOME_AWAITING = "awaiting_researcher"
+OUTCOME_AGENT = "agent"
+OUTCOME_REJECTED = "rejected"
+
+
+def _record_working_outcome(ctx: RunContext, raw: Any) -> dict[str, Any] | None:
+    """The agent's part of ``define_outcome`` in an open case when the researcher is away: its
+    pick is recorded as the working outcome, awaiting the researcher, with the leakage flags code
+    computes from the exploration rows. What is the researcher's (their confirmation of the map's
+    row, of the exposure, the answer kept for the project) waits for their approval of the
+    question, which stays in the inbox."""
+    ws = current_workspace()
+    if not is_exploring(ws):
+        return None
+    done = _define_outcome(ctx, raw, awaiting=True)
+    if "error" in done:
+        return {"working_outcome_not_recorded": done["error"]}
+    return {
+        "working_outcome": done["outcome"],
+        "working_outcome_status": OUTCOME_AWAITING,
+        "leakage_flags": done.get("leakage_flags"),
+    }
+
+
+def _outcome_rejected(ctx: RunContext, raw: Any) -> None:
+    """The researcher did not approve the queued pick: the working outcome stays the agent's
+    reading, marked as one they refused."""
+    args = raw if isinstance(raw, OutcomeArgs) else OutcomeArgs.model_validate(raw)
+    ws = current_workspace()
+    held = ws.get("outcome") or {}
+    if held.get("column") == args.column and held.get("status") == OUTCOME_AWAITING:
+        put(ws, "outcome", {**held, "status": OUTCOME_REJECTED}, Actor.agent)
+
+
+def _define_outcome(ctx: RunContext, raw: Any, *, awaiting: bool = False) -> dict[str, Any]:
     args = raw if isinstance(raw, OutcomeArgs) else OutcomeArgs.model_validate(raw)
     ws = current_workspace()
     if found := violations(OUTCOME_RULES, _Outcome(ws, args.column, args.question_id)):
@@ -967,10 +1004,20 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         )
     if "error" in found:
         return refuse(f"the cleaned table cannot be built: {found['error']}")
+    approved = answered_by() == "researcher"
     put(
         ws,
         "outcome",
-        {"column": args.column, "question_id": args.question_id, "concerns": concerns},
+        {
+            "column": args.column,
+            "question_id": None,
+            "concerns": concerns,
+            "status": OUTCOME_APPROVED
+            if approved
+            else OUTCOME_AWAITING
+            if awaiting
+            else OUTCOME_AGENT,
+        },
         Actor.agent,
     )
     dictionary = [
@@ -980,7 +1027,7 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
         for r in dictionary_of(ws)
     ]
     put(ws, "dictionary", dictionary)
-    if answered_by() == "researcher":
+    if answered_by() == "researcher" and not is_exploring(ws):
         # approving this column as the outcome is the researcher's confirmation of the map's row
         # for it, so no later question asks the same thing again
         mapped = question_rows(ws)
@@ -990,18 +1037,20 @@ def _define_outcome(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 {**r, "coverage_by": "researcher"} if mine else r
                 for r, mine in zip(mapped, ours, strict=True)
             ]
-            put(ws, "question_map", owned, Actor.user)
+            put(ws, "question_map", owned, Actor.user, answer_ref=answer_ref())
         # the gate showed the exposure with the outcome, so the same approval confirms it
-        own_roles(ws, ("exposure",))
+        own_roles(ws, ("exposure",), answer_ref=answer_ref())
     flags = found["flags"]
     put(ws, "leakage", {"outcome": args.column, "flags": flags, "judged": judged}, Actor.code)
-    derived.refresh_order_candidates(ctx, ws)  # the outcome is read in order with no other column
+    derived.refresh_cross_rules(ctx, ws)  # the outcome is read only through its empty cells
     derived.refresh_split_and_findings(ctx, ws, defer=True)
+    reading = (ws.get("question_reading") or {}).get("question")
     objective = str((ws.get("intent") or {}).get("objective") or "").strip()
-    if objective and answered_by() == "researcher":
+    question = reading or objective
+    if question and answered_by() == "researcher":
         # the project keeps the outcome the researcher approved for their own question, so a
         # later run on this file proposes it as theirs instead of asking from nothing
-        keep_answer(ctx, OUTCOME_TOPIC, OUTCOME_TOPIC, args.column, objective)
+        keep_answer(ctx, OUTCOME_TOPIC, OUTCOME_TOPIC, args.column, question)
     answer = accepted(outcome=args.column, concerns=concerns)
     if judged:
         return {**answer, "leakage_flags": flags}
@@ -1017,9 +1066,7 @@ def _describe_outcome(args: OutcomeArgs) -> str:
     if variable is None:
         return f"The column {args.column}."
     row = next((r for r in dictionary_of(ws) if r["column"] == args.column), {})
-    proposed = (ws.get("questions") or {}).get("questions", [])
-    asked = next((q["text"] for q in proposed if q["id"] == args.question_id), None)
-    parts = [f"For the question: {asked}"] if asked else []
+    parts = ["Working outcome for the exploration."] if is_exploring(ws) else []
     if earlier := earlier_outcome_of(ws):
         said = (
             f"You approved {earlier['column']} as the outcome of this same question on this "
@@ -1044,7 +1091,7 @@ def _describe_outcome(args: OutcomeArgs) -> str:
         else f"Filled in {filled} of {filled + empty} rows."
     )
     shown = " ".join(parts)
-    if exposure := _exposure_shown(ws):
+    if not is_exploring(ws) and (exposure := _exposure_shown(ws)):
         # The exposure is a line of its own: a long prompt is cut at a line, so the outcome is
         # never lost with it, and the exposure the approval fixes is shown whole or not at all.
         shown += (
@@ -1139,5 +1186,7 @@ def question_tools() -> list[HarnessTool]:
             defers=True,
             schema=_outcome_schema,
             precheck=_precheck_outcome,
+            when_queued=_record_working_outcome,
+            when_refused=_outcome_rejected,
         ),
     ]

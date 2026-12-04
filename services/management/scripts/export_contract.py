@@ -186,7 +186,13 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "stage_run_id": "s1",
         "size_bytes": 1024,
     }
-    pi_decision = {"action": "accept", "selection": {"hypothesis_ids": ["H1"]}}
+    pi_decision = {
+        "action": "accept",
+        "selection": {"hypothesis_ids": ["H1"]},
+        "obligation_checks": [
+            {"obligation_id": "R1", "status": "controlled", "locator": "plan:baselines"}
+        ],
+    }
     obligation = {
         "obligation_id": "R1",
         "source_stage_key": "hypothesis",
@@ -360,6 +366,7 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "BundleSplit": {"fractions": {"exploration": 0.3}},
         "BundleControl": {"exposure": ["group"], "k": 20},
+        "BundleInput": {"declared_missing": {"age": ["-99"]}, "complete_on": ["age"]},
         "BundleAsk": {
             "filename": "data.csv",
             "code": "def analyze(frame):\n    ...\n",
@@ -386,6 +393,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         },
         "CommitRecord": {"node_id": "node-1", "code_sha256": "0" * 64},
         "BundleError": {"type": "KeyError", "line": 2, "phase": "analyze"},
+        "RefusalCause": {
+            "rule": "small_exposure_level",
+            "column": "pregnancies",
+            "min_cell": 5,
+        },
         "BundleResult": {
             "n_rows": 36,
             "error": {"type": "KeyError", "line": 2, "phase": "analyze"},
@@ -396,7 +408,8 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "lock_id": "lock",
             "spec_hash": "0" * 64,
             "entry_ids": ["H1-main"],
-            "approved_by": "auto",
+            "approved_by": "user",
+            "approval_gate_id": "ask_user-3",
             "contract_status": {"confirmatory": "green"},
         },
         "UnsealResult": {
@@ -456,6 +469,11 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "ConsultArtifact": consult_ref,
         "NotebookEntry": consult_request["notebook"][0],
         "Obligation": obligation,
+        "ObligationCheck": {
+            "obligation_id": "R1",
+            "status": "unresolved",
+            "note": "The plan names no baseline; read the result as unanchored",
+        },
         "ExplorationDigest": consult_request["explorations"][0],
         "DirectiveApplied": pi_result["directives_applied"][0],
         "PIModels": consult_request["models"],

@@ -24,7 +24,7 @@ from logos_dataset.workspace import (
     outcome_column,
     put,
     put_findings,
-    question_columns,
+    scope_columns,
 )
 
 READINGS = "gap_readings"  # the sentences by "column|by"
@@ -57,7 +57,7 @@ def gates(ws: Workspace) -> list[dict[str, Any]]:
     """The gated_missing findings that matter: the gate accounts for the empty cells, the gap
     touches a column of the question, and it is among the ``top_findings`` of that kind with the
     highest impact. The other gaps need no reading."""
-    named = question_columns(ws)
+    named = scope_columns(ws)
     found = [
         f
         for f in findings_of(ws)

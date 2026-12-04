@@ -1,0 +1,40 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "sc"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [
+      "income",
+      "age"
+    ],
+    "transforms": [
+      {
+        "kind": "scale_mean",
+        "variables": [
+          "i1",
+          "i2",
+          "i3"
+        ],
+        "into": "sc"
+      },
+      {
+        "kind": "log",
+        "variables": [
+          "income"
+        ]
+      },
+      {
+        "kind": "zscore",
+        "variables": [
+          "age"
+        ]
+      }
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 64
+}

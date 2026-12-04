@@ -7,13 +7,14 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from logos_analysis.verdict import verdict_at_alpha
 from logos_contract.handoff_decisions import EXPOSURE_FORM
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
 
 from logos_experiment_design import ledger
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.report.render import render_sap
 from logos_experiment_design.workbench import families, state
 from logos_experiment_design.workbench.prelude import prelude_workbench
 from tests.support import world
@@ -118,6 +119,30 @@ def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
         assert 0 < answer["n_used"] <= answer["n_rows"]
 
 
+@pytest.mark.parametrize(
+    ("prediction", "expected"), [("≈ 0", "inconclusive"), ("!= 0", "supported")]
+)
+def test_a_locked_question_with_no_margin_keeps_its_original_prediction(
+    tmp_path, prediction, expected
+):
+    hypotheses = world.set_dict()
+    hypotheses["hypotheses"][0]["prediction"] = prediction
+    _, ws, _ = _built(tmp_path, hypothesis_set=hypotheses)
+    hypothesis = assemble(ws).hypotheses[0]
+    rule = hypothesis["decision_rule"]
+    estimate = {
+        "value": 2.0,
+        "se": 0.2,
+        "p_value": 1e-20,
+        "ci_low": 1.61,
+        "ci_high": 2.39,
+        "ci90_low": 1.67,
+        "ci90_high": 2.33,
+    }
+    assert (rule["direction"], rule["sesoi"]) == (prediction, None)
+    assert verdict_at_alpha(estimate, hypothesis["interpretation"], rule) == expected
+
+
 def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_design(tmp_path):
     from logos_experiment_design.tools.family import ColumnGround, SetArgs, _set
     from logos_experiment_design.tools.workbench_rules import candidates_of
@@ -141,6 +166,27 @@ def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_d
     assert claim(after)["covariates"] == [] and claim(after)["value"]
     # positive control: the plan before the change foresaw the claim of its own design
     assert claim(before)["covariates"] != []
+    fitted = next(h["program"] for h in after.hypotheses if h["id"] == hid)
+    assert fitted["complete_on"]
+    diagnosis = after.design_diagnosis
+    release_id = diagnosis["hypotheses"][hid]["twin"]["releases"][0]
+    release = next(r["args"] for r in diagnosis["releases"] if r["id"] == release_id)
+    assert set(fitted["complete_on"]) <= {c["name"] for c in release["columns"]}
+    assert set(release["rows"]["parts"]) == {"exploration", "reserve"}
+
+
+def test_confirmation_projection_keeps_the_complete_case_fraction(tmp_path):
+    from logos_experiment_design.workbench.outlook import projected
+
+    _, ws = world.world(tmp_path)
+    ws.put("split", {"sizes": {"exploration": 400, "confirmation": 600}}, state.Actor.code)
+    exploration = {"estimate": 0.5, "ci_low": 0.108, "ci_high": 0.892, "n_rows": 400}
+    full = projected(ws, {**exploration, "n_used": 400})
+    filtered = projected(ws, {**exploration, "n_used": 80})
+    expected_se = 0.2 * (80 / 120) ** 0.5
+    assert full["se"] == pytest.approx(expected_se, abs=1e-5)
+    assert filtered["se"] == pytest.approx(expected_se, abs=1e-5)
+    assert filtered["ci_low"] == pytest.approx(0.5 - 0.392 * (80 / 120) ** 0.5)
 
 
 def test_the_first_answer_job_names_no_part_but_the_exploration_split(tmp_path):
@@ -182,8 +228,8 @@ def test_a_family_computed_once_can_be_picked_and_the_sap_says_so(tmp_path):
     pick = {h: ws.get(state.MENU)[h][0]["family"] for h in ws.get(state.MENU)} | {hid: family}
     _, built, _ = _built(tmp_path / "pick", hypothesis_set=body, pick=pick)
     assert built.get("programs")[hid]["family"] == family
-    sap = render_sap(assemble(built))
-    assert "computed once" in sap and "no claim on it can be assessed as supported" in sap
+    item = next(i for i in assemble(built).hypotheses if i["id"] == hid)
+    assert item["second_path"] == "computed_once"
 
 
 def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform_reads(tmp_path):
@@ -209,6 +255,9 @@ def test_the_twin_of_an_outcome_a_transform_makes_reads_the_column_the_transform
     held = [g for g in state.stored_gaps(ws) if g["field"] == "H1"]
     assert "diagnosis_not_done" not in {g["kind"] for g in held}
     assert ws.get("diagnosis")["H1"]["golden"]["estimate"].get("not_computed") is None
+    twin = ws.get("diagnosis")["H1"]["twin"]  # the light twin states its fidelity and its reach
+    assert twin["fidelity"]
+    assert twin["scope"]["depth"] == "light" and twin["scope"]["cannot_check"]
 
 
 def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_path):
@@ -232,3 +281,322 @@ def test_a_covariate_that_a_transform_renames_into_the_outcome_is_refused(tmp_pa
     assert len(programs.problems(ws, "H1", {**scored, "covariates": [*own, "JobSat"]})) == (
         len(clean) + 1
     )
+
+
+def test_a_confounder_role_stands_only_on_a_confirmed_order_and_every_adjusted_column_has_a_ground(
+    tmp_path,
+):
+    """An agent's role confounder is a proposed one while nobody confirmed the column came before
+    the exposure; each column the plan adjusts for states its role, who gave it, its ground and
+    whether its order is confirmed."""
+    from logos_experiment_design import timing
+
+    ctx, ws, _ = _built(tmp_path)
+    grounds = timing.covariate_grounds(ws, "H1")
+    assert grounds  # positive control: the default set adjusts for some column
+    for row in grounds.values():
+        assert {"role", "by", "ground", "timing"} <= set(row)
+        if row["role"] == "confounder":
+            assert row["timing"] == "confirmed"
+    opened = next(iter(grounds))
+    earlier = grounds[opened]
+    world.open_timeline(ws, opened)
+    if earlier["by"] == "code":  # a ground that rests on the timeline goes when the timeline does
+        assert timing.covariate_grounds(ws, "H1")[opened]["ground"] != earlier["ground"]
+    assert ledger.role_words(ws, "H1", opened, "confounder") == ledger.PROPOSED_CONFOUNDER
+    assert timing.covariate_grounds(ws, "H1")[opened]["timing"] != "confirmed"
+
+
+def test_a_design_that_does_not_adjust_still_asks_the_timing_of_a_column_related_to_its_exposure(
+    tmp_path, monkeypatch
+):
+    """A hypothesis whose family does not adjust is not left out of the timing question: the
+    related column is ranked for the researcher, and the lock question says it stays unadjusted."""
+    from logos_experiment_design import timing
+    from logos_experiment_design.families import ADJUSTING
+    from logos_experiment_design.tools.lock import confirm_words
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws, _ = _built(tmp_path)
+    program = mapping(ws, "programs")["H1"]
+    plain = next(f for f in _all_families() if f not in {a.value for a in ADJUSTING})
+    ws.put("programs", {**ws.get("programs"), "H1": {**program, "family": plain}}, state.Actor.code)
+    column = "ZZ_unplaced"
+    with bound_workspace(ws):
+        assert column not in {r.column for r in timing.ranked_columns(ws)}  # control
+        monkeypatch.setattr(
+            timing, "impact_of", lambda _ws, hid: {column: 0.01} if hid == "H1" else {}
+        )
+        assert "H1" in next(r for r in timing.ranked_columns(ws) if r.column == column).hypotheses
+        assert timing.unadjusted_columns(ws, "H1") == [column]
+        assert column in confirm_words(ws)
+
+
+def _all_families():
+    from logos_experiment_design.families import _F
+
+    return [f.value for f in _F]
+
+
+def _rate_world(
+    tmp_path,
+    claim_type="association",
+    *,
+    measures=None,
+    family="linear_regression",
+    drop=(),
+    raw_pair=False,
+    outcome="ConvertedCompYearly",
+):
+    """H2 asks whether more satisfaction goes with more pay; the question is about satisfaction per
+    year of experience, which no column holds."""
+    body = world.set_dict()
+    for h in body["hypotheses"]:  # no hypothesis has JobSat as its outcome
+        h["outcome"] = ["ConvertedCompYearly"]
+        h["variables"] = [v if v != "JobSat" else "ConvertedCompYearly" for v in h["variables"]]
+    h2 = body["hypotheses"][1]
+    h2["outcome"] = [outcome]
+    if outcome == "RemoteWork":
+        body["hypotheses"][0]["exposure"] = ["WorkExp"]
+    h2["variables"] = list(dict.fromkeys([*h2["variables"], outcome]))
+    h2["exposure"] = ["JobSat", "WorkExp"] if raw_pair else ["JobSat"]
+    h2["variables"] = ["JobSat", *[v for v in h2["variables"] if v != "RemoteWork"]]
+    h2["claim_type"] = claim_type
+    if claim_type == "causal":
+        h2["covariates"] = ["OrgSize", "Age"]
+    pick = {"H1": "linear_regression", "H2": family, "H3": "linear_regression"}
+    snapshot = _snapshot(measures=measures) if measures else None
+    return _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick, drop_default=drop)
+
+
+@pytest.mark.parametrize("claim_type", ["association", "causal"])
+@pytest.mark.parametrize(
+    ("raw_pair", "outcome", "event"),
+    [
+        (False, "ConvertedCompYearly", None),
+        (True, "ConvertedCompYearly", None),
+        (True, "RemoteWork", "Remote"),
+        (True, "RemoteWork", None),
+        (True, "EdLevel", "Master"),
+        (True, "EdLevel", None),
+    ],
+)
+def test_a_derived_exposure_is_the_exposure_of_the_plan_and_the_lock_lists_it_as_the_agents(
+    tmp_path, claim_type, raw_pair, outcome, event
+):
+    """The agent derives the exposure of H2 as a ratio: the estimand, the program and the plan name
+    the derived column, the program holds the transform, and the lock question lists the choice as
+    the agent's, with its reason."""
+    from logos_contract.handoff_decisions import in_force
+
+    from logos_experiment_design.plan import lock_for
+
+    ctx, ws, _ = _rate_world(tmp_path, claim_type, raw_pair=raw_pair, outcome=outcome)
+    if event is not None:
+        ws.put(state.EVENTS, {**(ws.get(state.EVENTS) or {}), "H2": event}, state.Actor.code)
+    into, why = "JobSat_per_year", "the claim is about satisfaction for each year worked"
+    send = {"hypothesis_id": "H2", "kind": "ratio", "variables": ["JobSat", "WorkExp"]}
+    send["into"] = into
+    # positive control: a name the table already has is refused and nothing changes
+    refused = world.call(ctx, ws, "derive_variable", **{**send, "into": "WorkExp"}, reason=why)
+    assert "error" in refused and ws.get("derived_choices") is None
+    if raw_pair:
+        assert ws.get("programs").get("H2") is None
+        assert ws.get(state.MENU)["H2"] == []
+        # A failed first design must not publish partial estimands or disturb other hypotheses.
+        prior = {
+            name: ws.get(name)
+            for name in (
+                "estimands",
+                "protocols",
+                "dags",
+                "programs",
+                "robustness",
+                "decision_rules",
+                "diagnosis",
+                state.FIRST_ANSWERS,
+                state.TRIED,
+                state.KEY,
+                state.MENU,
+                "families",
+                "measures",
+                state.GAPS,
+                state.EVENT_OPTIONS,
+                state.EVENTS,
+            )
+        }
+        shifts = ws.get("unit_shifts")
+        ws.put(
+            "unit_shifts",
+            [{"column": "JobSat", "by": "Country", "levels": ["US"]}],
+            state.Actor.code,
+        )
+        failed = world.call(ctx, ws, "derive_variable", **send, reason=why)
+        assert "error" in failed
+        assert ws.get("derived_choices").get("H2") is None
+        for name, value in prior.items():
+            assert ws.get(name) == value, name
+        ws.put("unit_shifts", shifts, state.Actor.code)
+    else:
+        assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+    made = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    if outcome == "EdLevel" and event is None:
+        assert "error" in made
+        assert ws.get("programs").get("H2") is None
+        assert "H2" not in (ws.get(state.EVENTS) or {})
+        return
+    assert "error" not in made, made
+    program = ws.get("programs")["H2"]
+    assert program["exposure"] == [into]
+    if outcome != "ConvertedCompYearly":
+        labels = ws.get(state.EVENT_OPTIONS)["H2"]
+        assert event in labels if event is not None else len(labels) == 2
+        assert ws.get(state.EVENTS)["H2"] == (event if event is not None else labels[-1])
+        assert program["family"] == "logistic_regression"
+        if event is None:
+            assert any(
+                g["kind"] == state.EVENT_NOT_CHOSEN and g["field"] == "H2"
+                for g in state.stored_gaps(ws)
+            )
+        if len(labels) == 2:
+            assert program["event_level"] == ws.get(state.EVENTS)["H2"]
+        else:
+            assert program["event_level"] == "1"
+    assert ws.get("estimands")["H2"]["exposure"] == {"variable": into, "contrast": "per unit"}
+    assert {"kind": "ratio", "variables": ["JobSat", "WorkExp"], "into": into} in [
+        {k: t[k] for k in ("kind", "variables", "into")} for t in program["transforms"]
+    ]
+    assert ws.get(state.FIRST_ANSWERS)["H2"].get("estimate") is not None
+    assert not [g for g in state.stored_gaps(ws) if g["kind"] == "design_not_built"]
+    if claim_type == "causal":
+        dag = ws.get("dags")["H2"]
+        assert [into, outcome] in [list(e) for e in dag["edges"]]
+        assert "WorkExp" not in dag["adjustment_set"] and "JobSat" not in dag["adjustment_set"]
+    with bound_workspace(ws):
+        record = in_force(ledger.records(ws), EXPOSURE_FORM, "H2")
+        listed = {r["id"]: r for r in ledger.plan_records(ws)}
+        plan = assemble(ws)
+        lock = lock_for(ws, plan, "researcher", "2026-01-01T00:00:00Z")
+    assert (record.by, record.value) == ("agent", "ratio") and why in record.reason
+    assert listed[record.id]["by"] == "agent" and listed[record.id]["subject"] == "H2"
+    item = next(h for h in plan.hypotheses if h["id"] == "H2")
+    assert item["program"]["exposure"] == [into] and lock.program_hash
+    # Invalid and repeated requests leave the derived program and its family consistent.
+    menu = ws.get(state.MENU)["H2"]
+    refused = world.call(ctx, ws, "derive_variable", **{**send, "into": "WorkExp"}, reason=why)
+    assert "error" in refused
+    repeated = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    assert "error" not in repeated, repeated
+    assert ws.get("programs")["H2"] == program
+    assert ws.get(state.MENU)["H2"] == menu
+    removed = world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
+    if raw_pair:
+        # Removing the ratio cannot produce a raw design: the valid ratio is restored.
+        assert "error" in removed
+        assert ws.get("programs")["H2"] == program
+        assert ws.get(state.MENU)["H2"] == menu
+        assert ws.get(state.KEY)["families"]["H2"] == program["family"]
+        assert ws.get("derived_choices")["H2"]["into"] == into
+        if outcome == "RemoteWork" and event is None:
+            assert any(
+                g["kind"] == state.EVENT_NOT_CHOSEN and g["field"] == "H2"
+                for g in state.stored_gaps(ws)
+            )
+    else:
+        assert "error" not in removed, removed
+        assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+
+
+def test_a_derived_exposure_takes_the_menu_of_a_scale_and_the_family_that_no_longer_fits_goes(
+    tmp_path,
+):
+    """H2 is built on an ordered exposure with a family of two groups; the derived column is a
+    number on a scale, so the menu offers the families of a scale, code takes the first of them in
+    place of the family that cannot read a number, and takes the raw column's menu back when the
+    derived column is taken away."""
+    from logos_experiment_design.families import takes_number
+
+    ctx, ws, _ = _rate_world(
+        tmp_path, measures={"JobSat": "ordinal"}, family="mean_difference", drop=("H2",)
+    )
+    assert ws.get("programs")["H2"]["family"] == "mean_difference"  # control: it was on the menu
+    into = "JobSat_per_year"
+    send = {
+        "hypothesis_id": "H2",
+        "kind": "ratio",
+        "variables": ["JobSat", "WorkExp"],
+        "into": into,
+    }
+    why = "the claim is about satisfaction for each year worked"
+    made = world.call(ctx, ws, "derive_variable", **send, reason=why)
+    assert "error" not in made, made
+    menu = {o["family"] for o in ws.get(state.MENU)["H2"]}
+    program = ws.get("programs")["H2"]
+    assert menu and all(takes_number(f) for f in menu)
+    assert program["exposure"] == ["JobSat_per_year"] and program["family"] in menu
+    assert any(
+        g["kind"] == state.FAMILY_NOT_CHOSEN and g["field"] == "H2" for g in state.stored_gaps(ws)
+    )
+    assert "error" not in world.call(ctx, ws, "derive_variable", **send, reason=why, remove=True)
+    assert "mean_difference" in {o["family"] for o in ws.get(state.MENU)["H2"]}
+    assert ws.get("programs")["H2"]["exposure"] == ["JobSat"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "rules", "built", "locked"),
+    [
+        # the researcher read the 0s of a covariate as missing: code sets the rule from the answer
+        # and the lock adds their own line; a column of words has no number to read
+        (
+            [{"column": "WorkExp", "codes": [0.0]}, {"column": "Age", "codes": [0.0]}],
+            [{"variable": "WorkExp", "codes": [0.0], "source": "suspect_code:WorkExp"}],
+            [("code", "standing")],
+            [("code", "standing"), ("researcher", "confirmed")],
+        ),
+        # control: no answer to read as missing, no rule and no record
+        ([], [], [], []),
+    ],
+)
+def test_a_code_the_researcher_read_as_missing_is_a_rule_of_the_locked_program(
+    tmp_path, answers, rules, built, locked
+):
+    from logos_contract.handoff_decisions import ROWS_KEPT
+
+    from logos_experiment_design.workspace import put
+
+    ctx, ws = world.world(tmp_path)
+    put(ws, "missing_code_answers", answers)
+
+    def lines():
+        return [
+            (r.by, r.status)
+            for r in ledger.records(ws)
+            if r.kind == ROWS_KEPT and r.subject == "H1:codes:WorkExp"
+        ]
+
+    world.fill(ctx, ws, until="levels")
+    assert ws.get("programs")["H1"].get("missing_codes", []) == rules
+    assert lines() == built
+    world.fill(ctx, ws, until="lock", resume="levels")
+    assert "error" not in world.lock(ctx, ws)
+    assert lines() == locked
+    with bound_workspace(ws):
+        held = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")["program"]
+    assert held.get("missing_codes", []) == rules
+
+
+def test_only_a_missing_answer_with_a_number_is_a_code_read_as_missing():
+    from logos_experiment_design.prelude import _missing_code_answers
+
+    def said(column, values):
+        return {"kind": "suspect_code", "column": column, "answer": {"values": values}}
+
+    body = {
+        "confirmations": [
+            said("bmi", {"0": "missing", "99": "keep"}),
+            said("age", {"0": "keep"}),
+            said("glucose", {"zero": "missing"}),
+            {"kind": "outcome_floor", "column": "g3", "answer": {"status": "exclude"}},
+        ]
+    }
+    assert _missing_code_answers(body) == [{"column": "bmi", "codes": [0.0]}]

@@ -127,6 +127,23 @@ def analyze(frame):
             pass
     os._exit(0)
 """
+# Every process forks until the container's process limit stops it.
+FORK_BOMB = """
+import os
+
+
+def analyze(frame):
+    while True:
+        os.fork()
+"""
+# The root of the container is read-only and no folder of the host is mounted into it.
+WRITES_OUTSIDE = """
+def analyze(frame):
+    with open("/etc/logos_probe", "w") as out:
+        out.write("x")
+    return {"value": 1.0, "ci_low": 0, "ci_high": 0, "ci90_low": 0, "ci90_high": 0,
+            "p_value": 0.5, "n_used": 1}
+"""
 SLEEPS = """
 import time
 
@@ -146,12 +163,21 @@ def run_digest(path, sha256) -> str:
 
 
 def post(
-    path, sha256, tmp_path, code, *, fractions=FRACTIONS, digest="run", seconds=600, sandbox=None
+    path,
+    sha256,
+    tmp_path,
+    code,
+    *,
+    fractions=FRACTIONS,
+    digest="run",
+    seconds=600,
+    sandbox=None,
+    columns=("group", "age"),
 ):
     ask = BundleAsk(
         filename=FILENAME,
         code=code,
-        columns=["group", "age"],
+        columns=list(columns),
         split=BundleSplit(fractions=fractions),
         split_mask_sha256=run_digest(path, sha256) if digest == "run" else digest,
     )
@@ -187,6 +213,11 @@ REFUSED = [
     pytest.param({"code": "file", "via": "http"}, "error", id="reads_the_file_http", marks=docker),
     pytest.param({"code": ONLINE}, "error", id="network", marks=docker),
     pytest.param({"code": SLEEPS, "seconds": 20}, "timeout", id="max_seconds", marks=docker),
+    pytest.param({"code": WRITES_OUTSIDE}, "error", id="writes_outside", marks=docker),
+    # a fork bomb ends by the process limit (an error) or by the wall clock (a timeout)
+    pytest.param(
+        {"code": FORK_BOMB, "seconds": 30}, {"error", "timeout"}, id="fork_bomb", marks=docker
+    ),
 ]
 
 
@@ -200,9 +231,17 @@ def test_a_bundle_that_reaches_beyond_the_exploration_rows_gets_nothing(
         change["code"] = READS_THE_FILE.format(path=str(path))
     sandbox = through(change.pop("via", "cli"), request)
     posted = post(path, sha256, tmp_path, change.pop("code", MEAN_AGE), sandbox=sandbox, **change)
-    assert (posted["status"], posted["not_computed"]) == ("not_computed", code)
+    assert posted["status"] == "not_computed"
+    assert posted["not_computed"] in ({code} if isinstance(code, str) else code)
     found = posted.get("bundle") or {}
     assert found.get("estimate") is None and found.get("negative_control") is None
+
+
+def test_a_missing_column_is_named_in_the_failure(dataset, tmp_path):
+    path, sha256, _ = dataset
+    posted = post(path, sha256, tmp_path, MEAN_AGE, columns=("group", "no_such_column"))
+    assert (posted["status"], posted["not_computed"]) == ("not_computed", "missing_variable")
+    assert posted["missing_columns"] == ["no_such_column"]
 
 
 @pytest.mark.slow

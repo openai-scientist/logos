@@ -267,34 +267,42 @@ WRITE_PAPER, CONFIRM_ORDER = "write_paper", "confirm_order"
 #: The claim value of an answer that turns on a premise nobody gave a reason for.
 CONDITIONAL = "conditional"
 #: The id of the rule ``judge_claim`` applies; a change of the rule is a new id.
-RULE_ID = "assessment/10"
+RULE_ID = "assessment/12"
 #: The value and the code of a supported verdict read on every row with no part held back to test
 #: it: the claim is consistent with the hypothesis and not confirmed.
 EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
 #: The code of a supported verdict held at ``exploratory`` because the confirmation part cannot
 #: carry it (``weak_confirmation``).
 WEAK_CONFIRMATION = "weak_confirmation"
-#: The confirmation power under which a confirmation part cannot carry a claim.
-POWER_FLOOR = 0.5
+#: The reason ``weak_confirmation`` gives for confirmation rows an earlier run already unsealed.
+WEAK_UNSEALED = "The confirmation rows were already unsealed by an earlier run"
 
 
-def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
+def unsealed_before(verdict: Mapping[str, Any] | None) -> bool:
+    """Whether earlier runs on the same file already unsealed its confirmation rows, from the
+    ``not_fresh`` label of the verdict (``label_not_fresh``): the rows are the same whatever the
+    claim, so any earlier unsealing run counts."""
+    label = (verdict or {}).get("not_fresh") or {}
+    return bool(label.get("seen_runs") or label.get("earlier_runs"))
+
+
+def weak_confirmation(hypothesis: Mapping[str, Any], unsealed: bool = False) -> str | None:
     """Why the confirmation part of ``hypothesis`` (its item of the plan) cannot carry a supported
     or effect claim, or None: the researcher used every row with no confirmation part, looked at
-    the data before the lock (``prior_knowledge`` recorded), or the measured confirmation power
-    (``split_choice.power``) is under ``POWER_FLOOR``. The finding's claim kind and the
-    assessment's value both read this one rule."""
+    the data before the lock (``prior_knowledge`` recorded), an earlier run already unsealed the
+    confirmation rows (``unsealed``, from ``unsealed_before``). The power of the design is no
+    reason here: ``planned_power`` states it beside the claim and the agent reads it. The
+    finding's claim kind and the assessment's value both read this one rule."""
     prior = hypothesis.get("prior_knowledge")
     choice = hypothesis.get("split_choice")
     prior = prior if isinstance(prior, Mapping) else {}
     choice = choice if isinstance(choice, Mapping) else {}
-    power = choice.get("power")
     if choice.get("kind") == "exploratory_all":
         return "The researcher used every row with no confirmation part"
     if prior.get("status") == "recorded":
         return "The researcher looked at this data before the lock"
-    if isinstance(power, int | float) and not isinstance(power, bool) and power < POWER_FLOOR:
-        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
+    if unsealed:
+        return WEAK_UNSEALED
     return None
 
 
@@ -302,6 +310,11 @@ def weak_confirmation(hypothesis: Mapping[str, Any]) -> str | None:
 #: has no diagram that holds (an exposure the records hold as assigned at random needs none:
 #: ``logos_analysis.finding.diagram_holds``).
 NO_MARGIN, NO_DIAGRAM = "no_margin", "no_diagram"
+#: What a claim with no margin says: the direction was tested, the size was not judged.
+SIZE_NOT_ASSESSED = (
+    "no smallest effect that matters was stated, so the claim is about the direction only: "
+    "whether the size matters in practice is not assessed"
+)
 #: The state of a second computation that agrees with the first.
 AGREED = "equal"  # the status of a second computation that gives the same number
 #: The side of the exposure each stated order puts a column on: one fixed before it belongs in
@@ -418,7 +431,7 @@ def judge_claim(
     every row with no confirmation part: a ``supported`` verdict is then the claim ``exploratory``
     (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
     verdict keeps its own value. ``weak`` is ``weak_confirmation``'s reason (the researcher looked
-    at the data before the lock, or the confirmation power is under ``POWER_FLOOR``): a
+    at the data before the lock, or an earlier run unsealed the confirmation rows): a
     ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``). The
     statistical verdict is never changed.
 
@@ -446,14 +459,21 @@ def judge_claim(
        (``open_premises``) and says that they bound the size and not the claim. The answers were
        all locked before the unseal, so requiring them to agree adds no test.
     5. ``supported``: ``supported``, with the flags that bear on the claim, ``not_fresh`` and
-       ``rivals_open``. Two ceilings lie on it and never block: with no margin the claim is
-       ``inconclusive:no_margin``, the estimate stated with its interval, since no size was set
-       for the effect to matter; a causal claim with no diagram that holds keeps ``supported``
-       with ``no_diagram`` and goes no further than an association.
+       ``rivals_open``. Two notes lie on it and never block: with no margin it keeps its value
+       with ``no_margin``, a claim about the direction whose practical size is not assessed; a
+       causal claim with no diagram that holds keeps ``supported`` with ``no_diagram`` and goes
+       no further than an association.
     6. ``trivial``: ``unsupported:trivial``; the effect lies inside the margin that matters,
        whatever direction the claim predicts.
     7. ``contradicted`` or ``equivalent``: ``unsupported``.
     8. ``inconclusive``: ``inconclusive``.
+
+    The ceilings of row 5 hold both ways. An ``unsupported`` value (rows 6 and 7) read on every
+    row with no part held back, with a weak confirmation or with a claim seen on these rows
+    before carries the same code, and its reason says that it is an exploratory reading, not a
+    confirmed refutation; the value stays ``unsupported``, because a verdict that found the
+    effect on the other side is not turned into a claim that the effect is there. With no margin
+    it carries ``no_margin``, as row 5 does.
 
     The reason places the interval against the margin from the numbers (``place_words``), not
     from the verdict word's reading, so a word and an interval never say two things.
@@ -612,20 +632,12 @@ def judge_claim(
                 "the causal diagram is missing or does not hold, so the claim does not go beyond "
                 "an association"
             )
-        if not margin:
-            value = "inconclusive"
-            codes.insert(0, NO_MARGIN)
-            parts[0] = (
-                "no smallest effect that matters was stated, so the estimate is reported with its "
-                "interval and no verdict of supported"
-                + (f": {words}" if (words := place_words(estimate, None)) else "")
-            )
-        elif all_rows:
+        if all_rows:
             value = EXPLORATORY
             codes.insert(0, EXPLORATORY_ALL)
             parts[0] = (
-                "exploratory: consistent with the hypothesis on all rows, not confirmed; no part "
-                "was held back to test it"
+                "exploratory: consistent with the hypothesis on the rows analysed, not confirmed; "
+                "no part was held back to test it"
                 + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
         elif weak:
@@ -635,6 +647,11 @@ def judge_claim(
                 f"exploratory: consistent with the hypothesis, not confirmed; {weak[:1].lower()}"
                 f"{weak[1:]}" + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
+        if not margin:
+            codes.append(NO_MARGIN)
+            parts.append(SIZE_NOT_ASSESSED)
+            if not (all_rows or weak) and (words := place_words(estimate, None)):
+                parts.append(words)
     elif verdict == "trivial":
         codes = ["trivial"]
         parts = [
@@ -647,6 +664,17 @@ def judge_claim(
         parts = [
             f"the verdict is {verdict}: {place_words(estimate, sesoi) or VERDICT_READING[verdict]}"
         ]
+    if value == "unsupported":
+        held_back = _held_back(all_rows, weak, not_fresh)
+        codes += [code for code, _ in held_back]
+        if held_back:
+            parts.append(
+                "an exploratory reading, not a confirmed refutation: "
+                + "; ".join(why for _, why in held_back)
+            )
+        if not margin:
+            codes.append(NO_MARGIN)
+            parts.append(SIZE_NOT_ASSESSED)
     if (flipped or led_words) and FLIPS not in codes:
         codes.append(FLIPS)
     if led_words:
@@ -694,6 +722,26 @@ def judge_claim(
 
 #: The flag a disagreement under a standing premise carries: a limit that bears on the claim.
 FLIPS = "adjustment_flips"
+
+
+def _held_back(all_rows: bool, weak: str | None, not_fresh: bool) -> list[tuple[str, str]]:
+    """The ceilings that keep a claim from being a confirmed one, each as its code and its reason:
+    every row used with no part held back, a confirmation that cannot carry the claim, and rows
+    the claim was seen on before."""
+    found: list[tuple[str, str]] = []
+    if all_rows:
+        found.append((EXPLORATORY_ALL, "no part was held back to test it"))
+    if weak:
+        found.append((WEAK_CONFIRMATION, weak[:1].lower() + weak[1:]))
+    if not_fresh:
+        found.append(
+            (
+                "not_fresh",
+                "earlier runs already unsealed this claim on these rows, so this is a second "
+                "look at seen rows",
+            )
+        )
+    return found
 
 
 def _lead(

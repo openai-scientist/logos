@@ -101,6 +101,19 @@
           "default": null,
           "title": "Parent Id"
         },
+        "quantity": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quantity"
+        },
         "reason_code": {
           "anyOf": [
             {
@@ -149,6 +162,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Every node of a run, the counts by status and the multiplicity the search paid for.",
   "properties": {
+    "contrasts": {
+      "anyOf": [
+        {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Contrasts"
+    },
     "counts": {
       "additionalProperties": {
         "type": "integer"

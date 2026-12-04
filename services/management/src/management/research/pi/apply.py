@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 from logos_contract import (
@@ -43,6 +44,7 @@ from management.research.orchestrator import (
     _relock,
     accept_stage,
     begin_after_charter,
+    engine_capabilities,
     rerun_stage,
     send_back,
     stage_awaiting_charter,
@@ -52,6 +54,7 @@ from management.research.orchestrator import (
 from management.research.pi.authority import escalation_stops, run_mode
 from management.research.pi.context import EXPLORED_EVENT
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
+from management.research.pi.obligations import apply_checks
 from management.research.pi.report import store_report
 from management.research.pi.service import (
     AUTO_FAILURE_RERUNS,
@@ -125,18 +128,45 @@ async def _blocking_scope(db, app_state, stage_run) -> tuple[str | None, dict[st
     return None, blocked
 
 
+def _token(value):
+    # Ids like "F1-1" are real: a hyphen or word character next to the id is another id.
+    return re.compile(rf"(?<![\w-]){re.escape(value)}(?![\w-])")
+
+
 def _risk_stated(handoff, hypothesis_id, finding_ids) -> bool:
     """A handoff line names the hypothesis as a whole word and one of its blocking findings."""
-
-    def token(value):
-        # Ids like "F1-1" are real: a hyphen or word character next to the id is another id.
-        return re.compile(rf"(?<![\w-]){re.escape(value)}(?![\w-])")
-
-    hypothesis = token(hypothesis_id)
-    findings = [token(f) for f in finding_ids]
+    hypothesis = _token(hypothesis_id)
+    findings = [_token(f) for f in finding_ids]
     return any(
         hypothesis.search(line) and any(f.search(line) for f in findings) for line in handoff
     )
+
+
+async def _cited_findings(db, app_state, stage_run, result) -> list:
+    """The open findings of the stage's latest review that the decision names as a whole word in
+    its evidence refs, note, handoff lines or obligation checks, as the review stored them."""
+    decision = result.decision
+    texts = [
+        decision.note or "",
+        *result.handoff,
+        *(point.ref for point in result.evidence),
+        *(f"{c.locator or ''} {c.note or ''}" for c in decision.obligation_checks),
+    ]
+    try:
+        review = await latest_review(db, app_state, stage_run)
+    except ReviewUnreadable:
+        return []
+    return [
+        SimpleNamespace(
+            locator=f.anchor.locator,
+            issue=f.issue,
+            suggestion=f.suggestion,
+            severity=f.severity,
+            category=f.category,
+        )
+        for f in (review.findings if review else [])
+        if f.open and any(_token(f.finding_id).search(text) for text in texts)
+    ]
 
 
 async def check_decision(db, app_state, consultation, stage_run, result) -> Escalation | None:
@@ -314,6 +344,8 @@ async def apply_decision(
     action = decision.action
     cid = consultation.id
     common = {"actor": actor, "user_id": user_id, "consultation_id": cid, "reason": reason}
+    if stage_run is not None and decision.obligation_checks:
+        apply_checks(run, stage_run.stage_key, decision.obligation_checks, cid)
     if actor == "pi":
         common["decided_by"] = f"pi:{cid}"
     elif actor == "system":
@@ -353,6 +385,24 @@ async def apply_decision(
                 consultation_id=cid,
                 stage_key=stage_run.stage_key,
             )
+        mode = None
+        if decision.target_stage_key == stage_run.stage_key and primary and note:
+            # A defect of the stage's own work is repaired in what it published: the engine
+            # takes the note as the repair task when it can revise, else starts the stage again.
+            caps = await engine_capabilities(
+                app_state,
+                next(
+                    c
+                    for c in app_state.settings.pipelines[run.pipeline_key]
+                    if c.stage_key == stage_run.stage_key
+                ).engine,
+            )
+            mode = "revise" if caps.revises and stage_run.engine_run_id else "redo"
+        # A revision carries the reviewer's own findings the decision names, as a researcher's
+        # send-back carries its findings, so the repairing agent reads the exact words.
+        cited = (
+            await _cited_findings(db, app_state, stage_run, result) if mode == "revise" else []
+        )
         row = await send_back(
             db,
             app_state,
@@ -360,6 +410,8 @@ async def apply_decision(
             target_stage_key=decision.target_stage_key,
             note=note,
             artifact_ids=[primary] if primary else [],
+            mode=mode,
+            findings=cited,
             **common,
         )
         return row.id

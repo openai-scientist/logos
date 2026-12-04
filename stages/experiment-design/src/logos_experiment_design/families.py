@@ -134,7 +134,15 @@ def metric_words(family: str) -> str:
 
 
 #: Transforms that change the measurement level of the variable they touch.
-RECODING = ("binarize", "collapse", "scale_sum", "scale_mean")
+RECODING = (
+    "binarize",
+    "collapse",
+    "scale_sum",
+    "scale_mean",
+    "ratio",
+    "difference",
+    "product",
+)
 
 
 def registered() -> set[AnalysisFamily]:

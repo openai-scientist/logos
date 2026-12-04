@@ -7,7 +7,7 @@ holds only the receipt."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from logos_contract.artifacts import AnalysisFamily, DataCard, IndexedExperiment
@@ -28,9 +28,10 @@ from logos_execution.data.results import (
     NO_PERMUTATION,
     freedman_lane_body,
     program_result,
+    same_rows_body,
 )
 from logos_execution.data.tables import part_rows
-from logos_execution.second_path import UNPROVEN, second_path
+from logos_execution.second_path import second_path
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
@@ -303,7 +304,7 @@ def freedman_lane(
             found.primary,
             part_rows(found.labels, names.CONFIRMATION),
             seed_of(ws, slot),
-            limits_of(ws).permutation_k,
+            limits_of(ws).freedman_lane_k,
         )
     except Exception as error:  # noqa: BLE001 - a failed test is a recorded gap
         body = {"status": "gap", "gap": f"the test raised {type(error).__name__}"}
@@ -368,7 +369,6 @@ def no_estimate(slot: Slot, **body: Any) -> dict[str, Any]:
 def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     """The result of the slot's program on the confirmation part, without its run time."""
     program, card = resolve(ctx, ws, slot)
-    planned = program
     # the merge the sparse branch chose for this program (an extra analysis runs the main program)
     extra = slot.kind in (SENSITIVITY, FREEDMAN_LANE, DATA_DOUBT)
     program = branches.merged(
@@ -394,27 +394,26 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
     result.pop("seconds")
     if slot.kind in (MAIN, FORK):
         # a comparison fork may lead the claim, so it is computed twice like the main program
-        result["second_path"] = second_path_of(ctx, ws, slot.program, program == planned, result)
+        # the second computation gets the program that ran, with the sparse branch's merges
+        result["second_path"] = second_path(ctx, ws, program.model_dump(mode="json"), result)
+    if slot.kind == FORK and result.get("estimate") is not None:
+        main = main_program(plan_of(ws), slot.hypothesis_id)
+        try:
+            split = same_rows_body(
+                branches.merged(ws, main.experiment_id, main),
+                program,
+                card,
+                found.primary,
+                part_rows(found.labels, names.CONFIRMATION),
+                seed_of(ws, slot),
+                result,
+                branches.separation_rows(plan_of(ws)),
+            )
+        except Exception as error:  # noqa: BLE001 - a supplementary split that fails is a gap
+            split = {"status": "gap", "gap": f"the split raised {type(error).__name__}"}
+        if split is not None:
+            result["same_rows"] = split
     return result
-
-
-def second_path_of(
-    ctx: RunContext,
-    ws: Workspace,
-    program: dict[str, Any],
-    as_planned: bool,
-    result: dict[str, Any],
-) -> dict[str, Any]:
-    """The second computation of the estimate of a main program or a fork, on the same rows,
-    before the result is posted. ``as_planned`` is False when the program ran with levels merged
-    by the sparse branch, which the second computation does not apply."""
-    if as_planned:
-        return second_path(ctx, ws, program, result)
-    return {
-        "status": UNPROVEN,
-        "reason": "the program ran with levels merged by the sparse branch, which the second path "
-        "lacks",
-    }
 
 
 def post(ctx: RunContext, ws: Workspace, slot: Slot, result: dict[str, Any]) -> dict[str, Any]:
@@ -483,18 +482,8 @@ def compute_amended(
     result.pop("seconds")
     # the amended main is a confirmatory estimate too: it has its second computation, on its own
     # program
-    result["second_path"] = second_path_of(
-        ctx, ws, program.model_dump(mode="json"), merged == program, result
-    )
+    result["second_path"] = second_path(ctx, ws, merged.model_dump(mode="json"), result)
     return {**result, "amendment": amendment}
-
-
-def post_amended(ctx: RunContext, ws: Workspace, result: dict[str, Any]) -> dict[str, Any]:
-    """Seal the amended result as a second confirmatory entry beside the locked one, which stays
-    final; the receipt that stays in the workspace."""
-    slot = slot_of(plan_of(ws), result["experiment_id"])
-    assert slot is not None
-    return post(ctx, ws, replace(slot, entry_id=amended_entry(slot.entry_id)), result)
 
 
 def failed_twice(slot: Slot, reason: str) -> dict[str, Any]:
@@ -636,8 +625,10 @@ def receipts(ws: Workspace) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in mapping(ws, "envelope").items() if "result_sha256" in v}
 
 
-def deviate(ws: Workspace, what: str, why: str, *, actor: Actor) -> None:
-    """Add a deviation to the log; ``actor`` says who wrote it. Only an entry code wrote can change
-    the run status of a program."""
+def deviate(ws: Workspace, what: str, why: str, *, actor: Actor, approval: str = "") -> None:
+    """Add a deviation to the log; ``actor`` says who wrote it and ``approval`` what the researcher
+    said of it. Only an entry code wrote can change the run status of a program."""
     entry = {"what": what, "why": why, "at": now(), "actor": actor.value}
+    if approval:
+        entry["approval"] = approval
     put(ws, "deviations", [*listing(ws, "deviations"), entry])

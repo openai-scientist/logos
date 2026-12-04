@@ -50,3 +50,27 @@ async def test_a_crossref_failure_is_a_failed_source_never_zero_hits() -> None:
         stats = report.per_source["crossref"]
         assert stats.errors and stats.papers == 0
         assert report.errors and report.errors[0].startswith("crossref: 'q one'")
+
+
+async def test_a_source_past_its_wait_is_recorded_and_does_not_hold_the_others() -> None:
+    import asyncio
+
+    class Slow:
+        name = "slow"
+
+        async def search(self, query: str, **_: Any) -> list[Any]:
+            await asyncio.sleep(30)
+            return []
+
+    class Quick:
+        name = "quick"
+
+        async def search(self, query: str, **_: Any) -> list[Any]:
+            return []
+
+    search = MultiSourceSearch([Slow(), Quick()], inter_query_delay=0, source_wait=0.05)
+    report = await asyncio.wait_for(search.search(["a b", "c d"], limit=5), timeout=5)
+    assert [
+        e.split(": ", 1)[1].startswith("not answered") for e in report.per_source["slow"].errors
+    ] == [True, True]
+    assert report.per_source["quick"].errors == []

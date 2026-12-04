@@ -28,13 +28,13 @@ from logos_contract.words import DIRECTION_WORDS
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.publish import PlatformClosed, PlatformError
+from logos_tables.fdr import benjamini_hochberg
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
-from logos_tables.split import snapshot_unit
-from scipy import stats
+from logos_tables.split import snapshot_unit, split_copy_rule
 
 from logos_hypothesis import exposure_listing, ledger, snapshot_view
 from logos_hypothesis.hypotheses import EXPLORATION_SCANS, _hypotheses, _pair, question_columns
@@ -83,22 +83,35 @@ def rows_arg(snapshot: dict[str, Any]) -> dict[str, Any] | None:
         "seed_sha256": seed,
         "fractions": dict(fractions),
         "parts": [PART],
+        "copy_rule": split_copy_rule(split),
         **({"unit_column": unit} if unit else {}),
         **({"outcomes": list(split["outcomes"])} if split.get("outcomes") else {}),
     }
 
 
 def scan_args(ws: Workspace, settings: Any) -> dict[str, Any] | None:
-    """The arguments of the scan: every outcome column by every column that could be an exposure,
-    with no adjustment. ``None`` when the run has no exploration rows or no such pair."""
+    """Scan each outcome, or the leads' targets if none is named, against candidate exposures.
+    A target is an exploratory direction. The scan does not change its role in the dictionary.
+    ``None`` when the run has no exploration rows or no such pair."""
     snapshot = ws.get("snapshot") or {}
     rows = rows_arg(snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
     named = question_columns(ws)["outcome"]
     outcomes = [c for c, r in dictionary.items() if r.get("role") == "outcome" or c in named]
+    from_leads = not outcomes
+    if from_leads:
+        targets = {lead["target"] for lead in snapshot.get("leads") or []}
+        outcomes = [c for c in dictionary if c in targets]
     exposures = [
         e["column"]
-        for e in exposure_listing.build(snapshot, [], outcomes)
+        # an open case (no question map) assigns no exposure roles, whether its outcome is the
+        # agent's working outcome or a lead's target, so every unassigned column is a candidate
+        for e in exposure_listing.build(
+            snapshot,
+            [],
+            outcomes,
+            include_unassigned=from_leads or not snapshot.get("question_map"),
+        )
         if e["state"] == exposure_listing.CANDIDATE and e["column"] not in outcomes
     ]
     if rows is None or not outcomes or not exposures:
@@ -176,11 +189,6 @@ def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> 
     return _answers(ctx, snapshot, [args])[0]
 
 
-def adjusted(p_values: list[float]) -> list[float]:
-    """The Benjamini-Hochberg adjusted p of each test, over all the tests given."""
-    return [float(q) for q in stats.false_discovery_control(p_values, method="bh")]
-
-
 def found_scan(answer: dict[str, Any]) -> dict[str, Any]:
     """The scan an answer holds; ``_NoAnswer`` when the host answered an error or a reason."""
     if "error" in answer:
@@ -195,7 +203,7 @@ def _read(answer: dict[str, Any], level: float) -> dict[str, Any]:
     """What the log keeps of an answer: every test, ranked by its p, with its adjusted p."""
     found = found_scan(answer)
     tests = found["tests"]
-    q_values = adjusted([t["p_value"] for t in tests]) if tests else []
+    q_values = benjamini_hochberg([t["p_value"] for t in tests])
     paired = sorted(
         zip(tests, q_values, strict=True),
         key=lambda pair: (pair[0]["p_value"], pair[0]["exposure"], pair[0]["outcome"]),

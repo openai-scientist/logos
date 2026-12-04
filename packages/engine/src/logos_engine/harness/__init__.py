@@ -8,6 +8,7 @@ from .actions import (
     InboxItem,
     InboxKind,
     Outcome,
+    answer_ref,
     answer_text,
     answered_by,
 )
@@ -23,6 +24,7 @@ from .contract import (
     Workspace,
     evaluate,
     no_unreferenced_digits,
+    prose_numbers,
     references_resolve,
 )
 from .guard import agent_fix, flatten, no_fix, object_guard
@@ -44,6 +46,7 @@ from .project import (
     load_views,
     project_tools,
     same_question,
+    settled_answer,
     where_answered,
 )
 from .questions import Ask, Question, QuestionRefused, ask_or_decide, ask_question, owed
@@ -53,6 +56,7 @@ from .review import (
     Reviewer,
     ReviewOutcome,
     Verification,
+    review_failure_lines,
     review_loop,
     short_text,
 )
@@ -98,6 +102,7 @@ __all__ = [
     "ask_question",
     "owed",
     "agent_fix",
+    "answer_ref",
     "answer_text",
     "answered_by",
     "bound_workspace",
@@ -114,6 +119,7 @@ __all__ = [
     "earlier_orders",
     "keep_answer",
     "same_question",
+    "settled_answer",
     "where_answered",
     "flatten",
     "frame",
@@ -123,7 +129,9 @@ __all__ = [
     "open_signals",
     "policy_for",
     "project_tools",
+    "prose_numbers",
     "references_resolve",
+    "review_failure_lines",
     "review_loop",
     "short_text",
     "system_of",

@@ -24,6 +24,7 @@ from logos_engine.harness import (
     HarnessTool,
     Workspace,
     add_signal,
+    answer_ref,
     answered_by,
     current_workspace,
     withdraw_signals,
@@ -134,10 +135,10 @@ def accepted_at_the_end(ws: Workspace) -> None:
         for r in rows
     ]
     if confirmed != rows:
-        put(ws, "question_map", confirmed, Actor.user)
+        put(ws, "question_map", confirmed, Actor.user, answer_ref=answer_ref())
     computed = verdict(ws)
     if computed is not None:
-        put(ws, "fitness", _stored(computed, "researcher"), Actor.user)
+        put(ws, "fitness", _stored(computed, "researcher"), Actor.user, answer_ref=answer_ref())
 
 
 def verdict_lines(ws: Workspace) -> list[str]:
@@ -160,7 +161,15 @@ def end_of_stage_lines(ws: Workspace) -> list[str]:
     head, *limits = verdict_lines(ws) or [""]
     if not head:
         return []
-    return [head, *[f"- {fact}" for fact in population_facts(ws)], *limits]
+    reading = ws.get("question_reading") or {}
+    question = reading.get("question")
+    original = (ws.get("intent") or {}).get("objective")
+    lines = []
+    if question and question != original:
+        lines = [f"Working question for this table (agent's reading): {question}"]
+        if reason := reading.get("reason"):
+            lines.append(f"Why this reading: {reason}")
+    return [*lines, head, *[f"- {fact}" for fact in population_facts(ws)], *limits]
 
 
 def raise_fitness_signal(ws: Workspace, engine_key: str, reasons: list[str]) -> None:

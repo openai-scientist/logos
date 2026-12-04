@@ -14,7 +14,7 @@ from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
-from logos_experiment_design.workbench import choices
+from logos_experiment_design.workbench import choices, facts
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workspace import exploring
 
@@ -46,7 +46,9 @@ def still_open(ws: Workspace) -> dict[str, str]:
     gave no first answer is named."""
     found = _open(ws)
     if exploring(ws):
-        return {k: v for k, v in found.items() if k.startswith("first answer")}
+        return {
+            k: v for k, v in found.items() if k.startswith(("first answer", "margin", "timing"))
+        }
     return found
 
 
@@ -61,10 +63,13 @@ def _open(ws: Workspace) -> dict[str, str]:
     for gap in workbench.gaps_of(ws):
         # a margin the researcher said they do not know is an answer: it is not asked again
         if gap["kind"] == "sesoi_not_set" and not researcher_answer(held, MARGIN, gap["field"]):
-            found[f"margin {gap['field']}"] = (
-                f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
-                "will say a direction only and no power is measured (ask_margin asks)"
-            )
+            hid = gap["field"]
+            if hid in (ws.get(workbench.PENDING_MARGINS) or []):
+                found[f"margin {hid}"] = f"the threshold question for {hid} has no answer yet"
+            else:
+                found[f"margin {hid}"] = (
+                    f"nobody asked about a practical threshold for {hid} (ask_margin asks)"
+                )
         if gap["kind"] == "population_not_filtered" and (
             unmet := choices.not_filtered(ws, gap["field"])
         ):
@@ -112,17 +117,40 @@ def open_lines(ws: Workspace) -> list[str]:
 
 EXPLORE_TASK = """\
 This is the first experiment brief: the researcher approves a direction, and nothing is confirmed. \
-Code built a complete first design for every hypothesis; the programs read the exploration rows \
-only. Judge the design as a methodologist would and improve it where it helps this question, with \
-your tools. Timing, the smallest effect, the comparison, forecasts and the prior look can wait: \
-they stay gaps the plan states, and the next round asks them before a test is locked, so a \
-question put now costs the researcher a second answer. Ask one now only when its answer changes \
-what this round computes. Then call lock_plan: it asks one short question, the direction to try. \
-If your tools cannot finish, call cannot_repair with the reason, then finish."""
+Use the facts above to choose an analysis that estimates the quantity in the question and \
+distinguishes the main rival explanations. The initial programs are proposals. When adjustment \
+changes the answer, compare the candidate causes on the same eligible rows where possible. \
+Use timing and measurement to distinguish common causes from consequences, and carry material \
+uncertainties about support or coding into the design. Explain what would settle an open rival.
+
+Use the records to propose a grounded direction. Ask for missing facts or practical thresholds \
+that matter in words the researcher can answer before seeing estimates. An unknown threshold \
+stays unset. Explain the design and its strongest limit before asking the researcher to lock. \
+If the design is ready, you can finish and code puts the lock question. If it cannot be built, \
+call cannot_repair with the reason, then finish."""
+
+
+DESIGN_TASK = """\
+Design the analysis that best tells each hypothesis apart from its open rivals, given this data, \
+the researcher's own words and the limits of the dataset. Code built a first design: its \
+adjustment set, forks and family are proposals. For each one, accept it, change it or drop it, and \
+state the reason (set_adjustment, try_adjustment, set_fork, change_family, set_population, \
+set_negative_control, add_rival and your other design tools). Start from what the researcher \
+stated in earlier stages, which you can read: the objects 'hypotheses', 'hypothesis_variables', \
+'prior_knowledge', 'timing' and 'variables' hold their words about which columns come before the \
+exposure and what each column is. A column they placed before the exposure is a candidate \
+adjuster even when its timing is not confirmed; say why you adjust for it or leave it out. For \
+each open rival, say which design choice answers it, or that none can, and what that leaves \
+unsettled. Answer each review challenge with a change to the design or a reasoned keep \
+(keep_design records a keep). When a choice is the researcher's and no tool of yours asks it, put \
+your own question with ask_researcher. The researcher locks: lock_plan only asks them. Finish by \
+saying what you decided and why. If your tools cannot finish, call cannot_repair with the reason, \
+then finish."""
 
 
 def lock_task(ws: Workspace) -> str:
     """The task of the lock: what to judge, then what is open now."""
     lines = open_lines(ws)
-    task = EXPLORE_TASK if exploring(ws) else TASK
-    return task + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"
+    task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
+    open_now = "\n".join(lines) if lines else "- nothing"
+    return facts.head(ws) + task + "\nWhat is open now:\n" + open_now + "\n"

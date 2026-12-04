@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,8 @@ import pytest
 
 from logos_eval import e2e
 from logos_eval.env import ModelEnv, RunEnv
+from logos_eval.suite import tasks
+from logos_eval.suite.platform_branch import _trial_subject
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "so2025"
 KEY = "sk-test-secret-key-0001"
@@ -76,7 +79,8 @@ class FakePlatform:
         gate = {
             "gate_id": "ask_user-1",  # the engine numbers gates per stage, so stages share ids
             "kind": "question",
-            "prompt": "Allow hypothesis.select_set {...}?" if key == "hypothesis" else "Go on?",
+            "prompt": "Chọn các giả thuyết?" if key == "hypothesis" else "Tiếp tục?",
+            **({"action": "hypothesis.select_set"} if key == "hypothesis" else {}),
             "options": [
                 {"option_id": "approve", "label": "A"},
                 {"option_id": "other", "label": "B"},
@@ -421,7 +425,7 @@ def test_e2e_driver_waits_for_the_close_and_saves_the_report(tmp_path: Path) -> 
         return real(request)
 
     fake.handle = handle  # type: ignore[method-assign]
-    record, out = run_flow(fake, tmp_path)
+    record, out = run_flow(fake, tmp_path, mode="auto")
     assert record.failure is None
     assert record.close == {"status": "applied", "failure": None, "report": True}
     assert (out / "report.json").read_bytes() == REPORT_FILES["report.json"]
@@ -434,11 +438,30 @@ def test_e2e_driver_records_a_close_that_never_arrives_and_does_not_fail_the_run
 ) -> None:
     fake = FakePlatform()
     fake.close_rows = []
-    record, out = run_flow(fake, tmp_path, pi_seconds=30)
+    record, out = run_flow(fake, tmp_path, mode="auto", pi_seconds=30)
     assert record.failure is None
     assert record.close == {"status": "not_requested", "report": False}
     assert not (out / "report.md").exists()
     assert "close report did not arrive" in capsys.readouterr().err
+
+
+def test_light_run_saves_its_result_without_a_pi_close(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    fake.close_rows = []
+    real = fake.handle
+    empty_close = iter([True])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pi/consultations") and not next(empty_close, False):
+            return httpx.Response(503)
+        return real(request)
+
+    fake.handle = handle  # type: ignore[method-assign]
+    _, out = run_flow(fake, tmp_path)
+    saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert saved["failure"] is None
+    assert saved["stages"][-1]["status"] == "ACCEPTED"
+    assert saved["close"] == {"status": "not_requested", "report": False}
 
 
 def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_the_out_folder(
@@ -456,6 +479,22 @@ def test_e2e_driver_sets_models_and_starts_a_dataset_first_run_without_keys_in_t
     assert KEY not in written and "sk-other-key" not in written and "oa-key" not in written
 
 
+@pytest.mark.parametrize("kind", ["explore_dataset", "test"])
+def test_trial_sends_the_open_goal_or_the_stated_question_in_its_own_field(tmp_path, kind):
+    text = "Understand how the clinic data can inform the next investigation."
+    task = replace(tasks.TASKS[0], topic=text, intent_kind=kind)
+    problem, intent = _trial_subject(task, None)
+    fake = FakePlatform()
+    run_flow(fake, tmp_path, problem=problem, intent=intent)
+    body = fake.bodies["POST /projects/p1/runs"]
+    assert body["intent"]["kind"] == kind
+    if kind == "explore_dataset":
+        assert body["intent"]["text"] == text
+        assert body.get("problem") is None
+    else:
+        assert body["problem"] == text
+
+
 def test_e2e_driver_reports_the_stage_code_and_message_of_a_failed_stage(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -468,6 +507,33 @@ def test_e2e_driver_reports_the_stage_code_and_message_of_a_failed_stage(
     assert "stage=hypothesis code=ENGINE_BOOM" in capsys.readouterr().err
     saved = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert saved["failure"]["code"] == "ENGINE_BOOM" and saved["stages"]
+
+
+def test_e2e_driver_keeps_run_ids_if_polling_is_interrupted(tmp_path: Path) -> None:
+    fake = FakePlatform()
+    platform = signed_in(fake)
+    record = e2e.Record()
+    table = tmp_path / "table.csv"
+    table.write_text("a,b\n1,2\n", encoding="utf-8")
+    config = e2e.Config()
+    e2e.start(platform, record, env(), table, config, "tag")
+    out = tmp_path / "out"
+
+    def interrupted() -> float:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        e2e.drive(platform, record, config, out, clock=interrupted)
+
+    pending = out / "run.pending.json"
+    checkpoint = json.loads(pending.read_text(encoding="utf-8"))
+    assert (checkpoint["project_id"], checkpoint["run_id"]) == ("p1", "r1")
+    assert not (out / "run.json").exists()
+
+    e2e.write_run_files(record, out)
+    completed = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert completed["run_id"] == checkpoint["run_id"]
+    assert not pending.exists()
 
 
 def test_e2e_driver_ends_with_a_clear_failure_when_the_time_limit_passes(
@@ -555,16 +621,17 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
     assert e2e.decide({"kind": "artifact_review"})[0] == {"action": "approve"}
     prior = {
         "kind": "question",
-        "prompt": f"{e2e.PRIOR_KNOWLEDGE} of this data?",
+        "action": e2e.PRIOR_KNOWLEDGE,
+        "prompt": "Trước khi khoá kế hoạch: bạn đã xem bộ dữ liệu này chưa?",
         "options": [{"option_id": "approve"}, {"option_id": "reject"}],
         "default_option_id": "reject",
     }
     assert e2e.decide(prior)[0]["option_id"] == "approve"  # the script has seen no value
-    lock = {"kind": "question", "prompt": "Allow experiment_design.lock_plan?", "options": [
+    lock = {"kind": "question", "action": e2e.LOCK_PLAN, "prompt": "Khoá kế hoạch?", "options": [
         {"option_id": "approve", "label": "A"}, {"option_id": "reject", "label": "R"}],
         "default_option_id": "reject"}  # fmt: skip
     assert e2e.decide(lock)[0]["option_id"] == "approve"
-    other = {**lock, "prompt": "Pick a column", "default_option_id": "reject"}
+    other = {**lock, "action": "x.y", "prompt": "Chọn một cột", "default_option_id": "reject"}
     assert e2e.decide(other)[0]["option_id"] == "reject"
     with pytest.raises(e2e.PlatformError):
         e2e.decide({**other, "default_option_id": "missing"})
@@ -572,12 +639,9 @@ def test_e2e_review_gates_are_approved_and_other_questions_take_the_recommended_
 
 def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_answer() -> None:
     options = [
-        {
-            "option_id": "approve",
-            "label": f"{e2e.NO_VALUE_IN_MIND}: use the one the agent proposes",
-        },
-        {"option_id": "reject", "label": "I have a value, but I cannot give it as one number"},
-        {"option_id": "other", "label": "None of these: type the answer"},
+        {"option_id": "unknown", "label": "Tôi chưa biết"},
+        {"option_id": "direction_only", "label": "Chỉ hướng quan trọng"},
+        {"option_id": "other", "label": "Không mục nào: nhập câu trả lời"},
     ]
     for words in (
         "the smallest effect worth acting on",
@@ -585,11 +649,12 @@ def test_e2e_margin_question_is_answered_no_value_in_mind_not_an_empty_typed_ans
     ):
         margin = {
             "kind": "question",
+            "action": e2e.ASK_MARGIN,
             "options": options,
             "default_option_id": "other",
-            "prompt": f"Decision: For H1: what is {words}?",
+            "prompt": f"Quyết định: Với H1: {words} là bao nhiêu?",
         }
-        assert e2e.decide(margin)[0] == {"action": "answer", "option_id": "approve"}
+        assert e2e.decide(margin)[0] == {"action": "answer", "option_id": "unknown"}
     timing = {
         "kind": "question",
         "options": [{"option_id": "approve", "label": "Yes"}, {"option_id": "other", "label": "x"}],
@@ -603,13 +668,14 @@ def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> No
     def question(hid: str) -> dict[str, Any]:
         return {
             "kind": "question",
+            "action": e2e.ASK_MARGIN,
             "options": [
                 {"option_id": "unknown", "label": "I do not know yet"},
                 {"option_id": "direction_only", "label": "Only the direction matters"},
                 {"option_id": "other", "label": "None of these: type the answer"},
             ],
             "default_option_id": "other",
-            "prompt": f"Decision: For {hid}: what is the smallest change in y worth acting on?",
+            "prompt": f"Quyết định: Với {hid}: thay đổi nhỏ nhất của y đáng làm là bao nhiêu?",
         }
 
     body, rule = e2e.decide(question("H1"), margins={"H1": "0.5"})
@@ -622,10 +688,12 @@ def test_e2e_margin_given_to_the_script_is_typed_for_its_hypothesis_only() -> No
     assert "text" not in e2e.decide(question("H7"), margins={"income": "2"})[0]
 
 
-def _pinned(words: str) -> dict[str, Any]:
+def _pinned(action: str) -> dict[str, Any]:
+    # the words are the run's language (Vietnamese): only the action names the question
     return {
         "kind": "question",
-        "prompt": f"Decision: {words}.\nWhy: it matters.",
+        **({"action": action} if action else {}),
+        "prompt": "Quyết định: Chọn một mục.\nVì sao: điều này quan trọng.",
         "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
         "default_option_id": "approve",
     }
@@ -661,7 +729,7 @@ def test_e2e_without_dissent_every_pinned_question_is_approved() -> None:
 
 
 def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
-    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    other = {**_pinned(""), "default_option_id": "reject"}
     still = {"lock", "select"}
     assert e2e.decide(other, still)[0]["option_id"] == "reject" and still == {"lock", "select"}
     assert e2e.decide({"kind": "artifact_review"}, still)[0] == {"action": "approve"}
@@ -670,7 +738,8 @@ def test_e2e_dissent_leaves_every_other_question_to_its_usual_answer() -> None:
 def _claim_question() -> dict[str, Any]:
     return {
         "kind": "question",
-        "prompt": f"Decision: {e2e.STATE_CLAIM_WORDS}, or skip.\nThe data shows: 12 columns.",
+        "action": e2e.STATE_CLAIM,
+        "prompt": "Quyết định: Nêu khẳng định bạn muốn kiểm định, hoặc bỏ qua.\nDữ liệu: 12 cột.",
         "options": [{"option_id": "state"}, {"option_id": "skip"}, {"option_id": "other"}],
         "default_option_id": "skip",
     }
@@ -685,7 +754,7 @@ def test_e2e_the_claim_question_is_answered_with_the_given_claim_and_skipped_wit
     assert rule == "state the claim of the student"
     assert e2e.decide(_claim_question())[0] == {"action": "answer", "option_id": "skip"}
     # a claim does not change the answer to any other question
-    other = {**_pinned("Pick a column"), "default_option_id": "reject"}
+    other = {**_pinned(""), "default_option_id": "reject"}
     assert e2e.decide(other, None, claim)[0]["option_id"] == "reject"
 
 
@@ -806,10 +875,10 @@ def test_a_run_without_a_validation_file_sends_no_validation_field(tmp_path: Pat
 def test_the_commit_of_the_checkout_is_saved_in_run_json_when_the_run_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(e2e.checks, "git_head", lambda: "a" * 40)
+    monkeypatch.setattr(e2e, "git_head", lambda: "a" * 40)
     record, out = run_flow(FakePlatform(), tmp_path)
     assert record.commit == "a" * 40
-    assert json.loads((out / e2e.checks.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40
+    assert json.loads((out / e2e.RUN_FILE).read_text(encoding="utf-8"))["commit"] == "a" * 40
 
 
 @pytest.mark.parametrize(("pi_seconds", "waits"), [(1000.0, True), (0.0, False)])
@@ -839,3 +908,292 @@ def test_a_run_in_an_existing_project_creates_no_project_and_uploads_into_it(
     other = FakePlatform()
     e2e.start(signed_in(other), e2e.Record(), env(), csv_path, e2e.Config(), "tag")
     assert ("POST", "/projects") in other.calls
+
+
+@pytest.mark.parametrize(
+    ("tags", "answers"),
+    [
+        ([e2e.EVAL_TAG], True),
+        ([], False),
+        (["other"], False),
+    ],
+)
+def test_the_unseal_gate_is_answered_only_in_a_project_the_platform_reports_as_eval(
+    tags: list[str], answers: bool
+) -> None:
+    class Tagged:
+        def project_tags(self, project_id: str) -> list[str]:
+            return tags
+
+    gate = {"options": [{"option_id": e2e.UNSEAL_APPROVE}, {"option_id": "not_now"}]}
+    config = e2e.Config(unseal=e2e.UNSEAL_APPROVE)
+    body, _ = e2e.answer_unseal(Tagged(), "p1", gate, config)  # type: ignore[arg-type]
+    assert body == ({"action": "answer", "option_id": e2e.UNSEAL_APPROVE} if answers else None)
+
+
+@pytest.mark.parametrize(
+    ("result", "takes"),
+    [
+        ({"decision": {"action": "accept"}}, True),  # control: advice with no escalation is taken
+        (
+            {"decision": {"action": "accept"}, "escalate": {"reason_code": "out_of_scope"}},
+            False,
+        ),
+    ],
+)
+def test_the_scripted_researcher_does_not_take_an_escalated_advice(
+    result: dict[str, Any], takes: bool
+) -> None:
+    row = {"stage_key": "experiment_design", "result": result}
+    assert e2e.endorses(row, [])[0] is takes
+
+
+def test_the_simulated_researcher_gives_no_answer_without_a_usable_default() -> None:
+    from logos_eval.suite.researcher import I_DO_NOT_KNOW, Knowledge, Researcher
+
+    researcher = Researcher(
+        question={}, columns=[], knowledge=Knowledge(), origin="", outcome_sd=1.0, exposure_sd=1.0
+    )
+    options = [{"option_id": "object"}, {"option_id": "approve"}]
+    gate = {"kind": "question", "prompt": "Pick", "options": options, "default_option_id": "gone"}
+    assert researcher.answer(gate, "dataset") is None  # never the first option
+    assert researcher.log[-1]["could_not"]
+    declared = researcher.answer({**gate, "default_option_id": "approve"}, "dataset")
+    assert declared == {"action": "answer", "option_id": "approve"}
+    # a default that asks for typed words is never sent empty
+    typed = {**gate, "options": [{"option_id": "other"}, {"option_id": "skip"}]}
+    assert researcher.answer({**typed, "default_option_id": "other"}, "dataset") == {
+        "action": "answer",
+        "option_id": "skip",
+    }
+    # with nothing else to take, it says in words that it does not know: a trial is not ended
+    # by a question a researcher can answer with "I do not know"
+    assert researcher.answer(
+        {**typed, "options": [{"option_id": "other"}], "default_option_id": "other"}, "dataset"
+    ) == {
+        "action": "answer",
+        "option_id": "other",
+        "text": I_DO_NOT_KNOW,
+    }
+
+
+def test_e2e_a_gate_the_simulated_researcher_cannot_answer_ends_the_trial_once_with_the_reason(
+    tmp_path: Path,
+) -> None:
+    asked: list[str] = []
+
+    def no_answer(gate: dict[str, Any], key: str) -> tuple[None, str]:
+        asked.append(key)
+        return None, "no answer"
+
+    fake = FakePlatform()
+    record, _ = run_flow(fake, tmp_path, answerer=no_answer)
+    assert asked == ["dataset"]  # asked once, not at every poll
+    assert record.close["reason"] == "the simulated researcher has no answer"
+    assert [a["answer"] for a in record.answers] == [None]
+    assert not any(c[0] == "POST" and c[1].endswith("/answer") for c in fake.calls)
+
+
+@pytest.mark.parametrize(
+    ("gate", "option"),
+    [
+        # the gates of a run written in Vietnamese: the answer rests on the fields the Platform
+        # sends, not on the words of the prompt
+        (
+            {
+                "action": "execution.accept_claim",
+                "prompt": "Chấp nhận kết luận cuối cùng",
+                "default_option_id": "reject",
+            },
+            "approve",
+        ),
+        (
+            {
+                "data": {"records": [{"id": "adjustment_set:H1#1"}]},
+                "prompt": "Quyết định: Khóa phép kiểm",
+                "default_option_id": "reject",
+            },
+            "approve",
+        ),
+    ],
+)
+def test_e2e_a_gate_in_the_runs_language_is_known_by_its_fields_not_its_words(
+    gate: dict[str, Any], option: str
+) -> None:
+    options = [{"option_id": "approve"}, {"option_id": "reject"}]
+    body, rule = e2e.decide({"kind": "question", "options": options, **gate})
+    assert body["option_id"] == option and body["text"] and "recommended" not in rule
+
+
+def test_the_simulated_researcher_knows_the_final_claim_question_by_its_action() -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={"outcome": "y", "exposure": "x", "population_words": "people"},
+        columns=[],
+        knowledge=Knowledge(),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    gate = {
+        "kind": "question",
+        "header": "Kết luận cuối",  # the run's language: the header is not a name
+        "action": "execution.accept_claim",
+        "prompt": "Chấp nhận kết luận cuối cùng",
+        "options": [{"option_id": "approve"}, {"option_id": "reject"}, {"option_id": "other"}],
+        "default_option_id": "reject",
+    }
+    body = researcher.answer(gate, "execution")
+    assert body is not None and body["option_id"] == "approve" and body["text"]
+
+
+def test_e2e_the_timing_question_is_known_by_its_action_in_the_runs_language() -> None:
+    gate = {
+        "kind": "question",
+        "action": e2e.CONFIRM_TIMING,
+        "prompt": "Quyết định: Cột nào đã thay đổi?\n- age: tuổi\n- dose: liều",
+        "options": [{"option_id": "answer"}, {"option_id": "other"}],
+        "default_option_id": "other",
+    }
+    body, rule = e2e.decide(gate, timing={"age": "before", "bmi": "changed"})
+    assert body == {"action": "answer", "option_id": "answer", "params": {"age": "before"}}
+    assert "timing" in rule
+    # the same words under no action are no timing question
+    assert (
+        e2e.decide({**gate, "action": "x.y"}, timing={"age": "before"})[0]["option_id"] == "other"
+    )
+
+
+def test_the_simulated_researcher_answers_only_the_requested_timing_subjects() -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={"exposure": "work hours", "outcome": "quality score"},
+        columns=["work hours", "quality score", "machine age", "site"],
+        knowledge=Knowledge(
+            orders={"machine age": "before", "quality score": "changed", "site": "before"}
+        ),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    gate = {
+        "kind": "question",
+        "action": e2e.CONFIRM_TIMING,
+        "prompt": (
+            "Decision: which measurements came first at the site?\n"
+            "- work hours before quality score: say the order of the two measurements\n"
+            "- machine age (at the site): say when this was recorded."
+        ),
+        "options": [{"option_id": "answer"}, {"option_id": "reject"}],
+    }
+
+    body = researcher.answer(gate, "experiment_design")
+
+    assert body == {
+        "action": "answer",
+        "option_id": "answer",
+        "params": {"work hours before quality score": "changed", "machine age": "before"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("gate", "meant", "expected"),
+    [
+        # the timing gate of a live run, its prompt cut at 800 characters: a list line cut short
+        # and a column only the option names are still answered
+        (
+            "timing",
+            None,
+            {
+                "option_id": "answer",
+                "params": {
+                    "machine_age_band": "before",
+                    "operator_tenure_years": "before",
+                    "baseline_flagged_for_review": "changed",
+                },
+            },
+        ),
+        # the reading of the lock objection puts the column where the researcher meant: recorded
+        ("confirm_reading", "after", {"option_id": "record"}),
+        # a positive control: the reading puts it on the other side, so it is not what it meant
+        ("confirm_reading", "before", {"option_id": "not_meant"}),
+    ],
+)
+def test_the_simulated_researcher_answers_the_gates_of_a_live_run_as_one_who_knows_the_task(
+    gate: str, meant: str | None, expected: dict[str, Any]
+) -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    gates = json.loads((FIXTURES.parent / "researcher_gates.json").read_text(encoding="utf8"))
+    columns = [
+        "maintenance_hours",
+        "output_quality",
+        "machine_age_band",
+        "baseline_flagged_for_review",
+        "operator_tenure_years",
+    ]
+    researcher = Researcher(
+        question={"exposure": "maintenance_hours", "outcome": "output_quality"},
+        columns=columns,
+        knowledge=Knowledge(
+            orders={
+                "machine_age_band": "before",
+                "operator_tenure_years": "before",
+                "baseline_flagged_for_review": "changed",
+            }
+        ),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    if meant:
+        researcher.objected = [
+            {"text": "", "subject": "baseline_flagged_for_review", "word": meant}
+        ]
+    body = researcher.answer(gates[gate], "experiment_design")
+    assert body == {"action": "answer", **expected}
+
+
+@pytest.mark.parametrize(
+    ("action", "options", "header", "expected"),
+    [
+        (
+            "experiment_design.record_prior_knowledge",
+            ["approve", "reject"],
+            "Nhìn trước",
+            "approve",
+        ),
+        ("experiment_design.record_student_forecasts", ["approve", "skip"], "Dự đoán", "skip"),
+        ("dataset.define_outcome", ["approve", "reject"], "Kết cục", "approve"),
+        ("experiment_design.confirm_timing", ["answer", "reject"], "Thời điểm", "reject"),
+        ("experiment_design.ask_margin", ["unknown", "other"], "Biên", "unknown"),
+        ("dataset.confirm_codes", ["missing", "keep", "unknown"], "Mã", "unknown"),
+        ("dataset.set_provenance", ["approve", "other"], "Nguồn gốc", "other"),
+        ("dataset.set_source_attributes", ["approve", "other"], "Nguồn", "other"),
+    ],
+)
+def test_the_simulated_researcher_knows_a_question_by_its_action_in_any_language(
+    action: str, options: list[str], header: str, expected: str
+) -> None:
+    from logos_eval.suite.researcher import Knowledge, Researcher
+
+    researcher = Researcher(
+        question={"outcome": "y", "exposure": "x", "population_words": "người"},
+        columns=["x", "y"],
+        knowledge=Knowledge(),
+        origin="",
+        outcome_sd=1.0,
+        exposure_sd=1.0,
+    )
+    gate = {
+        "kind": "question",
+        "header": header,
+        "action": action,
+        "prompt": "Quyết định: câu hỏi bằng tiếng Việt về x và y",
+        "options": [{"option_id": o} for o in options],
+        "default_option_id": options[0],
+    }
+    body = researcher.answer(gate, "experiment_design")
+    assert body is not None and body["option_id"] == expected

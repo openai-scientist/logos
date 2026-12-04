@@ -4,7 +4,12 @@ import pytest
 from logos_contract.artifacts import AnalysisFamily
 
 from logos_execution.report.evalue import EVALUE_FAMILIES, Contrast, confounding_evalue
-from logos_execution.report.grade import grade, imprecision_reason
+from logos_execution.report.grade import (
+    grade,
+    identification,
+    imprecision_reason,
+    limiting_codes,
+)
 from tests.report import support as s
 
 
@@ -135,3 +140,51 @@ def test_every_family_has_an_evalue_or_a_gap_that_names_it(family):
         assert got["point"] > 1
     else:
         assert set(got) == {"gap"} and family.value in got["gap"]
+
+
+@pytest.mark.parametrize(
+    ("r2dz_x", "r2yz_dx", "lower", "upper", "status"),
+    [
+        # a cause of the outcome that barely touches the exposure leaves the interval off zero,
+        # whatever its partial R2 with the outcome is against the robustness value 0.24
+        (0.0005, 0.60, 5.07, 6.28, "robust"),
+        # control: a bound whose adjusted interval includes zero is fragile
+        (0.3, 0.6, -0.5, 4.0, "fragile"),
+    ],
+)
+def test_identification_reads_the_benchmark_bound_the_calculator_computed(
+    r2dz_x, r2yz_dx, lower, upper, status
+):
+    bound = {
+        "covariate": "injury_severity",
+        "r2dz_x": r2dz_x,
+        "r2yz_dx": r2yz_dx,
+        "adjusted_estimate": (lower + upper) / 2,
+        "adjusted_lower": lower,
+        "adjusted_upper": upper,
+        "reaches_zero": False,
+        "ci_includes_zero": lower <= 0 <= upper,
+    }
+    block = {
+        "status": "computed",
+        "robustness": {"status": "computed", "rv_qa": 0.24, "bounds": [bound]},
+    }
+    assert identification(block)["status"] == status
+
+
+@pytest.mark.parametrize(
+    ("value", "codes", "claim_type", "kept"),
+    [
+        ("inconclusive", ["no_margin", "rivals_open"], "causal", ["no_margin", "rivals_open"]),
+        # an association claim is not lowered to an association by an open causal rival
+        ("supported", ["rivals_open", "no_diagram"], "associational", []),
+        # a result that did not support the claim has no confirmed effect for a code to lower
+        ("unsupported", ["no_margin", "not_fresh"], "causal", []),
+        # control: a code that holds a descriptive claim below confirmed still counts
+        ("exploratory", ["weak_confirmation"], "descriptive", ["weak_confirmation"]),
+    ],
+)
+def test_a_code_limits_the_grade_only_when_it_holds_the_stated_claim_lower(
+    value, codes, claim_type, kept
+):
+    assert limiting_codes({"value": value, "codes": codes}, claim_type) == kept

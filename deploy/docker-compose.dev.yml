@@ -57,6 +57,11 @@ services:
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       EXPLORER_URL: ${EXPLORER_URL:-http://explorer:8004}
+      # Mailed codes: the defaults are production's. Drivers that share one address over long
+      # runs raise them from the shell.
+      OTP_MAX_SENDS_PER_HOUR: ${OTP_MAX_SENDS_PER_HOUR:-5}
+      OTP_RESEND_COOLDOWN_SECONDS: ${OTP_RESEND_COOLDOWN_SECONDS:-60}
+      REAUTH_WINDOW_SECONDS: ${REAUTH_WINDOW_SECONDS:-300}
       ENGINES: >-
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
          "experiment_design":{"base_url":"http://experiment-design:8000","service_key":"${EXPERIMENT_DESIGN_SERVICE_KEY:-local-only-experiment-design-service-key-0123456789}","timeout_seconds":30},

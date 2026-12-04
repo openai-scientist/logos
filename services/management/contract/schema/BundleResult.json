@@ -20,6 +20,17 @@
           "default": null,
           "title": "Exposure Cv Loss"
         },
+        "fold_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "fold_failures": {
           "minimum": 0,
           "title": "Fold Failures",
@@ -35,7 +46,8 @@
             "enum": [
               "no_exposure",
               "exposure_not_binary",
-              "no_covariate"
+              "no_covariate",
+              "exposure_not_numeric"
             ],
             "type": "string"
           },
@@ -89,6 +101,49 @@
           ],
           "default": null,
           "title": "Smd Max"
+        },
+        "status": {
+          "additionalProperties": {
+            "enum": [
+              "computed",
+              "not_applicable",
+              "not_computed",
+              "failed",
+              "indeterminate"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "exposure_cv_loss",
+              "overlap_outside_share",
+              "smd_max"
+            ]
+          },
+          "title": "Status",
+          "type": "object"
+        },
+        "status_reason": {
+          "additionalProperties": {
+            "enum": [
+              "no_fold_scored",
+              "exposure_levels",
+              "non_finite",
+              "too_few_rows"
+            ],
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "exposure_cv_loss",
+              "overlap_outside_share",
+              "smd_max"
+            ]
+          },
+          "title": "Status Reason",
+          "type": "object"
         }
       },
       "required": [
@@ -100,8 +155,26 @@
       "type": "object"
     },
     "BundleError": {
-      "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; no other text of the bundle or the data leaves.",
+      "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; a search bundle that lacks a hook adds the hook's name from the closed list of\nfour; the text of the exception leaves only after the runner dropped every number and quoted\nliteral from it, so a value of the data cannot ride on it.",
       "properties": {
+        "hook": {
+          "anyOf": [
+            {
+              "enum": [
+                "fit_outcome",
+                "predict_outcome",
+                "fit_exposure",
+                "predict_exposure"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hook"
+        },
         "line": {
           "anyOf": [
             {
@@ -114,6 +187,19 @@
           ],
           "default": null,
           "title": "Line"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
         },
         "module": {
           "anyOf": [
@@ -188,7 +274,7 @@
       "type": "object"
     },
     "BundleEstimate": {
-      "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+      "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals and, when its\nanalyze returned one, the p-value of the bundle's own test. An answer on the exploration rows\nis exploratory whatever its p-value.",
       "properties": {
         "ci90_high": {
           "title": "Ci90 High",
@@ -210,6 +296,20 @@
           "minimum": 0,
           "title": "N Used",
           "type": "integer"
+        },
+        "p_value": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Value"
         },
         "value": {
           "title": "Value",
@@ -249,6 +349,20 @@
   "$id": "urn:research-contract:BundleResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "derived_empty": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Derived Empty",
+      "type": "object"
+    },
     "diagnostics": {
       "anyOf": [
         {
@@ -287,6 +401,19 @@
       "title": "N Rows",
       "type": "integer"
     },
+    "n_units": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "N Units"
+    },
     "negative_control": {
       "anyOf": [
         {
@@ -297,6 +424,19 @@
         }
       ],
       "default": null
+    },
+    "support": {
+      "anyOf": [
+        {
+          "const": "stated_by_code",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Support"
     }
   },
   "required": [

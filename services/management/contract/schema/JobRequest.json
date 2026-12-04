@@ -40,6 +40,14 @@
           ],
           "default": null
         },
+        "derive": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "title": "Derive",
+          "type": "array"
+        },
         "exposure": {
           "anyOf": [
             {
@@ -63,10 +71,35 @@
           "title": "Folds",
           "type": "integer"
         },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "max_unpacked_bytes": {
           "default": 1500000000,
           "minimum": 1,
           "title": "Max Unpacked Bytes",
+          "type": "integer"
+        },
+        "measured": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Measured",
+          "type": "array"
+        },
+        "min_cell": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Min Cell",
           "type": "integer"
         },
         "outcome": {
@@ -153,9 +186,89 @@
       "title": "BundleControl",
       "type": "object"
     },
+    "BundleInput": {
+      "description": "What the code is handed, prepared as the registry prepares the frame of an analysis: the\nsnapshot's cleaning recipe, the data card's missing codes, the population filters, the rows\nthe researcher read as unmeasured, the codes a program reads as missing, the derived columns\nof the ask, then the complete cases over ``complete_on``. With the ask's ``columns`` and\n``derive`` it is the whole input of the code, and its digest (``input_digest``) is bound to\nthe code's hash by a commit.",
+      "properties": {
+        "complete_on": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Complete On",
+          "type": "array"
+        },
+        "declared_missing": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "title": "Declared Missing",
+          "type": "object"
+        },
+        "drop_rows": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DropRows"
+          },
+          "title": "Drop Rows",
+          "type": "array"
+        },
+        "missing_codes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MissingCodes"
+          },
+          "title": "Missing Codes",
+          "type": "array"
+        },
+        "population": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RowFilter"
+          },
+          "title": "Population",
+          "type": "array"
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableRecipe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "version": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "title": "BundleInput",
+      "type": "object"
+    },
     "BundleSplit": {
       "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
       "properties": {
+        "copy_rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Copy Rule"
+        },
         "fractions": {
           "additionalProperties": {
             "type": "number"
@@ -190,6 +303,42 @@
       "title": "BundleSplit",
       "type": "object"
     },
+    "DropRows": {
+      "additionalProperties": false,
+      "description": "Rows a program does not read because a value stands for a measure nobody took: the rows\nwhere ``variable`` equals ``value`` and any of the ``when_above`` columns is above 0. It is the\nresearcher's reading of a code, set before the lock and fixed blind to the confirmation rows;\n``source`` names the answer it rests on.",
+      "properties": {
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "variable": {
+          "minLength": 1,
+          "title": "Variable",
+          "type": "string"
+        },
+        "when_above": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "When Above",
+          "type": "array"
+        }
+      },
+      "required": [
+        "variable",
+        "value",
+        "when_above",
+        "source"
+      ],
+      "title": "DropRows",
+      "type": "object"
+    },
     "JobLimits": {
       "properties": {
         "max_seconds": {
@@ -200,6 +349,37 @@
         }
       },
       "title": "JobLimits",
+      "type": "object"
+    },
+    "MissingCodes": {
+      "additionalProperties": false,
+      "description": "Values of one column a program reads as missing, not as numbers: the researcher's reading\nof a code that stands for a measure nobody took (a 0 of a glucose reading). The cells of\n``variable`` equal to any of ``codes`` are set to missing before the complete cases are\ntaken; ``source`` names the answer it rests on.",
+      "properties": {
+        "codes": {
+          "items": {
+            "type": "number"
+          },
+          "minItems": 1,
+          "title": "Codes",
+          "type": "array"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "variable": {
+          "minLength": 1,
+          "title": "Variable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variable",
+        "codes",
+        "source"
+      ],
+      "title": "MissingCodes",
       "type": "object"
     },
     "ProfileAsk": {
@@ -282,6 +462,53 @@
         }
       },
       "title": "ProfileOptions",
+      "type": "object"
+    },
+    "RowFilter": {
+      "additionalProperties": false,
+      "description": "One condition on the rows of the table: a set of levels, or a numeric range.",
+      "properties": {
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "variable": {
+          "minLength": 1,
+          "title": "Variable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "variable"
+      ],
+      "title": "RowFilter",
       "type": "object"
     },
     "Summary": {
@@ -372,6 +599,32 @@
           ],
           "title": "N Valid"
         },
+        "n_zero": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero"
+        },
+        "n_zero_of": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero Of"
+        },
         "p25": {
           "anyOf": [
             {
@@ -407,6 +660,18 @@
           ],
           "default": null,
           "title": "Sd"
+        },
+        "statistics_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statistics Scope"
         }
       },
       "required": [
@@ -497,6 +762,19 @@
           },
           "title": "Scramble Within",
           "type": "array"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Split"
         },
         "split_mask_sha256": {
           "anyOf": [
@@ -600,6 +878,61 @@
         }
       },
       "title": "TableRecipe",
+      "type": "object"
+    },
+    "Transform": {
+      "additionalProperties": false,
+      "description": "A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``\nderive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that\norder (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0.",
+      "properties": {
+        "into": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Into"
+        },
+        "kind": {
+          "enum": [
+            "reverse",
+            "collapse",
+            "binarize",
+            "scale_sum",
+            "scale_mean",
+            "log",
+            "zscore",
+            "ratio",
+            "difference",
+            "product"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "variables": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Variables",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "variables"
+      ],
+      "title": "Transform",
       "type": "object"
     },
     "ValueLabel": {

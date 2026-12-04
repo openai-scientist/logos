@@ -25,8 +25,9 @@ MAX_NEGATIVE_CODES = 3  # most different negative values that can all be codes
 MAX_NEGATIVE_SHARE = 0.25  # most of the non-missing rows that negative codes can hold
 CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of the column
 PATTERN_GAP_STEPS = 2.0  # steps of the column's own grid between a pattern code and the next value
-PATTERN_ZERO_DISTANCE = 4.0  # robust spreads between a zero code and the median of the column
-PATTERN_MAX_SHARE = 0.05  # most of the non-missing rows that a pattern code can hold
+PATTERN_MAX_SHARE = 0.05  # most of the non-missing rows that a code of nines can hold
+# nines and the 97/98 "refused" and "don't know" codes beside them: 9, 99, 98, 997, 999
+_CODE_DIGITS = re.compile(r"^9+[78]?$")
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
 NEAR_COPY_R = 0.98  # least absolute Pearson correlation of two columns that move together
@@ -95,20 +96,25 @@ def _lone_negatives(numbers: pd.Series, floor: int) -> set[float]:
 
 
 def _is_pattern_code(value: float, side: int, rest: pd.Series, total: int, rows: int) -> bool:
-    """A value that looks typed in as a code: all nines (9, 99, 999) above every other value, or
-    zero below every other value and more than ``PATTERN_ZERO_DISTANCE`` spreads under the median.
-    It holds a small part of the column and stands at least ``PATTERN_GAP_STEPS`` steps of the
-    column's own grid (the median gap between neighbouring distinct values) from the next value,
-    so a scale that runs on to 99 does not count. Such a code can lie within ten spreads."""
-    if rows > PATTERN_MAX_SHARE * total:
-        return False
+    """A value that looks typed in as a code: nines or a 97/98 sibling (9, 99, 98, 997) above every
+    other value, in a small part of the column, or zero below every other value, in any share of
+    it: a measure that cannot be 0 (a blood pressure, a glucose) holds 0 as often as it was not
+    taken, so no share rules it out. It stands at least ``PATTERN_GAP_STEPS`` steps of the column's
+    own grid (the median gap between neighbouring distinct values) from the next value, so a scale
+    or a count that runs on from 0 or up to 99 does not count. Such a code can lie within ten
+    spreads. Only a candidate: the researcher's data says whether it is a code."""
     steps = np.diff(np.sort(rest.unique()))
     nearest = float(rest.max() if side > 0 else rest.min())
     if steps.size == 0 or abs(value - nearest) < PATTERN_GAP_STEPS * float(np.median(steps)):
         return False
     if side > 0:
-        return value > 0 and value.is_integer() and set(str(int(value))) == {"9"}
-    return value == 0 and float(rest.median()) > PATTERN_ZERO_DISTANCE * _spread(rest)
+        return (
+            rows <= PATTERN_MAX_SHARE * total
+            and value > 0
+            and value.is_integer()
+            and bool(_CODE_DIGITS.match(str(int(value))))
+        )
+    return value == 0
 
 
 def _stranded(numbers: pd.Series, floor: int, side: int) -> list[tuple[float, int]]:
@@ -150,8 +156,9 @@ def suspect_codes(
 ) -> list[dict[str, Any]]:
     """A value at an end of a column that at least ``MIN_CODE_ROWS`` rows (and ``MIN_CODE_SHARE``
     of the filled ones) share, with more than ``CODE_DISTANCE`` robust spreads between it and every
-    other value, or that is negative where no other value is, or that is a short row of nines above
-    the rest of the column or a zero far below it. A value inside the column's range is
+    other value, or that is negative where no other value is, or that is a short row of nines (or
+    97/98) above the rest of the column or a zero below it (``_is_pattern_code``). A value inside
+    the column's range is
     never a suspect, so a rounded salary with
     higher salaries above it is left alone. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with
@@ -175,6 +182,12 @@ def suspect_codes(
                     }
                 )
     return found
+
+
+def holds_suspect_code(numbers: pd.Series) -> bool:
+    """Whether a column's numbers hold a value ``suspect_codes`` would name, at the same floor."""
+    floor = max(MIN_CODE_ROWS, math.ceil(MIN_CODE_SHARE * len(numbers)))
+    return any(_stranded(numbers, floor, side) for side in (1, -1))
 
 
 def _without_codes(series: pd.Series, codes: Sequence[float]) -> pd.Series:

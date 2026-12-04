@@ -13,6 +13,7 @@ import math
 from collections.abc import Callable
 
 from logos_analysis.multiplicity import holm
+from logos_tables.power import smallest_count, t_power
 
 from logos_experiment_design.science.models import CalculationRequest, CalculationResult, Quantity
 from logos_experiment_design.science.power import normalize
@@ -54,18 +55,10 @@ def _alpha(request: CalculationRequest) -> tuple[float, bool]:
 
 
 def _minimum(at: Callable[[int], float], target: float) -> int:
-    _require(0 < target < 1, "target power must be in (0, 1)")
-    low, high = 2, 2
-    while at(high) < target:
-        high *= 2
-        _require(high <= 2**30, "required sample exceeds supported search range")
-    while low < high:
-        middle = (low + high) // 2
-        if at(middle) >= target:
-            high = middle
-        else:
-            low = middle + 1
-    return low
+    try:
+        return smallest_count(at, target)
+    except ValueError as exc:
+        raise _NotComputed(str(exc)) from exc
 
 
 def _power(value: float) -> float:
@@ -103,15 +96,8 @@ def _paired(request: CalculationRequest, result: CalculationResult) -> None:
         ]
     )
 
-    from scipy.stats import nct, t  # lazy: scipy.stats dominates import time
-
     def at(count: int) -> float:
-        critical = t.isf(alpha / (2 if two_sided else 1), count - 1)
-        nc = standardized * math.sqrt(count)
-        power = nct.sf(critical, count - 1, nc)
-        if two_sided:
-            power += nct.cdf(-critical, count - 1, nc)
-        return _power(float(power))
+        return _power(t_power(standardized * math.sqrt(count), count - 1, alpha, two_sided))
 
     count = request.n_pairs if request.n_pairs is not None else request.n_per_arm
     _require(

@@ -287,7 +287,12 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         )
 
     def lock_payload(ctx: RunContext):
-        prompt = gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS))
+        lacks = [
+            (r.need, r.reason or "")
+            for r in c.package_of(ctx).quality.readiness
+            if r.status == "missing"
+        ]
+        prompt = gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS), lacks)
         if not ctx.passes_left("axis"):
             # a comment can no longer send the claims back: say so before the researcher writes
             prompt = prompt.replace(gate_words.LOCK_REFUSE, gate_words.LOCK_NO_SEND_BACK)
@@ -345,7 +350,9 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             kept = feedback.load(ctx, OPEN_AT_LOCK) or []
             feedback.save(ctx, OPEN_AT_LOCK, kept + [a for a in answered if a not in kept])
         if answer.action == "approve":
-            locked = checkpoints.answered(ctx, feedback, "P1", "researcher")
+            locked = checkpoints.answered(
+                ctx, feedback, "P1", "researcher", keep_failing=not ctx.passes_left("axis")
+            )
             fails = ctx.read_json("evaluate", c.LABELS).get("plan_fails") or []
             if not locked and fails and ctx.passes_left("axis"):
                 # A plan that breaks a hard rule is never written from: it goes back to the
@@ -471,7 +478,6 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         settings_model=WritingSettings,
         # A step sent back to reruns with the step that sent back; a step between them reruns
         # only when a product it read changed, by the hashes its manifest recorded.
-        rerun_stale_only=True,
         steps=[
             step(
                 "intake",

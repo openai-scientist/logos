@@ -10,6 +10,8 @@ from logos_contract import (
     UnsealResult,
     paths,
 )
+from logos_contract.artifacts import ProjectViews
+from logos_contract.jobs import input_digest
 from sqlalchemy import select
 
 from management.core.engine_auth import require_engine_service
@@ -20,7 +22,8 @@ from management.db.session import get_db
 from management.research.jobs import envelope, scan_rules, service
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import ResearchRun, StageRun
-from management.research.seal import run_split_digest
+from management.research.project_artifact import live_project_views
+from management.research.seal import run_split_digest, sealed_outcomes
 
 # A stage run in one of these states is over: it takes no new work.
 CLOSED_STAGE_STATUSES = ("ACCEPTED", "SUPERSEDED", "STOPPED", "FAILED")
@@ -73,7 +76,9 @@ async def submit(
         commit = None
         if body.bundle.purpose == "confirm":
             run = await envelope.lock_run(db, stage)
-            commit = await envelope.commit_for_confirm(db, request.app.state, run, body.bundle.code)
+            commit = await envelope.commit_for_confirm(
+                db, request.app.state, run, body.bundle.code, input_digest(body.bundle)
+            )
         bound = body.bundle.model_copy(
             update={"split_mask_sha256": digest, "commit_sha256": commit}
         )
@@ -97,6 +102,9 @@ async def _bound_to_run(db, request: Request, engine_key: str, run: ResearchRun,
     )
     return table.model_copy(
         update={
+            "blind_outcomes": sorted(
+                {*table.blind_outcomes, *await sealed_outcomes(db, request.app.state, run)}
+            ),
             "split_mask_sha256": None
             if engine_key == SPLIT_AUTHOR
             else await run_split_digest(db, request.app.state, run),
@@ -162,4 +170,21 @@ async def unseal_envelope(
     """Release every result of a lock at once. A second unseal returns the first answer."""
     stage = await _open_stage(db, engine_key, stage_run_id)
     run = await envelope.lock_run(db, stage)
-    return await envelope.unseal(db, request.app.state, run, body)
+    return await envelope.unseal(db, request.app.state, run, body, stage)
+
+
+@callback_router.get(paths.CALLBACK_PROJECT_VIEW)
+async def project_view(
+    engine_key: str,
+    stage_run_id: UUID,
+    db=Depends(get_db, scope="function"),
+) -> ProjectViews:
+    """The project's records as they stand now, in the form a stage may see (read only). A closed
+    stage run may still read."""
+    stage = await db.scalar(
+        select(StageRun).where(StageRun.id == stage_run_id, StageRun.engine_key == engine_key)
+    )
+    if stage is None:
+        raise APIError(404, "NOT_FOUND", "Stage run was not found")
+    run = await db.get(ResearchRun, stage.research_run_id)
+    return await live_project_views(db, run, stage.stage_key)

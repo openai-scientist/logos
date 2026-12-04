@@ -141,6 +141,26 @@ async def test_a_queued_pinned_action_returns_its_outcome_to_the_agent():
     assert any('"outcome": "queued"' in r and "do not call it again" in r for r in replies)
 
 
+async def test_a_queued_action_runs_the_agents_part_and_leaves_the_question_in_the_inbox():
+    def agents_part(ctx, args):
+        ws.put("agent_pick", {"ids": args.ids}, Actor.agent)
+        return {"held_for_you": args.ids}
+
+    ctx = ToyCtx(PINNED_REPLIES)
+    ws = Workspace(ctx)
+    tools = [
+        replace(ht, when_queued=agents_part) if ht.action == "toy.select_set" else ht
+        for ht in TOY_WITH_PINNED.tools
+    ]
+    pipeline = _pipeline(ctx, ws, Preset.milestones, Presence.away)
+    await work(ctx, replace(TOY_WITH_PINNED, tools=tools), ws, pipeline)
+    assert ws.get("selection") is None  # the call itself waits for the researcher
+    assert ws.get("agent_pick") == {"ids": ["a"]}
+    assert pipeline.inbox()[0].kind is InboxKind.question
+    replies = [m["content"] for sent, _ in ctx.llm.sent for m in sent if m.get("role") == "tool"]
+    assert any('"outcome": "queued"' in r and '"held_for_you": ["a"]' in r for r in replies)
+
+
 async def test_an_exhausted_run_budget_stops_the_loop():
     ctx = ToyCtx(GOOD_REPLIES, budget=0)
     ws = Workspace(ctx)

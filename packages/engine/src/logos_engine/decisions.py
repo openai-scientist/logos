@@ -65,6 +65,7 @@ from logos_contract.handoff_decisions import (
     DIRECTION,
     EXPOSURE_FORM,
     FITNESS,
+    RESEARCHER_DECISIONS,
     ROLE_PARTS,
     STATUS_RANK,
     TIME_TIERS,
@@ -80,20 +81,27 @@ from logos_contract.handoff_decisions import (
 )
 from logos_contract.words import DIRECTION_WORDS, TIER_WORDS, VERDICT_WORDS
 
+from logos_engine.answering import refusal as answer_refusal
+from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import answer_ref as running_answer_ref
+from logos_engine.harness.actions import answer_text as running_answer_text
 
 __all__ = [
     "GROUNDS",
     "MISSING",
     "OBJECT",
+    "ANCHOR_KINDS",
     "PREMISE_KINDS",
     "DecisionRefused",
+    "ResearcherAnswerRefused",
     "address",
     "answer",
     "attach_findings",
     "attach_refutation",
     "attach_review",
     "bound",
+    "citing_the_running_answer",
     "part_source_problems",
     "passage_book",
     "challenge",
@@ -108,6 +116,7 @@ __all__ = [
     "review_view",
     "overrule",
     "record",
+    "record_downgrading",
     "researcher_answer",
     "stands",
     "status_for",
@@ -123,6 +132,12 @@ OBJECT = "decisions"
 #: third column for the pair, the adjustment set of the main program and how the exposure was
 #: assigned.
 PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET, ASSIGNMENT})
+#: The two things a finding may bear on beside a stored record: the analysis a hypothesis is
+#: tested with (its program, its estimated quantity) and the estimand it states. A finding about
+#: either names ``analysis:<hypothesis>`` or ``estimand:<hypothesis>``. They are anchors, not
+#: premises: no claim rests on them, and an answer to a finding on one settles nothing about
+#: another kind of record.
+ANCHOR_KINDS = frozenset({"analysis", "estimand"})
 #: The evidence refs code can check, by prefix: a passage the dataset stage found in a file it
 #: read and that names the column (``passage:<document|codebook>:<locator>``), or the file's own
 #: statement (``passage:file:...``). A literature card speaks of other populations, and a row of
@@ -133,6 +148,11 @@ GROUNDS = ("passage:document:", "passage:codebook:", "passage:file:")
 
 class DecisionRefused(ValueError):
     """A record that may not overrule the one in force; nothing was written."""
+
+
+class ResearcherAnswerRefused(DecisionRefused):
+    """A record in the researcher's name that no answer of theirs allows: its kind is not theirs
+    to own, or the answer behind it does not decide what the record says."""
 
 
 #: The kinds whose subject is one column, so a passage cited by a record of them speaks of it.
@@ -338,6 +358,11 @@ def record(
     time_reading: TimeReading | None = None,
     rests_on: Sequence[str] = (),
     verified: bool = False,
+    proposed_by: DecisionBy | None = None,
+    answer_ref: str | None = None,
+    answer: Answer | None = None,
+    said: str = "",
+    quote: str = "",
 ) -> tuple[list[Decision], Decision]:
     """``records`` with a new decision, and the record in force for its subject afterwards.
     ``derived`` and ``guess`` set its status (``status_for``); ``parts`` and ``readings`` are the
@@ -345,8 +370,19 @@ def record(
     ``time_reading`` the independent reading of the passage an order cites. ``rests_on`` names
     the records it rests on: when one of them does not stand (``stands``), an agent's or code's
     record is proposed. ``verified`` says code checked the source the record cites (the words are
-    in a passage it holds), which is a ground for a premise. Raises ``DecisionRefused`` when it
-    may not overrule the record in force."""
+    in a passage it holds), which is a ground for a premise. ``proposed_by`` is who first offered
+    the value when another decides it. A researcher's record is of a kind on their closed list
+    (``RESEARCHER_DECISIONS``) and names the answer it rests on, always explicitly: ``answer_ref``
+    is ``gate:<id>`` (the ``answer`` they gave, whose chosen option must set this kind, subject
+    and value, gives it when ``answer_ref`` is not) or ``quote:<what>`` for their words, ``said``,
+    which ``quote`` (the reason when not given) or the value must repeat as they wrote them. Any
+    other ref, an earlier answer included, is refused. Raises ``ResearcherAnswerRefused`` for a
+    record no answer of theirs allows, and ``DecisionRefused`` when it may not overrule the record
+    in force."""
+    if by == "researcher":
+        answer_ref = _researcher_ref(
+            kind, subject, value, answer, answer_ref, said, quote or reason
+        )
     found = list(records)
     current = in_force(found, kind, subject)
     n = len(of_kind(found, kind, subject)) + 1
@@ -381,6 +417,8 @@ def record(
         evidence_refs=list(evidence_refs),
         status=status,  # type: ignore[arg-type]
         rests_on=list(dict.fromkeys(rests_on)),
+        proposed_by=proposed_by if proposed_by != by else None,
+        answer_ref=answer_ref or None,
         stage=stage,
         # the day, as a confirmation keeps it: the list holds the order, and two runs of the same
         # answers on one day publish the same records
@@ -428,6 +466,78 @@ def record(
     return [*found, new], new
 
 
+def _researcher_ref(
+    kind: str,
+    subject: str,
+    value: Any,
+    answer: Answer | None,
+    answer_ref: str | None,
+    said: str,
+    quote: str,
+) -> str:
+    """The id of the answer a record by the researcher rests on, or ``ResearcherAnswerRefused``."""
+    if kind not in RESEARCHER_DECISIONS:
+        raise ResearcherAnswerRefused(
+            f"a {kind} is not a decision the researcher alone owns; the agent or code records it "
+            "with their answer in the evidence"
+        )
+    ref = (answer_ref or "").strip()
+    if not ref and answer is not None:
+        ref = answer.ref(f"{kind}:{subject}")
+    if why := answer_refusal(ref, kind, subject, value, answer=answer, said=said, quote=quote):
+        raise ResearcherAnswerRefused(f"the researcher's {kind} of {subject}: {why}")
+    return ref
+
+
+def citing_the_running_answer(ws: Workspace, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` of a record by the researcher that names no answer, with the id of the answer
+    that let the running action go on (empty when none did, which ``record`` then refuses). A
+    stage writer calls it once; the answer goes to ``record`` as a parameter. When it is their
+    words (``quote:``), ``said`` is what they typed with that answer and at this stage's
+    questions: the record must repeat it as they wrote it."""
+    if fields.get("by") != "researcher" or fields.get("answer_ref") or fields.get("answer"):
+        return fields
+    ref = running_answer_ref()
+    if ref.startswith("gate:"):
+        # a gate ref counts only with the answer the run holds for that gate
+        found = ws.answer_of(ref)
+        return {**fields, "answer_ref": ref, **({"answer": found} if found is not None else {})}
+    if not ref.startswith("quote:") or fields.get("said"):
+        return {**fields, "answer_ref": ref}
+    typed = [running_answer_text(), *ws.researcher_words(with_approved=True)]
+    return {**fields, "answer_ref": ref, "said": "\n".join(t for t in typed if t)}
+
+
+def downgraded(fields: dict[str, Any], why: str) -> dict[str, Any]:
+    """``fields`` of a record by the researcher, written instead as the agent's with their answer
+    in its evidence and the refusal in its reason: nothing is lost and nothing is silent."""
+    answer = fields.get("answer")
+    ref = str(fields.get("answer_ref") or "")
+    if not ref and answer is not None and answer.by == "researcher":
+        ref = answer.ref(f"{fields['kind']}:{fields['subject']}")
+    reason = f"not recorded as the researcher's ({why}). {fields.get('reason') or ''}".strip()
+    rest = {k: v for k, v in fields.items() if k not in ("answer", "answer_ref", "said", "quote")}
+    return {
+        **rest,
+        "by": "agent",
+        "reason": reason,
+        "evidence_refs": [*(fields.get("evidence_refs") or ()), *([ref] if ref else [])],
+    }
+
+
+def record_downgrading(
+    records: Sequence[Decision], **fields: Any
+) -> tuple[list[Decision], Decision]:
+    """``record``, but a researcher's record no answer of theirs allows is written as the agent's
+    (``downgraded``): the refusal is in its ``reason``, which whoever reads the record sees."""
+    try:
+        return record(records, **fields)
+    except ResearcherAnswerRefused as why:
+        if fields.get("by") != "researcher":
+            raise
+        return record(records, **downgraded(fields, str(why)))
+
+
 def _answered_cannot_tell(record: Decision) -> bool:
     return (
         record.kind == COLUMN_TIME
@@ -444,9 +554,9 @@ def _not_knowing(found: list[Decision], new: Decision) -> tuple[list[Decision], 
     for earlier in held:
         if (earlier.by, earlier.value, earlier.status) == (new.by, new.value, new.status):
             return found, earlier  # said already
-    if new.by == "researcher":
+    if new.by in ("researcher", "agent"):
         for earlier in held:
-            if earlier.by == "researcher" and earlier.value in TIME_TIERS:
+            if earlier.by == new.by and earlier.value in TIME_TIERS:
                 found = overrule(found, earlier.id, new.id)
     return [*found, new], new
 
@@ -512,8 +622,9 @@ MISSING = "a reviewer names this premise as missing"
 def address(records: Sequence[Decision], said: str | None) -> str | None:
     """The record a finding bears on, from what the reviewer named: the id of a record (an
     overruled one gives the record in force for its subject), or ``<kind>:<subject>`` of a
-    premise (``PREMISE_KINDS``), which gives the record in force or, when there is none, the same
-    ``<kind>:<subject>`` for a premise that is missing. None when it names no known record."""
+    premise (``PREMISE_KINDS``) or anchor (``ANCHOR_KINDS``), which gives the record in force or,
+    when there is none, the same ``<kind>:<subject>`` for a premise that is missing (an anchor only
+    of a subject some record names). None when it names no known record."""
     said = (said or "").strip().strip("[]` ")
     if not said:
         return None
@@ -524,10 +635,14 @@ def address(records: Sequence[Decision], said: str | None) -> str | None:
         return current.id if current is not None else None
     kind, _, subject = said.partition(":")
     subject = re.sub(r"#\d+$", "", subject.strip())
-    if kind not in PREMISE_KINDS or not subject:
+    if kind not in PREMISE_KINDS | ANCHOR_KINDS or not subject:
         return None
     current = in_force(records, kind, subject)
-    return current.id if current is not None else f"{kind}:{subject}"
+    if current is not None:
+        return current.id
+    if kind in ANCHOR_KINDS and not any(r.subject == subject for r in records):
+        return None  # an anchor names a hypothesis the plan holds, which has a record of some kind
+    return f"{kind}:{subject}"
 
 
 def attach_findings(
@@ -655,10 +770,12 @@ def of_workspace(ws: Workspace, upstream: Iterable[Any] = ()) -> list[Decision]:
 
 def note(ws: Workspace, upstream: Iterable[Any] = (), **fields: Any) -> Decision:
     """Write one decision into the stage's records (``record``'s fields); the record in force for
-    its subject afterwards. Raises ``DecisionRefused`` as ``record`` does, and writes nothing."""
+    its subject afterwards. A researcher's record no answer of theirs allows is written as the
+    agent's, with the refusal in its reason (``record_downgrading``). Raises ``DecisionRefused``
+    as ``record`` does for any other refusal, and writes nothing."""
     with ws.exclusive():  # read, add, write back: two writers at once never drop each other's
         held = of_workspace(ws, upstream)
-        found, current = record(held, **fields)
+        found, current = record_downgrading(held, **fields)
         if found != held or ws.get(OBJECT) is None:
             ws.put(OBJECT, [r.model_dump(mode="json") for r in found], Actor.code)
         return current

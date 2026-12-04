@@ -63,8 +63,9 @@ class Held:
     answers: dict[str, str] = field(default_factory=dict)
 
 
-def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code) -> None:
-    ws.put(name, json.loads(json.dumps(value, default=str)), actor)
+def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code, **given: Any) -> None:
+    """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
+    ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
 
 
 def _as_stored(ws: Workspace, value: Any) -> Any:
@@ -97,6 +98,12 @@ def _search_shown(ws: Workspace, record: Any) -> Any:
     }
 
 
+def _investigation_shown(ws: Workspace) -> dict[str, Any]:
+    from logos_execution import investigation  # noqa: PLC0415  # it imports this module
+
+    return investigation.view(ws)
+
+
 #: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
 #: repair task and for the reviewers. An object that has no entry cannot be read. Each holds
 #: aggregates, receipts and the words of code, never a data row, so most are shown as stored.
@@ -124,6 +131,7 @@ AGENT_VIEWS = {
             "replication",
             "replicator",
             "ledger",
+            "research_ledger",
             "candidates",
             "post_hoc",
             "rival_tests",
@@ -147,7 +155,52 @@ AGENT_VIEWS = {
     ),
     "run_record": _run_record_shown,
     "search": _search_shown,
+    # computed from the tree and the plan as they stand; the stored value is not read
+    "investigation": lambda ws, _stored: _investigation_shown(ws),
 }
+
+#: What the independent rewrite of an analysis reads of the locked plan: the claim and its estimand,
+#: the direction and metric the decision rule reads, and these fields of the main program. Nothing
+#: of a first analysis (its code, its notes, its estimate) and no result is in it.
+_SPEC_PROGRAM = (
+    "outcome",
+    "exposure",
+    "reference_level",
+    "event_level",
+    "covariates",
+    "population",
+    "transforms",
+    "drop_rows",
+    "missing_codes",
+    "complete_on",
+    "family",
+    "method",
+    "metric",
+)
+_SPEC_COLUMN = ("column", "label", "type", "measure", "missing_values", "values")
+
+
+def specification_of(ws: Workspace, hid: str) -> dict[str, Any]:
+    """The one view of the second agent of the confirmatory computation of ``hid``: the locked
+    analysis as specified and the dictionary of the dataset (the columns, never a row or a
+    count)."""
+    hypothesis = hypothesis_of(plan_of(ws), hid)
+    if hypothesis is None:
+        raise KeyError(hid)
+    program = hypothesis.get("program") or {}
+    rule = hypothesis.get("decision_rule") or {}
+    return {
+        "hypothesis_id": hid,
+        "statement": hypothesis.get("statement"),
+        "claim_type": hypothesis.get("claim_type"),
+        "estimand": hypothesis.get("estimand") or {},
+        "direction": rule.get("direction"),
+        "metric": rule.get("metric"),
+        "program": {k: program[k] for k in _SPEC_PROGRAM if program.get(k) not in (None, [], "")},
+        "dictionary": [
+            {k: row[k] for k in _SPEC_COLUMN if k in row} for row in snapshot_of(ws).dictionary
+        ],
+    }
 
 
 def now() -> str:
@@ -165,6 +218,19 @@ def listing(ws: Workspace, name: str) -> list[Any]:
 def limits_of(ws: Workspace) -> ExecutionSettings:
     """The settings the prelude copied; a missing one has its default."""
     return ExecutionSettings.model_validate(ws.get("limits") or {})
+
+
+def upstream_of(ctx: Any, schema: str) -> dict[str, Any] | None:
+    """An optional input of the run as JSON: the object the Platform sent under ``schema``, or None
+    when it sent none or the file does not read."""
+    file = ctx.input(schema) if hasattr(ctx, "input") else None
+    if file is None:
+        return None
+    try:
+        found = json.loads(file.path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
 
 
 def snapshot_of(ws: Workspace) -> DatasetSnapshot:
@@ -192,8 +258,8 @@ def sealed(ws: Workspace) -> bool:
 
 def all_rows_chosen(ws: Workspace) -> bool:
     """Whether the locked plan records the researcher's choice of every row with no confirmation
-    part for every hypothesis: the Platform then holds no confirmatory seal, and the results open
-    without a question."""
+    part for every hypothesis: the Platform then holds no confirmatory seal, and code calls the
+    unseal itself (the tool still asks the researcher first)."""
     hypotheses = AnalysisPlan.model_validate(ws.get("plan")).hypotheses
     return bool(hypotheses) and all(
         (h.get("split_choice") or {}).get("kind") == SplitKind.exploratory_all for h in hypotheses

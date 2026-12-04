@@ -51,6 +51,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from ..answering import under_answer
 from ..context import OTHER_OPTION, Answer, AskOption, OptionFact
 from ..redact import scrub
 from .contract import Workspace, current_unit
@@ -83,6 +84,12 @@ class Ask:
     #: The researcher is not shown the suggestion, so the answer does not lean on it: the option
     #: that is applied when no one answers still has to be one of the options.
     sealed: bool = False
+    #: An open question: it may offer one option of its own, the typed answer being the main one.
+    open: bool = False
+    #: The agent wrote the words in the run's language: no model rewrites them for the gate.
+    as_written: bool = False
+    #: A stable name for what the question decides (``Gate.action``); empty when it has none.
+    action: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,7 +129,7 @@ def _header(ask: Ask) -> str | None:
 
 def _count(ask: Ask) -> str | None:
     n = len(ask.options)
-    if OPTIONS_MIN <= n <= OPTIONS_MAX:
+    if (1 if ask.open else OPTIONS_MIN) <= n <= OPTIONS_MAX:
         return None
     return f"the question has {n} options of its own, not {OPTIONS_MIN} to {OPTIONS_MAX}"
 
@@ -404,7 +411,7 @@ class Questions:
         same_choice = [o.id for o in worded.options] == [o.id for o in ask.options]
         if not same_choice or worded.recommended != ask.recommended or problems(worded):
             return ask, False
-        return replace(worded, header=worded.header or ask.header), True
+        return replace(worded, header=worded.header or ask.header, action=ask.action), True
 
     async def _answer(self, question: Question, shown: Ask, why: str) -> Answer:
         """Put ``shown`` at the gate and give the answer to ``question.on_answer``."""
@@ -415,15 +422,18 @@ class Questions:
             shown.why or why or WHY,
             counted=question.counted,
             header=shown.header,
+            **({"action": shown.action} if shown.action else {}),
             **({"sealed": True} if shown.sealed else {}),
+            **({"as_written": True} if shown.as_written else {}),
         )
         token = current_unit.set(f"question:{question.key}")
         try:
             async with self.writing(question.feeds):
-                if inspect.iscoroutinefunction(question.on_answer):
-                    await question.on_answer(self._ws, answer)
-                else:
-                    await asyncio.to_thread(question.on_answer, self._ws, answer)
+                with under_answer(answer.ref(f"question:{question.key}")):
+                    if inspect.iscoroutinefunction(question.on_answer):
+                        await question.on_answer(self._ws, answer)
+                    else:
+                        await asyncio.to_thread(question.on_answer, self._ws, answer)
         finally:
             current_unit.reset(token)
         return answer
@@ -571,9 +581,12 @@ def ask_question(ctx: Any, question: Question) -> Answer:
         ask.why or WHY,
         counted=question.counted,
         header=ask.header,
+        **({"action": ask.action} if ask.action else {}),
         **({"sealed": True} if ask.sealed else {}),
+        **({"as_written": True} if ask.as_written else {}),
     )
-    question.on_answer(ws, answer)
+    with under_answer(answer.ref(f"question:{question.key}")):
+        question.on_answer(ws, answer)
     return answer
 
 
@@ -598,7 +611,7 @@ def decided_line(ask: Ask, why: str) -> str:
     """One plain sentence for a stage review, built from its parts: what the agent took, why it
     matters for the conclusion, and how to change it. No id or code is shown."""
     taken = next((o for o in ask.options if o.id == ask.recommended), ask.options[0])
-    what = f"{DECIDED_TOPIC}{ask.header or 'this step'}{DECIDED_TOOK}{taken.label}\""
+    what = f'{DECIDED_TOPIC}{ask.header or "this step"}{DECIDED_TOOK}{taken.label}"'
     if taken.description:
         what += f" ({taken.description})"
     reason = why.strip() if why.strip().endswith((".", "!", "?")) else f"{why.strip()}."
@@ -629,7 +642,8 @@ async def ask_or_decide(
     taken = next(o for o in ask.options if o.id == ask.recommended)
     reason = ask.why or why or WHY
     ctx.assume(ask.text, [o.label for o in ask.options], taken.label, reason)
-    answer = Answer(option_id=taken.id, label=taken.label, text="", by="agent")
+    # the recommendation is code's, taken as it stands: nobody weighed it, so it is not the agent's
+    answer = Answer(option_id=taken.id, label=taken.label, text="", by="code")
     queue = current_questions()
     token = current_unit.set(f"question:{question.key}")
     try:

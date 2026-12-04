@@ -7,6 +7,8 @@ step used, or a column whose bounds the caller declared."""
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -42,6 +44,16 @@ def expected_zero_share(values: np.ndarray) -> float | None:
     levels, sizes = np.unique(values[values > 0].astype(np.int64), return_counts=True)
     if len(levels) < 2:
         return None
+    return _zero_truncated_zero_share(levels.tobytes(), sizes.tobytes())
+
+
+@lru_cache(maxsize=512)
+def _zero_truncated_zero_share(level_bytes: bytes, size_bytes: bytes) -> float:
+    """The fit of ``expected_zero_share`` for one histogram of the values above zero. The fit reads
+    nothing but the histogram, and a screening that runs again on the same column fits the same
+    one, so the result is kept."""
+    levels = np.frombuffer(level_bytes, dtype=np.int64)
+    sizes = np.frombuffer(size_bytes, dtype=np.int64)
 
     def zero(theta: np.ndarray) -> float:
         mu, size = np.exp(theta)
@@ -125,21 +137,26 @@ def floor_ceiling(table: Table) -> list[Found]:
     2007, J Clin Epidemiol, after McHorney and Tarlov 1995); an observed end only stands in for
     that score. A zero already reported as zero inflation is not reported again.
 
-    An outcome is reported at each end it holds and at a zero inside its range whatever its share
-    and number of levels: a few rows at an end of the outcome change what it can show."""
+    An outcome with more than two distinct values is reported at each end it holds and at a zero
+    inside its range whatever its share and number of levels: a few rows at an end of the outcome
+    change what it can show. The end must be a pile: a declared bound, or an observed end that
+    more than one row holds, because the one row at the lowest value of a continuous column is
+    no floor. A column of two values or fewer is never read: it is two groups."""
     a = table.args
     found: list[Found] = []
     for column in table.numeric:
         values = _filled(table, column)
         outcome = column in a.outcomes
-        if not outcome and len(np.unique(values)) < a.floor_ceiling_min_levels:
-            continue
+        levels = len(np.unique(values))
+        if levels <= 2 or (not outcome and levels < a.floor_ceiling_min_levels):
+            continue  # two values are two groups: a share at an end says nothing of a scale
         low, high = a.bounds.get(column, (float(values.min()), float(values.max())))
         for name, end in (("floor_share", low), ("ceiling_share", high)):
             if name == "floor_share" and end == 0 and table.shapes.get(column) == ZERO_INFLATED:
                 continue
             at = int((values == end).sum())
-            if at / len(values) >= a.floor_ceiling_share or (outcome and at > 0):
+            piled = at > 1 or (at > 0 and column in a.bounds)
+            if at / len(values) >= a.floor_ceiling_share or (outcome and piled):
                 counts = {"n_rows": len(values), "n_at_end": at}
                 found.append(
                     Hit(

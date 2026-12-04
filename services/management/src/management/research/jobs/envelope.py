@@ -21,20 +21,28 @@ from logos_contract import (
     UnsealResult,
     result_sha256,
 )
+from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import HANDOFF_SCHEMAS, Lock
+from logos_contract.jobs import BundleAsk, input_digest
 from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.research import partitions
+from management.research.case import load
 from management.research.jobs.envelope_models import EnvelopeEntryRow, EnvelopeUnseal
 from management.research.jobs.models import RunnerJob
-from management.research.models import ResearchRun, StageRun
-from management.research.seal import latest_artifact, plan_explores
+from management.research.models import ResearchRun, StageDecision, StageRun
+from management.research.seal import latest_artifact, plan_explores, run_split_digest
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 LOCK_SCHEMA = HANDOFF_SCHEMAS[Lock]
 DESIGN_ENGINE_KEY = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 #: The entry id of a confirm bundle's result is this plus the entry id of its commit.
 CONFIRM_PREFIX = "confirm:"
+#: The option of the execution stage's unseal question that opens the results.
+APPROVE_OPTION = "approve"
+#: What the gate that asks to open the results names as the decision it makes.
+UNSEAL_ACTION = CATALOGUE["execution.unseal"].name
 
 
 def _utc(moment: datetime) -> datetime:
@@ -182,9 +190,18 @@ async def post_entry(db, app_state, run: ResearchRun, body: EnvelopeEntry) -> En
     return EnvelopeReceipt(entry_id=row.entry_id, received_at=_text(row.received_at))
 
 
-async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[EnvelopeEntryRow]:
-    """The commit entries of the run for this code, oldest first, whose lock is still the run's
-    current lock."""
+async def _commits(
+    db,
+    app_state,
+    run: ResearchRun,
+    code_sha256: str,
+    input_sha256: str | None = None,
+    *,
+    any_input: bool = False,
+) -> list[EnvelopeEntryRow]:
+    """The commit entries of the run for this code and the input it is handed, oldest first, whose
+    lock is still the run's current lock. A commit that names no input is for the stored columns,
+    which is the input of a bundle with no input specification (``input_sha256`` None)."""
     rows = list(
         await db.scalars(
             select(EnvelopeEntryRow)
@@ -196,6 +213,8 @@ async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[En
     for row in rows:
         if row.result.get("code_sha256") != code_sha256:
             continue
+        if not any_input and row.result.get("input_sha256") != input_sha256:
+            continue
         try:
             await _check_lock(db, app_state, run, row.lock_id, row.spec_hash)
         except APIError:
@@ -204,8 +223,11 @@ async def _commits(db, app_state, run: ResearchRun, code_sha256: str) -> list[En
     return found
 
 
-async def _confirm_jobs(db, run: ResearchRun, commit_sha256: str) -> int:
-    """How many confirm bundles the run asked for under this commit, finished or not."""
+async def _confirm_jobs(
+    db, run: ResearchRun, commit_sha256: str, input_sha256: str | None = None
+) -> int:
+    """How many confirm bundles the run asked for under this commit (this code with this input),
+    finished or not."""
     jobs = await db.scalars(
         select(RunnerJob.request)
         .join(StageRun, StageRun.id == RunnerJob.stage_run_id)
@@ -216,15 +238,26 @@ async def _confirm_jobs(db, run: ResearchRun, commit_sha256: str) -> int:
         for request in jobs
         if (request.get("bundle") or {}).get("purpose") == "confirm"
         and request["bundle"].get("commit_sha256") == commit_sha256
+        and input_digest(BundleAsk.model_validate(request["bundle"])) == input_sha256
     )
 
 
-async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
+async def commit_for_confirm(
+    db, app_state, run: ResearchRun, code: str, input_sha256: str | None = None
+) -> str:
     """The SHA-256 a confirm bundle of ``code`` may run under: a commit entry of the run's
-    current lock holds it, no confirm was asked for it yet, and the lock is not unsealed. A
-    confirm reads the confirmation rows once per commit and never unseals."""
+    current lock holds it with the input the bundle is handed (``input_digest``), no confirm was
+    asked for it yet, and the lock is not unsealed. A confirm reads the confirmation rows once per
+    commit and never unseals."""
     code_sha256 = hashlib.sha256(code.encode("utf-8")).hexdigest()
-    commits = await _commits(db, app_state, run, code_sha256)
+    commits = await _commits(db, app_state, run, code_sha256, input_sha256)
+    if not commits and await _commits(db, app_state, run, code_sha256, any_input=True):
+        raise APIError(
+            409,
+            "INPUT_MISMATCH",
+            "A commit of this run's current lock names this code with another input "
+            "specification. Send the code with the input the commit names.",
+        )
     if not commits:
         raise APIError(
             409,
@@ -238,12 +271,21 @@ async def commit_for_confirm(db, app_state, run: ResearchRun, code: str) -> str:
             "ENVELOPE_CLOSED",
             "The results of this lock were already unsealed. A confirm bundle runs before it.",
         )
-    if await _confirm_jobs(db, run, code_sha256) >= len(commits):
+    if await _confirm_jobs(db, run, code_sha256, input_sha256) >= len(commits):
         raise APIError(
             409,
             "CONFIRM_SPENT",
             "A confirm bundle was already asked for this commit. A commit is confirmed once.",
         )
+    # the partition ledger spans runs: rows another run opened after this lock was sealed confirm
+    # nothing, whatever the commit says
+    dataset = load(run).dataset
+    if dataset is not None and (
+        spent := await partitions.spent_part(
+            db, run, snapshot_sha256=dataset.snapshot_sha256, own=True
+        )
+    ):
+        raise spent.error()
     return code_sha256
 
 
@@ -283,7 +325,13 @@ async def hold_confirm(db, app_state, job: RunnerJob, result: JobResult) -> Enve
     stage = await db.get(StageRun, job.stage_run_id)
     run = await lock_run(db, stage)
     code_sha256 = job.request["bundle"]["commit_sha256"]
-    commits = await _commits(db, app_state, run, code_sha256)
+    commits = await _commits(
+        db,
+        app_state,
+        run,
+        code_sha256,
+        input_digest(BundleAsk.model_validate(job.request["bundle"])),
+    )
     held = set(
         await db.scalars(
             select(EnvelopeEntryRow.entry_id).where(
@@ -324,7 +372,47 @@ def _released(unseal: EnvelopeUnseal, rows: list[EnvelopeEntryRow]) -> UnsealRes
     )
 
 
-async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> UnsealResult:
+async def _check_approval(db, stage: StageRun, body: UnsealRequest) -> None:
+    """The unseal is the researcher's act (S4): it needs the unseal question gate of this stage
+    run (the gate that names ``execution.unseal`` as what it decides) that a signed-in person
+    answered with the approving option. An approval of another gate, or an automatic one, is
+    never taken."""
+    decision = None
+    if body.approved_by == "user" and body.approval_gate_id:
+        decision = await db.scalar(
+            select(StageDecision).where(
+                StageDecision.stage_run_id == stage.id,
+                StageDecision.gate_id == body.approval_gate_id,
+                StageDecision.actor == "user",
+                StageDecision.decided_by_user_id.is_not(None),
+            )
+        )
+    if (
+        decision is None
+        or decision.payload.get("gate_action") != UNSEAL_ACTION
+        or decision.payload.get("option_id") != APPROVE_OPTION
+    ):
+        raise APIError(
+            409,
+            "UNSEAL_NOT_APPROVED",
+            "The results are opened only after the researcher approves it. Ask the researcher, "
+            "then send the unseal with the gate they answered.",
+        )
+    # the approval covers the lock and the results the researcher was shown, no others
+    if decision.payload.get("shown_lock_id") != body.lock_id or decision.payload.get(
+        "shown_entry_ids"
+    ) != sorted(set(body.entry_ids)):
+        raise APIError(
+            409,
+            "UNSEAL_NOT_APPROVED",
+            "The researcher approved a different set of results than this unseal opens. Ask "
+            "again with the lock and the results to be released, then send the new gate.",
+        )
+
+
+async def unseal(
+    db, app_state, run: ResearchRun, body: UnsealRequest, stage: StageRun
+) -> UnsealResult:
     await _check_lock(db, app_state, run, body.lock_id, body.spec_hash)
     rows = await _rows(db, run, body.lock_id)
     done = await _unsealed(db, run, body.lock_id)
@@ -358,6 +446,7 @@ async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> Unseal
             "The envelope has no confirmatory result. Post the confirmatory results, "
             "then ask again.",
         )
+    await _check_approval(db, stage, body)
     last = max(_utc(row.received_at) for row in confirmatory)
     now = datetime.now(UTC)
     if now <= last:
@@ -375,4 +464,14 @@ async def unseal(db, app_state, run: ResearchRun, body: UnsealRequest) -> Unseal
     )
     db.add(record)
     await db.flush()
+    # the confirmation rows are no longer unseen: later locks see it in the partition ledger
+    if (dataset := load(run).dataset) is not None:
+        await partitions.append(
+            db,
+            run,
+            part=partitions.CONFIRMATION,
+            state="unsealed",
+            snapshot_sha256=dataset.snapshot_sha256,
+            rows=await run_split_digest(db, app_state, run) or partitions.UNKNOWN_ROWS,
+        )
     return _released(record, rows)

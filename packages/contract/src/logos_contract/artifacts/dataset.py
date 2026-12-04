@@ -16,6 +16,8 @@ from typing import Literal
 from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel
+from logos_contract.disclosure import DEFAULT_MIN_CELL
+from logos_contract.handoff_dataset import WorkingOutcome
 
 DATASET_DATA_CARD = "dataset.data_card/v1"
 DATASET_BRIEF = "dataset.brief/v2"
@@ -76,6 +78,15 @@ class Summary(ContractModel):
     n_valid: int | None = Field(ge=0)
     n_missing: int | None = Field(ge=0)  # system-missing (empty) plus user-missing codes
     n_distinct: int | None = Field(default=None, ge=0)
+    # Cells equal to 0 in a numeric column, None for another column or when withheld as small
+    # (the count, or the rows left of ``n_zero_of``). Whether a 0 is a value or stands for a
+    # measure nobody took is a reading, not a count. On a published card it is counted over the
+    # exploration rows of the run's split, and ``n_zero_of`` is the filled cells of those rows.
+    n_zero: int | None = Field(default=None, ge=0)
+    n_zero_of: int | None = Field(default=None, ge=0)
+    # Where the statistics of a numeric column were read: "exploration rows" once the run's rows
+    # are split, otherwise they are None. The file's own statistics hold the confirmation rows.
+    statistics_scope: str | None = None
     mean: float | None = None
     sd: float | None = None
     min: float | None = None
@@ -156,6 +167,9 @@ class Split(ContractModel):
 
     method: Literal["random_rows", "by_unit"] = "random_rows"
     unit_column: str | None = None  # the column of the units; set when the method is by_unit
+    # the rule that drew rows of a copy together: "identity" (exact duplicates only); a split that
+    # names none was drawn with "pattern" (a shared pattern of covariates) and is rebuilt that way
+    copy_rule: Literal["identity", "pattern"] | None = None
     seed: int
     exploration_fraction: float = Field(ge=0, lt=1)  # 0 when the run keeps no exploration rows
     n_exploration: int = Field(ge=0)
@@ -203,7 +217,9 @@ class DataCard(_Open):
     unit_source: AttributeSource | None = None
     n_rows: int = Field(ge=0)
     n_columns: int = Field(ge=1)
-    min_cell: int = Field(default=5, ge=1)  # categories with fewer rows show no count
+    min_cell: int = Field(
+        default=DEFAULT_MIN_CELL, ge=1
+    )  # categories with fewer rows show no count
     source: DataSource
     variables: list[Variable] = Field(min_length=1)
     access: list[AccessRecord] = Field(default_factory=list)
@@ -287,6 +303,10 @@ class DatasetBrief(_Open):
     questions: list[Question] = Field(default_factory=list)
     chosen: Chosen | None = None
     domains: list[str] = Field(default_factory=list)
+    #: The outcome an open case explored while its question was still open, if it named one.
+    working_outcome: WorkingOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _chosen_question_exists(self) -> "DatasetBrief":

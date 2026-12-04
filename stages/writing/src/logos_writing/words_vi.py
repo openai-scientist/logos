@@ -21,6 +21,7 @@ add_words(
         w.LOCK_REFUSE: (
             "Để gửi trả, hãy viết một bình luận: giai đoạn quay lại bước axis cùng bình luận đó."
         ),
+        w.READINESS_HEAD: "Gói kết quả còn thiếu những gì để viết bài:",
         w.LOCK_NO_SEND_BACK: (
             "Không còn lượt gửi trả nào cho các kết luận. Bình luận lúc này không đổi các kết "
             "luận: nó được giữ là một phát hiện còn mở của bạn, liệt kê ở đây và khi ký. Duyệt để "

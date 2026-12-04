@@ -21,6 +21,7 @@ from logos_dataset.workspace import (
     dictionary_of,
     limits_of,
     variable_shown,
+    with_exploration_statistics,
 )
 
 _SHOWN_VALUES = 5  # values named in a refusal of a rule marked file
@@ -43,7 +44,6 @@ _CODE_FINDINGS = (
     "possible_pii",
     "duplicate_rows",
     "duplicate_keys",
-    "order_candidate",
     "structured_missingness",
     "text_variants",
     "token_as_missing",
@@ -167,7 +167,9 @@ def _range_refusal(found: dict[str, Any], low: float | None, high: float | None)
     return None
 
 
-def _label_refusal(found: dict[str, Any], levels: list[Any] | None, min_cell: int) -> str | None:
+def _label_refusal(
+    found: dict[str, Any], levels: list[Any] | None, min_cell: int, shown: dict[str, Any]
+) -> str | None:
     """Why the levels of a codebook rule are not values of the column: a level is the label of a
     value and no value itself, or the card lists every value and the rule names none of them. A
     codebook may rule out most of a column, but only by naming values the file can hold."""
@@ -183,7 +185,7 @@ def _label_refusal(found: dict[str, Any], levels: list[Any] | None, min_cell: in
     if ((allowed & labels) - spelled) or (listed_all and not allowed & spelled):
         return (
             f"these levels are not values of {found['name']}; the file holds "
-            f"{_held_levels(found, min_cell)}: list the values as the file spells them, not "
+            f"{_held_levels(shown, min_cell)}: list the values as the file spells them, not "
             "their labels"
         )
     return None
@@ -234,9 +236,10 @@ def rule_refusal(
             "covers nothing and is not kept; a categorical column takes levels"
         )
     min_cell = limits_of(ws).min_cell
+    shown = with_exploration_statistics(ws, found)  # the rows a model reads are the exploration's
     if source == "codebook":
-        return _label_refusal(found, levels, min_cell)
-    if reason := _range_refusal(found, low, high):
+        return _label_refusal(found, levels, min_cell, shown)
+    if reason := _range_refusal(with_exploration_statistics(ws, found), low, high):
         return reason
     if not levels:
         return None
@@ -256,7 +259,7 @@ def rule_refusal(
     if lost * 2 > sum(x.get("count") or 0 for x in listed):
         return (
             f"these levels leave out most rows of {column}, so most of its values would be "
-            f"reported as breaking the rule; the file holds {_held_levels(found, min_cell)}: list "
+            f"reported as breaking the rule; the file holds {_held_levels(shown, min_cell)}: list "
             "the values the column holds, as the file spells them, or give no levels"
         )
     spelled = {level_text(x["value"]) for x in found.get("values") or []} | {
@@ -266,7 +269,7 @@ def rule_refusal(
     if absent and listed and len(listed) == len(held):
         return (
             f"{column} holds no value {', '.join(absent[:_SHOWN_VALUES])}; the file holds "
-            f"{_held_levels(found, min_cell)}: list the values as the file spells them"
+            f"{_held_levels(shown, min_cell)}: list the values as the file spells them"
         )
     return None
 

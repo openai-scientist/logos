@@ -7,7 +7,7 @@ import pytest
 from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 
 from management.datasets.models import Dataset, DatasetVersion
-from management.identity.models import DEFAULT_TENANT_ID
+from management.identity.models import DEFAULT_TENANT_ID, User
 from management.infra.file_store import put_json
 from management.projects.models import Project
 from management.research.jobs.prior_confirmations import (
@@ -29,7 +29,7 @@ CONFIRMED = {
 }
 
 
-async def version_of(db, run, sha: str = FILE_SHA) -> DatasetVersion:
+async def version_of(db, run, sha: str = FILE_SHA, content: str | None = None) -> DatasetVersion:
     dataset = Dataset(
         project_id=run.project_id, name=f"d-{uuid4()}", created_by_user_id=run.created_by_user_id
     )
@@ -42,6 +42,7 @@ async def version_of(db, run, sha: str = FILE_SHA) -> DatasetVersion:
         original_filename="d.csv",
         size_bytes=1,
         sha256=sha,
+        content_sha256=content,
         row_count=1,
         column_names=["a"],
         source_type="upload",
@@ -52,11 +53,13 @@ async def version_of(db, run, sha: str = FILE_SHA) -> DatasetVersion:
     return version
 
 
-async def run_with_snapshot(harness, db, source, *, project_id=None) -> ResearchRun:
+async def run_with_snapshot(
+    harness, db, source, *, project_id=None, owner=None, sha=FILE_SHA, content=None
+) -> ResearchRun:
     """A completed run with an accepted dataset stage whose snapshot holds one confirmation."""
     run = ResearchRun(
         project_id=project_id or source.project_id,
-        created_by_user_id=source.created_by_user_id,
+        created_by_user_id=owner or source.created_by_user_id,
         research_case=source.research_case,
         status="completed",
         pipeline_key="default",
@@ -64,7 +67,7 @@ async def run_with_snapshot(harness, db, source, *, project_id=None) -> Research
     )
     db.add(run)
     await db.flush()
-    run.dataset_version_id = (await version_of(db, run)).id
+    run.dataset_version_id = (await version_of(db, run, sha, content)).id
     stage = StageRun(
         research_run_id=run.id,
         stage_key=DATASET_ENGINE_KEY,
@@ -102,10 +105,27 @@ async def world(tmp_path):
 
 async def test_a_run_on_the_same_file_of_the_project_gets_the_earlier_confirmations(world):
     harness, db, current, _ = world
-    await run_with_snapshot(harness, db, current)
+    earlier = await run_with_snapshot(harness, db, current)
     current.dataset_version_id = (await version_of(db, current)).id
     await db.flush()
-    assert await prior_confirmations(db, harness.app.state, current) == [CONFIRMED]
+    assert await prior_confirmations(db, harness.app.state, current) == [
+        {**CONFIRMED, "from_run_id": str(earlier.id)}
+    ]
+
+
+async def test_the_same_data_saved_again_matches_and_another_researchers_answers_do_not(world):
+    harness, db, current, _ = world
+    stranger = User(email=f"s-{uuid4()}@example.com", email_normalized=f"s-{uuid4()}@example.com")
+    db.add(stranger)
+    await db.flush()
+    content = "c" * 64
+    mine = await run_with_snapshot(harness, db, current, sha="a" * 64, content=content)
+    await run_with_snapshot(harness, db, current, owner=stranger.id, sha="b" * 64, content=content)
+    current.dataset_version_id = (await version_of(db, current, "d" * 64, content)).id
+    await db.flush()
+    assert await prior_confirmations(db, harness.app.state, current) == [
+        {**CONFIRMED, "sha256": "d" * 64, "from_run_id": str(mine.id)}
+    ]
 
 
 async def test_a_run_of_another_project_on_the_same_file_gets_none(world):

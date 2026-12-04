@@ -1,7 +1,4 @@
-from logos_tables.quality import (
-    names_small,
-    suppress_together,
-)
+from logos_tables.quality import names_small, suppress_together
 
 
 def test_one_side_of_a_check_is_withheld_with_the_other_so_subtraction_gives_nothing():

@@ -8,6 +8,7 @@ researcher's recorded reply (``tools.timing``) settles the order."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from itertools import combinations, product
 from typing import Any, NamedTuple
 
@@ -31,6 +32,7 @@ from logos_experiment_design.families import ADJUSTING, measures
 from logos_experiment_design.workspace import (
     TIMING,
     dataset_timeline,
+    dated_before,
     hypotheses_of,
     hypothesis_of,
     mapping,
@@ -136,16 +138,26 @@ REOPEN = (
 
 
 def _given(ws: Workspace, hid: str, name: str) -> bool:
-    """Whether the published timeline confirms ``name`` on either side of the exposure of ``hid``,
-    so it needs no asking; or the researcher confirmed its tier in an earlier stage of this run
-    (``_owner_confirmed``); or the researcher's role for the column implies its order
-    (a common cause of the pair came before the exposure, ``ledger.imply_orders``). A researcher's
-    answer to the timing question is no part of this: it is what asking produced."""
+    """Whether some ground already places ``name`` relative to the exposure of ``hid``.
+
+    That ground can be the published timeline, an independently checked passage, or the
+    researcher's earlier tier or causal role. Answers given at this stage's timing question
+    are tracked separately.
+    """
     held = ledger.records(ws)
     if ledger.implied_time(held, name) is not None or _owner_confirmed(held, name):
         return True
-    timeline = dataset_timeline(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    document = grounded_time(held, name)
+    if (
+        document is not None
+        and document.status == "standing"
+        and document.value in (BEFORE, AFTER)
+        and exposure
+        and set(exposure).issubset(exposures_for(ws, name))
+    ):
+        return True
+    timeline = dataset_timeline(ws)
     return bool(exposure) and all(
         timeline.precedes(name, e) or timeline.precedes(e, name) for e in exposure
     )
@@ -158,8 +170,7 @@ _EARLIER_STAGES = ("dataset", "hypothesis")
 
 def _owner_confirmed(held: list[Decision], name: str) -> bool:
     """Whether the order in force of ``name`` is a tier the researcher confirmed in an earlier
-    stage of this run. Only the researcher's word counts: an agent's order, standing on a passage
-    or not, is still asked. This stage's own answers are the timing question's (it is asked once),
+    stage of this run. This stage's own answers are the timing question's (it is asked once),
     and an answer of the researcher in an earlier stage is theirs whether the Platform handed it
     on as carried from this run or from an earlier one: asking the same column again is what the
     researcher already answered upstream. A "cannot tell" places nothing, so it gives no column
@@ -282,13 +293,16 @@ def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
     column to both ends, or the role is contested or cannot tell) or by the ground the exploration
     rows give it (``premises``), each with the p value of its relation with the exposure, which
     ranks the question and is shown as evidence (1.0 when no screen tested it). A p value picks no
-    column."""
+    column. A column the main program adjusts for on an order only an agent proposed, with no
+    ground a reader can see, is open too: the adjustment rests on that order, so the answer
+    under each order is locked beside it, whatever role the agent gave the column."""
     seen = p_values(ws, hid)
     entered = premises.entering(ws, hid)
+    proposed = _agent_ordered(ws, hid)
     return {
         n: seen.get(n, 1.0)
         for n in candidates_of(ws, hid)
-        if n in entered or ledger.bears_on_both(ws, hid, n)
+        if n in entered or n in proposed or ledger.bears_on_both(ws, hid, n)
     }
 
 
@@ -309,41 +323,36 @@ def adjusting_family_fits(ws: Workspace, hid: str) -> bool:
     )
 
 
-def unplaced_problems(ws: Workspace) -> list[str]:
-    """A hypothesis whose exposure is related to a column the timeline does not place must use a
-    family that adjusts, even when no covariate makes its family adjust. When no family that
-    adjusts fits its variables the program passes, and the plan says it is not adjusted."""
-    adjusting = {f.value for f in ADJUSTING}
-    found = []
-    for h in hypotheses_of(ws):
-        program = mapping(ws, "programs").get(h["id"])
-        if program is None or program["family"] in adjusting:
-            continue
-        if (columns := impact_of(ws, h["id"])) and adjusting_family_fits(ws, h["id"]):
-            found.append(
-                f"{h['id']}: the family {program['family']} does not adjust, but the exposure is "
-                f"related to {', '.join(columns)}, which the timeline does not place, so the "
-                f"program needs a family that adjusts ({', '.join(sorted(adjusting))})"
-            )
-    return found
+def unadjusted_columns(ws: Workspace, hid: str) -> list[str]:
+    """The columns related to the exposure of ``hid`` that the timeline does not place and that a
+    program whose family does not adjust leaves unadjusted; empty with a family that adjusts."""
+    program = mapping(ws, "programs").get(hid)
+    if program is None or program.get("family") in {f.value for f in ADJUSTING}:
+        return []
+    return list(impact_of(ws, hid))
 
 
 def unadjusted_notes(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the columns related to the exposure that a timeline does not place
-    when the family of ``hid`` does not adjust: no family that adjusts fits its variables, or the
-    check would have refused the program. The estimate is not adjusted for them and the claim stays
-    an association. Empty with a family that adjusts, or without such columns."""
+    when the family of ``hid`` does not adjust. The estimate is not adjusted for them and the claim
+    stays an association. When a family that adjusts fits, the note proposes it: a statistical
+    relation does not say whether a column is a confounder, a mediator or a collider, so the agent
+    or the researcher decides. Empty with a family that adjusts, or without such columns."""
     program = mapping(ws, "programs").get(hid)
-    if program is None:
+    if not (impact := unadjusted_columns(ws, hid)) or program is None:
         return []
-    if program.get("family") in {f.value for f in ADJUSTING}:
-        return []
-    if not (impact := impact_of(ws, hid)):
-        return []
+    proposal = (
+        f" A family that adjusts ({', '.join(sorted(f.value for f in ADJUSTING))}) fits these "
+        "variables and is proposed if the agent or the researcher judges the columns to be "
+        "common causes; the relation alone does not say so."
+        if adjusting_family_fits(ws, hid)
+        else ""
+    )
     return [
         f"The estimate is not adjusted for {', '.join(impact)}: they are related to "
         f"{', '.join(program.get('exposure') or [])}, the timeline does not place them, and the "
         f"family {program.get('family')} does not adjust, so the claim stays an association."
+        + proposal
     ]
 
 
@@ -418,7 +427,7 @@ def unsettled(ws: Workspace, hid: str) -> list[str]:
         return []
     impact, done = impact_of(ws, hid), settled(ws, hid)
     if ws.get(KEY) is None:
-        entered = premises.entering(ws, hid)
+        entered = {*premises.entering(ws, hid), *_agent_ordered(ws, hid)}
         impact = {n: p for n, p in impact.items() if n in entered}
     return sorted((n for n in impact if n not in done), key=lambda n: (impact[n], n))
 
@@ -464,6 +473,18 @@ def open_orders(ws: Workspace) -> list[Ranked]:
     return sorted(found.values(), key=lambda r: r.column)
 
 
+def cannot_place_orders(ws: Workspace) -> set[str]:
+    """The open orders whose outcome the researcher said they cannot place: each stays open, a
+    stated limit, and is not asked again."""
+    held = ledger.records(ws)
+    return {
+        order_key(exposure, outcome)
+        for h in hypotheses_of(ws)
+        for exposure, outcome in product(h["exposure"], h["outcome"])
+        if answered_cannot_tell(held, outcome)
+    }
+
+
 def ranked_columns(ws: Workspace) -> list[Ranked]:
     """The lines of the question: every open order of an exposure and outcome first, then one entry
     per column with impact on some adjusting hypothesis, lowest p value first. Code computes the
@@ -471,29 +492,57 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
     asked again: it stays open, a stated limit (``cannot_tell``)."""
     found: dict[str, Ranked] = {}
     held = ledger.records(ws)
-    for hid in adjusting_ids(ws):
-        for name, p in impact_of(ws, hid).items():
+    adjusting = adjusting_ids(ws)
+    for hid in adjusting:
+        # a column the plan adjusts for on nobody's confirmed order is asked too, after the ones
+        # the screen ranks: ``1.0`` is no p value, it only puts them last
+        unconfirmed = dict.fromkeys(_agent_ordered(ws, hid), 1.0)
+        for name, p in {**unconfirmed, **impact_of(ws, hid)}.items():
             if answered_cannot_tell(held, name):
                 continue
             old = found.get(name)
             found[name] = Ranked(
                 name, min(p, old.p_value) if old else p, [*(old.hypotheses if old else []), hid]
             )
-    return [*open_orders(ws), *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
+    # a hypothesis whose family does not adjust is asked too when its exposure is related to a
+    # column nobody placed that no adjusting hypothesis asks: the answer may change the family
+    asked = set(found)
+    for h in hypotheses_of(ws):
+        if h["id"] in adjusting:
+            continue
+        for name, p in impact_of(ws, h["id"]).items():
+            if name in asked or answered_cannot_tell(held, name):
+                continue
+            old = found.get(name)
+            held_by = [*(old.hypotheses if old else []), h["id"]]
+            found[name] = Ranked(name, min(p, old.p_value) if old else p, held_by)
+    unplaced = cannot_place_orders(ws)
+    orders = [item for item in open_orders(ws) if item.column not in unplaced]
+    return [*orders, *sorted(found.values(), key=lambda r: (r.p_value, r.column))]
 
 
 def timing_of(ws: Workspace, hid: str) -> tuple[bool, str]:
     """Whether the timing of the planned set of ``hid`` is confirmed, and by whom. It is confirmed
-    when the plan matches the researcher's answer on every column of the wide set that the screen
-    found related to the exposure and the timeline does not place; or when the timeline places
-    every column of a planned set that is not empty. A tier a model proposed confirms nothing."""
+    when the researcher answered every column of the wide set that the screen found related to the
+    exposure and the timeline does not place (a column the plan does not match is named apart by
+    ``plan_differs``, so an answer is never read as not given); or when the timeline places every
+    column of a planned set that is not empty. A tier a model proposed confirms nothing."""
     impact = impact_of(ws, hid)
     if impact:
-        return (True, RESEARCHER) if set(impact) <= settled(ws, hid) else (False, NOT_CONFIRMED)
+        answered = set(words_of(ws, hid))
+        return (True, RESEARCHER) if set(impact) <= answered else (False, NOT_CONFIRMED)
     planned = planned_set(ws, hid)
     if planned and all(_given(ws, hid, name) for name in planned):
         return True, TIMELINE
     return False, NOT_CONFIRMED
+
+
+def plan_differs(ws: Workspace, hid: str) -> list[str]:
+    """The columns related to the exposure of ``hid`` that the researcher answered and that the
+    plan does not match as it stands: a column placed before the exposure that the plan does not
+    adjust for, or one the exposure could have changed that it still adjusts for."""
+    done = settled(ws, hid)
+    return sorted(c for c in impact_of(ws, hid) if c in words_of(ws, hid) and c not in done)
 
 
 def _order_confirmed(ws: Workspace, hypothesis: dict[str, Any]) -> bool:
@@ -759,7 +808,8 @@ def _unmatched_lines(ws: Workspace, hid: str) -> list[dict[str, str]]:
         else:
             reason = (
                 "The agent's diagram or program holds the column on the other side of the answer, "
-                "and code does not move it, so its timing is not confirmed."
+                "and code does not move it, so the plan does not follow the researcher's answer "
+                "for it."
             )
         lines.append(
             {
@@ -789,6 +839,14 @@ def _read_line(
     A column code left out and the plan adjusts for now (the researcher placed it, or the agent
     chose it) is no longer left out, so the line stops naming it."""
     row = {key: value for key, value in line.items() if key not in ("hypotheses", "names")}
+    # the records of the researcher's answers own the timing: a line stored when the question was
+    # asked stops naming a column or an order they have placed since
+    if line["kind"] in KEPT_KINDS and ledger.researcher_tier(ws, line["column"]) is not None:
+        return None
+    if line["kind"] == "order":
+        first, _, second = line["column"].partition(" before ")
+        if timeline_of(ws).precedes(first, second):
+            return None
     if line["kind"] in KEPT_KINDS:
         return {**row, "decision": _kept_words(ws, hid, line["column"], forks)}
     if line["kind"] in LEFT_OUT_KINDS and line.get("names"):
@@ -837,6 +895,8 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
     return {
         "timing_confirmed": confirmed,
         "timing_source": source,
+        # absent when the plan matches every answer, so such a plan keeps its hash
+        **({"timing_plan_differs": differs} if (differs := plan_differs(ws, hid)) else {}),
         **({"timing_carried": carried} if carried else {}),
         # the researcher's word for each column they placed against the exposure, so the next
         # stage reads their answer and not only the dictionary; left out when they gave none
@@ -848,6 +908,9 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
         # the columns the plan adjusts for on the agent's own reason for their order, with the
         # reason: the researcher did not confirm that order
         **({"timing_agent_order": ordered} if (ordered := _agent_ordered(ws, hid)) else {}),
+        # the role of each adjusted column, who gave it, on what ground, and whether its order
+        # with the exposure is confirmed
+        **({"covariate_grounds": roles} if (roles := covariate_grounds(ws, hid)) else {}),
         # each column fixed before the exposure read against the criterion of a common cause,
         # with the method and its limit
         **({"premise_grounds": read} if (read := premises.plan_entry(ws, hid)) else {}),
@@ -857,16 +920,68 @@ def timing_entry(ws: Workspace, hid: str) -> dict[str, Any]:
 
 
 def _agent_ordered(ws: Workspace, hid: str) -> dict[str, str]:
-    """The columns of the planned set whose order with the exposure is the agent's reason alone,
-    from the order in force of each (``ledger.standing_orders``)."""
+    """The columns of the planned set whose order with the exposure nobody confirmed: the agent's
+    reason for each is the one it recorded for the order, else the reason of its role in the set.
+    Read from the records on every call, so a column the researcher places leaves it."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
     timeline = timeline_of(ws)
     exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
-    return {
-        c: why
-        for c, why in ledger.standing_orders(ws, hid).items()
-        if held_in_plan(ws, hid, c)
-        and not any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure)
-    }
+    roles = ((ws.get(state.ADJUSTMENT) or {}).get(hid) or {}).get("roles") or {}
+    held = ledger.records(ws)
+    drawn = (mapping(ws, "dags").get(hid) or {}).get("adjustment_set") or []
+    found = {}
+    for c in dict.fromkeys([*planned_set(ws, hid), *drawn]):
+        if any(timeline.precedes(c, e) or timeline.precedes(e, c) for e in exposure):
+            continue
+        order = in_force(held, COLUMN_TIME, c)
+        said = order.reason if order is not None and order.by == "agent" else ""
+        found[c] = said or (roles.get(c) or {}).get("reason") or ""
+    return found
+
+
+def covariate_grounds(ws: Workspace, hid: str) -> dict[str, dict[str, str]]:
+    """Each column the plan of ``hid`` adjusts for: the role it has, who gave it, the ground, and
+    whether its place before the exposure is confirmed. ``confounder`` stands only for a column
+    with a ground and a confirmed order; the agent's confounder with no confirmed order is a
+    proposed one, and a column that only passed code's timeline default is adjusted for, not a
+    confounder. The ground of a role is a reason somebody gave, never a test of the data."""
+    from logos_experiment_design.workbench import state  # noqa: PLC0415
+
+    exposure = (hypothesis_of(ws, hid) or {}).get("exposure") or []
+    chosen = (ws.get(state.ADJUSTMENT) or {}).get(hid) or {}
+    roles = chosen.get("roles") or {}
+    causes = set(ledger.common_causes_of(ws, hid))
+    named = set(covariates.named_confounders_in_plan(ws, hid))
+    placed = timeline_of(ws)
+    found = {}
+    for c in planned_set(ws, hid):
+        confirmed = dated_before(placed, c, exposure)
+        timing = "confirmed" if confirmed or c in causes else "proposed (timing not confirmed)"
+        if c in causes:
+            row = ("confounder", "researcher", "the researcher called it a common cause")
+        elif (given := roles.get(c)) and given.get("reason"):
+            row = (
+                ledger.role_words(ws, hid, c, given["role"]),
+                chosen.get("by", "agent"),
+                given["reason"],
+            )
+        elif c in named:
+            row = (
+                "confounder" if confirmed else ledger.PROPOSED_CONFOUNDER,
+                "hypothesis stage",
+                "the hypothesis stage named it as a confounder of this hypothesis",
+            )
+        else:
+            row = (
+                "adjusted",
+                "code",
+                "the timeline places it before the exposure"
+                if confirmed
+                else "code's default set holds it; its place before the exposure is not confirmed",
+            )
+        found[c] = dict(zip(("role", "by", "ground"), row, strict=True), timing=timing)
+    return found
 
 
 def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
@@ -888,6 +1003,13 @@ def _researcher_words(ws: Workspace, hid: str) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
-def timing_words(confirmed: bool, source: str) -> str:
-    """The sentence the plan prints for the timing status of one hypothesis."""
-    return CONFIRMED_NOTES[source] if confirmed and source in CONFIRMED_NOTES else UNCONFIRMED_NOTE
+def timing_words(confirmed: bool, source: str, differs: Sequence[str] = ()) -> str:
+    """The sentence the plan prints for the timing status of one hypothesis; ``differs`` are the
+    answered columns the plan does not match."""
+    note = CONFIRMED_NOTES[source] if confirmed and source in CONFIRMED_NOTES else UNCONFIRMED_NOTE
+    if differs:
+        note += (
+            f" The plan does not match the researcher's answer for {', '.join(differs)}, so a "
+            "comparison design holds it the researcher's way."
+        )
+    return note

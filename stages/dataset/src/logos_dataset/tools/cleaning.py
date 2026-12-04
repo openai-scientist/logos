@@ -17,7 +17,14 @@ from logos_contract import TableRecipe
 from logos_contract.actions import ActionGroup, ActionType, Level
 from logos_engine import Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, answered_by, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    answer_ref,
+    answered_by,
+    current_workspace,
+)
 from logos_engine.harness.tool_rules import (
     ToolRule,
     accepted,
@@ -62,11 +69,15 @@ from logos_dataset.tools.common import (
 )
 from logos_dataset.words import close_columns, open_words
 from logos_dataset.workspace import (
+    DOUBTS_ON_VALUES,
+    LEAVE_AS_IS,
     anomalies_of,
     columns_of,
     dictionary_of,
+    is_exploring,
     limits_of,
     put,
+    question_columns,
     roles_of,
     short_list,
 )
@@ -452,7 +463,9 @@ def _propose_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
         runs = ws.get("data_checks")["runs"]
         # A check that reads no row covers nothing, and an unbacked rule that most rows fail is
         # far likelier wrong than the values: neither is kept.
-        dropped = {c.id: found for c in added if (found := _unkept(ws, c, runs[c.id]))}
+        dropped = {
+            c.id: found for c in added if c.id in runs and (found := _unkept(ws, c, runs[c.id]))
+        }
         if dropped:
             added = [c for c in added if c.id not in dropped]
             derived.run_checks(
@@ -462,11 +475,22 @@ def _propose_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
             refused.extend(refused_entry(i, found, notes.get(i)) for i, found in dropped.items())
         min_cell = limits_of(ws).min_cell
         for check in added:
-            run = runs[check.id]
+            run = runs.get(check.id)
+            taken = derived.bounds_from_data(ws, check.model_dump())
             stored.append(
                 {
                     "check_id": check.id,
-                    **shown_run(run, min_cell),
+                    **(shown_run(run, min_cell) if run is not None else {"status": "not_computed"}),
+                    **(
+                        {
+                            "bound_from_data": taken,
+                            "note_bound": "the bound matches an observed extreme. That match "
+                            "alone does not establish a valid range; state the measurement or "
+                            "source that justifies the rule",
+                        }
+                        if taken
+                        else {}
+                    ),
                     **({"note": notes[check.id]} if check.id in notes else {}),
                 }
             )
@@ -622,18 +646,24 @@ def _replace_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
         return observation(found)
     check = _built(entry, call.new_id)
     new = _proposed_entry(ws, check, entry.quote)
-    if after := _unkept(ws, check, derived.trial_runs(ctx, ws, [new])[check.id]):
+    trial = derived.trial_runs(ctx, ws, [new]).get(check.id)
+    if trial is None:
+        return refuse("the check could not run on the current table and split")
+    if after := _unkept(ws, check, trial):
         refused = observation(after)
         return {**refused, "error": f"{note}; {refused['error']}" if note else refused["error"]}
     kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
     steps = len(derived.recipe_steps(ws))
     derived.run_checks(ctx, ws, [*kept, new])
-    run = ws.get("data_checks")["runs"][check.id]
+    run = ws.get("data_checks")["runs"].get(check.id)
+    result = (
+        shown_run(run, limits_of(ws).min_cell) if run is not None else {"status": "not_computed"}
+    )
     left = steps - len(derived.recipe_steps(ws))
     return accepted(
         replaced=args.replaces,
         check_id=check.id,
-        **shown_run(run, limits_of(ws).min_cell),
+        **result,
         **({"note": note} if note else {}),
         **(
             {"withdrawn": f"{left} recipe step(s) that cut by {args.replaces} left the recipe"}
@@ -651,12 +681,15 @@ def _describe_replace(args: ReplaceCheckArgs) -> str:
 
 
 class NoRuleArgs(BaseModel):
-    kind: Literal["no_bound", "no_unit"] = Field(
-        description="no_bound: a numeric covariate has no valid range (a question variable needs "
-        "one and is refused); no_unit: a numeric column has no unit."
+    kind: Literal["no_bound", "no_unit", "leave_as_is"] = Field(
+        description="no_bound: no defensible range is known for an exploratory numeric column "
+        "or a numeric covariate; no_unit: a numeric column has no unit; leave_as_is: a "
+        "suspect_code or extreme_values anomaly of the column (cites) stays in the table as a "
+        "limit, with your reason."
     )
     columns: list[str] = Field(min_length=1, max_length=1)
-    reason: str = Field(description="Why no such rule holds for the data.")
+    reason: str = Field(description="Why no such rule holds for the data, or why it is left.")
+    cites: str | None = Field(None, description="For leave_as_is: the id of the anomaly.")
 
 
 class NoRulesArgs(BaseModel):
@@ -669,7 +702,8 @@ class NoRulesArgs(BaseModel):
 
 
 _NO_RULE_SUMMARY = (
-    "Record that a numeric covariate has no valid range (no_bound) or that a numeric column has "
+    "Record that the available sources do not justify a bound for an exploratory numeric column "
+    "or a numeric covariate (no_bound), or that a numeric column has "
     "no unit (no_unit), with the reason, one entry per column. Send every column of the item in "
     "one call. Each entry is checked on its own: the accepted ones are recorded, each refused one "
     "comes back with its reason. Use an entry only when it makes sense for the data."
@@ -699,13 +733,31 @@ def _no_rule_reason(call: _NoRule) -> str | None:
 def _no_bound_off_question(call: _NoRule) -> str | None:
     if call.args.kind != "no_bound":
         return None
+    if is_exploring(call.ws) and not question_columns(call.ws):
+        return None
     roles = roles_of(call.ws)
     if any(roles.get(c) in ("exposure", "outcome") for c in call.args.columns):
         return "a question variable needs a plausible range; values outside it stay in the table"
     return None
 
 
+def _leave_cites(call: _NoRule) -> str | None:
+    if call.args.kind != LEAVE_AS_IS:
+        return None
+    found = next((a for a in anomalies_of(call.ws) if a["id"] == call.args.cites), None)
+    if found is None or call.args.columns[0] not in found.get("columns", []):
+        return "cite the id of an anomaly of this column"
+    if found["kind"] not in DOUBTS_ON_VALUES:
+        return f"anomaly {call.args.cites} is not a doubt about values: answer it another way"
+    return None
+
+
 NO_RULE_RULES = (
+    ToolRule(
+        "A leave_as_is entry cites a suspect_code or extreme_values anomaly of its column.",
+        _leave_cites,
+        "cite the anomaly",
+    ),
     ToolRule(
         "The column is a column of the dictionary.",
         _no_rule_known,
@@ -717,7 +769,7 @@ NO_RULE_RULES = (
         "write the reason",
     ),
     ToolRule(
-        "A question variable (exposure or outcome) is never recorded as having no valid range.",
+        "A mapped exposure or outcome needs a range; exploratory columns can record no_bound.",
         _no_bound_off_question,
         "propose a range check for it, or record no_unit if that is what is missing",
     ),
@@ -732,7 +784,11 @@ def _no_rule_schema(ws: Workspace) -> dict[str, Any]:
 
 
 def _describe_no_rules(args: NoRulesArgs) -> str:
-    what = {"no_bound": "has no valid range", "no_unit": "has no unit"}
+    what = {
+        "no_bound": "has no valid range",
+        "no_unit": "has no unit",
+        LEAVE_AS_IS: "keeps an anomaly as it is",
+    }
     return "\n".join(
         f"{'+'.join(e.columns)}: {what[e.kind]} ({e.reason.strip()})" for e in args.entries
     )
@@ -752,10 +808,19 @@ def _record_no_rule(ctx: RunContext, raw: Any) -> dict[str, Any]:
         waivers = [
             w
             for w in waivers
-            if not (w["kind"] == entry.kind and set(w["columns"]) == set(entry.columns))
+            if not (
+                w["kind"] == entry.kind
+                and set(w["columns"]) == set(entry.columns)
+                and w.get("cites") == entry.cites
+            )
         ]
         waivers.append(
-            {"kind": entry.kind, "columns": entry.columns, "reason": entry.reason.strip()}
+            {
+                "kind": entry.kind,
+                "columns": entry.columns,
+                "reason": entry.reason.strip(),
+                **({"cites": entry.cites} if entry.cites else {}),
+            }
         )
         stored.append({"recorded": entry.kind, "columns": entry.columns})
     if stored:
@@ -854,11 +919,15 @@ def _share_refusal(ws: Workspace, column: str, what: str, cut: int, filled: int)
     )
 
 
-def _suspect_code_refusal(ws: Workspace, args: StepArgs, value: str) -> str | None:
-    """Why a suspect code cannot be cut: no standing rule the researcher confirmed rules it out, so
-    it is a statistical doubt and the value stays."""
-    backed = derived.rule_backs(ws, args.column, value)
-    return None if backed else no_authority(args.cites, SUSPECT_CODE)
+def _suspect_code_refusal(ws: Workspace, args: StepArgs, cited: dict[str, Any]) -> str | None:
+    """Why a suspect code cannot be cut: no standing rule the researcher confirmed rules it out and
+    the researcher did not say it is a missing value, so it is a statistical doubt and the value
+    stays."""
+    return (
+        None
+        if derived.code_backed(ws, args.column, cited)
+        else no_authority(args.cites, SUSPECT_CODE)
+    )
 
 
 def _missing_code_cut_refusal(
@@ -870,7 +939,7 @@ def _missing_code_cut_refusal(
     a value no cell holds."""
     cited = next(a for a in anomalies_of(ws) if a["id"] == args.cites)
     if cited["kind"] == SUSPECT_CODE:
-        if reason := _suspect_code_refusal(ws, args, str(cited.get("value"))):
+        if reason := _suspect_code_refusal(ws, args, cited):
             return reason
         now, after = _filled_with_step(ctx, ws, step)
         if now is not None and now == after:
@@ -1490,7 +1559,9 @@ def _answer_word(ctx: RunContext, raw: Any) -> dict[str, Any]:
             "finding",
         }
     if args.answer == "missing":
-        close_columns(ws, anomaly, columns, confirmed=True, actor=Actor.user)
+        close_columns(
+            ws, anomaly, columns, confirmed=True, actor=Actor.user, answer_ref=answer_ref()
+        )
         return {"ok": True, "confirmed": True, "columns": columns}
     kept = [
         RecipeStep(kind=KEEP_WORD, column=c, cites=anomaly["id"], codes=[args.word])
@@ -1595,14 +1666,14 @@ def _confirm_rule(ctx: RunContext, raw: Any) -> dict[str, Any]:
             {**r, "confirmed": True} if r["id"] == args.check_id else r
             for r in stored.get("rules", [])
         ]
-        put(ws, "cross_rules", {**stored, "rules": rules}, Actor.user)
+        put(ws, "cross_rules", {**stored, "rules": rules}, Actor.user, answer_ref=answer_ref())
         derived.run_checks(ctx, ws)
     elif entry["origin"] == "dictionary":
         rows = [
             {**r, "source_mark": "researcher"} if r["column"] == entry["columns"][0] else r
             for r in dictionary_of(ws)
         ]
-        put(ws, "dictionary", rows, Actor.user)
+        put(ws, "dictionary", rows, Actor.user, answer_ref=answer_ref())
         derived.run_checks(ctx, ws)
     else:
         marked = [

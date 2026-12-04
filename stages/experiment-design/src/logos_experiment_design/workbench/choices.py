@@ -17,7 +17,7 @@ from typing import Any
 from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
 from logos_engine.harness import Actor, Workspace
 
-from logos_experiment_design import ledger, programs, releases
+from logos_experiment_design import ledger, programs, releases, rival_tests
 from logos_experiment_design.speaks_for import speaks_for
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workbench.gap_words import say
@@ -156,7 +156,17 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 say("choice_fork", hid=hid, name=name, why=why),
             )
             continue
-        forks.append({"name": name, "change": chosen["change"], "program": row})
+        forks.append(
+            {
+                "name": name,
+                "change": chosen["change"],
+                "program": row,
+                **({"purpose": chosen["purpose"]} if chosen.get("purpose") else {}),
+                **({"reason": chosen["reason"]} if chosen.get("reason") else {}),
+                **({"predicts": chosen["predicts"]} if chosen.get("predicts") else {}),
+                **({"rival": chosen["rival"]} if chosen.get("rival") else {}),
+            }
+        )
     entry: dict[str, Any] = {"forks": forks}
     if (chosen := control_choice(ws, hid)) is not None:
         made = _control_entry(chosen)
@@ -313,11 +323,49 @@ def choice_lines(ws: Workspace) -> list[str]:
         for fork in entry.get("forks") or []:
             chosen_fork = fork_choices(ws, hid).get(fork["name"]) or {}
             lines.append(
-                f"{hid} comparison design '{fork['name']}': {fork['change']}. It runs beside the "
-                f"design of the plan and does not change its test. Reason: "
+                f"{hid} comparison design '{fork['name']}': {fork['change']}. Reason: "
                 f"{chosen_fork.get('reason', '')}"
             )
+            if made := chosen_fork.get("rival"):
+                lines.append(
+                    f"{hid} it tells the rival '{made['statement']}' from the hypothesis. The "
+                    f"hypothesis predicts: {made['predicts_hypothesis']} The rival predicts: "
+                    f"{made['predicts_rival']}"
+                )
+                if contrast := made.get("contrast"):
+                    lines.append(f"{hid} {contrast_line(contrast)}")
+        lines += [
+            f"{hid} the table cannot tell the rival '{said['statement']}' from the hypothesis. "
+            f"Reason: {said['reason']}"
+            for said in rival_tests.untested(ws, hid).values()
+        ]
     return lines
+
+
+def contrast_line(contrast: dict[str, Any]) -> str:
+    """The sentence that says what each explanation's results are and how often the design tells
+    them apart (``logos_analysis.rival_contrast``); a weak contrast is shown, never refused."""
+    h, r = contrast["hypothesis"], contrast["rival"]
+
+    def span(region: dict[str, Any]) -> str:
+        low, high = region.get("low"), region.get("high")
+        return f"{'-inf' if low is None else low} to {'inf' if high is None else high}"
+
+    said = (
+        f"the {contrast['quantity']} ({contrast['unit']}, {contrast['rows']} rows) favours the "
+        f"hypothesis from {span(h)} and the rival from {span(r)}; between them it is unresolved."
+    )
+    found = contrast.get("discrimination") or {}
+    if "power" not in found:
+        return f"{said} How often it tells them apart is not computed: {found.get('not_computed')}."
+    return (
+        f"{said} It reads the right world in {found['power']:.0%} of results "
+        f"(hypothesis world {found['hypothesis_world']['hypothesis']:.0%}, rival world "
+        f"{found['rival_world']['rival']:.0%}). The expected effects are the agent's choice, "
+        "so these shares hold only as far as those values do. The forecast assumes a normal "
+        "estimate and, for confirmation, a similar usable fraction and information per row "
+        "across the split."
+    )
 
 
 def _robustness_made(ws: Workspace) -> bool:

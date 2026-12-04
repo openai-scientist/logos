@@ -115,7 +115,7 @@ def _third_cards(ws: Workspace, h: dict[str, Any]) -> dict[str, list[str]]:
 
 def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, Any]:
     snapshot = ws.get("snapshot") or {}
-    timeline = Timeline.of_snapshot(snapshot)
+    timeline = snapshot_view.current_timeline(ws, snapshot)
     dictionary = snapshot_view.dictionary(snapshot)
     held = ledger.held(ws)
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
@@ -141,6 +141,12 @@ def _task(ws: Workspace, todo: list[dict[str, Any]], nonce: str) -> dict[str, An
             for h in todo
         ],
         "columns": [_offered(row, timeline) for row in list(dictionary.values())[:_COLUMNS]],
+        # what the dataset stage found, by id: a rival may cite one as its ground
+        **{
+            k: v
+            for k, v in snapshot_view.agent_view(ws, snapshot).items()
+            if k in ("findings", "leads")
+        },
         "cards": [
             {
                 "card_id": c["card_id"],
@@ -249,6 +255,34 @@ def _checked(ws: Workspace) -> tuple[set[str], set[str]]:
     return columns, {c["card_id"] for c in ws.get("cards") or []}
 
 
+def _grounds(ws: Workspace) -> set[str]:
+    """The ids of the dataset findings and leads a rival may cite as its ground."""
+    snapshot = ws.get("snapshot") or {}
+    return {
+        str(x["id"])
+        for key in ("findings", "leads")
+        for x in snapshot.get(key) or []
+        if isinstance(x, dict) and x.get("id")
+    }
+
+
+def _no_rival_limit(ws: Workspace) -> str:
+    """The limit of an entry with no rival: the agent named none. The counts of what the dataset
+    stage recorded (leads, covariate columns) are said when there are any; the limit is advice
+    and blocks nothing."""
+    snapshot = ws.get("snapshot") or {}
+    leads = len(snapshot.get("leads") or [])
+    covariates = sum(
+        1 for row in snapshot_view.dictionary(snapshot).values() if row.get("role") == "covariate"
+    )
+    if not leads and not covariates:
+        return "the agent named no rival"
+    return (
+        f"the agent named no rival, though the dataset recorded leads: {leads}, "
+        f"covariate columns: {covariates}"
+    )
+
+
 def _store(
     ctx: RunContext,
     ws: Workspace,
@@ -261,6 +295,7 @@ def _store(
     failure (``missing`` for no entry) is kept as a gap. Returns the ids written."""
     records = dict(ws.get(rivals.RIVALS) or {})
     columns, cards = _checked(ws)
+    grounds = _grounds(ws)
     ids = [h["id"] for h in todo]
     rewritten = [i for i in ids if i in records]
     timeline = Timeline.of_snapshot(ws.get("snapshot") or {})
@@ -268,10 +303,13 @@ def _store(
     for h in todo:
         entry = given.get(h["id"])
         failed = (
-            rivals.entry_problems(entry, columns, cards, held, h["variables"]["exposure"])
+            rivals.entry_problems(entry, columns, cards, held, h["variables"]["exposure"], grounds)
             if entry is not None
             else [missing]
         )
+        if entry is not None and not entry.rivals and not failed:
+            # an empty list is the agent's answer: code writes its own rival and the limit shows
+            failed = [_no_rival_limit(ws)]
         kept = [r.model_dump() for r in entry.rivals] if entry is not None and not failed else []
         kept = rivals.with_brief_cards(kept, _third_cards(ws, h))
         written = rivals.with_line(kept) if kept else rivals.by_code(h)
@@ -309,7 +347,7 @@ def write_rivals(ctx: RunContext, ws: Workspace) -> list[str]:
                 p
                 for e in mine
                 for p in rivals.entry_problems(
-                    e, columns, cards, held, exposure_of[e.hypothesis_id]
+                    e, columns, cards, held, exposure_of[e.hypothesis_id], _grounds(ws)
                 )
             ),
         ]
@@ -362,7 +400,12 @@ def _write_rivals(ctx: RunContext, args: WriteRivalsArgs) -> dict[str, Any]:
                 p
                 for e in args.entries
                 for p in rivals.entry_problems(
-                    e, columns, cards, held, known[e.hypothesis_id]["variables"]["exposure"]
+                    e,
+                    columns,
+                    cards,
+                    held,
+                    known[e.hypothesis_id]["variables"]["exposure"],
+                    _grounds(ws),
                 )
             ]
         if problems:

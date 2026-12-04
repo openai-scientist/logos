@@ -7,7 +7,12 @@ from logos_contract.actions import CATALOGUE, ActionGroup
 from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design.plan import assemble
-from logos_experiment_design.tools.lock import LOCK_PLAN, TEACH_BACK_MISSING, lock_refusal
+from logos_experiment_design.tools.lock import (
+    LOCK_PLAN,
+    TEACH_BACK_MISSING,
+    _unlockable,
+    lock_refusal,
+)
 from logos_experiment_design.workspace import mapping, put
 from tests.support import world
 
@@ -42,6 +47,174 @@ def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(
     assert {("question_not_asked", key) for key in QUESTIONS} <= gaps
 
 
+@pytest.mark.parametrize(
+    ("named", "state"),
+    [
+        # a finding about the quantity a hypothesis estimates bears on the record of the analysis
+        # or of the estimand the plan holds for it, not on its adjustments
+        ("estimand:H1", "open"),
+        ("analysis:H1", "open"),
+        # a premise nobody recorded: the finding stays open and says no record answers it
+        ("covariate_role:RemoteWork->JobSat:Age", "open, no record"),
+        # controls: a hypothesis the plan does not hold, and a record that is none of the plan's
+        ("estimand:H9", None),
+        ("fitness:table#1", None),
+    ],
+)
+def test_a_finding_on_the_analysis_or_estimand_stays_open_in_the_lock_and_its_gaps(
+    tmp_path, named, state
+):
+    from logos_engine import decisions
+
+    from logos_experiment_design.ledger import STAGE
+    from logos_experiment_design.workbench import risks
+
+    attached = state is not None
+    ctx, ws = _missing_parts(tmp_path)
+    finding = {
+        "verification": "confirmed",
+        "severity": "major",
+        "anchor": "plan.hypotheses[0].estimand",
+        "evidence": "the coefficient of the exposure",
+        "failure_scenario": "the plan reports the slope of one group as the difference of two",
+        "record_id": named,
+    }
+    with bound_workspace(ws):
+        assert not risks.open_findings(ws)  # positive control: nothing raised yet
+        kept = decisions.attach_review(ws, [finding], STAGE)
+        assert bool(kept) is attached
+        open_ = risks.open_findings(ws)
+        assert len(open_) == int(attached)
+    if attached:
+        assert open_[0]["anchor"] == f"{named}#1" and open_[0]["failure_scenario"].endswith(
+            f"[{state}]"
+        )
+    assert world.lock(ctx, ws).get("ok")
+    with bound_workspace(ws):
+        gaps = [g for g in assemble(ws).open_gaps if g["kind"] == "review_finding_open"]
+    assert [g["field"] for g in gaps] == ([f"{named}#1"] if attached else [])
+
+
+@pytest.mark.parametrize("kind", ["analysis", "estimand"])
+def test_a_fix_marks_the_finding_on_that_part_changed(tmp_path, kind):
+    from logos_engine import decisions
+
+    from logos_experiment_design import ledger
+
+    ctx, ws = _missing_parts(tmp_path)
+    finding = {
+        "verification": "confirmed",
+        "severity": "major",
+        "anchor": f"plan.hypotheses[0].{kind}",
+        "evidence": "the program compares the wrong groups",
+        "failure_scenario": "the program tests another contrast than the one the plan states",
+        "record_id": f"{kind}:H1",
+    }
+    with bound_workspace(ws):
+        assert decisions.attach_review(ws, [finding], ledger.STAGE)
+        def states() -> list[str]:
+            settled = decisions.follow_changes(ledger.records(ws))
+            return [c.state for r in settled if r.kind == kind for c in r.challenges]
+
+        ledger.sync(ws, "H1")  # positive control: the program is as it was, the finding is open
+        assert states() == ["open"]
+        if kind == "analysis":
+            programs = mapping(ws, "programs")
+            assert programs["H1"]["covariates"]
+            unadjusted = {**programs, "H1": {**programs["H1"], "covariates": []}}
+            put(ws, "programs", unadjusted, Actor.code)
+        else:
+            estimands = mapping(ws, "estimands")
+            stated = estimands["H1"]
+            contrast = list(reversed(stated["exposure"]["contrast"]))
+            updated = {**stated, "exposure": {**stated["exposure"], "contrast": contrast}}
+            put(ws, "estimands", {**estimands, "H1": updated}, Actor.code)
+        ledger.sync(ws, "H1")
+        assert states() == ["changed"]
+
+
+OWN_CODE = (
+    "import statsmodels.formula.api as smf\n"
+    "def analyze(df):\n"
+    "    f = 'JobSat ~ C(RemoteWork) + Age'\n"
+    "    fit = smf.ols(f, data=df).fit()\n"
+    "    est = fit.params['RemoteWork']\n"
+    "    return {'value': est, 'n': len(df)}\n"
+)
+
+
+def test_a_chosen_code_finding_has_its_own_record_and_can_stay_exploratory(tmp_path):
+    from logos_engine import decisions
+
+    from logos_experiment_design import ledger
+
+    ctx, ws = _missing_parts(tmp_path)
+    method = {"approach": "code", "code": OWN_CODE, "code_sha256": "a" * 64, "imports": []}
+    node = {"node_id": "n04", "hypothesis_id": "H1", "line": "finding", "method": method}
+    subject = "H1-n04"
+    with bound_workspace(ws):
+        put(ws, "round", {**mapping(ws, "round"), "chosen": [node]}, Actor.code)
+        ledger.sync(ws, "H1")
+        rid = f"analysis:{subject}#1"
+        assert rid in {record["id"] for record in ledger.plan_records(ws)}
+        for i, evidence in enumerate(("fit.params['RemoteWork']", "JobSat ~ C(RemoteWork) + Age")):
+            assert decisions.attach_review(
+                ws,
+                [{
+                    "verification": "confirmed",
+                    "severity": "major",
+                    "anchor": "plan.hypotheses[0].chosen_analyses[0]",
+                    "evidence": evidence,
+                    "failure_scenario": f"wrong contrast {i}",
+                    "record_id": rid,
+                }],
+                ledger.STAGE,
+            )
+        programs = mapping(ws, "programs")
+        updated = {**programs, "H1": {**programs["H1"], "covariates": []}}
+        put(ws, "programs", updated, Actor.code)
+        ledger.sync(ws, "H1")
+        open_ = decisions.open_challenges(ledger.records(ws))
+        assert [record.id for record, _ in open_] == [rid, rid]
+        primary = next(h for h in assemble(ws).hypotheses if h["id"] == "H1")
+        assert [a["analysis_id"] for a in primary["chosen_analyses"]] == [subject]
+        put(ws, "programs", programs, Actor.code)
+
+    changed = world.lock(ctx, ws, said=f"exploration {subject}: repair the contrast")
+    assert "error" in changed and ws.get("lock") is None
+    assert ctx.uploads[-1][2]["decisions"][-1]["kind"] == "chosen_exploration_only"
+    assert world.lock(ctx, ws).get("ok")
+    with bound_workspace(ws):
+        sealed = assemble(ws)
+        primary = next(h for h in sealed.hypotheses if h["id"] == "H1")
+        assert not primary.get("chosen_analyses")
+        assert ("chosen_exploration_only", subject) in _gaps(ws)
+        assert {
+            g["field"] for g in sealed.open_gaps if g["kind"] == "review_finding_open"
+        } == {rid, f"{rid}.{open_[1][1].id}"}
+
+
+def test_the_lock_question_shows_what_the_own_code_of_a_chosen_finding_returns(tmp_path):
+    from logos_experiment_design import chosen
+
+    ctx, ws = world.world(tmp_path, chosen=("H1",))
+    world.build(ctx, ws)
+    with bound_workspace(ws):
+        found = {**mapping(ws, "round"), "row_mode": "confirm"}
+        method = {"approach": "code", "code": OWN_CODE, "code_sha256": "a" * 64, "imports": []}
+        found["chosen"] = [
+            {"node_id": "n-H1", "hypothesis_id": "H1", "line": "finding", "method": method}
+        ]
+        put(ws, "round", found, Actor.code)
+        shown = " ".join(chosen.lock_lines(ws, "H1", mapping(ws, "programs")["H1"]))
+        assert "fit.params['RemoteWork']" in shown and "JobSat ~ C(RemoteWork) + Age" in shown
+        # control: code that returns nothing the reader can follow says so, and shows no formula
+        method["code"] = "def analyze(df):\n    raise ValueError\n"
+        put(ws, "round", found, Actor.code)
+        bare = " ".join(chosen.lock_lines(ws, "H1", mapping(ws, "programs")["H1"]))
+        assert "could not be read" in bare and "JobSat ~" not in bare
+
+
 def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_after(tmp_path):
     from logos_experiment_design import ledger
 
@@ -50,13 +223,20 @@ def test_the_lock_refuses_a_set_that_holds_a_column_the_researcher_said_came_aft
         held = mapping(ws, "programs")["H1"]["covariates"]
         assert held and lock_refusal(ws) is None  # positive control: nothing said yet
         ledger.write(
-            ws, kind="column_time", subject=held[0], value="after", by="researcher", reason="said"
+            ws,
+            kind="column_time",
+            subject=held[0],
+            value="after",
+            by="researcher",
+            reason="said",
+            answer=world.researcher_answer(ws),
         )
         assert held[0] in (lock_refusal(ws) or "")
         # their own answer, to keep adjusting for it with their reason, lets it stay
         for hid in mapping(ws, "programs"):
             reason = "it is a baseline value"
-            ledger.answer_mediated(ws, hid, held[0], ledger.KEPT_ADJUSTING, reason)
+            with world.researcher_gate(ws, "mediated"):
+                ledger.answer_mediated(ws, hid, held[0], ledger.KEPT_ADJUSTING, reason)
         assert lock_refusal(ws) is None
 
 
@@ -133,17 +313,33 @@ def test_a_margin_the_researcher_wrote_as_a_record_is_the_margin_the_lock_shows(
     with bound_workspace(ws):
         # positive control: with no statement and no record the design has no margin
         assert mapping(ws, "decision_rules")["H1"]["sesoi"] is None
-        ledger.write(
-            ws,
-            kind="margin",
-            subject="H1",
-            value=1.0,
-            by="researcher",
-            reason="1 point on the scale",
-        )
-        build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
-        rule = mapping(ws, "decision_rules")["H1"]
+        states = [mapping(ws, "decision_rules")["H1"]["sesoi_state"]]
+        assert assemble(ws).hypotheses[0]["decision_rule"]["sesoi_source"] is None
+        for value, reason in ((None, "not known"), (1.0, "1 point on the scale")):
+            ledger.write(
+                ws,
+                kind="margin",
+                subject="H1",
+                value=value,
+                by="researcher",
+                reason=reason,
+                answer=world.researcher_answer(ws),
+            )
+            build.rebuild(ctx, ws, next(h for h in hypotheses_of(ws) if h["id"] == "H1"))
+            rule = mapping(ws, "decision_rules")["H1"]
+            states.append(rule["sesoi_state"])
+            shown = assemble(ws).hypotheses[0]["decision_rule"]
+            assert shown["sesoi_source"]
+            # whether or not they gave a margin, the plan keeps every size and the power at each
+            assert shown["sesoi_range"]
+            ids = [p["id"] for p in shown["power_curve"]["points"]]
+            assert ids[: len(shown["sesoi_range"])] == [p["id"] for p in shown["sesoi_range"]]
+            if value is not None:
+                # the stated margin is a point of its own, with its power or the reason it has none
+                stated = [p for p in shown["power_curve"]["points"] if p["value"] == value]
+                assert len(stated) == 1 and ("power" in stated[0] or stated[0]["not_computed"])
     assert (rule["sesoi"], rule["sesoi_source_kind"]) == (1.0, "researcher")
+    assert states == ["not_asked", "asked_none", "stated"]
 
 
 REDO = "run-redo-0001"
@@ -268,3 +464,128 @@ def test_without_a_golden_output_or_the_researchers_approval_nothing_locks(tmp_p
     assert "golden output" in reason
     assert "error" in world.lock(ctx, ws)
     assert ws.get("lock") is None
+
+
+def test_a_difference_the_researcher_asked_to_follow_is_asked_once_and_then_stated(
+    tmp_path, monkeypatch
+):
+    """The review reads a column as one the design does not adjust for and the agent keeps it on
+    its own reason: the researcher is asked once, and the set the agent then chose decides."""
+    from logos_experiment_design import premises
+    from logos_experiment_design.tools import described
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        held = mapping(ws, "programs")["H1"]["covariates"]
+    column = held[0]
+    monkeypatch.setattr(
+        premises, "grounds", lambda w, hid: {column: {"enters": False}} if hid == "H1" else {}
+    )
+    ctx.reply = ("researcher", "follow", "")
+    asks = lambda: ctx.headers.count("Adjustment")  # noqa: E731
+    first = world.lock(ctx, ws)
+    assert "the described set: call set_adjustment" in first["error"] and asks() == 1
+    # before the agent acts again the researcher is not asked again, and the lock stays refused
+    assert "call set_adjustment" in world.lock(ctx, ws)["error"] and asks() == 1
+    # the lock question is not put at all while code knows it will refuse
+    with bound_workspace(ws):
+        assert "call set_adjustment" in _unlockable(ws)
+    kept = "the baseline value is kept as a cause of both ends"
+    assert world.call(ctx, ws, "set_adjustment", hypothesis_id="H1", covariates=held, reason=kept)
+    with bound_workspace(ws):
+        assert _unlockable(ws) is None
+    assert world.lock(ctx, ws).get("ok") and asks() == 1
+    # the lock records the set as the researcher's, so the review's read no longer differs from it
+    with bound_workspace(ws):
+        assert described.differences(ws, "H1") == ([], [])
+
+
+def test_a_column_in_the_set_the_researcher_approved_is_not_a_difference_to_arbitrate(
+    tmp_path, monkeypatch
+):
+    """The review reads the rows as not needing a column the researcher approved in the set: the
+    approved set stands and they are not asked to choose between it and the review."""
+    from logos_experiment_design import ledger, premises
+    from logos_experiment_design.tools import described
+
+    ctx, ws = _missing_parts(tmp_path)
+    with bound_workspace(ws):
+        held = mapping(ws, "programs")["H1"]["covariates"]
+        column = held[0]
+        monkeypatch.setattr(
+            premises, "grounds", lambda w, hid: {column: {"enters": False}} if hid == "H1" else {}
+        )
+        assert described.differences(ws, "H1") == ([], [column])  # positive control
+        ledger.write(
+            ws,
+            kind=ledger.ADJUSTMENT_SET,
+            subject="H1",
+            value=sorted(held),
+            by="researcher",
+            reason="the main set approved with the plan",
+            answer=world.researcher_answer(ws),
+        )
+        assert described.differences(ws, "H1") == ([], [])
+
+
+def _partition_views(sha, state):
+    from logos_contract.artifacts import PROJECT_VIEWS
+
+    part = {
+        "snapshot_sha256": sha,
+        "rows": "e" * 64,
+        "part": "confirmation",
+        "state": state,
+        "run_ids": ["run-earlier-0001"],
+        "count": 1,
+    }
+    return {
+        "schema": PROJECT_VIEWS,
+        "run_id": "run-now",
+        "snapshot_sha256": sha,
+        "partitions": [part],
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "confirmatory_offered"),
+    [
+        # the rows an earlier run opened cannot carry a confirmatory lock: the Platform refuses it
+        ("unsealed", False),
+        # control: rows only fixed by a lock, nothing opened, are still offered
+        ("sealed", True),
+    ],
+)
+def test_a_confirmatory_lock_is_not_offered_on_confirmation_rows_an_earlier_run_opened(
+    tmp_path, state, confirmatory_offered
+):
+    from logos_experiment_design.tools.lock import EXPLORE_ALL, OBJECT, lock_options
+
+    views = _partition_views(world.FILE_SHA, state)
+    _ctx, ws = world.world(tmp_path, chosen=("H1", "H2"), views=views)
+    with bound_workspace(ws):
+        ids = {o.id for o in lock_options(None)}
+    assert ("approve" in ids) is confirmatory_offered
+    assert (EXPLORE_ALL in ids) is (not confirmatory_offered)
+    assert OBJECT in ids
+
+
+def test_the_lock_question_counts_the_rows_the_split_drew_not_the_planned_share(tmp_path):
+    from logos_experiment_design.tools.lock import _split_words
+    from logos_experiment_design.workspace import part_rows
+
+    _ctx, ws = world.world(tmp_path, chosen=("H1", "H2"))
+    with bound_workspace(ws):
+        put(
+            ws,
+            "split",
+            {
+                **mapping(ws, "split"),
+                "parts": {"confirmation": 2410, "reserve": 590},
+                "n_rows": world.N_ROWS,
+            },
+        )
+        assert part_rows(ws, "confirmation") == 2410  # drawn, not the planned 2400
+        assert part_rows(ws, "reserve") == 590
+        said = _split_words(ws)
+        assert "2410" in said and "2400" not in said

@@ -302,6 +302,19 @@ def test_without_cards_the_authors_write_what_prior_studies_report():
     assert prior.placeholder.endswith("comparison with prior studies on H1, H2 and H4]]")
 
 
+def test_with_cards_but_no_study_to_compare_the_comparison_is_the_authors_stated_limit():
+    frame = _frame()
+    frame.sources = []
+    discussion = OutlineSection(
+        section_id="discussion", purpose="p", moves=[], statements=["C1", "F1", "F2"]
+    )
+    [prior] = [s for s in skeleton(discussion, frame).slots if s.name == "prior studies"]
+    # No paragraph can cite a study the paper does not hold: the slot is the authors' to
+    # complete, and says why, never a hard rule no plan can pass.
+    assert prior.cites == [] and prior.statements == ["⟦placeholder⟧"]
+    assert "no study this paper may compare with" in prior.placeholder
+
+
 def test_the_discussion_gives_each_reason_and_each_objection_a_paragraph_of_its_own():
     frame = _frame()
     frame.cards = False

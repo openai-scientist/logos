@@ -28,6 +28,7 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    proposed_not_before,
     shown_levels,
     timeline_of,
     variables_of,
@@ -46,6 +47,17 @@ TRIM_EXPOSURE = "trim_exposure"
 TRIM_PERCENT = 99
 COMPARISON = "comparison"
 COMPARISON_KIND = "adjustment_set"
+#: What a fork is for, sealed with the plan at the lock: ``reported_only`` shows how the estimate
+#: moves and never bears on the claim; ``adjustment_comparison`` is another adjustment set, whose
+#: different answer says the result depends on the set; ``robustness_check`` varies an analysis
+#: choice (rows, family), whose different answer says the result is fragile.
+REPORTED_ONLY = "reported_only"
+ADJUSTMENT_COMPARISON = "adjustment_comparison"
+ROBUSTNESS_CHECK = "robustness_check"
+#: A design that tells a rival explanation from the hypothesis (``rival_tests``): read beside the
+#: rival it answers, never against the claim.
+RIVAL_TEST = "rival_test"
+PURPOSES = (REPORTED_ONLY, ADJUSTMENT_COMPARISON, ROBUSTNESS_CHECK, RIVAL_TEST)
 SENTENCE = (
     "Code adds two comparison forks to every hypothesis whose family adjusts for covariates: "
     "no_adjustment takes every covariate out, and wide_adjustment adds every column of the "
@@ -159,6 +171,7 @@ def wide_set(ws: Workspace, program: dict[str, Any]) -> list[str]:
         and row.get("role") != "key"
         and row.get("type") != "date"
         and not timeline.after_any(name, firsts)
+        and not proposed_not_before(ws, name, program.get("exposure") or [])
     ]
     return [*own, *others]
 

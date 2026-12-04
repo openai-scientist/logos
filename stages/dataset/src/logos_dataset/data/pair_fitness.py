@@ -3,10 +3,13 @@
 Each dimension is read from what code measured: the findings of the screening checks, the data card
 and the rows complete on the pair. The ceiling follows from the dimensions alone:
 
-    descriptive  the pair cannot show an association: too little information per parameter or
-                 no count of it, an outcome that does not vary, an exposure with no contrast, or
-                 one column that copies or leaks the other, so that their link is mechanical
+    descriptive  the pair cannot show an association: too little information per parameter, an
+                 outcome that does not vary, an exposure with no contrast, or one column that
+                 copies or leaks the other, so that their link is mechanical
     association  every other pair
+
+A dimension code could not count stays unknown: it is no evidence either way, so it neither lowers
+the ceiling nor reads as ok, and the reason says what is missing.
 
 This stage never publishes a causal ceiling: a later stage opens a causal claim. The timing of a
 pair reads the tier the researcher gave the outcome on the timeline (before, concurrent or after
@@ -42,9 +45,9 @@ from logos_contract.handoff_dataset import (
     PairDimension,
     PairFitness,
 )
+from logos_tables.power import correlation_mde, normal_two_group_mde
 from logos_tables.profiling import is_merged
 
-from logos_dataset.data.split import detectable_correlation, detectable_effect
 from logos_dataset.settings import DatasetSettings
 
 #: The samplings that are not a draw by chance: the people who took part chose to, or were within
@@ -137,9 +140,15 @@ class PairFacts:
     analysis_unit: str | None
     skipped_checks: Sequence[Mapping[str, Any]] | None
     ordered: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    # the groups the cluster check read and found no resemblance in (``columns``, ``counts``,
+    # ``statistic``): a reading of the table, which no finding is
+    read_clear: Sequence[Mapping[str, Any]] = ()
+    # the columns someone stated group rows: the only groups the cluster check reads
+    groupings: Sequence[str] = ()
     # the tier of each column on the timeline, relative to the exposure (the researcher's word
     # once confirmed, else a proposal)
     times: Mapping[str, Claim] = field(default_factory=dict)
+    timing_reference: str | None = None
 
 
 def _skip_reaches(check_id: str, columns: set[str], read: set[str]) -> bool:
@@ -348,7 +357,7 @@ def _pair_mde(
     share = 1.0 if share is None else share
     arms = _confirming_arms(exposure, complete, share, facts)
     if arms is not None:
-        found = detectable_effect(*arms, limits.split_alpha, limits.split_power)
+        found = normal_two_group_mde(*arms, limits.split_alpha, limits.split_power)
         return (
             found,
             "standard deviations of the outcome (approximate, before the method is chosen)",
@@ -356,7 +365,7 @@ def _pair_mde(
     variable = facts.variables.get(exposure)
     rows = complete * share
     if variable is not None and not reads_levels(variable) and rows > 3:
-        return detectable_correlation(rows, limits.split_alpha, limits.split_power), (
+        return correlation_mde(rows, limits.split_alpha, limits.split_power), (
             "correlation (approximate, before the method is chosen)"
         )
     return None, None
@@ -371,7 +380,7 @@ def _weak_contrast(
     arms = _confirming_arms(exposure, complete, share, facts)
     if arms is None:
         return None
-    effect = detectable_effect(*arms, limits.split_alpha, limits.split_power)
+    effect = normal_two_group_mde(*arms, limits.split_alpha, limits.split_power)
     if effect <= limits.split_effect_size:
         return None
     return (
@@ -384,8 +393,9 @@ def _strength(
     exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
 ) -> tuple[PairDimension, bool]:
     """The information per parameter in the confirming part, and whether the pair cannot show an
-    association: under the floor, or with no count to tell. A rare level of the exposure limits
-    the strength and does not move the ceiling."""
+    association: under the floor. With no count to tell the dimension is unknown and the pair is
+    not under the floor, since a missing count is no evidence of a thin one. A rare level of the
+    exposure limits the strength and does not move the ceiling."""
     complete, share = facts.complete.get((exposure, outcome)), facts.confirmation_share
     variable = facts.variables.get(outcome)
     informative = (
@@ -394,9 +404,9 @@ def _strength(
     if complete is None or variable is None or informative is None or share is None:
         reason = (
             f"no count of the information about {outcome} in the rows that confirm is recorded, "
-            "so the pair stays descriptive"
+            "so whether it is enough is not known"
         )
-        return PairDimension(status="unknown", reason=reason), True
+        return PairDimension(status="unknown", reason=reason), False
     filled, word = informative
     valid = int(_summary(variable).get("n_valid") or 0)
     count = filled * complete / valid * share if valid else 0.0
@@ -438,7 +448,20 @@ def _touches(finding: Finding, exposure: str, outcome: str) -> bool:
     return bool({exposure, outcome} & named)
 
 
-def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
+def _is_defect(finding: Finding, limits: DatasetSettings) -> bool:
+    """Whether a measurement finding says the column may not measure what it is read as. An end of
+    a scale that holds fewer rows than ``floor_ceiling_share``, and the zeros an outcome is
+    reported with, are reported for the researcher to read and say that they are no defect."""
+    if finding.check_id != FLOOR_CEILING or finding.statistic is None:
+        return True
+    if finding.statistic.name == "zero_share":
+        return False
+    return float(finding.statistic.value) >= limits.floor_ceiling_share
+
+
+def _measurement(
+    exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
+) -> PairDimension:
     reasons = [
         f"{r['column']} is a proxy for what the question asks"
         for r in facts.question_map
@@ -452,10 +475,17 @@ def _measurement(exposure: str, outcome: str, facts: PairFacts) -> PairDimension
         and r["coverage"] in ("exact", "derived")
         and r.get("coverage_by") != "researcher"
     ]
+    # one reason per check and columns: a check that reports both ends of a scale on one column
+    # gives two findings of it
     reasons += [
-        f"check {f.check_id} reports a problem with {', '.join(f.columns)}"
-        for f in facts.findings
-        if f.check_id in _MEASUREMENT_CHECKS and _touches(f, exposure, outcome)
+        f"check {check_id} reports a problem with {', '.join(columns)}"
+        for check_id, columns in dict.fromkeys(
+            (f.check_id, tuple(f.columns))
+            for f in facts.findings
+            if f.check_id in _MEASUREMENT_CHECKS
+            and _touches(f, exposure, outcome)
+            and _is_defect(f, limits)
+        )
     ]
     if reasons:
         return PairDimension(status="limited", reason="; ".join(reasons))
@@ -481,6 +511,10 @@ def _tier(facts: PairFacts, column: str) -> tuple[str, bool] | None:
 
 
 def _timing(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
+    if facts.timing_reference is not None and exposure != facts.timing_reference:
+        return PairDimension(
+            status="unknown", reason=f"no timing relative to {exposure} is recorded"
+        )
     placed = _tier(facts, outcome)
     after = [
         c
@@ -727,6 +761,24 @@ def _covered(facts: PairFacts) -> set[str]:
     return {facts.analysis_unit, *finer}
 
 
+def _unsettled(facts: PairFacts, covered: set[str]) -> str | None:
+    """Why a grouping someone stated is neither covered by the analysis nor read clear, or None
+    when each is. A group the check skipped is named with its reason, and a group it never
+    reported on is named as not read."""
+    clear = {c for r in facts.read_clear for c in (r.get("columns") or [])[:1]}
+    why = {
+        s["columns"][0]: s.get("reason", "skipped")
+        for s in facts.skipped_checks or []
+        if s["check_id"] == "cluster_icc" and s.get("columns")
+    }
+    left = [g for g in facts.groupings if g not in covered and g not in clear]
+    if not left:
+        return None
+    return "; ".join(
+        f"{g} was not read as a group of rows ({why.get(g, 'not_read')})" for g in left
+    )
+
+
 def _cluster(
     exposure: str, outcome: str, facts: PairFacts, limits: DatasetSettings
 ) -> PairDimension:
@@ -755,9 +807,13 @@ def _cluster(
         return PairDimension(status="limited", reason=reason)
     blind = _not_judged(("cluster_icc",), (exposure,), facts) or _icc_blind_to(exposure, facts)
     if not units:
-        return (
-            PairDimension(status="unknown", reason=blind) if blind else PairDimension(status="ok")
-        )
+        if blind:
+            return PairDimension(status="unknown", reason=blind)
+        if not facts.groupings:
+            return PairDimension(status="unknown", reason="no grouping of rows is stated")
+        if left := _unsettled(facts, covered):
+            return PairDimension(status="unknown", reason=left)
+        return PairDimension(status="ok")
     if facts.analysis_unit is None:
         reason = f"rows repeat a unit ({', '.join(units)}) with too few units to cluster by"
         return PairDimension(status="limited", reason=reason)
@@ -766,6 +822,8 @@ def _cluster(
         return PairDimension(status="limited", reason=reason)
     if blind:
         return PairDimension(status="unknown", reason=blind)
+    if left := _unsettled(facts, covered):
+        return PairDimension(status="unknown", reason=left)
     return PairDimension(
         status="ok", reason=f"a linear or logistic regression clusters by {facts.analysis_unit}"
     )
@@ -869,7 +927,7 @@ def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]
                 exposure=exposure,
                 outcome=outcome,
                 timing=_timing(exposure, outcome, facts),
-                measurement=_measurement(exposure, outcome, facts),
+                measurement=_measurement(exposure, outcome, facts, limits),
                 sample_strength=strength,
                 missing=_missing(exposure, outcome, facts, limits),
                 positivity=_positivity(exposure, outcome, facts, limits.min_cell),
@@ -881,3 +939,48 @@ def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]
             )
         )
     return found
+
+
+def exploratory_pair_fitness(
+    exposure: str,
+    outcome: str,
+    lead_id: str,
+    n: int,
+    exploration_n: int | None,
+    facts: PairFacts,
+    limits: DatasetSettings,
+) -> PairFitness:
+    """Assess the pair described by the lead using exploration counts and recorded limitations."""
+    measurement = _measurement(exposure, outcome, facts, limits)
+    if measurement.status == "ok":
+        measurement = PairDimension(
+            status="unknown", reason="the measurements have not been assessed for a mapped question"
+        )
+    missing = PairDimension(status="unknown", reason="no exploration denominator is recorded")
+    if exploration_n and n <= exploration_n:
+        missing = PairDimension(
+            status="limited"
+            if (exploration_n - n) / exploration_n >= limits.pair_missing_share_max
+            else "ok",
+            reason=f"{_lost_said(exploration_n, n, limits.min_cell)} exploration rows "
+            "are not complete on the pair used in the lead",
+        )
+    copied = any(
+        f.check_id in _RELATION_CHECKS and _touches(f, exposure, outcome) for f in facts.findings
+    )
+    return PairFitness(
+        exposure=exposure,
+        outcome=outcome,
+        exploratory_lead_id=lead_id,
+        timing=_timing(exposure, outcome, facts),
+        measurement=measurement,
+        sample_strength=PairDimension(
+            status="unknown",
+            reason=f"the lead used {n} exploration rows; confirmation fitness awaits a design",
+        ),
+        missing=missing,
+        positivity=_positivity(exposure, outcome, facts, limits.min_cell),
+        cluster=_cluster(exposure, outcome, facts, limits),
+        generalisation=_generalisation(outcome, facts),
+        claim_ceiling=DESCRIPTIVE if copied else ASSOCIATION,
+    )

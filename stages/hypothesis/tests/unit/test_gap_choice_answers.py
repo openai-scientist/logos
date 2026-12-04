@@ -1,7 +1,6 @@
-"""The researcher's choice of gaps: the gaps the question asks about may all be taken, so any part
-of them is a choice too; the gap of the student's claim is kept by code, so naming it is never
-refused; words that name gaps of the list are a choice of those gaps; the example names gaps the
-researcher can pick."""
+"""The researcher's choice of gaps: any number of the listed gaps is a choice; the gap of the
+student's claim is kept by code, so naming it is never refused; words that name gaps of the list
+are a choice of those gaps; the example names gaps the researcher can pick."""
 
 from __future__ import annotations
 
@@ -23,9 +22,11 @@ def lines(monkeypatch):
     monkeypatch.setattr(gaps, "line", lambda g: f"- {g['id']}")
 
 
-def test_any_part_of_the_gaps_the_question_asks_about_is_a_choice():
-    assert gaps.pick_refusal(["G3", "G4", "G5", "G6", "G7"], RANKED, ASKED) is None
-    assert "at most" in gaps.pick_refusal(["G2", "G3", "G4", "G5"], RANKED, ASKED)
+def test_no_count_of_gaps_is_refused_only_unknown_or_repeated_ids():
+    assert gaps.pick_refusal(["G3", "G4", "G5", "G6", "G7"], RANKED) is None
+    assert gaps.pick_refusal(["G2", "G3", "G4", "G5", "G6", "G7", "G8"], RANKED) is None
+    assert "G9" in gaps.pick_refusal(["G2", "G9"], RANKED)
+    assert gaps.pick_refusal(["G2", "G2"], RANKED)
 
 
 def test_naming_the_gap_of_the_students_claim_is_never_refused():
@@ -43,6 +44,7 @@ class _Ctx:
     def __init__(self, *answers: Answer):
         self.answers = list(answers)
         self.asked: list[str] = []
+        self.language = "en"
         self.request = SimpleNamespace(
             permission_policy=None, interaction_mode=InteractionMode.light, stage_key="hypothesis"
         )

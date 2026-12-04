@@ -8,12 +8,13 @@ import pytest
 from logos_engine import StepError
 from logos_tables import ops
 from logos_tables.firewall import WITHHELD
+from logos_tables.recipe import RecipeStep
 from logos_tables.relations import Rows, _part_rows
 from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 
 from logos_dataset import derived, handoff, screen, tables
 from logos_dataset.workspace import PRIMARY, put
-from tests.support import as_researcher, mapped, prepared
+from tests.support import as_researcher, call, mapped, one_check, prepared
 
 TOKEN = "Zq7-cell-token-4417"
 MEASUREMENT_ANOMALIES = {"near_copy", "scale_shift", "unit_break", "mixed_unit"}
@@ -131,6 +132,80 @@ def test_a_check_of_the_outcome_with_the_exposure_answers_from_the_exploration_r
     # the same check asked of every row is refused, not answered
     (answer,) = tables.answered(ctx, ws, PRIMARY, [tables.call("checks", checks=[_CAP])])
     assert answer == {"error": REFUSED_BEFORE_UNSEAL}
+
+
+def test_open_checks_and_no_bound_are_published_without_reading_confirmation(tmp_path, monkeypatch):
+    frame = _planted()
+    ctx, ws = prepared(
+        tmp_path,
+        kind="explore_dataset",
+        validation=False,
+        primary=frame.to_csv(index=False).encode(),
+    )
+    put(ws, "outcome", {"column": "y", "status": "awaiting_researcher"})
+    rows = screen.exploration_rows(ws)
+    exploration = _part_rows(frame, Rows(**rows))
+    assert len(exploration) < len(frame)
+    changed = frame.copy()
+    changed.loc[~frame.index.isin(exploration.index), "y"] = -1
+    monkeypatch.setattr(tables, "read_table", lambda _ctx, _id, _kept=None: changed)
+    assert one_check(
+        ctx, ws, kind="range", columns=["y"], id="valid_y", params={"min": 0}, source_mark="model"
+    )["ok"]
+    assert call(
+        ctx,
+        ws,
+        "record_no_rule",
+        entries=[
+            {
+                "kind": "no_bound",
+                "columns": ["y"],
+                "reason": "The scale has no documented upper bound.",
+            }
+        ],
+    )["ok"]
+    first = {c["id"]: c for c in handoff.build_snapshot(ws).data_checks}
+    assert first["valid_y"]["run"]["rows_checked"] == len(exploration)
+    assert first["valid_y"]["run"]["failing"] == 0
+    assert first["no_bound:y"]["source_mark"] == "model"
+    changed.loc[exploration.index[:20], "y"] = -1
+    assert one_check(
+        ctx,
+        ws,
+        kind="range",
+        columns=["y"],
+        id="valid_y_repeated",
+        params={"min": 0},
+        source_mark="model",
+    )["ok"]
+    second = {c["id"]: c for c in handoff.build_snapshot(ws).data_checks}
+    assert second["valid_y_repeated"]["run"]["failing"] == 20
+
+
+def test_an_open_check_uses_the_pinned_split_after_cleaning_changes_copy_groups(tmp_path):
+    frame = pd.DataFrame(
+        {
+            "x": [0, -1] * 120 + list(range(2, 602)),
+            "y": np.repeat(np.arange(120), 2).tolist() + list(range(120, 720)),
+        }
+    )
+    ctx, ws = prepared(
+        tmp_path,
+        kind="explore_dataset",
+        validation=False,
+        primary=frame.to_csv(index=False).encode(),
+    )
+    initial_mask = handoff.build_snapshot(ws).split["mask_digest"]
+    step = RecipeStep(kind="set_missing_codes", column="x", codes=["0", "-1"], cites="approved")
+    assert derived.store_recipe(ctx, ws, [step]) is None
+    assert one_check(
+        ctx, ws, id="valid_y", kind="range", columns=["y"], params={"min": 0}, source_mark="model"
+    )["ok"]
+    snapshot = handoff.build_snapshot(ws)
+    assert snapshot.split["mask_digest"] != initial_mask
+    check = next(c for c in snapshot.data_checks if c["id"] == "valid_y")
+    assert check["run"]["rows_checked"] == snapshot.split["parts"]["exploration"]
+    assert check["run"]["mask_digest"] == snapshot.split["mask_digest"]
 
 
 @pytest.mark.parametrize("op", ["quality", "keys", "hash"])

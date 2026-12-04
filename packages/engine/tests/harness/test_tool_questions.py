@@ -15,6 +15,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.journal import HarnessState, Journal
 from logos_engine.harness.questions import Questions
+from logos_engine.testing.gate import answered
 
 from .toy_engine import GOOD_REPLIES, ToyCtx
 
@@ -33,11 +34,20 @@ class SealedResearcher(ToyCtx):
         self.sealed: list[str] = []
 
     async def ask_async(
-        self, question, options, recommended, why, *, counted=True, header="", sealed=False
+        self,
+        question,
+        options,
+        recommended,
+        why,
+        *,
+        counted=True,
+        header="",
+        sealed=False,
+        action="",
     ):
         if sealed:
             self.sealed.append(question)
-        return Answer(option_id=recommended, label=recommended, text="", by="researcher")
+        return answered(self, option_id=recommended, label=recommended, text="", by="researcher")
 
 
 def _question(build=lambda ws: GOOD, **kwargs) -> Question:

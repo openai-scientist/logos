@@ -34,23 +34,36 @@ def repair(ctx, ws, hid):
     assert "error" not in result, result
 
 
-def _student_h3(ws):
+def _mark_h3(ws, marks):
     put(
         ws,
         "hypotheses",
-        [{**h, "origin": "student"} if h["id"] == "H3" else h for h in ws.get("hypotheses")],
+        [{**h, **marks} if h["id"] == "H3" else h for h in ws.get("hypotheses")],
     )
 
 
-def test_neither_the_agent_nor_code_sets_aside_the_claim_the_student_stated(diagnosed, monkeypatch):
+@pytest.mark.parametrize(
+    ("marks", "kept"),
+    [
+        ({"origin": "student"}, True),
+        ({"origin": "model", "approved_by": "researcher"}, True),
+        ({"origin": "model"}, False),  # control: a claim nobody chose to test is set aside
+    ],
+)
+def test_neither_the_agent_nor_code_sets_aside_a_claim_the_researcher_chose(
+    diagnosed, monkeypatch, marks, kept
+):
     ctx, ws = diagnosed
-    _student_h3(ws)
+    _mark_h3(ws, marks)
     failing(monkeypatch, "H3")
     call(ctx, ws, "run_diagnosis")
     repair(ctx, ws, "H3")
     call(ctx, ws, "run_diagnosis")
-    assert len(ws.get("compile_status")["H3"]["failed_shas"]) == 2  # a plain H3 is set aside now
+    assert len(ws.get("compile_status")["H3"]["failed_shas"]) == 2
     refused = call(ctx, ws, "set_aside", hypothesis_id="H3", reason="too few rows")
-    assert "claim the student stated" in refused["error"]
+    assert ("error" in refused) is kept
+    if not kept:
+        assert "H3" in aside_of(ws)
+        return
     assert [h["id"] for h in hypotheses_of(ws)] == ["H1", "H2", "H3"]
     assert aside_of(ws) == {}

@@ -1,13 +1,14 @@
 """The texts of the checks that say what is wrong with an estimand, a protocol or a program, and the
 words that close a gap, each a template with a key (see ``workbench.gap_words``).
 
-Code writes a text with ``say(key, **parameters)``: the English is the template's first form filled
-with the parameters, the Vietnamese is its second, found again by the catalog wherever the text is
-shown. A parameter is a name, a number or a phrase that another template wrote."""
+Code writes a text with ``say(key, **parameters)``: the template of the run's language filled with
+the parameters. A parameter is a name, a number or a phrase that another template wrote."""
 
 from __future__ import annotations
 
 from logos_engine.i18n import add_templates, add_words
+
+from logos_experiment_design.workbench.gap_words import run_language
 
 #: key -> (English, Vietnamese); ``{name}`` marks a parameter, the same names in both forms.
 TEMPLATES: dict[str, tuple[str, str]] = {
@@ -108,6 +109,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: họ {family} cần biết số mức của yếu tố nghiên cứu; hãy gọi show_levels với "
         "[{quoted}] trước",
     ),
+    "population_filters_empty": (
+        "{hid}: the row filters on {column} keep no row together, because every filter holds at "
+        "once; give one filter that lists every level or the range to keep",
+        "{hid}: các bộ lọc dòng trên {column} cộng lại không giữ dòng nào, vì mọi bộ lọc cùng "
+        "áp dụng; hãy dùng một bộ lọc liệt kê đủ các mức hoặc khoảng cần giữ",
+    ),
     "exposure_levels_dropped": (
         "{hid}: the population filter on {exposure} drops {dropped}, which the contrast "
         "compares; keep the reference and comparison levels ({kept} are kept now)",
@@ -138,6 +145,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "and use {name}_score as outcome",
         "; {name} có mức đo {measure}: để phân tích nó như một điểm số, hãy thêm phép biến đổi "
         "{transform} và dùng {name}_score làm kết quả",
+    ),
+    "derived_source": (
+        "{hid}: the {kind} transform into {into} reads {name}, which is {why}; a derived column "
+        "is made from columns of the data that are numbers",
+        "{hid}: phép biến đổi {kind} thành {into} đọc {name}, mà {why}; một cột dẫn xuất được "
+        "tạo từ các cột của dữ liệu là số",
+    ),
+    "derived_name_taken": (
+        "{hid}: the {kind} transform writes {into}, but the data already has a column of that "
+        "name; give the derived column a new name",
+        "{hid}: phép biến đổi {kind} ghi ra {into}, nhưng dữ liệu đã có cột tên đó; hãy đặt tên "
+        "mới cho cột dẫn xuất",
     ),
     "word_scales": (
         "{hid}: {name} has word labels ({words}{more}); {kind} needs labels that are numbers; "
@@ -352,10 +371,13 @@ _CODES = {
 }
 
 
-def say(key: str, **parameters: object) -> str:
-    """The English text of ``key`` with its ``parameters``."""
-    return TEMPLATES[key][0].format(**parameters)
+def say(key: str, language: str | None = None, **parameters: object) -> str:
+    """The text of ``key`` in ``language`` (the run's when none is given: ``vi``, else English)
+    with its ``parameters``."""
+    english, vietnamese = TEMPLATES[key]
+    return (vietnamese if (language or run_language()) == "vi" else english).format(**parameters)
 
 
-add_templates("vi", TEMPLATES.values())
+# the contract package writes the ground and reason words in English; only those are found again
+add_templates("vi", [v for k, v in TEMPLATES.items() if k.startswith("ground_")])
 add_words("vi", phrases=_CODES)

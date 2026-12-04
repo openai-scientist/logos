@@ -33,7 +33,7 @@ from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 
-from logos_experiment_design import handoff, names, story, words_vi  # noqa: F401
+from logos_experiment_design import handoff, names, story  # noqa: F401
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT, OUTCOMES, locked
@@ -43,7 +43,7 @@ from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, agent_tools
 from logos_experiment_design.tools.aside import aside_gaps
-from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.tools.lock import LOCK_PLAN, REOPEN_LOCK
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.prelude import prelude_workbench
@@ -60,9 +60,9 @@ def _version() -> str:
         return "0+unknown"
 
 
-#: The time limits are measured on the saved runs (median active time 415 s, longest 881 s, longest
-#: wait for an answer 415 s); they are held while the run's ``enforce_budgets`` setting is on.
-BUDGETS = Budgets(stage_s=1800, call_s=120, task_s=300)
+#: Only a model call is bounded in time: the stage and its tasks end by the agent's own finish or
+#: by the run's token budget, not by a clock.
+BUDGETS = Budgets(call_s=120)
 
 
 def _gaps(ws) -> list[str]:
@@ -74,7 +74,6 @@ def _gaps(ws) -> list[str]:
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
-        repair_turns=20,
         # the answers of the releases: read by code only, so no agent reads an aggregate directly
         hidden=frozenset({"release_answers"}),
         agent_views=AGENT_VIEWS,
@@ -88,11 +87,18 @@ def harness_spec() -> HarnessSpec:
         tools=agent_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
+        researcher_decisions=frozenset({LOCK_PLAN, REOPEN_LOCK}),
         # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
         guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],
         statements=statement_frame,
         system_prompt=WORKBENCH_PROMPT,
+        # with the outcome task the agent asks as often as its own questions allow (ask_limit)
+        system_prompt_for=lambda ws: (
+            WORKBENCH_PROMPT.replace("; a stage has few such questions", "")
+            if ws.get("design_outcome_task")
+            else WORKBENCH_PROMPT
+        ),
         keep_findings_as_risks=lambda ws: True,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),

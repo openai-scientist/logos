@@ -3,7 +3,9 @@
 from typing import Any
 
 from logos_engine.harness import Checkpoint, current_workspace
+from logos_engine.harness.checkpoint import worded
 
+from logos_experiment_design.checkpoint_words_vi import vi_frame
 from logos_experiment_design.workspace import exploring
 
 CHECKPOINTS: dict[str, Checkpoint] = {
@@ -74,7 +76,9 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         if_approved="The plan records your answer for each column. A column the exposure could "
         "have changed leaves the adjustment; one that came first joins it.",
         risk="If you do not know, code keeps its default, adds a comparison for that column and "
-        "the plan says the timing is not confirmed. No verdict is limited by that.",
+        "the plan says the timing is not confirmed. A column related to the exposure that no one "
+        "placed holds the claim at an association at most, and the extra comparison can lower "
+        "how well the result is supported.",
     ),
     "experiment_design.record_prior_knowledge": Checkpoint(
         idea=(
@@ -103,7 +107,8 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         why="A rival named before the results are seen can be tested fairly against them later. "
         "A rival you typed is recorded as yours; one the agent adds is recorded as the agent's.",
         if_approved="The rival is recorded with who wrote it and joins the rivals of the plan. "
-        "After the results are open, code tests it with the refit the plan holds for its columns.",
+        "The design that tells it from the hypothesis is made with set_fork and locked with "
+        "the plan.",
         risk="A rival that names a column the design adjusts for is already closed; one that "
         "names none stays a stated limit.",
     ),
@@ -214,10 +219,13 @@ CHECKPOINTS: dict[str, Checkpoint] = {
             "A result that holds under another reasonable design is sturdier than one that holds "
             "under one design only."
         ),
-        decides="Add, change or remove a comparison design of one hypothesis.",
-        why="It shows how much the result rests on one choice of the design.",
+        decides="Add, change or remove a comparison design of one hypothesis, or the design that "
+        "tells a rival explanation from it.",
+        why="It shows how much the result rests on one choice of the design, and what the "
+        "hypothesis and a rival each predict a design will show.",
         if_approved="The execution stage runs it beside the design of the plan; the test of the "
-        "claim does not change.",
+        "claim does not change. A design that tells a rival from the hypothesis is locked with "
+        "the plan and read beside that rival.",
         risk="Many designs invite picking the one that agrees; each is in the plan before any "
         "result, and none replaces the plan's.",
         otherwise="The plan carries the comparison designs code adds.",
@@ -278,16 +286,25 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     ),
 }
 
+
 #: The first round asks one short question: the direction to try on the exploration rows. It
 #: locks no test, so it has no idea and no long frame.
-DIRECTION = Checkpoint(
-    decides="Approve the direction to try on the exploration rows.",
+def _with_vi(key: str, base: Checkpoint) -> Checkpoint:
+    """``base`` with its Vietnamese frame, when ``checkpoint_words_vi`` has one."""
+    frame = vi_frame(key, base)
+    return worded(base, vi=frame) if frame is not None else base
+
+
+_DIRECTION = Checkpoint(
+    decides="Lock the plan and approve the direction to try on the exploration rows.",
     why="The agent tries these approaches on the exploration rows only; nothing is confirmed.",
-    if_approved="The agent runs the tries and shows what it found. You choose later which "
-    "findings, if any, to confirm on the sealed rows.",
+    if_approved="The plan is locked. The agent runs the tries and shows what it found. You "
+    "choose later which findings, if any, to confirm on the sealed rows.",
     risk="A direction you did not want costs a round of tries, not a result.",
     otherwise="Nothing starts. Answer no and type what to change.",
+    header="Lock",
 )
+DIRECTION = _with_vi("direction", _DIRECTION)
 
 
 class _ByRound(dict[str, Checkpoint]):
@@ -312,4 +329,4 @@ class _ByRound(dict[str, Checkpoint]):
         return found if found is default else self._pick(key, found)
 
 
-CHECKPOINTS = _ByRound(CHECKPOINTS)
+CHECKPOINTS = _ByRound({key: _with_vi(key, found) for key, found in CHECKPOINTS.items()})

@@ -5,6 +5,8 @@ from typing import Any
 
 from logos_contract.actions import CATALOGUE
 from logos_contract.handoff import Origin
+from logos_contract.handoff_decisions import DIRECTION
+from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 
 from logos_hypothesis.evidence.evidence_map import build_map
@@ -30,6 +32,8 @@ from logos_hypothesis.student_claim import (
     claim_call,
     student_tools,
 )
+
+GATE = Answer(option_id="state", label="state", text="", by="researcher", gate_id="claim")
 
 PROTOCOL = Protocol(
     version=1,
@@ -102,7 +106,7 @@ def workspace(snapshot: dict[str, Any] | None = SNAPSHOT) -> Workspace:
 
 def stated(ws: Workspace, claim: dict[str, str] | None = None) -> dict[str, Any]:
     """Store the answer as the prelude does, then make the call the contract item makes."""
-    ws.put(KEY, {"status": "stated", **(claim or CLAIM)}, Actor.user)
+    ws.put(KEY, {"status": "stated", **(claim or CLAIM)}, Actor.user, answer=GATE)
     name, _ = claim_call(ws)  # type: ignore[misc]
     tool = next(ht.tool for ht in student_tools() if ht.tool.name == name)
     with bound_workspace(ws):
@@ -218,39 +222,73 @@ def test_the_agent_revises_its_own_claim_and_never_replaces_the_students():
     assert hypotheses[0] == before[0]
 
 
-def test_the_students_hypothesis_cites_the_cards_of_its_cell_as_evidence_on_the_gap():
-    own = Card(
-        card_id="c2",
-        record_id="r2",
+def _remote_card(card_id: str, direction: str) -> Card:
+    return Card(
+        card_id=card_id,
+        record_id=f"r-{card_id}",
         effects=[
             Effect(
                 exposure="remote",
                 outcome="satisfaction",
                 measure="correlation",
-                direction="positive",
+                direction=direction,  # type: ignore[arg-type]
                 quote="r",
             )
         ],
     )
+
+
+def _attach(ws: Workspace, cards: list[dict[str, str]]) -> dict[str, Any]:
+    tool = next(ht.tool for ht in student_tools() if ht.tool.name == "attach_evidence")
+    with bound_workspace(ws):
+        return tool.run(None, tool.args.model_validate({"hypothesis_id": "H1", "cards": cards}))
+
+
+def test_the_students_hypothesis_cites_no_card_until_the_agent_attaches_each_in_its_role():
+    own, against = _remote_card("c2", "positive"), _remote_card("c3", "negative")
     appraised = [
         *APPRAISALS,
-        Appraisal(
-            card_id="c2",
-            design=Design.cohort,
-            risk_of_bias="low",
-            population_match=True,
-            reason="x",
+        *(
+            Appraisal(
+                card_id=c,
+                design=Design.cohort,
+                risk_of_bias="low",
+                population_match=True,
+                reason="x",
+            )
+            for c in ("c2", "c3")
         ),
     ]
     ws = workspace()
-    ws.put("cards", [c.model_dump(mode="json") for c in [*CARDS, own]], Actor.code)
-    built = build_map(PROTOCOL, [*CARDS, own], appraised, SNAPSHOT)
+    ws.put("cards", [c.model_dump(mode="json") for c in [*CARDS, own, against]], Actor.code)
+    built = build_map(PROTOCOL, [*CARDS, own, against], appraised, SNAPSHOT)
+    ws.put("appraisals", [a.model_dump(mode="json") for a in appraised], Actor.code)
     ws.put("evidence_map", built.model_dump(mode="json"), Actor.code)
     stated(ws)
     [h] = ws.get("hypotheses")
-    assert h["card_ids"] == ["c2"]
-    assert h["evidence_trail"][0]["card_ids"] == ["c2"]
-    assert h["evidence_trail"][0]["label"] == "evidence on this gap"
+    # the cell holds both cards; the decision is the only source of the claim
+    assert h["card_ids"] == []
+    assert h["evidence_trail"][0]["card_ids"] == []
+    assert h["evidence_trail"][0]["source"] == "stated by the researcher"
+    assert h["evidence_trail"][0]["direction"] == "> 0"
+    # a card that points the other way is not support (the refusal changes nothing)
+    refused = _attach(ws, [{"card_id": "c3", "role": "support", "reason": "it is in the cell"}])
+    assert "contrast" in refused["error"] and ws.get("hypotheses")[0]["card_ids"] == []
+    # positive control: the same card as contrast, and the supporting card, are attached
+    done = _attach(
+        ws,
+        [
+            {"card_id": "c3", "role": "contrast", "reason": "negative correlation, cohort"},
+            {"card_id": "c2", "role": "support", "reason": "positive correlation, cohort"},
+        ],
+    )
+    assert [(c["card_id"], c["role"], c["direction"]) for c in done["attached"]] == [
+        ("c3", "contrast", "negative"),
+        ("c2", "support", "positive"),
+    ]
+    kept = ws.get("hypotheses")[0]
+    assert kept["card_ids"] == ["c3", "c2"] and kept["prediction"] == "> 0"
+    assert kept["evidence_trail"][-1]["cards"][0]["design"] == "cohort"
     bare = workspace()  # control: a cell that holds no card gives the claim none
     stated(bare)
     assert bare.get("hypotheses")[0]["card_ids"] == []
@@ -263,3 +301,47 @@ def test_the_hand_off_carries_the_origin_student():
     assert entry.origin is Origin.student and entry.primary and entry.id == "H1"
     artifact = build_hypotheses(ws).hypotheses
     assert [h.origin for h in artifact] == ["student", "literature"]
+
+
+def test_a_claim_the_review_proposed_and_the_student_approved_is_not_handed_over_as_theirs():
+    ws = workspace()
+    ws.put(KEY, {"status": "stated", **CLAIM, "proposed_by": "agent"}, Actor.user, answer=GATE)
+    name, _ = claim_call(ws)  # type: ignore[misc]
+    tool = next(ht.tool for ht in student_tools() if ht.tool.name == name)
+    with bound_workspace(ws):
+        tool.run(None, tool.args())  # type: ignore[arg-type]
+    agent_claim(ws)
+    # the researcher's approval keeps it in the set, but its origin is the agent's
+    assert "error" not in select(ws, ["H2"], "H1", [])
+    [first, *_] = build_hypothesis_set(ws).hypotheses  # type: ignore[union-attr]
+    assert first.id == "H1" and first.origin is Origin.model and first.primary
+
+
+def test_the_columns_of_a_case_claim_are_mapped_and_the_claim_keeps_the_students_words():
+    from logos_hypothesis import entry
+
+    ws = workspace()
+    ws.put(
+        entry.ENTRY,
+        {"kind": "test", "problem": "Remote staff are happier.", "intent": "t"},
+        Actor.code,
+    )
+    tools = {ht.tool.name: ht.tool for ht in entry.tools()}
+    with bound_workspace(ws):
+        tools[entry.RECORD_TOOL].run(None, tools[entry.RECORD_TOOL].args())  # type: ignore[arg-type]
+        result = tools[entry.MAP_TOOL].run(
+            None,
+            entry.MapColumnsArgs(  # type: ignore[arg-type]
+                exposure="RemoteWork",
+                outcome="JobSat",
+                direction="> 0",
+                direction_reason='"happier" predicts higher satisfaction than office staff',
+            ),
+        )
+    assert "error" not in result, result
+    [h1] = [h for h in ws.get("hypotheses") if h["id"] == "H1"]
+    assert h1["variables"]["exposure"] == ["RemoteWork"]
+    assert h1["draft_estimand"]["student_quote"] == "Remote staff are happier."
+    handed = build_hypothesis_set(ws)
+    assert handed is not None
+    assert [(d.value, d.by) for d in handed.decisions if d.kind == DIRECTION] == [("> 0", "agent")]

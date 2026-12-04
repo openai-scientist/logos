@@ -5,6 +5,7 @@ from logos_contract.actions import PermissionPolicy, Presence, Preset
 
 from logos_engine.context import Answer, AskOption
 from logos_engine.harness import ActionPipeline, Workspace
+from logos_engine.testing.gate import answered
 
 
 class FakeCtx:
@@ -43,11 +44,12 @@ class FakeCtx:
         why: str,
         *,
         counted: bool = True,
+        action: str = "",
     ) -> Answer:
         self.asked.append(question)
         option_id = self.replies.pop(0) if self.replies else recommended
         text = self.texts.pop(0) if self.texts else ""
-        return Answer(option_id=option_id, label=option_id, text=text, by=self.by)
+        return answered(self, option_id=option_id, label=option_id, text=text, by=self.by)
 
 
 @pytest.fixture

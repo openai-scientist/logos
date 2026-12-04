@@ -20,7 +20,7 @@ from .harness import Workspace, requests
 KINDS = tuple(k.value for k in RivalKind)
 
 #: ``write(kind=, subject=, value=, by=, reason=, evidence_refs=)`` returns the record in force
-#: afterwards (anything with an ``id``), or None when the writer refused it.
+#: afterwards (anything with an ``id`` and a ``by``), or None when the writer refused it.
 Write = Callable[..., Any]
 
 
@@ -30,15 +30,6 @@ SAME_PAIR_OF = " of yours uses the same pair "
 SAME_PAIR_AS = " as "
 SAME_PAIR_SO = ", so it is recorded as a rival of "
 SAME_PAIR_BY = "; it is checked by: "
-
-
-def same_pair_line(label: str, pair: str, hid: str, how: str) -> str:
-    """The decided line for ``label``, the student's hypothesis on ``pair`` (``a -> b``) of
-    ``hid``, recorded as a rival of ``hid`` and told apart from it by ``how``."""
-    return (
-        f"{label}{SAME_PAIR_OF}{pair}{SAME_PAIR_AS}{hid}{SAME_PAIR_SO}{hid}{SAME_PAIR_BY}"
-        f"{how.rstrip('.')}."
-    )
 
 
 def _plain(text: str) -> str:
@@ -56,6 +47,7 @@ def add(
     dictionary: Collection[str],
     request_id: str = "",
     observable: str = "",
+    grounds: Collection[str] = (),
     entry: str,
 ) -> dict[str, Any]:
     """Check and record one rival of ``hid``; ``{"error": why}`` when nothing was written, else
@@ -72,7 +64,7 @@ def add(
     if unknown := [c for c in named if c not in dictionary]:
         return {"error": f"{', '.join(unknown)} is not a column of the table"}
     words = " ".join(statement.split())
-    by, refs = "agent", []
+    by, refs, quoted = "agent", [], {}
     if request_id:
         request = next((r for r in requests.open_of(ws) if r["id"] == request_id), None)
         if request is None:
@@ -82,17 +74,34 @@ def add(
                 "error": "the statement is words of the researcher's request, copied as they "
                 "typed them"
             }
+        # the statement is found word for word in their request: their own quote stands for it
         by, refs = "researcher", [f"request:{request['id']}"]
+        quoted = {
+            "answer_ref": f"quote:request:{request['id']}",
+            "said": request["quote"],
+            "quote": words,
+        }
     predicts = " ".join(observable.split())
     found = write(
         kind=RIVAL,
         subject=rival_subject(hid, words),
-        value={"kind": kind, "statement": words, "columns": named, "card_ids": []},
+        value={
+            "kind": kind,
+            "statement": words,
+            "columns": named,
+            "card_ids": [],
+            # what the rival rests on: card ids, finding ids, or "none stated"; never required
+            **({"grounds": g} if (g := [str(x) for x in grounds if str(x).strip()]) else {}),
+        },
         by=by,
         reason=f"{words} (predicts: {predicts})" if predicts else words,
         evidence_refs=refs,
+        **quoted,
     )
     if found is None:
         return {"error": "the record of this rival was refused: a stronger record of it stands"}
     closed = bool(request_id) and requests.close(ws, request_id, entry)
-    return {"record": found.id, "by": by, "request_closed": closed}
+    told: dict[str, Any] = {"record": found.id, "by": found.by, "request_closed": closed}
+    if found.by != by:
+        told["not_recorded_as_researcher"] = found.reason
+    return told

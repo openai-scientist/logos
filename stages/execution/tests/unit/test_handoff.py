@@ -75,6 +75,9 @@ def test_table_one_lists_the_outcome_only_once_the_results_are_unsealed(done, tm
     _, blind = world.prepared(world.tampered(world.build(tmp_path)))
     assert blind.get("table_one")["hypotheses"]["H1"]["groups"]  # the table was made
     assert "outcome" not in _table_one_roles(blind)
+    # the specification curve and the subgroup estimates read that outcome too: none before it
+    assert done[1].get("figure_sets")["hypotheses"]["H1"]["spec_curve"]["rows"]
+    assert blind.get("figure_sets") is None
 
 
 def test_a_confirm_round_states_the_search_that_chose_what_it_confirms(done):
@@ -112,3 +115,34 @@ def test_a_confirm_round_states_the_search_that_chose_what_it_confirms(done):
     assert (kept["round"], kept["counts"]["tried"], kept["multiplicity"]["tests"]) == (1, 13, 9)
     assert kept["nodes"][0]["estimate"]["value"] == 1.44
     assert package["research_tree"] == kept
+
+
+def test_a_blocking_review_point_the_agent_kept_is_a_stated_limit_of_the_package():
+    from logos_contract.handoff_decisions import Challenge
+    from logos_engine import decisions
+
+    from logos_execution.assembly import kept_blocking_points
+
+    held, made = decisions.record(
+        [], kind="claim", subject="H1", value="inconclusive", by="agent", stage=names.ENGINE_KEY
+    )
+    held = decisions.challenge(
+        held,
+        made.id,
+        Challenge(id="c1", stage=names.ENGINE_KEY, severity="blocking", issue="a rival is open"),
+    )
+    assert kept_blocking_points(held) == []  # still open: not a kept point
+    kept = decisions.answer(held, made.id, "c1", "kept", "the record stands")
+    (found,) = kept_blocking_points(kept)
+    assert (found.stage, found.item) == (names.ENGINE_KEY, "review")
+    assert "a rival is open" in found.reason
+    # positive control: a kept point that is not blocking states nothing
+    minor = [
+        r.model_copy(
+            update={
+                "challenges": [c.model_copy(update={"severity": "minor"}) for c in r.challenges]
+            }
+        )
+        for r in kept
+    ]
+    assert kept_blocking_points(minor) == []

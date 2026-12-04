@@ -7,6 +7,9 @@ import copy
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from logos_engine.answering import OptionSets
+from logos_engine.context import Answer
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import exploration, inquiry, ledger
@@ -92,7 +95,28 @@ def test_a_check_that_gave_no_answer_is_not_shown_as_checked(monkeypatch):
 
 def _said(ws: Workspace, by: str, value: str, column: str = "Age") -> None:
     reason = "stated" if by == "agent" else "said at the selection"
-    found = ledger.note(ws, kind="column_time", subject=column, value=value, by=by, reason=reason)
+    found = ledger.note(
+        ws,
+        kind="column_time",
+        subject=column,
+        value=value,
+        by=by,
+        reason=reason,
+        **(
+            {
+                "answer": Answer(
+                    option_id="pick",
+                    label="pick",
+                    text="",
+                    by="researcher",
+                    gate_id="selection",
+                    sets=[OptionSets(kind="column_time")],
+                )
+            }
+            if by == "researcher"
+            else {}
+        ),
+    )
     assert found is None
 
 
@@ -108,6 +132,22 @@ def test_a_confounder_rival_cannot_name_a_column_the_researcher_put_after_the_ex
     _said(ws, "researcher", "after")
     assert problems(entry) != []
     assert problems(_entry_of(_rival("mediator", ("Age",)), _unmeasured())) == []
+
+
+@pytest.mark.parametrize(
+    ("statement", "refused"),
+    [
+        ("G3 and Age move together.", False),  # a number inside a column name or an id
+        ("Age drives H1 and G3.", False),
+        ("Age raises G3 by 12 percent.", True),  # a result written by the agent
+        ("Age drives G30.", True),  # G30 is not the column G3
+    ],
+)
+def test_a_rival_statement_holds_no_number_outside_a_column_or_hypothesis_name(statement, refused):
+    columns = {"RemoteWork", "OrgSize", "Age", "G3"}
+    entry = _entry_of(_rival("confounder", ("Age",), statement=statement), _unmeasured())
+    found = rivals.entry_problems(entry, columns, {"c1"}, [], ("OrgSize",))
+    assert any("holds a number" in p for p in found) is refused
 
 
 def test_a_record_the_researcher_writes_after_the_rivals_writes_them_again(monkeypatch):
@@ -195,3 +235,50 @@ def test_a_rival_added_for_a_request_is_the_researchers_and_closes_it():
     assert (done["by"], done["request_closed"]) == ("researcher", True)
     assert [r["state"] for r in requests.held(ws)] == ["done"]
     assert sorted(r.by for r in held_rivals(ledger.held(ws), "H1")) == ["agent", "researcher"]
+
+
+def _timeline(**tier_of: str):
+    from logos_contract.handoff_dataset import Claim, Timeline
+
+    return Timeline(
+        tiers=["before", "exposure", "after"],
+        columns={
+            c: Claim(value=t, source="researcher", status="confirmed") for c, t in tier_of.items()
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("columns", "distinguishable"),
+    [
+        (("T", "Y"), True),  # control: a reverse order of the outcome itself is told apart by it
+        (("Prior",), True),  # an earlier column is told apart by adjusting for it
+        (("Later",), False),  # a column after the exposure cannot have led to it
+        (("Unplaced",), False),  # no confirmed order: the outcome's order settles nothing
+    ],
+)
+def test_the_outcome_order_closes_only_a_reverse_order_of_the_outcome(columns, distinguishable):
+    h = {"variables": {"exposure": ["T"], "outcome": ["Y"]}}
+    timeline = _timeline(T="exposure", Y="after", Prior="before", Later="after")
+    rival = {"kind": "reverse_order", "columns": list(columns), "card_ids": []}
+    assert rivals.distinguish(rival, h, timeline, {})[0] is distinguishable
+
+
+def test_a_rival_ground_is_a_listed_finding_or_lead_and_an_empty_entry_stays_a_visible_limit(
+    monkeypatch,
+):
+    ws = _ws({**SPLIT_SNAPSHOT, "leads": [{"id": "lead-1"}], "findings": [{"id": "f-1"}]})
+    columns = {"RemoteWork", "OrgSize", "JobSat", "Age"}
+    grounded = _rival().model_copy(update={"grounds": ["lead-1"]})
+    ghost = _rival().model_copy(update={"grounds": ["lead-9"]})
+
+    def problems(found: RivalAnswer) -> list[str]:
+        entry = _entry_of(found, _unmeasured())
+        return rivals.entry_problems(entry, columns, set(), [], ("OrgSize",), inquiry._grounds(ws))
+
+    assert problems(grounded) == []  # positive control: a lead of the snapshot
+    assert problems(ghost) != []
+    _answers(monkeypatch, RivalsAnswer(entries=[_entry_of()]))
+    assert _record(ws) == ["H1"]
+    held = ws.get(rivals.RIVALS)["H1"]
+    assert held["by"] == "code" and held["findings"]  # the empty answer is a stated limit

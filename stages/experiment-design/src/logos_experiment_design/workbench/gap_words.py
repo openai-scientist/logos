@@ -1,16 +1,14 @@
 """The texts of the design's gaps, each a template with a key.
 
-Code writes a gap with ``say(key, **parameters)``: the English text is the first form of the
-template filled with the parameters, and the Vietnamese form is the second, found again by the
-catalog (``add_templates``) wherever the text is shown. A parameter is a name, a number or a reason
-another part of the code gave; those stay as they were written. Nothing here reads a result."""
+Code writes a gap with ``say(key, **parameters)``: the text is the template of the run's language
+filled with the parameters, so a gap is stored as the researcher reads it. A parameter is a name, a
+number or a reason another part of the code gave; those stay as they were written. Nothing here
+reads a result."""
 
 from __future__ import annotations
 
-import re
-
 from logos_analysis.finding import DIAGRAM_GAPS
-from logos_engine.i18n import add_templates, add_words
+from logos_engine.harness import current_workspace
 
 #: key -> (English, Vietnamese); ``{name}`` marks a parameter, the same names in both forms.
 TEMPLATES: dict[str, tuple[str, str]] = {
@@ -58,6 +56,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: giả thuyết đối thủ '{statement}' không nêu cột nào của bảng, nên thiết kế không "
         "điều chỉnh theo nó được và bảng không phân biệt nó với giả thuyết",
     ),
+    "rival_not_tested": (
+        "{hid}: the hypothesis stage found that the table can tell the rival '{statement}' from "
+        "the hypothesis, and the plan holds no design that does, nor a reason that none can; "
+        "set_fork makes one",
+        "{hid}: giai đoạn giả thuyết thấy bảng phân biệt được giả thuyết đối thủ '{statement}' "
+        "với giả thuyết, mà kế hoạch chưa có thiết kế nào làm việc đó, cũng chưa có lý do rằng "
+        "không thể; set_fork tạo thiết kế đó",
+    ),
     "rival_column_barred": (
         "{hid}: {column} would adjust for the rival '{statement}' but code bars it: {why}",
         "{hid}: {column} sẽ điều chỉnh theo giả thuyết đối thủ '{statement}' nhưng code chặn "
@@ -76,6 +82,27 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "adjust for {columns}, so the estimate keeps that path",
         "{hid}: giả thuyết đối thủ '{statement}' là {kind}, không phải yếu tố gây nhiễu: thiết "
         "kế không điều chỉnh theo {columns}, nên ước lượng giữ con đường đó",
+    ),
+    "common_cause_left_out": (
+        "{hid}: {column} is recorded as a common cause of {exposure} and {outcome}, and the set "
+        "leaves it out ({reason}), so the estimate may carry its confounding; this stays a limit",
+        "{hid}: {column} được ghi là nguyên nhân chung của {exposure} và {outcome}, còn bộ điều "
+        "chỉnh để nó ra ngoài ({reason}), nên ước lượng có thể mang nhiễu của nó; đây vẫn là một "
+        "giới hạn",
+    ),
+    "common_cause_left_out_unexplained": (
+        "{hid}: {column} is recorded as a common cause of {exposure} and {outcome}, and the set "
+        "leaves it out with no reason recorded, so the estimate may carry its confounding; this "
+        "stays a limit",
+        "{hid}: {column} được ghi là nguyên nhân chung của {exposure} và {outcome}, còn bộ điều "
+        "chỉnh để nó ra ngoài mà không ghi lý do, nên ước lượng có thể mang nhiễu của nó; đây "
+        "vẫn là một giới hạn",
+    ),
+    "proposed_column_refused": (
+        "{hid}: the set proposed {column} and code left it out of the main program: {why}; the "
+        "estimate may carry its bias, so this stays a limit",
+        "{hid}: bộ điều chỉnh đề xuất {column} nhưng mã để nó ra ngoài chương trình chính: {why}; "
+        "ước lượng có thể mang sai lệch do nó, nên đây vẫn là một giới hạn",
     ),
     "diagram_not_built": (
         "{hid}: no causal diagram ({error}), so the claim stays an association",
@@ -179,6 +206,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: các dòng agent đã chọn không còn đúng với thiết kế hiện tại ({why}), nên thiết "
         "kế đọc mọi dòng; set_population sẽ chọn lại",
     ),
+    "population_after_exposure": (
+        "{hid}: the rows are chosen by {column}, which the timeline places after {exposure}; "
+        "{exposure} may have changed who is kept, so choosing rows by it can bias the estimate; "
+        "this stays a limit",
+        "{hid}: các dòng được chọn theo {column}, cột mà dòng thời gian xếp sau {exposure}; "
+        "{exposure} có thể đã làm thay đổi ai được giữ lại, nên chọn dòng theo cột này có thể "
+        "làm lệch ước lượng; đây vẫn là một giới hạn",
+    ),
     "population_not_filtered": (
         "{problem}; in this run set_population sets it. Left as it is, the plan locks and says "
         "that the result speaks for every row",
@@ -204,6 +239,18 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "claim",
         "{hid}: chưa viết quy trình, nên kế hoạch không nêu thời điểm gốc hay tiêu chí đủ điều "
         "kiện cho kết luận",
+    ),
+    "negative_control_none": (
+        "{hid}: 0 negative controls: {reason}, so nothing in the result checks the design "
+        "against a column the exposure should not change",
+        "{hid}: 0 đối chứng âm: {reason}, nên kết quả không có gì kiểm tra thiết kế bằng một "
+        "cột mà yếu tố nghiên cứu không nên làm đổi",
+    ),
+    "external_validation_none": (
+        "0 validation sources were supplied, so no second source checks the result on the same "
+        "columns",
+        "0 nguồn kiểm chứng được cung cấp, nên không có nguồn thứ hai kiểm tra kết quả trên "
+        "cùng các cột",
     ),
     "student_forecast_missing": (
         "{hid}: no forecast from the student before the lock",
@@ -237,12 +284,79 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chưa ghi dự đoán về các kết luận trước khi khóa (record_student_forecasts "
         "hỏi người nghiên cứu)",
     ),
+    "reviewer_risk": (
+        "Risk the reviewer raised: {anchor}: {scenario}",
+        "Rủi ro người thẩm định nêu: {anchor}: {scenario}",
+    ),
+    "few_rows_per_parameter": (
+        "{hid}: the smaller arm of the exposure has about {thin} complete rows for each "
+        "parameter of the main program, fewer than {floor}; the set is kept, the estimate is "
+        "imprecise, and the plan adds the comparison {name}",
+        "{hid}: nhóm nhỏ hơn của yếu tố có khoảng {thin} dòng đủ dữ liệu cho mỗi tham số của "
+        "chương trình chính, ít hơn {floor}; bộ được giữ, ước lượng kém chính xác, và kế hoạch "
+        "thêm phép so sánh {name}",
+    ),
+    "teach_back_not_compared": (
+        "the researcher's sentence was not set against the plan: the comparison did not run, so "
+        "nothing says whether it states what the design can tell",
+        "câu của người nghiên cứu chưa được đối chiếu với kế hoạch: phép so sánh không chạy được, "
+        "nên chưa có gì cho biết câu đó có nói đúng những gì thiết kế cho biết được hay không",
+    ),
     "timing_not_asked": (
         "the researcher has not placed {columns} relative to the exposure, so the design "
         "adjusts only for the columns the timeline or their own answers place before it",
         "người nghiên cứu chưa xếp {columns} so với yếu tố nghiên cứu, nên thiết kế "
         "chỉ điều chỉnh theo các cột mà dòng thời gian hoặc câu trả lời của họ đã xếp "
         "trước nó",
+    ),
+    "facts_head": (
+        "What code computed before you start:\n",
+        "Những gì code đã tính trước khi bạn bắt đầu:\n",
+    ),
+    "facts_estimates": (
+        "Estimates on the exploration rows, one for each adjustment tried",
+        "Ước lượng trên các dòng khám phá, mỗi cách điều chỉnh đã thử một ước lượng",
+    ),
+    "facts_support": (
+        "Support the dataset stage found against this comparison",
+        "Điều bước dữ liệu tìm thấy chống lại phép so sánh này",
+    ),
+    "facts_rivals": (
+        "Rivals, each with its own prediction",
+        "Các giả thuyết đối thủ, mỗi giả thuyết có dự đoán riêng",
+    ),
+    "facts_limits": ("Limits of the table:", "Giới hạn của bảng dữ liệu:"),
+    "facts_own": (
+        "adjusting for {covs} (the plan's own)",
+        "điều chỉnh theo {covs} (của chính kế hoạch)",
+    ),
+    "facts_tried": ("adjusting for {covs}", "điều chỉnh theo {covs}"),
+    "facts_nothing": ("nothing", "không cột nào"),
+    "facts_estimate": (
+        "{who}: {value} [{low}, {high}], {n} rows",
+        "{who}: {value} [{low}, {high}], {n} dòng",
+    ),
+    "facts_not_computed": ("not computed", "chưa tính"),
+    "facts_rival": (
+        "{statement} (it predicts: {said}; {tested})",
+        "{statement} (dự đoán: {said}; {tested})",
+    ),
+    "facts_no_prediction": ("no prediction stated", "chưa nêu dự đoán"),
+    "facts_tested": (
+        "a test or a reason is in the plan",
+        "kế hoạch có phép thử hoặc lý do",
+    ),
+    "facts_untested": ("no test and no reason yet", "chưa có phép thử và chưa có lý do"),
+    "facts_tail": (
+        "\nA jump between two estimates asks which adjustment makes it (try_adjustment fits any "
+        "set on these rows). A rival is told from the hypothesis by a fit whose result differs "
+        "from the plan's own, or by a reason none can (set_fork gives either). "
+        "run_diagnosis rehearses the design on the twin before the lock.\n\n",
+        "\nMột bước nhảy giữa hai ước lượng đặt câu hỏi cách điều chỉnh nào gây ra nó "
+        "(try_adjustment khớp bất kỳ bộ nào trên các dòng này). Một giả thuyết đối thủ được phân "
+        "biệt với giả thuyết bằng một mô hình cho kết quả khác với của kế hoạch, hoặc bằng lý do "
+        "không mô hình nào phân biệt được (set_fork cho cả hai). run_diagnosis chạy thử thiết kế "
+        "trên bản sao trước khi khóa.\n\n",
     ),
 }
 
@@ -255,8 +369,11 @@ KIND_LABELS = {
     "family_replaced": "họ mô hình bị thay",
     "comparison_not_set": "chưa đặt phép so sánh",
     "rival_without_column": "giả thuyết đối thủ không có cột",
+    "rival_not_tested": "giả thuyết đối thủ chưa có kiểm định",
     "rival_column_barred": "cột của giả thuyết đối thủ bị chặn",
     "rival_not_adjusted": "giả thuyết đối thủ chưa điều chỉnh",
+    "common_cause_left_out": "nguyên nhân chung bị để ngoài bộ điều chỉnh",
+    "proposed_column_refused": "cột được đề xuất bị mã từ chối",
     DIAGRAM_GAPS[0]: "chưa có sơ đồ nhân quả",
     DIAGRAM_GAPS[1]: "sơ đồ nhân quả không đứng vững",
     "sesoi_not_set": "chưa đặt ngưỡng tác động",
@@ -270,13 +387,17 @@ KIND_LABELS = {
     "family_ignores_covariates": "họ mô hình không điều chỉnh",
     "choice_not_applied": "lựa chọn chưa áp dụng được",
     "population_not_filtered": "chưa lọc dòng",
+    "population_after_exposure": "chọn dòng theo cột sau yếu tố nghiên cứu",
     "few_rows_per_parameter": "ít dòng cho mỗi tham số",
     "protocol_missing": "thiếu quy trình",
+    "negative_control_none": "không có đối chứng âm",
+    "external_validation_none": "không có nguồn kiểm chứng",
     "student_forecast_missing": "thiếu dự đoán của học sinh",
     "question_not_asked": "câu hỏi chưa được hỏi",
     "robustness_not_done": "chưa làm độ vững",
     "forecasts_not_done": "chưa ghi dự đoán",
     "timing_not_asked": "chưa hỏi thời điểm",
+    "teach_back_not_compared": "câu tự diễn đạt chưa được đối chiếu",
     "review_finding_open": "phát hiện của bước xem xét còn mở",
     "adjusts_after_exposure": "điều chỉnh theo cột có thể do yếu tố nghiên cứu gây ra",
     "mediator_not_decided": "chưa quyết định về biến trung gian",
@@ -284,15 +405,26 @@ KIND_LABELS = {
 }
 
 
-def _kind(m: re.Match[str]) -> str:
-    return f"{KIND_LABELS.get(m['kind'], m['kind'])} tại {m['field']}: "
+def run_language() -> str:
+    """The language of the run whose tool is being called; English where no run is bound."""
+    try:
+        return current_workspace().ctx.language
+    except RuntimeError:
+        return "en"
 
 
-def say(key: str, **parameters: object) -> str:
-    """The English text of the gap ``key`` with its ``parameters``."""
-    return TEMPLATES[key][0].format(**parameters)
+def say(key: str, language: str | None = None, **parameters: object) -> str:
+    """The text of the gap ``key`` in ``language`` (the run's when none is given: ``vi``, else
+    English) with its ``parameters``."""
+    english, vietnamese = TEMPLATES[key]
+    return (vietnamese if (language or run_language()) == "vi" else english).format(**parameters)
 
 
-add_templates("vi", TEMPLATES.values())
-_KINDS = "|".join(map(re.escape, KIND_LABELS))
-add_words("vi", anchored=[(re.compile(rf"^(?P<kind>{_KINDS}) at (?P<field>\S+): ", re.M), _kind)])
+def kind_label(kind: str, language: str | None = None) -> str:
+    """The name of a kind of gap in the language of the run; its id in English."""
+    return KIND_LABELS.get(kind, kind) if (language or run_language()) == "vi" else kind
+
+
+def at_word(language: str | None = None) -> str:
+    """The word between the kind of a gap and its field in the plan's list of gaps."""
+    return "tại" if (language or run_language()) == "vi" else "at"

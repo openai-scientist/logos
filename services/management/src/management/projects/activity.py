@@ -107,6 +107,10 @@ ACTIONS: dict[str, Entry] = {
     ),
     "dataset.updated": Entry("data", "dataset", _fixed("dataset.updated", "updated a dataset")),
     "dataset.deleted": Entry("data", "dataset", _fixed("dataset.deleted", "deleted a dataset")),
+    "dataset.approved": Entry(
+        "data", "dataset", _fixed("dataset.approved", "approved a dataset for use")
+    ),
+    "dataset.rejected": Entry("data", "dataset", _fixed("dataset.rejected", "rejected a dataset")),
     "project_file.uploaded": Entry(
         "data", "project_file", _fixed("file.uploaded", "uploaded a file")
     ),
@@ -150,6 +154,7 @@ ACTIONS: dict[str, Entry] = {
     "project.member_revoked": Entry(
         "members", "member", _fixed("member.removed", "removed a member")
     ),
+    "project.member_left": Entry("members", "member", _fixed("member.left", "left the project")),
     "project.ownership_transferred": Entry(
         "members",
         "project",
@@ -177,12 +182,31 @@ ACTIONS: dict[str, Entry] = {
 }
 
 
-def actions_for(category: ActivityCategory | None) -> list[str]:
-    return [
-        action
-        for action, entry in ACTIONS.items()
-        if category is None or entry.category == category
-    ]
+def actions_for(category: ActivityCategory | None, action: str | None = None) -> list[str]:
+    found = []
+    for raw, entry in ACTIONS.items():
+        if category is not None and entry.category != category:
+            continue
+        if action is not None:
+            try:
+                if entry.describe({})[0] != action:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                continue
+        found.append(raw)
+    return found
+
+
+def activity_catalog() -> list[dict[str, str]]:
+    """Every action the feed can show, once each, for a filter."""
+    seen: dict[str, dict[str, str]] = {}
+    for entry in ACTIONS.values():
+        try:
+            action, summary = entry.describe({})
+        except (KeyError, TypeError, ValueError):
+            continue
+        seen.setdefault(action, {"action": action, "summary": summary, "category": entry.category})
+    return sorted(seen.values(), key=lambda item: (item["category"], item["action"]))
 
 
 def _uuid(value: Any) -> UUID | None:
@@ -269,10 +293,15 @@ async def list_activity(
     limit: int,
     offset: int,
     prefix: str,
+    actor_user_id: UUID | None = None,
+    action: str | None = None,
 ) -> tuple[list[ActivityItem], int]:
     query = select(AuditEvent).where(
-        AuditEvent.project_id == project_id, AuditEvent.action.in_(actions_for(category))
+        AuditEvent.project_id == project_id,
+        AuditEvent.action.in_(actions_for(category, action)),
     )
+    if actor_user_id is not None:
+        query = query.where(AuditEvent.actor_user_id == actor_user_id)
     if from_time is not None:
         query = query.where(AuditEvent.created_at >= from_time)
     if to_time is not None:

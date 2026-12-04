@@ -20,6 +20,7 @@ from management.research.models import ResearchRun, RunArtifact, StageDecision, 
 from management.research.package import (
     OBJECT_ROLES,
     RECORDS,
+    RESULT,
     STORY,
     exploratory_label_missing,
     manifest,
@@ -43,18 +44,89 @@ def member_path(artifact: RunArtifact) -> str:
     return f"files/{safe_filename(artifact.filename, 'file')}"
 
 
-async def newest_accepted(db: AsyncSession, run: ResearchRun) -> list[tuple[RunArtifact, StageRun]]:
+async def _stage_artifacts(
+    db: AsyncSession, run: ResearchRun
+) -> list[tuple[RunArtifact, StageRun]]:
+    """Every artifact of an accepted or superseded stage run of the run, oldest first."""
     rows = (
         await db.execute(
             select(RunArtifact, StageRun)
             .join(StageRun, StageRun.id == RunArtifact.stage_run_id)
-            .where(RunArtifact.run_id == run.id, StageRun.status == "ACCEPTED")
+            .where(RunArtifact.run_id == run.id, StageRun.status.in_(("ACCEPTED", "SUPERSEDED")))
             .order_by(
                 StageRun.iteration, StageRun.created_at, RunArtifact.version, RunArtifact.created_at
             )
         )
     ).all()
     return [(artifact, stage) for artifact, stage in rows]
+
+
+def _delivered(rows: list[tuple[RunArtifact, StageRun]]) -> StageRun | None:
+    """The Execution stage run whose result package the run's package stands on when the newest
+    accepted Execution run holds none: the newest run, accepted or superseded, that does. None
+    when the newest accepted Execution run holds one (or none holds one), so the package is the
+    accepted work as it stands."""
+    execution: dict[Any, StageRun] = {}
+    holding: set[Any] = set()
+    for artifact, stage in rows:
+        if stage.stage_key != EXECUTION_STAGE:
+            continue
+        execution[stage.id] = stage
+        if artifact.schema_id == RESULT:
+            holding.add(stage.id)
+    accepted = [s for s in execution.values() if s.status == "ACCEPTED"]
+    if accepted and accepted[-1].id in holding:
+        return None
+    delivered = [s for s in execution.values() if s.id in holding]
+    return delivered[-1] if delivered else None
+
+
+async def newest_accepted(db: AsyncSession, run: ResearchRun) -> list[tuple[RunArtifact, StageRun]]:
+    """The artifacts the run's package is read from, oldest first: those of the accepted stage
+    runs. A send-back supersedes the stages it redoes, and a later round may end with no result
+    package; the package then stays the last one delivered, with the stage runs it was made from
+    (accepted or superseded) up to that round, until a newer package exists."""
+    found = await _stage_artifacts(db, run)
+    held = _delivered(found)
+    if held is None:
+        return [(a, s) for a, s in found if s.status == "ACCEPTED"]
+    return [(a, s) for a, s in found if s.iteration <= held.iteration]
+
+
+async def delivered_iteration(db: AsyncSession, run: ResearchRun) -> int | None:
+    """The iteration the run's package stands on when it is the last one delivered, and None when
+    it is the accepted work as it stands: the answers and premises it is read under stop there."""
+    held = _delivered(await _stage_artifacts(db, run))
+    return None if held is None else held.iteration
+
+
+async def later_rounds_limit(db: AsyncSession, run: ResearchRun) -> dict[str, Any] | None:
+    """The stated limit of a package that is the last one delivered while later rounds of the run
+    handed over none: which stage runs came after it and how each ended. None when the package is
+    the newest work of the run."""
+    found = await _stage_artifacts(db, run)
+    held = _delivered(found)
+    if held is None:
+        return None
+    later = (
+        await db.scalars(
+            select(StageRun)
+            .where(StageRun.research_run_id == run.id, StageRun.iteration > held.iteration)
+            .order_by(StageRun.iteration, StageRun.created_at)
+        )
+    ).all()
+    ended = ", ".join(f"{s.stage_key} (iteration {s.iteration}, {s.status})" for s in later)
+    return StatedLimit(
+        stage=EXECUTION_STAGE,
+        item="later_rounds_without_package",
+        label="A newer result package",
+        reason=(
+            f"This package is the last one delivered, by the Execution stage of iteration "
+            f"{held.iteration}. Later work of the run handed over no result package"
+            + (f": {ended}." if ended else ".")
+            + " What the later rounds explored or found is not in it."
+        ),
+    ).model_dump(mode="json")
 
 
 async def build_package(
@@ -123,18 +195,22 @@ def _answer_words(payload: dict[str, Any]) -> str | None:
     return ", ".join([*parts, *given]) or None
 
 
-async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
+async def run_answers(
+    db: AsyncSession, run: ResearchRun, *, through_iteration: int | None = None
+) -> list[dict[str, Any]]:
     """The decisions and answers given on the run's stages, oldest first, as plain rows for the
     report's table of who decided what. The Platform records who gave each (the researcher, the AI
-    PI or the system) and nothing finer."""
-    rows = (
-        await db.execute(
-            select(StageDecision, StageRun)
-            .join(StageRun, StageRun.id == StageDecision.stage_run_id)
-            .where(StageRun.research_run_id == run.id, StageDecision.status == "applied")
-            .order_by(StageDecision.decided_at)
-        )
-    ).all()
+    PI or the system) and nothing finer. With ``through_iteration``, only those given on stages of
+    that iteration or earlier."""
+    query = (
+        select(StageDecision, StageRun)
+        .join(StageRun, StageRun.id == StageDecision.stage_run_id)
+        .where(StageRun.research_run_id == run.id, StageDecision.status == "applied")
+        .order_by(StageDecision.decided_at)
+    )
+    if through_iteration is not None:
+        query = query.where(StageRun.iteration <= through_iteration)
+    rows = (await db.execute(query)).all()
     return [
         {
             "stage": stage.stage_key,
@@ -153,8 +229,13 @@ async def run_answers(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]
 
 async def answered(db: AsyncSession, run: ResearchRun) -> dict[str, Any]:
     """What the researcher said that the package reads its findings under: the run's own
-    answers and the premises in force on its file (``findings_of``)."""
-    return {"answers": await run_answers(db, run), "premises": await run_premises(db, run)}
+    answers and the premises in force on its file (``findings_of``). A package that is the last
+    one delivered is read under what was said up to its own iteration, not under later rounds."""
+    through = await delivered_iteration(db, run)
+    return {
+        "answers": await run_answers(db, run, through_iteration=through),
+        "premises": await run_premises(db, run, through_iteration=through),
+    }
 
 
 async def stated_limits(db: AsyncSession, run: ResearchRun) -> list[dict[str, Any]]:
@@ -172,6 +253,8 @@ async def stated_limits(db: AsyncSession, run: ResearchRun) -> list[dict[str, An
                 found.append(StatedLimit.model_validate(row).model_dump(mode="json"))
             except ValueError:
                 continue
+    if later := await later_rounds_limit(db, run):
+        found.append(later)
     return found
 
 

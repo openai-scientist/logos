@@ -1,11 +1,16 @@
 """Run settings of the execution engine. The Platform sends them with each run (admin API)."""
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from pydantic import BaseModel, Field
 
 
 class ExecutionSettings(BaseModel):
-    min_cell: int = Field(5, ge=1)  # a count below it is never shown
+    min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)  # a count below it is never shown
     permutation_k: int = Field(100, ge=1)  # permutations behind the permutation p of a program
+    # permutations of the Freedman-Lane test: at 999 the Monte Carlo error of a p near 0.05 is
+    # 0.007 and the smallest p is 0.001 (at 100 they were 0.022 and 0.0099); the test is one
+    # vectorized pass, about 40 ms for 316 rows
+    freedman_lane_k: int = Field(999, ge=1)
     drift_tolerance: float = Field(0.2, ge=0)  # share by which the rows may differ from the plan
     differential_missing_flag: float = Field(0.10, ge=0, le=1)  # gap in missing shares that flags
     # returns to the design stage that a run may make after it ended before the unseal; once they
@@ -23,23 +28,14 @@ class ExecutionSettings(BaseModel):
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
-    # the stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
-    # the items still red are open gaps of the stage, never a silent stop
-    enforce_budgets: bool = True
-    # The approach search: the most approaches the Engineer may try on the exploration rows (a
-    # busy sandbox does not count), the debug tries one lineage gets after its code failed, the
-    # folds that score an approach, the exploration rows below which none is scored, the longest
-    # one approach may run, and the bounds an approach must meet to be committed. At 0 nodes the
-    # search is off and only the locked programs run.
-    search_max_nodes: int = Field(
-        0,
-        ge=0,
-        description="Off by default: at 0 only the locked programs run. Above 0 the search is on, "
-        "with a fallback: a search step that raises, a commit or confirm that is not settled at "
-        "the unseal, or a refused unseal that names search entries stops the search and the "
-        "unseal names the locked programs alone.",
-    )
-    search_max_debug: int = Field(2, ge=0)
+    # Accepted for settings saved before the session began using only the shared run budget.
+    session_max_seconds: float = Field(7200, gt=0)
+    # The context window of the stage model, in tokens: the session folds its old turns into a
+    # summary when the prompt passes ``compact_at`` of it.
+    context_window_tokens: int | None = Field(200_000, ge=1)
+    # The approach analyses of the agent on the exploration rows: the folds that score one, the
+    # exploration rows below which none is scored, the longest one may run, and the bounds an
+    # approach is shown against.
     search_folds: int = Field(5, ge=2, le=10)
     search_min_rows: int = Field(60, ge=10)
     search_job_seconds: int = Field(300, ge=1)
@@ -49,29 +45,18 @@ class ExecutionSettings(BaseModel):
     # the longest a tree job waits in the queue behind other researchers' jobs while a runner is
     # online; the job's own wait starts when a runner claims it
     search_queue_seconds: int = Field(1800, ge=1)
+    # The second computation of an approach committed to the confirmation rows: another agent
+    # rewrites the analysis from the locked specification alone. Its turns and tokens, and the
+    # relative gap within which the two estimates and their intervals count as the same number.
+    # The turn limit guards against an agent that loops; the tokens are the run budget's.
+    second_agent_max_turns: int = Field(16, ge=1)
+    # the least the stage budget must hold to start it; with less, the first computation stands
+    # as computed once
+    second_agent_min_tokens: int = Field(20_000, ge=1)
+    second_agent_tolerance: float = Field(1e-3, gt=0, lt=1)
     search_max_overlap_outside: float = Field(0.10, ge=0, le=1)  # held-out exposure odds outside
     search_max_smd: float = Field(0.25, ge=0)  # weighted covariate imbalance
     # a loss within this share of the best counts as a tie, which the earliest approach wins
     search_loss_tolerance: float = Field(0.01, ge=0, le=1)
-    # The experiment tree of an explore round (exploration rows only, nothing is unsealed). Each
-    # stage has a hard cap of nodes that beats every other check, so each stage ends: initial
-    # drafts the approaches of each hypothesis, tune improves the best node, explore follows
-    # directions (modifiers, subgroups, other outcomes), robust forks the best nodes for
-    # sensitivity. A debug try counts as a node of its stage. At 0 a stage runs no node.
-    tree_initial_max_nodes: int = Field(9, ge=0)
-    tree_tune_max_nodes: int = Field(6, ge=0)
-    tree_explore_max_nodes: int = Field(8, ge=0)
-    tree_robust_max_nodes: int = Field(4, ge=0)
-    # the most nodes one grow_tree call makes: the Engineer reads the tree between calls and steers
-    # the next one, so a call stays short
-    tree_nodes_per_call: int = Field(3, ge=1)
-    # approaches drafted for each hypothesis before the initial stage may end on one good node
-    tree_drafts_per_hypothesis: int = Field(3, ge=1)
-    # the chance that a step debugs a buggy leaf instead of growing the tree, and how many debug
-    # tries in a row one lineage gets
-    tree_debug_probability: float = Field(0.5, ge=0, le=1)
-    tree_max_debug_depth: int = Field(3, ge=0)
     # an explore node is kept only when its Benjamini-Hochberg p over the whole tree is under this
     tree_keep_fdr: float = Field(0.05, gt=0, lt=1)
-    # the seed of the coin that picks a debug step, so a rerun of the stage follows the same path
-    tree_seed: int = Field(0, ge=0)

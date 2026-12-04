@@ -17,20 +17,18 @@ one column at a time. An answer is theirs: the tier in force becomes their confi
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract.actions import Presence
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_dataset import TIME_TIERS, Confirmation
+from logos_contract.handoff_dataset import TIME_TIERS, Claim, Confirmation, MeasurementTiming
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
-from logos_engine.context import AskOption
+from logos_engine.answering import under_answer
+from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, Workspace, owed
-from logos_engine.harness.checkpoint import FRAME_LABELS
-from logos_engine.harness.checkpoint import frame as frame_of
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 from logos_engine.i18n import add_words
@@ -38,19 +36,37 @@ from logos_engine.i18n import add_words
 from logos_dataset import derived, ledger, orders, outcome_floor, screen, time_reading, words
 from logos_dataset.data.pair_fitness import pair_fitness, pairs_of
 from logos_dataset.workspace import (
+    CODE_KEEP,
+    CODE_KIND,
+    CODE_MISSING,
+    NAMED_SUSPECT_CODES,
     PRIMARY,
+    agent_question,
+    agent_words,
+    anomalies_of,
+    code_answers,
     dictionary_of,
+    explored_columns,
     limits_of,
     put,
-    question_columns,
+    scope_columns,
     short_list,
     sources_of,
 )
 
 OBJECT = "confirmations"
 HEADER = "Confirm"
+#: The actions that name the questions code puts to the researcher here, in any language.
+READINGS_ACTION = "dataset.confirm_readings"
+ORDER_ACTION = "dataset.confirm_order"
+FLOOR_ACTION = "dataset.confirm_floor"
+CODES_ACTION = "dataset.confirm_codes"
+TIME_ACTION = "dataset.confirm_timing"
 KEEP_ALL = "keep_all"
 ONE_BY_ONE = "one_by_one"
+#: The option of a codes question that confirms nothing: the doubt stays open, as when the
+#: researcher is away, and the analyses are run both ways.
+CODE_UNKNOWN = "unknown"
 #: The kind of the answer about the order of a column's labels, and the options of its question.
 ORDER_KIND = "column_order"
 ORDER_HEADER = "Order"
@@ -69,6 +85,7 @@ MAX_LINES = 4
 #: engine adds the option to type the exceptions.
 TIME_KIND = "column_time"
 TIME_HEADER = "Timing"
+MEASUREMENT_TIMING = "measurement_timing"
 TIME_ACCEPT = "time_accept_all"
 TIME_LEAVE = "time_leave"
 #: The prefix of the options that say the order of the outcome against the exposure: ``after``,
@@ -159,8 +176,18 @@ def _key(item: dict[str, Any]) -> str:
     return f"{item['kind']}:{item['column']}"
 
 
-def _apply(ws: Workspace, item: dict[str, Any]) -> None:
-    """What the researcher's yes does, the same as the tool that asks it alone."""
+def _by(answer: Any | None) -> tuple[Actor, dict[str, Any]]:
+    """The writer of what a confirmation applies: the researcher, with the answer given now, or
+    code when it applies an answer an earlier run gave (no record the Platform keeps says the
+    researcher gave it at a gate, so it is not their answer now)."""
+    return (Actor.user, {"answer": answer}) if answer is not None else (Actor.code, {})
+
+
+def _apply(ws: Workspace, item: dict[str, Any], answer: Any | None = None) -> None:
+    """What the researcher's yes does, the same as the tool that asks it alone. An answer applied
+    with no answer of theirs now is one an earlier run gave: its mark says so."""
+    who, given = _by(answer)
+    mark = "researcher" if answer is not None else ledger.EARLIER_RUN_MARK
     if item["kind"] == "na_word":
         held = next(
             (
@@ -171,7 +198,7 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
             None,
         )
         if held is not None:
-            words.close_columns(ws, held, [item["column"]], confirmed=True, actor=Actor.user)
+            words.close_columns(ws, held, [item["column"]], confirmed=True, actor=who, **given)
     elif item["kind"] == "key_meaning":
         rows = []
         for row in dictionary_of(ws):
@@ -180,10 +207,10 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
                     **row,
                     "meaning": item["answer"]["meaning"],
                     "key_confirmed": True,
-                    "source_marks": {**row["source_marks"], "meaning": "researcher"},
+                    "source_marks": {**row["source_marks"], "meaning": mark},
                 }
             rows.append(row)
-        put(ws, "dictionary", rows, Actor.user)
+        put(ws, "dictionary", rows, who, **given)
     elif item["kind"] == TIME_KIND:
         # one grouped answer: every tier on the card, the researcher's exceptions included
         tiers, edited = item["answer"]["tiers"], set(item["answer"].get("edited") or [])
@@ -191,17 +218,20 @@ def _apply(ws: Workspace, item: dict[str, Any]) -> None:
         for row in dictionary_of(ws):
             tier = tiers.get(row["column"])
             if tier is not None:
-                marks = {**(row.get("source_marks") or {}), "time_axis": "researcher"}
+                marks = {**(row.get("source_marks") or {}), "time_axis": mark}
                 row = {**row, "time_axis": tier, "source_marks": marks}
                 if row["column"] in edited:
                     row.pop("time_claim", None)  # the passage shown backed another tier
             rows.append(row)
-        put(ws, "dictionary", rows, Actor.user)
+        put(ws, "dictionary", rows, who, **given)
     else:
         orders.confirm(ws, item["column"])
 
 
-def _record(ws: Workspace, items: list[dict[str, Any]], at: str, earlier: bool) -> None:
+def _record(
+    ws: Workspace, items: list[dict[str, Any]], at: str, earlier: bool, answer: Any | None = None
+) -> None:
+    who, given = _by(answer)
     held = recorded(ws)
     sha = _sha(ws)
     new = [
@@ -212,10 +242,11 @@ def _record(ws: Workspace, items: list[dict[str, Any]], at: str, earlier: bool) 
             sha256=sha,
             at=i.get("at") or at,
             earlier=earlier,
+            from_run_id=i.get("from_run_id") if earlier else None,
         ).model_dump(mode="json")
         for i in items
     ]
-    put(ws, OBJECT, {**held, "answers": [*held["answers"], *new]}, Actor.user)
+    put(ws, OBJECT, {**held, "answers": [*held["answers"], *new]}, who, **given)
 
 
 def _prior(ctx: Any, ws: Workspace) -> dict[str, dict[str, Any]]:
@@ -236,8 +267,15 @@ def _reusable(item: dict[str, Any], given: dict[str, Any] | None) -> dict[str, A
     if given is None:
         return None
     if item["kind"] in ("key_meaning", TIME_KIND):
-        return {**item, "answer": given["answer"], "at": given["at"]}
-    return {**item, "at": given["at"]} if given["answer"] == item["answer"] else None
+        return {**item, "answer": given["answer"], "at": given["at"], **_from(given)}
+    return (
+        {**item, "at": given["at"], **_from(given)} if given["answer"] == item["answer"] else None
+    )
+
+
+def _from(given: dict[str, Any]) -> dict[str, Any]:
+    """The run an earlier answer was given at, when it is known."""
+    return {"from_run_id": given["from_run_id"]} if given.get("from_run_id") else {}
 
 
 def _cards(items: list[dict[str, Any]]) -> list[list[tuple[str, list[dict[str, Any]]]]]:
@@ -295,15 +333,17 @@ def _put_card(ctx: Any, card: list[tuple[str, list[dict[str, Any]]]]) -> Any:
         KEEP_ALL,
         "each reading is a suggestion of the stage and none is confirmed until you say so",
         header=HEADER,
+        action=READINGS_ACTION,
         counted=False,  # code asks the cards, not the agent, so they spend none of its questions
     )
 
 
 def _finish_card(ws: Workspace, left: list[dict[str, Any]], answer: Any, now: str) -> None:
     if answer.option_id == KEEP_ALL and answer.by == "researcher":
-        for item in left:
-            _apply(ws, item)
-        _record(ws, left, now, earlier=False)
+        with under_answer(answer.ref("confirmations")):
+            for item in left:
+                _apply(ws, item, answer)
+            _record(ws, left, now, earlier=False, answer=answer)
 
 
 @dataclass
@@ -341,10 +381,11 @@ def apply_early(ws: Workspace, early: Early) -> None:
         # an answer applied here changes what a screening reads; a card left to its own question
         # writes only that it was asked, which no screening reads
         wait_for_derived((screen.DERIVED,))
-    for item in early.reused:
-        _apply(ws, item)
     if early.reused:
+        # recorded first: the record of an applied answer cites the run it was given at
         _record(ws, early.reused, early.now, earlier=True)
+        for item in early.reused:
+            _apply(ws, item)
     for card, answer in early.cards:
         left = [m for _, members in card for m in members]
         _mark_asked(ws, left)
@@ -359,7 +400,8 @@ def lines(ws: Workspace) -> list[str]:
     """One line per answer for the data card, naming an answer an earlier run gave."""
     out = []
     for a in snapshot(ws):
-        where = f"confirmed at an earlier run on the same file, {a.at}" if a.earlier else a.at
+        run = f" (run {a.from_run_id})" if a.from_run_id else ""
+        where = f"confirmed at an earlier run on the same file{run}, {a.at}" if a.earlier else a.at
         out.append(f"- {a.kind.replace('_', ' ')} of {a.column}: {where}")
     return out
 
@@ -437,7 +479,7 @@ def orders_due(ws: Workspace) -> list[dict[str, Any]]:
     proposals = proposed_orders(ws)
     settled = set(_order_answers(ws)) | set(confirmed_orders(ws))
     settled |= {k.partition(":")[2] for k in recorded(ws)["asked"] if k.startswith(ORDER_KIND)}
-    open_columns = [c for c in question_columns(ws) if c in proposals and c not in settled]
+    open_columns = [c for c in explored_columns(ws) if c in proposals and c not in settled]
     if not open_columns or not _moving(ws, open_columns, proposals):
         return []
     wait_for_derived((screen.DERIVED,))
@@ -525,7 +567,12 @@ def ask_orders(ctx: Any, ws: Workspace) -> None:
         asked = [*held["asked"], f"{ORDER_KIND}:{column}"]
         put(ws, OBJECT, {**held, "asked": asked}, Actor.code)
         if kept is not None:
-            _record(ws, [{"kind": ORDER_KIND, "column": column, "answer": kept}], at, reused)
+            entry = [{"kind": ORDER_KIND, "column": column, "answer": kept, **_from(prior or {})}]
+            if reused:
+                _record(ws, entry, at, reused)
+            else:
+                with under_answer(answer.ref("order")):
+                    _record(ws, entry, at, reused, answer)
 
 
 def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
@@ -536,6 +583,7 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
         "only you can say whether these labels have an order; without an answer they stay "
         "unordered categories and the claim ceiling stays where it is",
         header=ORDER_HEADER,
+        action=ORDER_ACTION,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
     )
 
@@ -543,46 +591,32 @@ def _put_order(ctx: Any, question: str, options: list[AskOption]) -> Any:
 # -- the 0s of an outcome ----------------------------------------------------------------------
 
 
-#: The lines of the zeros question, each with the words the researcher reads in Vietnamese when no
-#: rewrite of the question passes. ``{column}``, ``{counted}`` and ``{earlier}`` are the item's.
-_FLOOR_LINES = (
-    (
-        "Is the 0 in {column} a real lowest score, or a value nobody measured?",
-        "số 0 ở cột {column} là điểm thấp nhất thật, hay là giá trị chưa ai đo?",
-    ),
-    (
-        "{column} is 0 on {counted} where {earlier}, measured earlier, is above 0; the other rows "
-        "stay sealed and are not read until the lock. The table keeps every value either way, "
-        "because an outcome keeps its values.",
-        "{column} bằng 0 ở {counted}, trong khi {earlier}, đo trước đó, lớn hơn 0; các dòng còn "
-        "lại được niêm phong và không được đọc cho tới khi khóa. Bảng giữ nguyên mọi giá trị "
-        "trong cả hai cách đọc, vì một kết quả đo luôn giữ giá trị của nó.",
-    ),
-    (
-        "Keep them as real scores unless you know a person with a 0 left before the last measure.",
-        "Hãy giữ chúng là điểm thật, trừ khi bạn biết người có số 0 đã rời đi trước lần đo cuối.",
-    ),
-    (
-        "If you read them as missing, the analysis is also run without those rows, and the claim "
-        "says so.",
-        "Nếu bạn đọc chúng là giá trị thiếu, phân tích cũng được chạy thêm không có các dòng đó, "
-        "và kết luận sẽ nói rõ điều này.",
-    ),
-    (
-        "A 0 may be a real lowest score, or a value nobody measured (a person who left before the "
-        "last measure). Code cannot tell which; you can.",
-        "Số 0 có thể là điểm thấp nhất thật, hoặc là giá trị chưa ai đo (người đã rời đi trước "
-        "lần đo cuối). Máy không phân biệt được; chỉ bạn biết.",
-    ),
-)
+#: The question of the zeros when the agent did not write one: a fixed question under a static
+#: label, then the facts as fields. It states nothing the facts do not.
+_FLOOR_ASK = "Are these 0s real lowest scores, or values nobody measured?"
+_FLOOR_ASK_VI = "Các số 0 này là điểm thấp nhất thật, hay là giá trị chưa ai đo?"
 _FLOOR_OPTIONS_VI = {
-    "Keep: they are real scores (recommended)": "Giữ: đó là điểm thật (khuyến nghị)",
+    "Keep: they are real scores": "Giữ: đó là điểm thật",
     "The 0s count as the lowest score and nothing more is asked.": (
         "Các số 0 được tính là điểm thấp nhất và không hỏi thêm."
     ),
     "Exclude: they are missing values": "Loại: đó là giá trị thiếu",
-    "The 0s are read as no measure; a later stage also analyses without them.": (
-        "Các số 0 được đọc là chưa đo; một giai đoạn sau cũng phân tích khi không có chúng."
+    (
+        "The 0s are read as no measure; the main analysis leaves them out and a later "
+        "stage reads them back in."
+    ): (
+        "Các số 0 được đọc là chưa đo; phân tích chính bỏ chúng ra và một giai đoạn sau đọc "
+        "chúng trở lại."
+    ),
+    "Not known: keep them and analyse both ways": (
+        "Chưa biết: giữ chúng và phân tích theo cả hai cách"
+    ),
+    (
+        "Nothing is confirmed; the 0s stay as recorded, the doubt stays open and the analysis is "
+        "also run without them."
+    ): (
+        "Không xác nhận gì; các số 0 giữ như đã ghi, nghi vấn vẫn mở và phân tích cũng được chạy "
+        "thêm không có chúng."
     ),
 }
 _FLOOR_WHY = (
@@ -595,48 +629,19 @@ _FLOOR_WHY_VI = (
 )
 
 
-def _floor_pattern(template: str, label: str) -> re.Pattern[str]:
-    """The line ``label: template`` as written, with each placeholder as a group to read."""
-    text = re.escape(f"{label}: {template}")
-    for name in ("column", "counted", "earlier"):
-        text = text.replace(re.escape("{" + name + "}"), f"(?P<{name}>.+?)")
-    return re.compile(f"^{text}$", re.M)
-
-
-def _floor_said(vi: str, label: str) -> Callable[[re.Match[str]], str]:
-    def said(m: re.Match[str]) -> str:
-        found = m.groupdict()
-        if "counted" in found:
-            rows = re.fullmatch(r"(\d+) of (\d+) rows of the exploration part", found["counted"])
-            found["counted"] = (
-                f"{rows[1]} trên {rows[2]} dòng của phần khám phá"
-                if rows
-                else "một số dòng của phần khám phá"
-            )
-        if "earlier" in found:
-            found["earlier"] = found["earlier"].replace(" and ", " và ")
-        return f"{label}: {vi.format(**found)}"
-
-    return said
+def _floor_facts(item: dict[str, Any]) -> str:
+    """The facts of the zeros as fields: the column, the rows that are 0 and the columns of its own
+    measurement that are above 0 on them."""
+    return f"{item['column']} = 0 | {outcome_floor.counted(item)} | {', '.join(item['earlier'])}"
 
 
 def _floor_question(item: dict[str, Any]) -> str:
-    found = {
-        "column": item["column"],
-        "counted": outcome_floor.counted(item),
-        "earlier": " and ".join(item["earlier"]),
-    }
-    lines = (english.format(**found) for english, _ in _FLOOR_LINES)
-    return frame_of(*lines)
+    return f"{_FLOOR_ASK}\n\n{_floor_facts(item)}"
 
 
 add_words(
     "vi",
-    phrases={**_FLOOR_OPTIONS_VI, _FLOOR_WHY: _FLOOR_WHY_VI},
-    anchored=[
-        (_floor_pattern(english, label), _floor_said(vi, label))
-        for (english, vi), label in zip(_FLOOR_LINES, FRAME_LABELS, strict=True)
-    ],
+    phrases={**_FLOOR_OPTIONS_VI, _FLOOR_WHY: _FLOOR_WHY_VI, _FLOOR_ASK: _FLOOR_ASK_VI},
     headers={FLOOR_HEADER: "Số 0"},
 )
 
@@ -645,13 +650,24 @@ def _floor_options() -> list[AskOption]:
     return [
         AskOption(
             id=outcome_floor.KEEP,
-            label="Keep: they are real scores (recommended)",
+            label="Keep: they are real scores",
             description="The 0s count as the lowest score and nothing more is asked.",
         ),
         AskOption(
             id=outcome_floor.EXCLUDE,
             label="Exclude: they are missing values",
-            description="The 0s are read as no measure; a later stage also analyses without them.",
+            description=(
+                "The 0s are read as no measure; the main analysis leaves them out and a later "
+                "stage reads them back in."
+            ),
+        ),
+        AskOption(
+            id=CODE_UNKNOWN,
+            label="Not known: keep them and analyse both ways",
+            description=(
+                "Nothing is confirmed; the 0s stay as recorded, the doubt stays open and the "
+                "analysis is also run without them."
+            ),
         ),
     ]
 
@@ -665,7 +681,7 @@ def _floor_answer(answer: Any, earlier: list[str]) -> dict[str, Any] | None:
     return None
 
 
-def ask_floor(ctx: Any, ws: Workspace) -> None:
+def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
     """Ask once, for each outcome with 0s that may be missing values, whether to keep them or read
     them as missing: reuse the answer an earlier run gave on the same file, else ask. A researcher
     who is away, an answer an agent gave in an auto run and a reply that picks neither confirm
@@ -678,24 +694,42 @@ def ask_floor(ctx: Any, ws: Workspace) -> None:
         key = f"{outcome_floor.KIND}:{column}"
         if key in asked:
             continue
-        question, options = _floor_question(item), _floor_options()
+        # the agent's own words when it asked; code's template only for a question nobody asked
+        facts = _floor_facts(item)
+        question = agent_question(said, facts) if said else _floor_question(item)
+        options = _floor_options()
         prior = _prior(ctx, ws).get(key)
         kept = None if prior is None else _floor_answer_of(prior["answer"], earlier)
         reused = kept is not None
         at = prior["at"] if reused else datetime.now(UTC).date().isoformat()
         if not reused:
             away = policy_for(ctx.request).presence is Presence.away
-            answer = None if away else _put_floor(ctx, question, options)
+            answer = (
+                None if away else _put_floor(ctx, question, options, agent_words(ws, said, facts))
+            )
             kept = _floor_answer(answer, earlier)
             if kept is None and (answer is None or answer.by == "researcher"):
-                why = "the researcher is away" if answer is None else "the answer chose neither"
-                ctx.assume(question, [o.label for o in options], "keep the rows as real 0s", why)
+                why = (
+                    "the researcher is away"
+                    if answer is None
+                    else "the researcher does not know"
+                    if answer.option_id == CODE_UNKNOWN
+                    else "the answer chose neither"
+                )
+                # what the run does with no answer: the 0s stay and are analysed both ways
+                unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
+                ctx.assume(question, [o.label for o in options], unknown, why)
         held = recorded(ws)
         put(ws, OBJECT, {**held, "asked": [*held["asked"], key]}, Actor.code)
         if kept is not None:
-            _record(
-                ws, [{"kind": outcome_floor.KIND, "column": column, "answer": kept}], at, reused
-            )
+            entry = [
+                {"kind": outcome_floor.KIND, "column": column, "answer": kept, **_from(prior or {})}
+            ]
+            if reused:
+                _record(ws, entry, at, reused)
+            else:
+                with under_answer(answer.ref("floor")):
+                    _record(ws, entry, at, reused, answer)
 
 
 def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any] | None:
@@ -706,15 +740,286 @@ def _floor_answer_of(given: dict[str, Any], earlier: list[str]) -> dict[str, Any
     return None
 
 
-def _put_floor(ctx: Any, question: str, options: list[AskOption]) -> Any:
+def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[str, Any]) -> Any:
     return ctx.ask(
         question,
         options,
-        outcome_floor.KEEP,
+        # no reading is picked for the researcher: only they know whether a 0 was measured
+        CODE_UNKNOWN,
         _FLOOR_WHY,
         header=FLOOR_HEADER,
+        action=FLOOR_ACTION,
         counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+        **words,
     )
+
+
+# -- the codes that may stand for a missing value -----------------------------------------------
+
+
+CODES_HEADER = "Codes"
+#: The question of the codes when the agent did not write one: a fixed question, then the facts.
+_CODES_ASK = "Do these values stand for a missing answer, or are they real values?"
+_CODES_ASK_VI = "Các giá trị này là câu trả lời bị thiếu, hay là giá trị thật?"
+_CODES_MISSING = "Missing: read them as missing values"
+_CODES_MISSING_WHY = (
+    "Every value listed is read as no measure; the values stay in the table and the analyses "
+    "leave those rows out."
+)
+_CODES_UNKNOWN = "Not known: keep the values and analyse both ways"
+_CODES_UNKNOWN_WHY = (
+    "Nothing is confirmed; the values stay as recorded, the doubt stays open and the analyses "
+    "are computed both ways, with the rows and without them."
+)
+_CODES_KEEP = "Keep: they are real values"
+_CODES_KEEP_WHY = "Every value listed counts as a real value and nothing more is asked about it."
+_CODES_EACH = "One by one"
+_CODES_EACH_WHY = "Each value is asked on its own, so you can read some as missing."
+_CODES_WHY = (
+    "only you know whether a recorded value such as 0 stands for a measure nobody took; without "
+    "an answer the values stay in the table, with their limit, and the analysis is also run "
+    "without them"
+)
+add_words(
+    "vi",
+    phrases={
+        _CODES_ASK: _CODES_ASK_VI,
+        _CODES_MISSING: "Thiếu: đọc chúng là giá trị thiếu",
+        _CODES_MISSING_WHY: (
+            "Mọi giá trị được nêu được đọc là chưa đo; giá trị vẫn nằm trong bảng và các phân "
+            "tích bỏ những dòng đó ra."
+        ),
+        _CODES_UNKNOWN: "Chưa biết: giữ nguyên giá trị và phân tích theo cả hai cách",
+        _CODES_UNKNOWN_WHY: (
+            "Không xác nhận gì; giá trị giữ như đã ghi, nghi vấn vẫn mở và các phân tích được "
+            "tính theo cả hai cách, có và không có những dòng đó."
+        ),
+        _CODES_KEEP: "Giữ: đó là giá trị thật",
+        _CODES_KEEP_WHY: "Mọi giá trị được nêu được tính là giá trị thật và không hỏi thêm.",
+        _CODES_EACH: "Từng giá trị một",
+        _CODES_EACH_WHY: "Mỗi giá trị được hỏi riêng, để bạn đọc một số là thiếu.",
+        _CODES_WHY: (
+            "chỉ bạn biết một giá trị đã ghi như 0 có nghĩa là phép đo chưa ai thực hiện hay "
+            "không; nếu không có câu trả lời, các giá trị vẫn nằm trong bảng kèm giới hạn của "
+            "chúng và phân tích cũng được chạy thêm không có chúng"
+        ),
+    },
+    headers={CODES_HEADER: "Mã"},
+)
+
+
+def codes_due(ws: Workspace) -> list[dict[str, Any]]:
+    """The suspect codes on a column of the question that nobody ruled on: a value far from the
+    rest of the column, held by enough rows to name, that no recipe step answers and no rule the
+    researcher confirmed rules out. Each has its ``anomaly_id``, ``column``, ``value`` and the
+    ``n_rows`` that hold it."""
+    asked = set(scope_columns(ws))
+    cut = {step.cites for step in derived.recipe_steps(ws)}
+    return [
+        {
+            "anomaly_id": a["id"],
+            "column": a["columns"][0],
+            "value": str(a["value"]),
+            "n_rows": a["counts"]["n_rows"],
+        }
+        for a in anomalies_of(ws)
+        if a["kind"] == CODE_KIND
+        and a["columns"][0] in asked
+        and a["id"] not in cut
+        and not derived.rule_backs(ws, a["columns"][0], str(a["value"]))
+    ]
+
+
+def _code_key(item: dict[str, Any]) -> str:
+    return f"{CODE_KIND}:{item['column']}:{item['value']}"
+
+
+def codes_open(ws: Workspace) -> list[dict[str, Any]]:
+    """The suspect codes of the question the researcher has not been asked about yet."""
+    asked = set(recorded(ws)["asked"])
+    said = code_answers(ws)
+    return [i for i in codes_due(ws) if i["anomaly_id"] not in said and _code_key(i) not in asked]
+
+
+def _code_facts(items: list[dict[str, Any]]) -> str:
+    """The facts of the codes as fields, one line each: the column, the value and its rows."""
+    return "\n".join(
+        f"{i['column']} = {i['value']} | "
+        + (f"{i['n_rows']} rows" if i["n_rows"] is not None else "few rows (count withheld)")
+        for i in items
+    )
+
+
+def _codes_options(each: bool = False) -> list[AskOption]:
+    """The options of a codes card (a gate holds at most three): one value is read as missing,
+    kept or not known; several are read all as missing, all kept, or one by one, where each card
+    offers not known."""
+    options = [
+        AskOption(id=CODE_MISSING, label=_CODES_MISSING, description=_CODES_MISSING_WHY),
+        AskOption(id=CODE_KEEP, label=_CODES_KEEP, description=_CODES_KEEP_WHY),
+    ]
+    last = (
+        AskOption(id=ONE_BY_ONE, label=_CODES_EACH, description=_CODES_EACH_WHY)
+        if each
+        else AskOption(id=CODE_UNKNOWN, label=_CODES_UNKNOWN, description=_CODES_UNKNOWN_WHY)
+    )
+    return [*options, last]
+
+
+def _put_codes(
+    ctx: Any, question: str, words: dict[str, Any], each: bool = False, recommend: str = ""
+) -> Any:
+    return ctx.ask(
+        question,
+        _codes_options(each),
+        # the agent's reading; when it gave none, no reading is picked for the researcher
+        recommend
+        if recommend in (CODE_MISSING, CODE_KEEP)
+        else (ONE_BY_ONE if each else CODE_UNKNOWN),
+        _CODES_WHY,
+        header=CODES_HEADER,
+        action=CODES_ACTION,
+        counted=False,  # code asks it, not the agent, so it spends none of the agent's questions
+        **words,
+    )
+
+
+def _record_codes(
+    ws: Workspace,
+    said: dict[tuple[str, str], str],
+    at: str,
+    earlier: bool,
+    from_run: dict[str, dict[str, Any]],
+    answer: Any | None = None,
+) -> None:
+    """Record what was said about each code, one confirmation per column."""
+    columns: dict[str, dict[str, str]] = {}
+    for (column, value), status in said.items():
+        columns.setdefault(column, {})[value] = status
+    entries = [
+        {"kind": CODE_KIND, "column": c, "answer": {"values": v}, **from_run.get(c, {})}
+        for c, v in columns.items()
+    ]
+    _record(ws, entries, at, earlier, answer)
+
+
+def _answered_codes(answer: Any) -> bool:
+    return (
+        answer is not None
+        and answer.by == "researcher"
+        and answer.option_id in (CODE_MISSING, CODE_KEEP)
+    )
+
+
+def _finish_codes(ws: Workspace, items: list[dict[str, Any]], answer: Any, now: str) -> None:
+    if _answered_codes(answer):
+        said = {(i["column"], i["value"]): answer.option_id for i in items}
+        with under_answer(answer.ref("codes")):
+            _record_codes(ws, said, now, False, {}, answer)
+
+
+def _ask_codes(
+    ctx: Any, ws: Workspace, items: list[dict[str, Any]], said: str, now: str, recommend: str = ""
+) -> bool:
+    facts = _code_facts(items)
+    question = agent_question(said, facts) if said else f"{_CODES_ASK}\n\n{facts}"
+    answer = _put_codes(
+        ctx, question, agent_words(ws, said, facts), each=len(items) > 1, recommend=recommend
+    )
+    if answer is not None and answer.by == "researcher" and answer.option_id == ONE_BY_ONE:
+        for item in items:
+            one = f"{_CODES_ASK}\n\n{_code_facts([item])}"
+            _finish_codes(
+                ws, [item], _put_codes(ctx, one, {}, each=False, recommend=recommend), now
+            )
+        return True
+    _finish_codes(ws, items, answer, now)
+    if not _answered_codes(answer):
+        if answer is None:
+            why = "no answer"
+        elif answer.by == "researcher":
+            why = "the researcher does not know"
+        else:
+            why = "the answer was not the researcher's"
+        # what the run does with no answer: the values stay and are analysed both ways
+        options = _codes_options()
+        unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
+        ctx.assume(question, [o.label for o in options], unknown, why)
+    return answer is not None and (answer.by == "researcher" or bool(answer.gate_id))
+
+
+def named_code_items(
+    ws: Workspace, counted: dict[tuple[str, str], int | None]
+) -> list[dict[str, Any]]:
+    """The values the agent named that no screening flagged, as items of the same card: each
+    ``(column, value)`` with the rows that hold it (``counted``; None when the count is below the
+    floor of a cell and withheld), not asked or answered before."""
+    asked = set(recorded(ws)["asked"])
+    said = {
+        (a.column, str(v))
+        for a in snapshot(ws)
+        if a.kind == CODE_KIND
+        for v in a.answer.get("values", {})
+    }
+    return [
+        {"anomaly_id": f"named:{column}:{value}", "column": column, "value": value, "n_rows": n}
+        for (column, value), n in counted.items()
+        if (column, value) not in said and f"{CODE_KIND}:{column}:{value}" not in asked
+    ]
+
+
+def ask_codes(
+    ctx: Any,
+    ws: Workspace,
+    said: str = "",
+    recommend: str = "",
+    named: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Ask once, for the suspect codes of the question, whether they stand for a missing answer:
+    reuse what an earlier run said on the same file about the same value, else put one card for all
+    of them, or one card each when the researcher asks for it. A researcher who is away, an answer
+    an agent gave in an auto run and a reply that picks neither reading confirm nothing: the values
+    stay with their limit and a later stage analyses the column both ways. The values never change
+    here: the answer is the researcher's reading, kept with the file."""
+    named = named or []
+    if named:
+        earlier_named = ws.get(NAMED_SUSPECT_CODES) or []
+        keys = list(dict.fromkeys([*earlier_named, *(_code_key(n) for n in named)]))
+        put(ws, NAMED_SUSPECT_CODES, keys, Actor.agent)
+    items = codes_open(ws)
+    items += [
+        n
+        for n in named
+        if (n["column"], n["value"]) not in {(i["column"], i["value"]) for i in items}
+    ]
+    if not items:
+        return False
+    earlier: dict[tuple[str, str], dict[str, Any]] = {}
+    for given in _prior(ctx, ws).values():
+        if given["kind"] == CODE_KIND:
+            for value, status in (given["answer"].get("values") or {}).items():
+                if status in (CODE_MISSING, CODE_KEEP):
+                    earlier[(given["column"], str(value))] = {**given, "status": status}
+    for (column, value), given in earlier.items():
+        if any((i["column"], i["value"]) == (column, value) for i in items):
+            _record_codes(
+                ws, {(column, value): given["status"]}, given["at"], True, {column: _from(given)}
+            )
+    left = [i for i in items if (i["column"], i["value"]) not in earlier]
+    if (
+        left
+        and policy_for(ctx.request).presence is not Presence.away
+        and _ask_codes(ctx, ws, left, said, datetime.now(UTC).date().isoformat(), recommend)
+    ):
+        held = recorded(ws)
+        put(
+            ws,
+            OBJECT,
+            {**held, "asked": [*held["asked"], *(_code_key(i) for i in left)]},
+            Actor.code,
+        )
+        return True
+    return False
 
 
 # -- when each column was recorded ------------------------------------------------------------
@@ -767,35 +1072,25 @@ def _time_line(item: dict[str, Any]) -> str:
     return f'- {item["column"]}{end}: "{quote}" ({item["locator"]}){second}'
 
 
-def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
-    """The card: what the stage read, what the answer changes, then the tiers in groups. Every
-    time is said relative to the exposure, which it names."""
-    reference = f"the time of {exposure}" if exposure else "the time of the exposure"
-    groups = [
+def _time_groups(items: list[dict[str, Any]]) -> list[str]:
+    """The tiers in groups, each column with the passage it rests on: the facts of the card."""
+    return [
         f"{label}:\n" + "\n".join(_time_line(i) for i in members)
         for tier, label in _TIME_GROUPS.items()
         if (members := [i for i in items if i["tier"] == tier])
     ]
+
+
+def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
+    """The card when the agent wrote no question: the tiers in groups with the passages they rest
+    on, and how to type an answer. It states no fact beyond the groups."""
+    reference = exposure or "the exposure"
     example = f"{items[0]['column']}: after"
-    several = len(items) > 1  # "each column below" only when the card lists more than one
-    closing = (
-        "Accept them all, or choose to type the answer and write only the columns to change"
-        if _proposed_any(items)
-        else "Choose an answer, or choose to type it and write only the columns to change"
-    )
     return (
-        f"When was {'each column' if several else 'the column'} recorded, "
-        f"relative to {reference}? The stage read the documentation of your data and proposes a "
-        f"time for {'each column' if several else 'the column'} below, with the passage "
-        "it rests on; where a passage dates a column, a second reading of it checked the time. "
-        "Nothing is confirmed until you say so.\n"
-        "What your answer changes: a column you place before or after the exposure is not asked "
-        "again in the design stage, the plan adjusts only for columns recorded before the "
-        "exposure, and the paper can state when each column was known.\n\n"
-        + "\n\n".join(groups)
-        + f'\n\n{closing}, one "column: before, concurrent, after or unknown" per line or after a '
-        f'";" (for example "{example}"); every column you do not name is '
-        f"{'accepted as shown' if _proposed_any(items) else 'left as it is'}."
+        f"When was each column recorded, relative to {reference}?\n\n"
+        + "\n\n".join(_time_groups(items))
+        + f'\n\n"column: before, concurrent, after or unknown", one per line or after a ";" '
+        f'(for example "{example}").'
     )
 
 
@@ -810,12 +1105,13 @@ def _proposed_any(items: list[dict[str, Any]]) -> bool:
 
 
 _OWED_OPTIONS = {
-    "after": ("After the exposure", "Confirms the time of the outcome as yours."),
-    "before": ("Before the exposure", "Confirms the time of the outcome as yours."),
+    # the first answer is the default of an unanswered question: it asserts nothing
     "unknown": (
         "Not known: it stays unplaced",
         "Nothing is placed; the time of the outcome stays a limit.",
     ),
+    "after": ("After the exposure", "Confirms the time of the outcome as yours."),
+    "before": ("Before the exposure", "Confirms the time of the outcome as yours."),
 }
 _OWED_WHY = (
     "only you know when the outcome was recorded; it decides what the comparison means, and the "
@@ -825,7 +1121,7 @@ _TIME_WHY = (
     "only you know how and when each column was recorded; the design stage reads your "
     "answer instead of asking each column again"
 )
-_TIME_ACCEPT_LABEL = "Accept all (recommended)"
+_TIME_ACCEPT_LABEL = "Accept all"
 _TIME_ACCEPT_WHAT = "Every time shown is confirmed as yours at once."
 _TIME_LEAVE_LABEL = "Leave them as proposals"
 _TIME_LEAVE_WHAT = "Nothing is confirmed; the design stage asks only the columns its plan needs."
@@ -846,7 +1142,7 @@ add_words(
             "chỉ bạn biết từng cột được ghi như thế nào và khi nào; giai đoạn thiết kế đọc câu "
             "trả lời của bạn thay vì hỏi lại từng cột"
         ),
-        _TIME_ACCEPT_LABEL: "Chấp nhận tất cả (khuyến nghị)",
+        _TIME_ACCEPT_LABEL: "Chấp nhận tất cả",
         _TIME_ACCEPT_WHAT: "Mọi thời điểm được nêu đều được xác nhận là của bạn cùng một lúc.",
         _TIME_LEAVE_LABEL: "Giữ làm đề xuất",
         _TIME_LEAVE_WHAT: (
@@ -943,31 +1239,130 @@ def _time_answer(
     return {**tiers, **typed} if typed else None
 
 
-def _apply_times(ws: Workspace, items: list[dict[str, Any]], given: dict[str, str]) -> None:
+def _said_columns(answer: Any, known: list[dict[str, Any]], given: dict[str, str]) -> set[str]:
+    """The columns the researcher named themselves, by the say option or a typed line: accepting
+    the card names none."""
+    if answer.by != "researcher" or answer.option_id in (TIME_ACCEPT, TIME_LEAVE):
+        return set()
+    if (answer.option_id or "").startswith(TIME_SAY):
+        return set(given)
+    return set(_typed_times(answer.text or "", {i["column"] for i in known})[0])
+
+
+def _apply_times(
+    ws: Workspace,
+    items: list[dict[str, Any]],
+    given: dict[str, str],
+    answer: Any | None = None,
+) -> None:
     """Write the times the researcher gave (``_apply``); a time other than the one proposed
-    replaces it. An ``unknown`` they typed is kept as their "cannot tell": it places nothing, so
-    the order an agent argued stays in force (``in_force``), and the design stage does not ask the
-    column again. An ``unknown`` that only agrees with the proposal writes nothing."""
+    replaces it. An ``unknown`` they said or typed is kept as their "cannot tell", even when the
+    stage proposed ``unknown`` too: it places nothing, so the order an agent argued stays in force
+    (``in_force``), and the design stage does not ask the column again. An ``unknown`` that only
+    comes with accepting the card is not their word and writes nothing."""
     proposed = {i["column"]: i["tier"] for i in items}
     edited = sorted(c for c, w in given.items() if w != proposed.get(c))
-    kept = {c: w for c, w in given.items() if w in TIME_TIERS or c in edited}
+    said = _said_columns(answer, items, given) if answer is not None else set()
+    kept = {c: w for c, w in given.items() if w in TIME_TIERS or c in edited or c in said}
     if kept:
-        answer = {"tiers": kept, "edited": edited}
-        _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": answer})
+        grouped = {"tiers": kept, "edited": edited}
+        _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": grouped}, answer)
 
 
 def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
     return [{"kind": TIME_KIND, "column": c, "answer": {"tier": w}} for c, w in given.items()]
 
 
-def ask_timing(ctx: Any, ws: Workspace) -> None:
+def ask_measurement_timing(
+    ctx: RunContext,
+    ws: Workspace,
+    reference: str,
+    columns: dict[str, Claim],
+    said: str,
+) -> MeasurementTiming:
+    """Keep a timing question anchored to its own comparison while the research question is open."""
+    held = [MeasurementTiming.model_validate(item) for item in ws.get(MEASUREMENT_TIMING) or []]
+    present = policy_for(ctx.request).presence is not Presence.away
+    for prior in reversed(held):
+        if (
+            prior.reference == reference
+            and prior.columns.keys() == columns.keys()
+            and prior.question == said
+            and (prior.asked or not present)
+            and all(c.status == "unknown" or c == prior.columns[n] for n, c in columns.items())
+        ):
+            return prior
+
+    answer = None
+    if present:
+        prompt = (
+            f"When were {', '.join(columns)} recorded relative to "
+            f"{reference}? Use Other to enter one line per column: column: before, concurrent, "
+            "after or unknown."
+        )
+        options = [
+            AskOption(id="timing_unknown", label="Timing unknown"),
+            AskOption(id="timing_needs_documentation", label="Need the source documentation"),
+        ]
+        evidence = "\n".join(
+            f'{name}: "{claim.evidence.quote}" ({claim.evidence.locator})'
+            for name, claim in columns.items()
+            if claim.evidence is not None
+        )
+        background = "\n".join(part for part in (prompt, evidence) if part)
+        answer = ctx.ask(
+            agent_question(said, background)
+            if said
+            else agent_question(prompt, evidence)
+            if evidence
+            else prompt,
+            options,
+            options[0].id,
+            _TIME_WHY,
+            header=TIME_HEADER,
+            action=TIME_ACTION,
+            counted=False,
+            **agent_words(ws, said, background),
+        )
+    answers = {}
+    if answer is not None and answer.by == "researcher":
+        answers, echoes = _typed_times(answer.text, set(columns))
+        for line in echoes:
+            ws.note_decided(line)
+        if answer.option_id == "timing_unknown":
+            answers = dict.fromkeys(columns, "unknown")
+    for name, tier in answers.items():
+        columns[name] = (
+            Claim(source="researcher", status="unknown")
+            if tier == "unknown"
+            else Claim(source="researcher", status="confirmed", value=tier)
+        )
+    ref = answer.ref("timing") if answer is not None and answers else None
+    timing = MeasurementTiming(
+        reference=reference,
+        columns=columns,
+        asked=answer is not None and (answer.by == "researcher" or bool(answer.gate_id)),
+        question=said,
+        answer_ref=ref,
+    )
+    entries = [item.model_dump(mode="json") for item in [*held, timing]]
+    if ref:
+        put(ws, MEASUREMENT_TIMING, entries, Actor.user, answer_ref=ref)
+    else:
+        put(ws, MEASUREMENT_TIMING, entries, Actor.agent)
+    return timing
+
+
+def ask_timing(ctx: Any, ws: Workspace, said: str = "", chosen: tuple[str, ...] = ()) -> None:
     """Settle when each column was recorded, after the stage dated the columns: reuse the times
     the researcher gave on this same file in an earlier run, then put the grouped card once for
     the columns left, and write the answer as the researcher's records, kept with the file's
     sha256 (``_record``), so a later run on the same file asks nothing and a run on another file
     asks again. A researcher who is away is asked nothing; leaving the proposals, an agent's
     answer and typed exceptions code cannot read confirm nothing, and the tiers stay proposals
-    the design stage may ask."""
+    the design stage may ask. A run that asks only what it owes still puts the columns the agent
+    ``chosen`` on the card: whether a column's time is worth the researcher's answer is the
+    agent's judgement from what it read."""
     asked = set(recorded(ws)["asked"])
     items = [i for i in time_items(ws) if f"{TIME_KIND}:{i['column']}" not in asked]
     if not items:
@@ -981,15 +1376,18 @@ def ask_timing(ctx: Any, ws: Workspace) -> None:
         if found is not None and found["answer"].get("tier") in TIME_WORDS:
             reused.append(found)
     if reused:
-        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
         _record(ws, reused, now, earlier=True)
+        _apply_times(ws, items, {r["column"]: r["answer"]["tier"] for r in reused})
     done = {r["column"] for r in reused}
     left = [i for i in items if i["column"] not in done]
     decided: list[dict[str, Any]] = []
     if left and owed(ctx):
         decided, left = _decide_times(ws, left)
+        picked = [i for i in decided if i["column"] in chosen]
+        decided = [i for i in decided if i not in picked]
+        left = [*left, *picked]
     if left and policy_for(ctx.request).presence is not Presence.away:
-        _ask_times(ctx, ws, left, now, items)
+        _ask_times(ctx, ws, left, now, items, said, bool(chosen))
     else:
         left = []
     # written after the answer: a run that stops before puts the same card again and gets the
@@ -1012,15 +1410,22 @@ def _decide_times(
     for column in open_:
         ledger.left_open(ws, column, "the documentation gives no passage that dates this column")
     if rest:
-        placed = [f"{i['column']} {i['tier']}" for i in rest if i["tier"] != "unknown"]
         said = []
-        if placed:
+        proposed = [i for i in rest if i["tier"] != "unknown"]
+        cited = [f"{i['column']} {i['tier']}" for i in proposed if i["quote"]]
+        uncited = [f"{i['column']} {i['tier']}" for i in proposed if not i["quote"]]
+        if cited:
             said.append(
-                f"the documents' own passages place {short_list(placed)} (a proposal, not "
+                f"the documents' own passages place {short_list(cited)} (a proposal, not "
                 "confirmed by you)"
             )
+        if uncited:
+            said.append(
+                f"no document passage dates {short_list(uncited)}; the stage's own reading "
+                "proposes it (not confirmed by you)"
+            )
         if open_:
-            said.append(f"the documents leave {short_list(open_)} open, so the time stays a limit")
+            said.append(f"no document passage dates {short_list(open_)}, so the time stays a limit")
         ws.note_decided(
             f"Timing: {'; '.join(said)}. To set a time yourself, name the column and before, "
             "concurrent, after or unknown in your note."
@@ -1055,6 +1460,8 @@ def _ask_times(
     items: list[dict[str, Any]],
     now: str,
     known: list[dict[str, Any]],
+    said: str = "",
+    force: bool = False,
 ) -> None:
     """Ask the outcome's order against the exposure first and alone (three answers, the most
     ``ctx.ask`` takes), then put the grouped card for the other columns when one holds a proposal
@@ -1067,21 +1474,33 @@ def _ask_times(
     cards = []
     if owed_item is not None and exposure:
         options = _owed_options()
-        question = _owed_question(owed_item, exposure)
-        cards.append((question, options, options[-1], [owed_item], _OWED_WHY))
-    if rest and _proposed_any(rest):
+        # the agent's own words, with the facts of the card after them, when it asked
+        question = (
+            agent_question(said, _time_line(owed_item))
+            if said
+            else _owed_question(owed_item, exposure)
+        )
+        # "unknown" comes first: the default answer places nothing
+        cards.append((question, options, options[0], [owed_item], _OWED_WHY))
+    if rest and (force or _proposed_any(rest)):
         options = _time_options()
-        cards.append((_time_question(rest, exposure), options, options[-1], rest, _TIME_WHY))
+        asked = agent_question(said, "\n\n".join(_time_groups(rest))) if said else None
+        cards.append(
+            (asked or _time_question(rest, exposure), options, options[-1], rest, _TIME_WHY)
+        )
     answers = [
         ctx.ask(
             question,
             options,
-            options[0].id,
+            # the default confirms nothing in the researcher's name: unknown, or leave as proposals
+            default.id,
             why,
             header=TIME_HEADER,
+            action=TIME_ACTION,
             counted=False,  # code asks it, not the agent, so it spends none of the agent's asks
+            **agent_words(ws, said, "\n".join(_time_line(i) for i in members)),
         )
-        for question, options, _, _, why in cards
+        for question, options, default, members, why in cards
     ]
     for (question, options, fallback, members, _), answer in zip(cards, answers, strict=True):
         _write_time_answer(ctx, ws, question, options, fallback, members, answer, now, known)
@@ -1108,8 +1527,9 @@ def _write_time_answer(
         for line in _typed_times(answer.text or "", {i["column"] for i in known})[1]:
             ws.note_decided(line)
     if given is not None:
-        _apply_times(ws, known, given)
-        _record(ws, _time_records(given), now, earlier=False)
+        with under_answer(answer.ref("timing")):
+            _apply_times(ws, known, given, answer)
+            _record(ws, _time_records(given), now, earlier=False, answer=answer)
     elif typed:
         why = "no typed line named a column of the timeline and a time word"
         ctx.assume(question, [o.label for o in options], fallback.label, why)

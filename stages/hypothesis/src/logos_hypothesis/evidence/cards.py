@@ -8,7 +8,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from logos_engine import Finish, run_call
@@ -23,12 +23,23 @@ from logos_engine.narrate import narrate
 from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
 
 from . import concept, fulltext
 from .findings import source_of
-from .models import Card, ConceptMatch, Effect, Protocol, Quoted, QuoteSupport, Record, Screening
+from .models import (
+    Card,
+    ConceptMatch,
+    Effect,
+    Protocol,
+    Quoted,
+    QuoteSupport,
+    Record,
+    Screening,
+    kept_for,
+)
 from .support import check_card, store_support
 
 #: The activity event of the extraction's progress: one each time the calls of a card end.
@@ -98,6 +109,10 @@ Rules, all checked by code:
   value matches the direction and the words of the quote. For a ratio, a value above 1 is positive
   and a value below 1 is negative.
 - An abstract with no effect gives an empty effects list.
+- When the task has kept_for, it says why the study is in the review: the cells it bears on, or a
+  purpose (a mechanism, a rival explanation, a method) when it bears on no cell. Fill the card
+  from the abstract as usual; for a study kept for a purpose, theory is where the mechanism it
+  opens is recorded, and effects holds only a result that fits a pair.
 
 {RULE} A quote never contains a marker."""
 
@@ -115,10 +130,29 @@ class CardDraft(BaseModel):
     effects: list[Effect] = Field(default_factory=list)
 
 
+class DeepRead(BaseModel):
+    """Why one record is worth extracting, in the agent's words."""
+
+    record_id: str
+    kind: Literal["cell", "mechanism", "rival", "method", "hypothesis"] = Field(
+        description="What the reading is for: a cell of the question, a mechanism, a rival "
+        "explanation, a method the analysis needs, or a new hypothesis.",
+    )
+    reason: str = Field(min_length=1, pattern=r"\S", description="Why this reading matters.")
+
+
 class ExtractArgs(BaseModel):
     record_ids: list[str] = Field(
         default_factory=list,
-        description="Records to extract; empty means every included record without a card.",
+        description="The selected records to extract. Empty only settles the stored cards.",
+    )
+    extract: list[DeepRead] = Field(default_factory=list)
+    deep: list[DeepRead] = Field(
+        default_factory=list,
+        description="Records to read deeply, each with the reason. A record not named here is "
+        "read from its title and abstract, and the review states how many were. Name a record "
+        "when its methods and results can matter: a number for a cell, a mechanism, a rival "
+        "explanation, a method, a new hypothesis. Whether it has a cell does not decide it.",
     )
 
 
@@ -351,9 +385,16 @@ def _card_task(
     nonce: str,
     units: list[dict[str, str]] | None = None,
     sections: str | None = None,
+    kept: tuple[list[str], str] | None = None,
 ) -> dict[str, Any]:
+    cells, purpose = kept or ([], "")
     return {
         **({"table_columns": units} if units else {}),
+        **(
+            {"kept_for": {"cells": cells, **({"purpose": purpose} if purpose else {})}}
+            if cells or purpose
+            else {}
+        ),
         "title": frame(record.title, nonce),
         "abstract": frame(record.abstract, nonce),
         **({"full_text_sections": frame(sections, nonce)} if sections else {}),
@@ -371,15 +412,31 @@ def _card_task(
     }
 
 
-def _build(card_id: str, record_id: str, draft: CardDraft, sections: str | None) -> Card:
+def _build(
+    card_id: str,
+    record_id: str,
+    draft: CardDraft,
+    sections: str | None,
+    deep_reason: str = "",
+    extraction_reason: str = "",
+) -> Card:
     scope = "full_text" if sections else "abstract"
-    return Card(card_id=card_id, record_id=record_id, scope=scope, **dict(draft))
+    return Card(
+        card_id=card_id,
+        record_id=record_id,
+        scope=scope,
+        deep_reason=deep_reason,
+        extraction_reason=extraction_reason,
+        **dict(draft),
+    )
 
 
 #: The reasons a card was read from the abstract although full text reading is on.
 NO_OA_URL = "no_open_access_address"
 HOST_NOT_ALLOWED = "host_not_allowed"
 NOT_READ = "not_readable_or_failed"
+#: The agent named no reason to read the record deeply, so its card comes from the abstract.
+NO_DEEP = "no_deep_reading_stated"
 
 
 async def _read_full_text(ctx: Any, record: Record) -> tuple[str | None, str]:
@@ -416,16 +473,18 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
     included = _included_ids(ws)
     included_set = set(included)
     cards = [Card.model_validate(x) for x in ws.get("cards") or []]
-    have = {c.record_id for c in cards}
     if args.record_ids:
         outside = [r for r in args.record_ids if r not in included]
         if outside:
             return {"error": f"these records are not finally included: {outside}"}
         wanted = list(dict.fromkeys(args.record_ids))
     else:
-        wanted = [r for r in included if r not in have]
+        wanted = []
     exposures, outcomes = _concepts(protocol)
     columns = _exposure_columns(protocol)
+    kept_by_record = {s["record_id"]: kept_for(s) for s in ws.get("screening") or []}
+    deep = {d.record_id: d for d in args.deep if d.record_id in included_set}
+    purposes = {d.record_id: d for d in args.extract} | deep
     read: dict[str, str] = {}  # the full-text sections of the records whose card used them
     unread: dict[str, str] = {}  # why the card of a record was read from its abstract
 
@@ -435,7 +494,16 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
         if record is None:
             return "the record is not stored"
         card_id = f"card-{record_id}"
-        sections, why_not = await _read_full_text(ctx, record)
+        cells, _ = kept_by_record.get(record_id, ([], ""))
+        purpose = purposes[record_id]
+        # The full text is read for a record the agent named for deep reading, with its reason,
+        # which the card keeps. Any other record is read from its abstract: that is counted and
+        # stated as a limit of its card, not hidden. Having a cell does not decide it.
+        why_deep = deep.get(record_id)
+        if why_deep is not None:
+            sections, why_not = await _read_full_text(ctx, record)
+        else:
+            sections, why_not = None, NO_DEEP if ctx.settings.read_full_text else ""
         source = f"{record.abstract}\n\n{sections}" if sections else record.abstract
 
         def check(draft: CardDraft, trace: Any) -> list[str]:
@@ -453,8 +521,10 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
                 nonce_for(ctx, f"extract-{record_id}"),
                 _column_units(ws, protocol),
                 sections,
+                (cells, f"{purpose.kind}: {purpose.reason}"),
             ),
             finish=Finish(CardDraft, check),
+            call_options=reading_options(ctx),
         )
         if result.output is None:
             return result.reason
@@ -462,7 +532,14 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             read[record_id] = sections
         elif why_not:
             unread[record_id] = why_not
-        return _build(card_id, record_id, result.output, sections)
+        return _build(
+            card_id,
+            record_id,
+            result.output,
+            sections,
+            f"{why_deep.kind}: {why_deep.reason}" if why_deep is not None else "",
+            f"{purpose.kind}: {purpose.reason}",
+        )
 
     filled, stop = await _each(ctx, "extract", wanted, fill)
     # read in the order of ``wanted``, so the stored cards do not depend on which call ends first
@@ -518,14 +595,28 @@ async def _each(
     caller keeps what ended before it raises the stop."""
     gate = asyncio.Semaphore(ctx.settings.card_concurrency)
     ended: dict[str, Any] = {}
+    running = 0
+    peak_running = 0
 
     async def job(record_id: str) -> None:
+        nonlocal running, peak_running
         async with gate:
-            result = await call(record_id)
+            running += 1
+            peak_running = max(peak_running, running)
+            try:
+                result = await call(record_id)
+            finally:
+                running -= 1
         ended[record_id] = result
         ctx.emit(
             CARD_PROGRESS,
-            {"step": step, "done": len(ended), "total": len(record_ids), "record_id": record_id},
+            {
+                "step": step,
+                "done": len(ended),
+                "total": len(record_ids),
+                "record_id": record_id,
+                "peak_running": peak_running,
+            },
             summary=narrate(
                 ctx,
                 CARD_PROGRESS,
@@ -546,19 +637,28 @@ async def _each(
     return ended, None
 
 
+def included_records(ws: Workspace) -> set[str]:
+    """The ids of the finally included records."""
+    return set(_included_ids(ws))
+
+
+def records_without_card(ws: Workspace) -> list[str]:
+    """The finally included records that have no card yet, in the order of the screening."""
+    have = {c["record_id"] for c in ws.get("cards") or []}
+    return [r for r in _included_ids(ws) if r not in have]
+
+
 def cards_pending(ws: Workspace) -> bool:
-    """Whether the cards lack or hold a record: an included record has no card, a card's record is
-    no longer included, or no cards are stored although the protocol exists (stored empty once no
-    record is included, so the map can show that no study fills a cell)."""
+    """Whether the set needs initialization or still holds a card for an excluded record."""
     if ws.get("protocol") is None:
         return False
     have = {c["record_id"] for c in ws.get("cards") or []}
     included = set(_included_ids(ws))
-    return ws.get("cards") is None or have != included
+    return ws.get("cards") is None or bool(have - included)
 
 
 def check_cards(ws: Workspace) -> CheckResult:
-    """Every finally included record has a card and every card is backed by its abstract."""
+    """Every stored card has an included source and is backed by the text read."""
     raw = ws.get("protocol")
     if raw is None:
         return CheckResult(False, "there is no protocol, so the cards cannot be checked")
@@ -568,11 +668,9 @@ def check_cards(ws: Workspace) -> CheckResult:
     records = {r.record_id: r for r in (Record.model_validate(x) for x in ws.get("records") or [])}
     cards = [Card.model_validate(x) for x in ws.get("cards") or []]
     texts = ws.get("fulltext") or {}
-    have = {c.record_id for c in cards}
     problems: list[str] = []
-    missing = [r for r in _included_ids(ws) if r not in have]
-    if missing:
-        problems.append(f"included records without a card: {missing}")
+    if ws.get("cards") is None:
+        return CheckResult(False, "the review has not recorded its evidence cards yet")
     included = set(_included_ids(ws))
     for card in cards:
         if card.record_id not in included:
@@ -593,4 +691,5 @@ def check_cards(ws: Workspace) -> CheckResult:
         return CheckResult(True)
     shown = "; ".join(problems[:_SHOWN_PROBLEMS])
     more = len(problems) - _SHOWN_PROBLEMS
-    return CheckResult(False, shown + (f"; and {more} more" if more > 0 else ""))
+    reason = shown + (f"; and {more} more" if more > 0 else "")
+    return CheckResult(False, reason)

@@ -170,9 +170,21 @@ async def test_member_management_rules(harness: Harness) -> None:
         assert removed.json()["data"] is None
         assert (await colleague_client.get(url)).status_code == 404
         # A removed member can be added again.
-        await add_member(
+        again = await add_member(
             manager_client, manager, project["id"], "colleague@example.com", "reviewer"
         )
+
+        # With a second Project Manager the owner still cannot be removed: nobody could then
+        # transfer or delete the project.
+        promoted = await manager_client.put(
+            f"{url}/members/{again['id']}", json={"role": "project_manager"}, headers=headers
+        )
+        assert promoted.status_code == 200
+        owner_leave = await manager_client.delete(
+            f"{url}/members/{own_membership['id']}", headers=headers
+        )
+        assert owner_leave.status_code == 409
+        assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
 
 
 @pytest.mark.asyncio
@@ -236,3 +248,67 @@ async def test_completed_project_is_reopened_to_the_status_its_data_shows(harnes
         assert reopened.status_code == 200
         assert reopened.json()["data"]["status"] == "draft"
         assert (await client.get(url)).json()["data"]["status"] == "draft"
+
+
+@pytest.mark.asyncio
+async def test_members_can_leave_a_project(harness: Harness) -> None:
+    async with (
+        harness.client() as manager_client,
+        harness.client() as researcher_client,
+        harness.client() as reviewer_client,
+        harness.client() as second_client,
+    ):
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        researcher = await login(
+            harness, researcher_client, uid="researcher", email="researcher@example.com"
+        )
+        reviewer = await login(
+            harness, reviewer_client, uid="reviewer", email="reviewer@example.com"
+        )
+        second = await login(harness, second_client, uid="second", email="second@example.com")
+        project = await create_project(manager_client, manager)
+        url = f"{PROJECTS}/{project['id']}"
+        for email, role in (
+            ("researcher@example.com", "researcher"),
+            ("reviewer@example.com", "reviewer"),
+            ("second@example.com", "project_manager"),
+        ):
+            await add_member(manager_client, manager, project["id"], email, role)
+        listing = (await manager_client.get(f"{url}/members")).json()["data"]
+        ids = {m["email"]: m["id"] for m in listing}
+
+        # Someone else's membership stays the Project Manager's to remove.
+        others = await researcher_client.delete(
+            f"{url}/members/{ids['reviewer@example.com']}",
+            headers=mutation_headers(researcher["csrf_token"]),
+        )
+        assert (others.status_code, others.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+
+        for client, session, email in (
+            (researcher_client, researcher, "researcher@example.com"),
+            (reviewer_client, reviewer, "reviewer@example.com"),
+        ):
+            left = await client.delete(
+                f"{url}/members/{ids[email]}", headers=mutation_headers(session["csrf_token"])
+            )
+            assert left.status_code == 200, left.text
+            assert (await client.get(url)).status_code == 404
+
+        # The owner cannot leave while another Project Manager exists; a second Project Manager can.
+        owner_leave = await manager_client.delete(
+            f"{url}/members/{ids['manager@example.com']}",
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert owner_leave.status_code == 409
+        assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
+        second_leave = await second_client.delete(
+            f"{url}/members/{ids['second@example.com']}",
+            headers=mutation_headers(second["csrf_token"]),
+        )
+        assert second_leave.status_code == 200, second_leave.text
+        # The owner is the last Project Manager again.
+        last = await manager_client.delete(
+            f"{url}/members/{ids['manager@example.com']}",
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert last.json()["error"]["code"] == "LAST_PROJECT_MANAGER"

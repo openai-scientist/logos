@@ -7,7 +7,8 @@ The one path, in three parts:
    allows: when a column was fixed relative to the exposure (``column_time``), what a column is
    to the pair (``covariate_role``), a cause of both that no column measures
    (``unmeasured_cause``), the smallest difference that matters (``margin``) and that the
-   exposure was assigned at random (``assignment``). Each candidate
+   exposure was assigned at random (``assignment``), and that the researcher has already seen
+   data or results of the file (``prior_look``). Each candidate
    carries the words of the reply that say it. Code keeps a candidate only when that quote is the
    researcher's own text, its subject is one the frame names and its value one the kind allows.
    What it cannot place is kept as a part to ask about, never guessed; an ask for a change of the
@@ -36,6 +37,8 @@ from logos_contract.handoff_decisions import (
     COLUMN_TIME,
     COVARIATE_ROLE,
     MARGIN,
+    PRIOR_LOOK,
+    PRIOR_LOOK_SUBJECT,
     UNMEASURED_CAUSE,
     Decision,
     ground_words,
@@ -60,6 +63,7 @@ logger = logging.getLogger("logos_engine.statements")
 __all__ = [
     "KINDS",
     "against",
+    "declarations_frame",
     "Frame",
     "Reading",
     "Statement",
@@ -72,7 +76,9 @@ __all__ = [
 ]
 
 #: The kinds of record a researcher's words may settle.
-KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN, ASSIGNMENT)
+KINDS = (COLUMN_TIME, COVARIATE_ROLE, UNMEASURED_CAUSE, MARGIN, ASSIGNMENT, PRIOR_LOOK)
+#: The line of a statement that the researcher has already seen data or results of the file.
+PRIOR_LOOK_LINE = "you have already seen data or results of this file before the plan"
 #: The orders a statement gives a column, relative to the exposure.
 ORDERS = ("before", "after")
 #: How a line says the order of a column (``{column} {when} {exposure}``).
@@ -152,6 +158,16 @@ class Frame:
     took: Callable[[Workspace, str], str] | None = None
 
 
+def declarations_frame(
+    stage: str, upstream: Callable[[Workspace], Sequence[Any]] = lambda ws: ()
+) -> Frame:
+    """The frame of a stage that holds no column or hypothesis to speak of yet (or none to read
+    words against): the researcher's words are read only for what they say they have already
+    seen (``prior_look``), which needs neither. Words of any other kind are left to the stage's
+    agent as they were typed and are not asked about."""
+    return Frame(stage=stage, columns={}, pairs=[], kinds=(PRIOR_LOOK,), upstream=upstream)
+
+
 @dataclass(frozen=True)
 class Statement:
     """One candidate decision: the record it would write and the line the researcher reads."""
@@ -178,6 +194,8 @@ class Reading:
     #: Columns the researcher says they cannot place, each with their words: shown, never
     #: recorded, and no part to ask about.
     open: tuple[tuple[str, str], ...] = ()
+    #: The words of the researcher this reading is of, as they typed them.
+    said: str = ""
 
     def __bool__(self) -> bool:
         return bool(self.statements or self.unplaced or self.open or self.requests)
@@ -197,6 +215,10 @@ of the table measures; the value is its name in a few words, one item per cause.
 - assignment: the words say that who got the exposure was decided at random (a lottery, a random \
 draw, a coin flip, randomised); the hypothesis is the id it is about. Words that say people or \
 staff chose, or that say nothing of how it was assigned, are no assignment item.
+- prior_look: the words say the researcher has already seen data or results of this file: an \
+earlier run or analysis on it (also one named only by an id) and what it found or showed, a \
+table, a chart or an average of its rows. Quote the words that say what was seen. \
+Words that say they have seen nothing of it are no prior_look item.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
 no unclear item.
@@ -225,7 +247,15 @@ that state nothing."""
 
 class _Item(BaseModel):
     kind: Literal[
-        "order", "role", "unmeasured_cause", "margin", "assignment", "open", "request", "unclear"
+        "order",
+        "role",
+        "unmeasured_cause",
+        "margin",
+        "assignment",
+        "prior_look",
+        "open",
+        "request",
+        "unclear",
     ]
     column: str = ""
     exposure: str = ""
@@ -245,6 +275,7 @@ _KIND_OF_ITEM = {
     "unmeasured_cause": UNMEASURED_CAUSE,
     "margin": MARGIN,
     "assignment": ASSIGNMENT,
+    "prior_look": PRIOR_LOOK,
 }
 
 
@@ -292,6 +323,8 @@ def _placed(frame: Frame, item: _Item) -> Statement | None:
             return None
         line = f"{name} changes both {pair[0]} and {pair[1]}, and no column measures it"
         return Statement(kind, role_subject(*pair, name.casefold()), name, quote, line)
+    if kind == PRIOR_LOOK:
+        return Statement(kind, PRIOR_LOOK_SUBJECT, "seen", quote, PRIOR_LOOK_LINE)
     if item.hypothesis not in frame.hypotheses:
         return None
     if kind == ASSIGNMENT:
@@ -339,7 +372,7 @@ def read(ctx: Any, text: str, frame: Frame) -> Reading:
         )
     except Exception:  # noqa: BLE001 - words nobody could read stay the researcher's request
         logger.warning("the researcher's words could not be read", exc_info=True)
-        return Reading(requests=(words,))
+        return Reading(requests=(words,), said=words)
     return _checked(result.output.items if result.output else [], words, frame)
 
 
@@ -484,6 +517,7 @@ def _checked(items: Sequence[_Item], text: str, frame: Frame) -> Reading:
         requests=tuple(dict.fromkeys(requests + loose)),
         dropped=dropped,
         open=tuple((c, q) for c, q in open_.items() if (COLUMN_TIME, c) not in statements),
+        said=text,
     )
 
 
@@ -504,8 +538,7 @@ def against(reading: Reading, records: Sequence[Decision], frame: Frame | None =
         if held is None or held.value == s.value or held.by == "researcher":
             continue
         differs.append(
-            f"{s.line}: {DIFFERS} "
-            f"({value_words(held.value, held.kind)}); {ground_words(held)}"
+            f"{s.line}: {DIFFERS} ({value_words(held.value, held.kind)}); {ground_words(held)}"
         )
     return replace(reading, differs=tuple(differs))
 
@@ -580,6 +613,7 @@ def _merged(held: Reading, new: Reading) -> Reading:
         requests=tuple(dict.fromkeys([*held.requests, *new.requests])),
         dropped=held.dropped + new.dropped,
         open=tuple((c, q) for c, q in left.items() if (COLUMN_TIME, c) not in kept),
+        said="\n".join(x for x in (held.said, new.said) if x),
     )
 
 
@@ -624,13 +658,17 @@ def confirm(
     return (), shown
 
 
-def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: str) -> list[str]:
+def record(
+    ws: Workspace, statements: Sequence[Statement], frame: Frame, key: str, said: str
+) -> tuple[list[str], list[str]]:
     """Write each confirmed statement as the researcher's record, confirmed, with their quote as
-    the reason and the question that confirmed it as the evidence; the lines written."""
-    written = []
+    the reason and the question that confirmed it as the evidence; ``said`` is their words, which
+    the quote must be in. The lines written, and for each statement not written the line and why
+    (a record they may not make, or one that may not overrule the record in force)."""
+    written, refused = [], []
     for s in statements:
         try:
-            note(
+            made = note(
                 ws,
                 frame.upstream(ws),
                 stage=frame.stage,
@@ -640,12 +678,19 @@ def record(ws: Workspace, statements: Sequence[Statement], frame: Frame, key: st
                 by="researcher",
                 reason=s.quote,
                 evidence_refs=[f"said:{key}"],
+                answer_ref=f"quote:{key}",
+                said=said,
+                quote=s.quote,
             )
         except DecisionRefused as exc:
             logger.info("a confirmed statement was not written: %s", exc)
+            refused.append(f"{s.line}: {exc}")
             continue
-        written.append(s.line)
-    return written
+        if made.by == "researcher":
+            written.append(s.line)
+        else:
+            refused.append(f"{s.line}: {made.reason}")
+    return written, refused
 
 
 def _left(ws: Workspace, frame: Frame, reading: Reading) -> Reading:
@@ -662,20 +707,26 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
     What it returns joins what the stage's agent reads: the lines recorded as the researcher's,
     the words not placed, the columns left open and the requests, as the last question showed
     them."""
+    reading = _left(ws, frame, read(ctx, text, frame))
+    if frame.kinds == (PRIOR_LOOK,):
+        # a frame that reads one kind has no part to ask about for the rest
+        reading = replace(reading, unplaced=(), requests=(), open=())
     confirmed, shown = confirm(
         ctx,
         key,
-        _left(ws, frame, read(ctx, text, frame)),
+        reading,
         frame,
         of_workspace(ws, frame.upstream(ws)),
     )
     shown = _left(ws, frame, shown)
-    written = record(ws, confirmed, frame, key) if confirmed else []
+    written, refused = record(ws, confirmed, frame, key, shown.said) if confirmed else ([], [])
     if written and frame.recorded is not None:
         frame.recorded(ctx, ws, confirmed)
     told: dict[str, Any] = {}
     if written:
         told["recorded_as_researcher"] = written
+    if refused:
+        told["not_recorded_as_researcher"] = refused
     if shown.statements and not confirmed:
         told["not_confirmed"] = [s.line for s in shown.statements]
     if shown.unplaced:
@@ -690,12 +741,31 @@ def take(ctx: Any, ws: Workspace, text: str, frame: Frame, key: str) -> dict[str
         told["requests"] = list(shown.requests)
         told["open_requests"] = [{"id": r["id"], "quote": r["quote"]} for r in asked.open_of(ws)]
         told["next"] = (
-            "bind each open request to the records it asks for with bind_request, then close "
-            "each with answer_request: done, or declined with why"
+            "close each open request with answer_request: done, recorded (citing one of its "
+            "researcher_records), or declined with why"
         )
     return told
 
 
+_ROLE_VI = {
+    _ROLE_WORDS["common_cause"]: "là nguyên nhân chung của {e} và {o}: nó làm thay đổi cả hai, "
+    "và không bên nào làm thay đổi nó",
+    _ROLE_WORDS["mediator"]: "là bước trung gian giữa {e} và {o}: {e} làm thay đổi nó, và nó làm "
+    "thay đổi {o}",
+    _ROLE_WORDS["collider"]: "bị thay đổi bởi cả {e} và {o}",
+    _ROLE_WORDS["not_a_cause"]: "không phải nguyên nhân của {e} cũng không phải của {o}",
+}
+_LINE_VI = {
+    "{n} changes both {e} and {o}, and no column measures it": (
+        "{n} làm thay đổi cả {e} và {o}, và không cột nào đo nó"
+    ),
+    "who got {e} was decided at random, for {hid}": (
+        "ai nhận {e} được quyết định ngẫu nhiên, cho {hid}"
+    ),
+    "the smallest difference in {o} that matters for {hid} is {v}": (
+        "chênh lệch nhỏ nhất của {o} còn có ý nghĩa cho {hid} là {v}"
+    ),
+}
 _ORDER_VI = {FIXED_BEFORE: "có trước", CAME_AFTER: "đến sau"}
 add_templates(
     "vi",
@@ -712,6 +782,24 @@ add_templates(
             for when, said in _ORDER_VI.items()
         ),
         (f"{{c}} {STAYS_OPEN} {WROTE}", "{c} vẫn để mở (bạn đã viết: "),
+        *(
+            (f"{{c}} is {english}{tail}", f"{{c}} {said}{shown_tail}")
+            for english, said in _ROLE_VI.items()
+            for tail, shown_tail in (
+                (f" {WROTE}", " (bạn đã viết: "),
+                (f": {DIFFERS} ({{held}}); {{ground}}",
+                 ": khác với điều lượt chạy đang giữ ({held}); {ground}"),
+            )
+        ),
+        *(
+            (f"{english}{tail}", f"{said}{shown_tail}")
+            for english, said in _LINE_VI.items()
+            for tail, shown_tail in (
+                (f" {WROTE}", " (bạn đã viết: "),
+                (f": {DIFFERS} ({{held}}); {{ground}}",
+                 ": khác với điều lượt chạy đang giữ ({held}); {ground}"),
+            )
+        ),
         # ``ground_words`` of the contract package writes these; it cannot reach the catalog
         ('you said so: "{reason}"', 'bạn đã nói vậy: "{reason}"'),
         ('a document of this run says "{sentence}"; an independent reading agrees',
@@ -759,6 +847,7 @@ add_words(
         RECORD_OPTION[1]: (
             "Mỗi dòng được ghi lại thành quyết định của bạn, kèm theo nguyên văn lời bạn đã viết."
         ),
+        PRIOR_LOOK_LINE: "bạn đã xem dữ liệu hoặc kết quả của tệp này trước kế hoạch",
         AGAIN_OPTION[0]: "Tôi sẽ gõ lại",
         AGAIN_OPTION[1]: "Gõ những lời đó kèm cột mà chúng nói tới.",
         TIER_WORDS["before"]: "có trước yếu tố nghiên cứu",

@@ -9,9 +9,8 @@ operation is ``marginals``, which reads each column alone; its disclosure rules 
 ``min_cell`` rows is not listed, no statistic of a column with few numbers) hold here, and a count
 that would give a small one back by subtraction is withheld.
 
-The screening findings follow the tier policy instead (I2: the outcome read alone, on the whole
-table), so a count of the outcome's zeros or ends there is taken on every row, while the numbers of
-this profile use the exploration rows."""
+The screening findings read values on the same exploration rows; only their counts of empty cells
+are taken on every row."""
 
 from __future__ import annotations
 
@@ -120,6 +119,9 @@ def refresh(
         "fraction": split["fractions"]["exploration"],
         "note": "every column, the outcome included, on the exploration rows only; no confirmation "
         "row is read",
+        # a 0 or a code the file does not declare is a value here: whether it means a missing
+        # value is for the agent to find in the data, not for this count
+        "missing_share_counts": "empty cells only",
     }
     if "marginals" not in answer:
         reason = str(answer.get("error") or "the table could not answer")

@@ -111,10 +111,10 @@ tasks:
     cmds:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
-  bench:outcome:
-    desc: "Outcome bench: real runs with a model through the Platform on fresh generated tables with a known answer, scored on the science of the locked plan and of the result; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --count N, --structures 0,3,7, --execution K (the first K go through Execution), --orders none|causes|after|all, --margin-sd X, --origin-known, --code CODE; report in .cache/bench/outcome/report.md"
+  bench:suite:
+    desc: "Suite: the core eval measure. The tasks (generated worlds with a planted value, the Pima table, integrity tasks) run on two branches, the probe (no harness) and the Platform, and are graded by deterministic graders on the saved outcome; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: run --branch probe|platform --out DIR --models m1,m2 --trials N --tasks a,b; no quota: reference --out DIR --controls (reference solutions and graders' controls), rescore --out DIR, transcripts, erp; report in DIR/report.md and DIR/results.jsonl"
     cmds:
-      - uv run --package logos-eval python -m logos_eval.outcome_bench run --out .cache/bench/outcome {{.CLI_ARGS}}
+      - uv run --package logos-eval python -m logos_eval.suite {{.CLI_ARGS}}
 
   bench:review:
     desc: "Review bench: the hypothesis stage's own screening, with the real models, on SYNERGY's labelled systematic reviews (downloaded into .cache/bench/review); scores recall, precision, work saved and the agreement of repeated screenings; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --reviews N, --pool K, --depth brief|systematic, --repeat R, --seed S, --keys A,B, --out DIR; report in DIR/report.md (default .cache/bench/review/report)"
@@ -134,6 +134,11 @@ tasks:
     desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
     cmds:
       - bash deploy/backup/drill/drill.sh
+
+  sandbox:image:
+    desc: "Build the sandbox image that runs own-code analyses (the stack's up --build skips it): task sandbox:image"
+    cmds:
+      - docker build -f services/runner/sandbox/Dockerfile -t logos-sandbox:dev -t logos-sandbox:latest .
 
   e2e:run:
     desc: "Drive one real run through the Platform API to the end of execution and write a proof (spends model quota): task e2e:run -- --file data.csv --out runs/e2e"

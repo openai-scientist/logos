@@ -16,7 +16,7 @@ from logos_engine.harness import CheckResult, Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
 from logos_dataset import documents
-from logos_dataset.workspace import dictionary_of, limits_of, put, question_columns
+from logos_dataset.workspace import dictionary_of, explored_columns, limits_of, put
 
 NOTES = "method_notes"
 RECRUITMENT = "recruitment"
@@ -42,7 +42,7 @@ def topics(ws: Workspace) -> list[str]:
     """The topics of the run: two of the source, and the scale of each non-key column of the
     question."""
     keys = {r["column"] for r in dictionary_of(ws) if r.get("role") == "key"}
-    scales = [f"{SCALE}{c}" for c in question_columns(ws) if c not in keys]
+    scales = [f"{SCALE}{c}" for c in explored_columns(ws) if c not in keys]
     return [RECRUITMENT, PERIOD, *scales]
 
 

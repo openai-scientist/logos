@@ -5,7 +5,7 @@ import json
 import math
 from typing import Any, Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from .base import ContractModel
 
@@ -63,6 +63,9 @@ class CommitRecord(ContractModel):
 
     node_id: str
     code_sha256: str
+    #: The digest of what the code is handed (``input_digest`` of its bundle ask). A confirm bundle
+    #: runs only with the input this names; a commit without it is code of the stored columns.
+    input_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EnvelopeReceipt(ContractModel):
@@ -76,6 +79,10 @@ class UnsealRequest(ContractModel):
     spec_hash: str
     entry_ids: list[str]
     approved_by: Literal["auto", "user"]
+    #: The question gate the researcher answered to approve this unseal. The Platform releases
+    #: nothing for ``approved_by="user"`` unless the run holds that gate, answered by a person
+    #: with the approving option.
+    approval_gate_id: str | None = None
     #: Contract item key -> state.
     contract_status: dict[str, str]
 

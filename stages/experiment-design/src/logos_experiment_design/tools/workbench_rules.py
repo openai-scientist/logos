@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from logos_contract.handoff_decisions import parts_words
 from logos_engine.harness import Workspace
 from logos_engine.harness.tool_rules import ToolRule
 
@@ -47,8 +46,6 @@ class Call:
     levels: tuple[str, ...] = ()
     low: float | None = None
     high: float | None = None
-    #: The parts of the role of each open column, in words.
-    order_reasons: tuple[tuple[str, str], ...] = ()
     #: The role and the reason the agent gave each candidate column: ``(column, role, reason)``.
     roles: tuple[tuple[str, str, str], ...] = ()
 
@@ -110,7 +107,6 @@ def _not_barred(call: Call) -> str | None:
         return None
     hypothesis = hypothesis_of(call.ws, call.hypothesis_id) or {}
     ends = {*hypothesis["exposure"], *hypothesis["outcome"]}
-    reasons = dict(call.order_reasons)
     for name in call.covariates:
         if name in ends:
             continue  # the rule on the exposure and the outcome names it
@@ -122,18 +118,7 @@ def _not_barred(call: Call) -> str | None:
             continue  # the researcher's role is put to them once, in the set's own question
         why = barred_reason(call.ws, hid, name, outcome, agent=False)
         if why == NOT_PLACED and order_is_open(call.ws, hid, name):
-            if name in reasons:
-                # the parts are recorded as the agent's proposal; they place nothing, so the
-                # main program leaves the column out until the researcher confirms its order
-                continue
-            return (
-                f"{name} has no order with the exposure that anyone confirmed: to propose it, "
-                f"send order_parts with the key {name!r} and its role in parts (can the exposure "
-                "change it, can the outcome change it, can it change the exposure, can it change "
-                "the outcome, when it is fixed), each with one sentence. The timing question puts "
-                "your parts to the researcher as a proposal, and the main program adjusts for the "
-                "column only once they confirm its order"
-            )
+            continue  # nobody ordered it: the agent's proposal stands, the plan states the limit
         if why:
             return f"{name} cannot adjust: {why}"
     return None
@@ -154,15 +139,19 @@ def _grounds(call: Call) -> str | None:
         return None
     adjusting = ("confounder", "precision")
     given = {column: (role, why.strip()) for column, role, why in call.roles}
-    candidates = candidates_of(call.ws, call.hypothesis_id)
-    if missing := [c for c in candidates if c not in given or not given[c][1]]:
+    # a column in the set needs its role and reason; a column left out needs them only when named
+    if missing := [
+        c for c in dict.fromkeys([*call.covariates, *given]) if c not in given or not given[c][1]
+    ]:
         return (
-            f"roles has no role and reason for {', '.join(missing)}: give every candidate column, "
-            "in the set or out, its role and a one-line reason"
+            f"roles has no role and reason for {', '.join(missing)}: give every column in the "
+            "set, and every column you name outside it, its role and a one-line reason"
         )
     if clash := [c for c in call.covariates if c in given and given[c][0] not in adjusting]:
         return f"{clash[0]} is in covariates but its role {given[clash[0]][0]} leaves it out"
-    if clash := [c for c in candidates if c not in call.covariates and given[c][0] in adjusting]:
+    if clash := [
+        c for c, (role, _) in given.items() if c not in call.covariates and role in adjusting
+    ]:
         return f"{clash[0]} has the role {given[clash[0]][0]} but covariates leaves it out"
     return None
 
@@ -407,7 +396,7 @@ def call_of(ws: Workspace, args: Any) -> Call:
         ws,
         args.hypothesis_id,
         family=getattr(args, "family", ""),
-        covariates=tuple(dict.fromkeys(getattr(args, "covariates", ()))),
+        covariates=tuple(dict.fromkeys(getattr(args, "covariates", None) or ())),
         compared=getattr(args, "compared", ""),
         reference=getattr(args, "reference", ""),
         form=getattr(args, "form", ""),
@@ -415,10 +404,6 @@ def call_of(ws: Workspace, args: Any) -> Call:
         levels=tuple(dict.fromkeys(getattr(args, "levels", ()))),
         low=getattr(args, "min", None),
         high=getattr(args, "max", None),
-        order_reasons=tuple(
-            (column, parts_words(parts))
-            for column, parts in (getattr(args, "order_parts", None) or {}).items()
-        ),
         roles=tuple(
             (column, ground.role, ground.reason)
             for column, ground in (getattr(args, "roles", None) or {}).items()

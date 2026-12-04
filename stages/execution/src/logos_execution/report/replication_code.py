@@ -15,7 +15,6 @@ from typing import Any
 
 import logos_analysis.registry as analysis_registry
 import logos_recompute.core as recompute_core
-from logos_contract.handoff import Lock
 
 from logos_execution import names
 
@@ -39,7 +38,9 @@ def schema_file(schema_id: str) -> str:
     return schema_id.replace("/", ".") + ".json"
 
 
-def replication_code(lock: Lock, primary_source: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+def replication_code(
+    programs_sha: str, primary_source: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
     """The two code rows. The command names each file relative to the package; the data file is
     the researcher's own, which the package does not hold, so its name and digest are stated."""
     data_name = str((primary_source or {}).get("filename") or "<the primary data file>")
@@ -57,7 +58,7 @@ def replication_code(lock: Lock, primary_source: Mapping[str, Any] | None) -> li
                 + "; the data is not in the package. sha256 is the digest of the locked programs"
             ),
             "command": command,
-            "sha256": lock.program_hash,
+            "sha256": programs_sha,
         },
         {
             "code_id": SECOND_ID,

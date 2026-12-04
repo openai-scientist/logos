@@ -247,9 +247,14 @@ def after_recipe(
     tidied = {s["column"] for s in steps if s["kind"] == "normalise_text"}
     columns = (counted or {}).get("columns") or {}
     changed = set(columns_recounted(steps, list(columns)))
+    # a step may recode a 0, and a step that drops rows changes every column: no count of the
+    # file's zeros is left for a column the recipe changes, whether or not it is recounted
+    unzeroed = set(columns_recounted(steps, [v["name"] for v in card.get("variables", [])]))
     variables = []
     for variable in card.get("variables", []):
         name = variable["name"]
+        if name in unzeroed:
+            variable = {**variable, "summary": {**variable["summary"], "n_zero": None}}  # noqa: PLW2901
         for word in kept.get(name, []):
             variable = _with_kept_word(variable, word)  # noqa: PLW2901
         if name in tidied:
@@ -280,7 +285,7 @@ def _changed_by_few(stored: Mapping[str, Any], after: Mapping[str, Any], min_cel
 
 def _without_numbers(variable: dict[str, Any]) -> dict[str, Any]:
     summary = {
-        k: None if k in ("n_valid", "n_missing", *_CARD_STATISTICS) else v
+        k: None if k in ("n_valid", "n_missing", "n_zero", *_CARD_STATISTICS) else v
         for k, v in variable["summary"].items()
     }
     values = [{**x, "count": None} for x in variable.get("values") or []]
@@ -420,6 +425,8 @@ def _first_page(
         lines += [f"- Counts below {card.min_cell} are never shown"]
     if pairs:
         lines += ["", "## What the data can carry, pair by pair", "", *record.pair_table(pairs)]
+    if snapshot is not None and (computed := record.computed_lines(snapshot)):
+        lines += ["", "## What was computed for the next stages", "", *computed]
     if snapshot is not None:
         steps = record.row_flow(card, snapshot)
         lines += ["", "## Rows from the file to the analysis", "", *record.flow_lines(steps)]
@@ -428,12 +435,13 @@ def _first_page(
             lines += ["", "## Missing answers by variable of the question", ""]
             lines += record.missing_lines(missing)
         lines += ["", "## Cleaning", "", *record.recipe_lines(snapshot.cleaning_recipe)]
-    if fitness is not None and fitness[1]:
+    limits = snapshot.table_limits if snapshot is not None else fitness[1] if fitness else []
+    if limits:
         lines += [
             "",
             "## Limits of the table",
             "",
-            *[f"- {record.plain(_cell(r))}" for r in fitness[1]],
+            *[f"- {record.plain(_cell(r))}" for r in limits],
         ]
     return lines
 
@@ -539,11 +547,14 @@ def render_markdown(
     if scale:
         counted = any(v.measure == "count" for v in scale)
         lines += ["", f"## {'Scale and count' if counted else 'Scale'} variables", ""]
-        lines += ["| Name | Valid | Mean | SD | Min | P25 | Median | P75 | Max |"]
+        scopes = sorted({v.summary.statistics_scope or "all rows" for v in scale})
+        lines += [f"Statistics are read in: {', '.join(scopes)}.", ""]
+        lines += ["| Name | Valid (rows read) | Mean | SD | Min | P25 | Median | P75 | Max |"]
         lines += ["|" + " --- |" * 9]
         for v in scale:
             s = v.summary
-            cells = [v.name, _count(s.n_valid), *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
+            read = s.n_zero_of if s.statistics_scope else s.n_valid
+            cells = [v.name, _count(read), *(_number(x) for x in (s.mean, s.sd, s.min, s.p25))]
             cells += [_number(s.median), _number(s.p75), _number(s.max)]
             lines.append("| " + " | ".join(_cell(c) for c in cells) + " |")
     return "\n".join(lines) + "\n"

@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.blind import FLAG
@@ -36,14 +37,15 @@ from logos_tables.ops import (
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, TOO_FEW_VALUES, UNKNOWN_COLUMN, Rows, _part_rows
 from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
-from logos_tables.split import split_digests, split_labels
+from logos_tables.split import LEGACY_COPY_RULE, split_digests, split_labels
 from logos_tables.tiers import (
+    COUNTS_EVERY_ROW,
     OUTCOME_BEFORE_UNSEAL,
     REFUSED_BEFORE_UNSEAL,
+    reads_values,
     refused_before_unseal,
 )
 
-DEFAULT_MIN_CELL = 5
 # ``screening`` and ``cross_rules`` name levels too, each at least ``min_cell`` rows; the other
 # operations not listed need no label
 _LEVEL_OPS = (
@@ -56,6 +58,7 @@ _LEVEL_OPS = (
     "balance",
     "positivity",
     "missing_by",
+    "spread",
 )
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
@@ -88,8 +91,9 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 #: ``order_candidates``), ``blind.py``, ``association.py`` (the ``exposure_scan`` answer) and
 #: ``relations.py`` (its ``exposure_r2`` answer included), ``covariate_screen.py``,
 #: ``collinearity.py``, ``unit_icc.py``, ``dominance.py``, ``screening/`` (its check ids,
-#: categories, severities, statistic names and reasons), ``tiers.py`` (the reason a call is
-#: refused before unseal),
+#: categories, severities, statistic names, reasons and the rows its values were read on),
+#: ``tiers.py`` (the reason a call is refused before unseal), ``answer_gated`` (the rows an answer
+#: was read on),
 #: ``table_one`` (its group words), ``blind_review.py`` (the checks of a blind review),
 #: ``implication.py`` (the ``partial_association`` answer and its skip words) and their
 #: fixed values (the
@@ -132,7 +136,8 @@ TABLE_WORDS = frozenset(
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
-        "no_predictors",
+        "no_predictors", "no_earlier_measure", "no_outcome_named", "too_few_core_columns",
+        "too_few_units", "too_few_rows_per_unit", "read_clear",
         "gated_missing", "gated_share", "n_closed", "break_off", "stopped_share", "n_stopped",
         "blank_kinds", "n_not_asked", "n_left_blank", "completers", "completers_effect",
         "n_filled",
@@ -164,7 +169,7 @@ TABLE_WORDS = frozenset(
         "p5", "p90", "p95", "beyond", "kurtosis", "normality", "jarque_bera",
         "estimate_after", "same_sign", "excludes_zero", "excludes_zero_after", "n_dropped",
         "heteroscedasticity", "breusch_pagan", "by_fitted", "by_level",
-        "reset", "ramsey_reset", "by_exposure", "p",
+        "reset", "ramsey_reset", "by_exposure", "p", "exploration", "value_rows",
     }
 )  # fmt: skip
 # "fewer than <n> non-missing rows" is a reason of ``profile_quality``.
@@ -420,8 +425,9 @@ SPLIT_ARGS = ("rows", "split")
 def anchored(ask: TableAsk, file_sha256: str) -> TableAsk:
     """``ask`` with every split its calls name seeded by the digest of the file that holds the
     rows, so that the parts are those of the file in hand and not of a seed the caller made up.
-    An ``estimate`` call always gets a split. The fractions, unit and outcomes the calls name
-    are checked against the run's split by ``answer_gated``."""
+    An ``estimate`` call always gets a split, and so does the run's split the ask states. The
+    fractions, unit and outcomes the calls name are checked against the run's split by
+    ``answer_gated``."""
 
     def seeded(call: TableCall) -> TableCall:
         args = dict(call.args)
@@ -430,7 +436,8 @@ def anchored(ask: TableAsk, file_sha256: str) -> TableAsk:
                 args[key] = {**(args.get(key) or {}), "seed_sha256": file_sha256}
         return call.model_copy(update={"args": args})
 
-    return ask.model_copy(update={"calls": [seeded(call) for call in ask.calls]})
+    split = None if ask.split is None else {**ask.split, "seed_sha256": file_sha256}
+    return ask.model_copy(update={"calls": [seeded(call) for call in ask.calls], "split": split})
 
 
 def canonical_spec(spec: dict[str, Any]) -> str:
@@ -459,6 +466,7 @@ def split_mismatches(frame: pd.DataFrame, ask: TableAsk) -> list[bool]:
                     None if unit is None else frame[unit],
                     frame,
                     list(spec.get("outcomes") or []),
+                    str(spec.get("copy_rule") or LEGACY_COPY_RULE),
                 )
             except (KeyError, TypeError, ValueError, ZeroDivisionError):
                 drawn[key] = True
@@ -475,10 +483,11 @@ def split_mismatches(frame: pd.DataFrame, ask: TableAsk) -> list[bool]:
 def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
     """One answer per call of ``ask`` over ``frame`` (missing cells already missing). A call whose
     information tier is not allowed at this point of the run (``logos_tables.tiers``) is not
-    computed: it answers the refusal, in its place in the order. While the results are sealed
-    (``TableAsk.blind_outcomes``) a call on sealed rows that is not outcome-blind answers
-    ``NOT_BLIND``, and an answer the blind guard finds reading an outcome jointly answers
-    ``JOINT_READ``."""
+    computed: it answers the refusal, in its place in the order. Before the Lock of a run with a
+    split (``explored``) a call that reads the values of a column reads the exploration rows and no
+    others (``on_exploration``). While the results are sealed (``TableAsk.blind_outcomes``) a call
+    on sealed rows that is not outcome-blind answers ``NOT_BLIND``, and an answer the blind guard
+    finds reading an outcome jointly answers ``JOINT_READ``."""
     read = scrambled_for(frame, ask)
     if read is None:
         return [{"error": SCRAMBLE_IMPOSSIBLE} for _ in ask.calls]
@@ -492,11 +501,14 @@ def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
         except RecipeError as exc:
             answers = [{"error": f"the recipe cannot be applied ({exc})"} for _ in allowed]
         else:
-            mismatched = split_mismatches(read, ask.model_copy(update={"calls": allowed}))
-            drawn = iter(
-                answer_calls(read, [c for c, m in zip(allowed, mismatched, strict=True) if not m])
-            )
-            answers = [{"error": SPLIT_MISMATCH} if m else next(drawn) for m in mismatched]
+            chosen = [on_exploration(c, ask) for c in allowed]
+            calls = [call for call, _ in chosen]
+            part = _exploration_part(read, ask) if any(w == _PART for _, w in chosen) else None
+            mismatched = split_mismatches(read, ask.model_copy(update={"calls": calls}))
+            answers = [
+                {"error": SPLIT_MISMATCH} if m else _answer_on(read, part, call, where)
+                for (call, where), m in zip(chosen, mismatched, strict=True)
+            ]
             if sealed(ask):
                 answers = [
                     {"error": JOINT_READ}
@@ -510,6 +522,61 @@ def answer_gated(frame: pd.DataFrame, ask: TableAsk) -> list[dict[str, Any]]:
         {"error": REFUSED_BEFORE_UNSEAL} if no else {"error": NOT_BLIND} if b else next(computed)
         for no, b in zip(refused, blind, strict=True)
     ]
+
+
+# -- before the Lock: the values of every column are read on the exploration rows --------------
+
+#: The part of the split every value is read on before the Lock, and what an answer the gate read
+#: there says under ``rows``.
+EXPLORATION = "exploration"
+#: How the gate gives a call the exploration rows: as its ``rows`` argument, or as the only rows of
+#: the table.
+_ROWS, _PART = "rows", "part"
+
+
+def explored(ask: TableAsk) -> bool:
+    """Whether the calls of ``ask`` read the values of a column on the exploration rows alone: the
+    run has a split (``TableAsk.split``), and no Lock sealed its results nor were they unsealed.
+    Until the question names an outcome every column may be one, so this holds for each column."""
+    return ask.split is not None and not ask.unsealed and not sealed(ask)
+
+
+def on_exploration(call: TableCall, ask: TableAsk) -> tuple[TableCall, str | None]:
+    """``call`` as it reads the exploration rows of the run's split, and how the gate gives them:
+    None when the call is read as asked (it reads no value, it names those rows already, or the
+    ask is not ``explored``), ``_ROWS`` when its ``rows`` argument now names them, ``_PART`` when
+    it is computed on them alone. A call that names other rows, or the rows of another split, is
+    read on the run's exploration rows; it is never refused for it."""
+    if not explored(ask) or not reads_values(call):
+        return call, None
+    rows = {**(ask.split or {}), "parts": [EXPLORATION]}
+    if call.args.get("rows") == rows:
+        return call, None
+    if "rows" in call.args or call.op in COUNTS_EVERY_ROW:
+        return call.model_copy(update={"args": {**call.args, "rows": rows}}), _ROWS
+    return call, _PART
+
+
+def _exploration_part(frame: pd.DataFrame, ask: TableAsk) -> pd.DataFrame | None:
+    """The exploration rows of ``frame`` under the run's split; None when the split cannot be drawn
+    on it (a unit column the table lacks, a split that names no seed)."""
+    try:
+        return _part_rows(frame, Rows.model_validate({**(ask.split or {}), "parts": [EXPLORATION]}))
+    except ValueError:
+        return None
+
+
+def _answer_on(
+    frame: pd.DataFrame, part: pd.DataFrame | None, call: TableCall, where: str | None
+) -> dict[str, Any]:
+    """The answer of ``call`` over ``frame``, or over ``part`` when the gate gives it the
+    exploration rows alone. An answer the gate read on those rows says so under ``rows``."""
+    if where == _PART and part is None:
+        return {"error": UNKNOWN_COLUMN}
+    (answer,) = answer_calls(part if where == _PART else frame, [call])
+    if where is None or set(answer) == {"error"}:
+        return answer
+    return {**answer, "rows": EXPLORATION}
 
 
 # -- the blind guard: what a sealed run may compute on rows other than the exploration part ---
@@ -662,6 +729,14 @@ def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[st
     ``args`` or ``DEFAULT_MIN_CELL``, whichever is larger. An answer that breaks a rule is
     replaced by an error answer that names no cell; a clean answer comes back unchanged."""
     return _screened(frame, op, args, (_UNLISTED.get(op) or OPS[op])(frame, args))
+
+
+def screen_answer(
+    frame: pd.DataFrame, op: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
+    """``answer`` of ``op``, which a caller computed over ``frame`` itself, under the rules of
+    ``screened_call``: the answer, or ``WITHHELD`` when it names a cell or level the rules keep."""
+    return _screened(frame, op, args, answer)
 
 
 def _screened(

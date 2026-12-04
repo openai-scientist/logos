@@ -10,19 +10,36 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
+from logos_contract.disclosure import DEFAULT_MIN_CELL
 from pydantic import BaseModel, Field
 
 LITERATURE_SOURCES = ("openalex", "crossref", "semantic_scholar", "arxiv")
 
 
 class HypothesisSettings(BaseModel):
+    #: No stage cap (0): the run's budget is the only ceiling. A wide review can spend several
+    #: million tokens, and a cap that ended it before the hypotheses stood would hand over none;
+    #: with the run budget spent instead, the run pauses and says so.
+    stage_max_tokens: int = Field(0, ge=0)
+
     # -- literature
     literature_sources: list[Literal["openalex", "crossref", "semantic_scholar", "arxiv"]] = Field(
         default_factory=lambda: list(LITERATURE_SOURCES), min_length=1
     )
     literature_max_results_per_query: int = Field(20, ge=1)
+    #: The pause between two DOI lookups. A search needs none: each source spaces its own
+    #: requests at its documented rate.
     literature_inter_query_delay_sec: float = Field(1.0, ge=0.0)
     literature_timeout_sec: float = Field(30.0, ge=1.0)
+    #: A technical safety limit, not a scientific one: the most seconds one search call spends on
+    #: one source, so a slow or failing source cannot hold the whole study. Each request already
+    #: ends at ``literature_timeout_sec`` and the breaker stops a failing source, but a source that
+    #: answers slowly string after string could still run for an hour. It is set far above the
+    #: time a healthy source needs for a round (concurrent requests, a few minutes). The strings
+    #: it leaves unasked are recorded as unanswered, shown per cell as what the review lost, and
+    #: asked again in a later round (``source_retries``). 0 waits without a limit; raising it
+    #: trades time for completeness of a round.
+    literature_source_wait_sec: float = Field(900.0, ge=0.0)
     literature_max_retries: int = Field(3, ge=1)
     literature_cache: bool = True
     literature_cache_dir: str = ".cache"
@@ -35,29 +52,21 @@ class HypothesisSettings(BaseModel):
     #: How deep the literature review goes. ``brief`` answers what the design needs of each pair
     #: of the question: search rounds whose strings also ask for the confounding, the mechanism
     #: and the size of the effect, one screener, then a brief whose claims each rest on a card.
-    #: ``systematic`` is the full rapid review: two screeners with their agreement, the stopping
-    #: rule over up to ``max_search_rounds`` rounds and no brief. Both appraise every card, since
+    #: ``systematic`` uses independent screening with agreement reporting and no brief.
+    #: Both appraise the cards that carry an effect, since
     #: the evidence map grades its cells from the appraisals, and both state in the PRISMA flow
     #: what they did not do.
     review_depth: Literal["brief", "systematic"] = "brief"
-    #: The search stops when its last round added fewer than this many eligible papers.
+    #: Legacy saturation setting, accepted for stored configurations.
     saturation_k: int = Field(2, ge=1)
-    #: The search does not stop before this many records are screened.
+    #: Legacy screening minimum, accepted for stored configurations.
     min_screened: int = Field(20, ge=0)
-    #: Most search rounds of one review; an unmet stopping rule after them is a gap. Two is the
-    #: default: the second round asks a failed source again or widens once. On live runs a third
-    #: round cost minutes and changed no hypothesis, and a review that did not reach saturation
-    #: says so. A study that needs a fuller review raises it.
+    #: Reference number of search rounds when planning a systematic review.
     max_search_rounds: int = Field(2, ge=1)
 
-    #: Most search rounds of a brief. The first round runs the strings of the protocol; a round
-    #: after it starts only while a cell of the evidence map holds fewer than
-    #: ``min_studies_per_cell`` studies, and refines the terms from what the last round found. One
-    #: makes a brief a single round.
+    #: Reference number of search rounds when planning a brief.
     brief_search_rounds: int = Field(3, ge=1)
-    #: The stop rule of a brief, written into its protocol before the first round: another round
-    #: runs while a testable cell of the map holds fewer placed studies than this. A study judged
-    #: to measure another construct is related, not placed, and does not count.
+    #: Coverage reference for naming thin cells. The agent decides whether to search further.
     min_studies_per_cell: int = Field(3, ge=1)
     #: How many times a query that a source refused by a rate limit (or that was not sent because
     #: the source's breaker was open) is asked again, in a later round, before the failure stays a
@@ -67,17 +76,9 @@ class HypothesisSettings(BaseModel):
     source_retry_wait_seconds: float = Field(60.0, ge=0)
 
     def search_rounds(self) -> int:
-        """The rounds the review may run: ``brief_search_rounds`` for a brief."""
+        """The reference number of rounds for the selected review depth."""
         return self.brief_search_rounds if self.review_depth == "brief" else self.max_search_rounds
 
-    #: A search round after the first starts only while the stage has spent at most this share of
-    #: its token cap, and screening, the first round's too, starts no new batch past it: what is
-    #: screened stays and the other records are counted as not screened. The cards, the map and
-    #: the hypotheses still need the rest. Past it the stopping rule is a gap of the review. The
-    #: default is calibrated on a live run: screening cost about 650 tokens a record, so about 650
-    #: records cost about 430 thousand tokens, on top of about 340 thousand the stage spends
-    #: before them; the steps after the search took about 760 thousand of a two-million cap.
-    search_budget_share: float = Field(0.5, gt=0, le=1)
     #: A review with at most this many records has every record screened by two screeners; a
     #: larger one has every fifth record screened by two, and by all when the agreement is low.
     screening_dual_limit: int = Field(300, ge=0)
@@ -94,6 +95,14 @@ class HypothesisSettings(BaseModel):
     #: review. A wide question composes hundreds of queries and thousands of records, which one
     #: stage cannot screen.
     max_screened_per_round: int = Field(400, ge=1)
+    #: The bounds of one model call that reads the literature (screening, a card, an appraisal, the
+    #: concept and quote checks): the reply limit with its reasoning, the reasoning effort, the
+    #: provider attempts and the seconds it may take. The deadline stays below the provider
+    #: gateway's own limit, so a call that cannot finish ends as a failed part the round records.
+    reading_output_tokens: int = Field(16_000, ge=1)
+    reading_effort: Literal["minimal", "low", "medium", "high"] = "low"
+    reading_attempts: int = Field(2, ge=1)
+    reading_deadline_sec: float = Field(100, gt=0)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
     screening_concurrency: int = Field(4, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in
@@ -101,7 +110,8 @@ class HypothesisSettings(BaseModel):
     progress_seconds: float = Field(30, gt=0)
     #: Cards filled at the same time: each is one call that fills it from its abstract, then the
     #: call that checks its quotes. The stage reports its progress after each card.
-    card_concurrency: int = Field(4, ge=1)
+    #: More at once reads a wide round sooner and asks more of the model gateway at the same time.
+    card_concurrency: int = Field(8, ge=1)
     #: A card of an included record whose source gives an open-access copy is read from that
     #: copy's methods and results as well as the abstract. False reads abstracts only.
     read_full_text: bool = True
@@ -157,7 +167,7 @@ class HypothesisSettings(BaseModel):
     #: Complete rows a test of the scan needs; a test with fewer is skipped and counted.
     exploration_min_rows: int = Field(30, ge=3)
     #: Rows each arm of a two-valued exposure needs.
-    exploration_min_cell: int = Field(5, ge=1)
+    exploration_min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
     #: How long a runner may take to answer the scan.
     exploration_job_timeout_seconds: int = Field(600, ge=1)
 
@@ -165,12 +175,7 @@ class HypothesisSettings(BaseModel):
     #: The stage ends its repairs at its time limit (``engine.BUDGETS``): past it no task starts and
     #: the items still red are gaps of the stage, so a run ends in a time known beforehand.
     enforce_budgets: bool = True
-    #: The most turns of the one repair task that owns the literature review: the agent writes the
-    #: protocol, runs the rounds (one tool call each), maps and writes the brief itself, one tool
-    #: call a turn. A round is one turn, so the review fits a few turns over the harness default.
-    outcome_max_turns: int = Field(40, ge=1)
-    #: The most of the stage's tokens one outcome may spend. The review's own calls (screening,
-    #: cards, appraisal) count toward the task that calls them: screening alone took about a fifth
-    #: of a two-million cap on a live run (see ``search_budget_share``), so the review outcome gets
-    #: more than the harness default.
-    outcome_budget_share: float = Field(0.7, gt=0, le=1)
+    #: The task of the hypotheses and the set states the scientific objective (develop the question
+    #: into hypotheses worth testing, the researcher's claim being one candidate) in place of the
+    #: list of items to turn green. Off: the task is the list.
+    outcome_tasks: bool = True

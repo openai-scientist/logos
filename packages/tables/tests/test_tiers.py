@@ -1,8 +1,10 @@
+import numpy as np
 import pandas as pd
 import pytest
 from logos_contract.jobs import TableAsk, TableCall
 
 from logos_tables.firewall import answer_gated, answer_screened
+from logos_tables.split import PART_NAMES, split_labels
 from logos_tables.tiers import (
     REFUSED_BEFORE_UNSEAL,
     InfoTier,
@@ -142,6 +144,28 @@ def _outcome_within(population: list[str], parts: list[str] | None = None) -> Ta
 )
 def test_the_outcome_within_a_population_is_its_relation_with_the_filter(population, parts, tier):
     assert tier_of(_outcome_within(population, parts), outcome="y", exposure="x") == tier
+
+
+def test_before_the_lock_the_outcome_alone_is_read_on_the_exploration_rows():
+    seed, fractions = "cd" * 32, {"exploration": 0.3, "confirmation": 0.55, "reserve": 0.15}
+    labels = split_labels(600, seed, fractions, None, None, [])
+    exploring = labels == next(c for c, name in PART_NAMES.items() if name == "exploration")
+    # the outcome is 100 on the exploration rows and 0 on every other row
+    frame = pd.DataFrame({"y": np.where(exploring, 100.0, 0.0), "x": np.arange(600.0)})
+    call = TableCall(
+        op="relations",
+        args={"columns": [{"name": "y", "kind": "numeric"}], "min_cell": 5, "max_levels": 5},
+    )
+    split = {"seed_sha256": seed, "fractions": fractions, "outcomes": []}
+    ask = TableAsk(filename="t.csv", calls=[call], outcome="y", exposure="x", split=split)
+    (before,) = answer_screened(frame, ask)
+    assert before["n"] == exploring.sum() and before["rows"] == "exploration"
+    assert before["columns"]["y"]["mean"] == 100.0
+    # positive control: after unseal, and with no split, every row is read as before
+    for change in ({"unsealed": True}, {"split": None}):
+        (every,) = answer_screened(frame, ask.model_copy(update=change))
+        assert every["n"] == 600 and "rows" not in every
+        assert every["columns"]["y"]["mean"] == float(f"{100.0 * exploring.mean():.3g}")
 
 
 def test_every_sealed_outcome_counts_not_only_the_one_the_ask_names():

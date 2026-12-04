@@ -51,15 +51,10 @@ objects, not a failure of the script.
 
 ## On a saved end-to-end run
 
-The driver saves the objects as `<out>/objects/<schema>.json`, for example
-`dataset.snapshot.v1.json`, `experiment_design.plan.v1.json`, `experiment_design.lock.v1.json`
-and `execution.bundle.v1.json`. This command maps those names, runs `recompute.py` in a separate
-process (`-I`, `--no-project`, only pandas, scipy and statsmodels) and writes
-`<out>/recompute_report.json`:
+The driver saves the objects as `<out>/objects/<schema>.json`. A saved run is checked by the
+suite's `reconcile` grader, which refits each comparison of the result package with statsmodels
+alone (no runner or recompute code):
 
 ```text
-python -m logos_eval.e2e_recompute --out <out> --csv <file>
+python -m logos_eval.suite erp --out <out> --csv <file> <run folder>
 ```
-
-Then `python -m logos_eval.e2e_checks <out> <file>` reads the report into `proof.md`: pass when
-`ok` is true, fail on any `mismatch`, unproven otherwise (also when the report is absent).

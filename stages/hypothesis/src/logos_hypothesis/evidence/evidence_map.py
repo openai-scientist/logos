@@ -33,6 +33,7 @@ from .models import (
     MapCell,
     Protocol,
     direction_std,
+    kept_for,
 )
 
 BUILD_MAP = ActionType(name="hypothesis.build_map", group=ActionGroup.read_compute)
@@ -174,6 +175,7 @@ def certainty_ceiling(
     study_count: int,
     mismatch_share: float | None,
     abstracts_only: bool,
+    indirect_share: float | None = None,
 ) -> tuple[str | None, list[str]]:
     """The certainty a cell's evidence cannot rise above, and the downgrades that set it. The
     start is high for a randomized trial and low for every other design; each of risk of bias,
@@ -190,6 +192,10 @@ def certainty_ceiling(
         reasons.append("opposite directions: the cards of one exposure column disagree")
     if mismatch_share is not None and mismatch_share >= DOWNGRADE_SHARE:
         reasons.append("indirectness: most cards study another population")
+    elif indirect_share is not None and indirect_share >= DOWNGRADE_SHARE:
+        reasons.append(
+            "indirectness: most cards measure the construct another way or by an intervention"
+        )
     if study_count < MIN_STUDIES_FOR_PRECISION:
         reasons.append(
             f"imprecision: {study_count} studies, fewer than {MIN_STUDIES_FOR_PRECISION}"
@@ -332,11 +338,16 @@ def build_map(
     outcome_sides: Mapping[str, str] | None = None,
     screened: set[str] | None = None,
     related: Mapping[tuple[str, str], list[str]] | None = None,
+    indirect: Mapping[tuple[str, str], list[str]] | None = None,
+    unextracted: Mapping[str, list[str]] | None = None,
 ) -> EvidenceMap:
     """``screened`` holds the ids of the records that have a screening; with a search log that
     records ids, each cell counts the records its search returned that were never screened.
     ``related`` holds, for an (exposure, outcome) pair, the cards with a result the concept check
-    judged to be another construct (``related_cards``); a cell lists them apart from its own."""
+    judged to be another construct (``related_cards``); a cell lists them apart from its own.
+    ``indirect`` holds, for a pair, the cards with a result the concept check judged to measure the
+    same construct another way (``indirect_cards``); they stay in the cell, labelled, and lower its
+    certainty when they are most of it."""
     appraisal_of = {a.card_id: a for a in appraisals}
     no_effect = [c for c in cards if not c.effects]
     unplaced = sorted(c.card_id for c in no_effect)
@@ -383,6 +394,10 @@ def build_map(
                 members, exposure.key, outcome.key, (outcome_sides or {}).get(outcome.key)
             )
             mismatch = _mismatch_share(cell_appraisals)
+            member_ids = {c.card_id for c in members}
+            indirect_ids = sorted(
+                set((indirect or {}).get((exposure.key, outcome.key), [])) & member_ids
+            )
             certainty, reasons = certainty_ceiling(
                 strongest,
                 cell_appraisals,
@@ -390,6 +405,7 @@ def build_map(
                 len(members),
                 mismatch,
                 all(c.scope == "abstract" for c in members),
+                len(indirect_ids) / len(members) if members else None,
             )
             cells.append(
                 MapCell(
@@ -400,6 +416,7 @@ def build_map(
                         set((related or {}).get((exposure.key, outcome.key), []))
                         - {c.card_id for c in members}
                     ),
+                    indirect_card_ids=indirect_ids,
                     study_count=len(members),
                     directions=directions,
                     falling_is_good=falling,
@@ -414,6 +431,12 @@ def build_map(
                         len(searched[2] - screened)
                         if searched[2] is not None and screened is not None
                         else None
+                    ),
+                    unextracted=sum(
+                        f"{exposure.key} x {outcome.key}" in judged_cells
+                        or record_id in (searched[2] or ())
+                        or searched[2] is None
+                        for record_id, judged_cells in (unextracted or {}).items()
                     ),
                     gaps=gaps,
                     certainty=certainty,
@@ -458,6 +481,8 @@ def not_read(cell: MapCell) -> str:
         return f"{answered} {sources} returned results for it, and we need {MIN_SOURCES_FOR_GAP}"
     if cell.unscreened:
         return f"the search returned {cell.unscreened} records for it that were never screened"
+    if cell.unextracted:
+        return f"{cell.unextracted} included records that may bear on it have no evidence card"
     if cell.search_capped:
         return "a page of its search was full, so records beyond the page were never seen"
     return ""
@@ -498,19 +523,6 @@ def contribution_type(cell: MapCell) -> ContributionType:
         # Evidence that is all high risk cannot be replicated: a new study extends it.
         return ContributionType.extension
     return ContributionType.replication
-
-
-def cell_sentence(cell: MapCell) -> str:
-    """The certainty ceiling and the risk-of-bias count of a cell in plain words for the researcher
-    who approves a selection."""
-    if cell.certainty is None:
-        return "no study looked at these two columns"
-    appraised = sum(cell.risk_of_bias.values())
-    text = f"how sure the studies make us is {cell.certainty.replace('_', ' ')} at best"
-    if cell.certainty_reasons:
-        text += f" ({'; '.join(cell.certainty_reasons)})"
-    high = cell.risk_of_bias.get("high", 0)
-    return f"{text}; {high} of {appraised} studies checked for bias are at high risk"
 
 
 #: The measures whose sizes can be put side by side, with every spelling the cards use. A measure
@@ -563,6 +575,9 @@ def prior_effect_range(
     outcome: str,
     supported: set[tuple[str, int]] | None = None,
     exposure_columns: list[str] | None = None,
+    indirect_ids: set[str] | None = None,
+    *,
+    excluded: set[tuple[str, int]] | None = None,
 ) -> dict[str, Any] | None:
     """The published effects of the cell in the cards a hypothesis cites, as one range, or None
     when no cited card reports a number for the pair in a measure that can be compared. Effects
@@ -571,14 +586,18 @@ def prior_effect_range(
     no number. Every number is one a card quotes; none comes from model text. With ``supported``
     (the card id and 1-based number of each effect whose quote supports the claim), only those
     effects count. With ``exposure_columns``, an effect that names another column is left out; one
-    that names no column may be about any of them, so it stays."""
+    that names no column may be about any of them, so it stays. With ``indirect_ids`` (the cards
+    of another population or a narrower construct), the range says which of its cards are indirect
+    and is marked ``indirect`` when every one of them is. ``excluded`` holds effects unavailable
+    as magnitudes for the question."""
     values: dict[str, list[tuple[float, str]]] = {}
     for card in sorted(cards, key=lambda c: c["card_id"]):
         if card["card_id"] not in card_ids:
             continue
         for number, effect in enumerate(card.get("effects") or [], start=1):
             pair = (effect["exposure"], effect["outcome"]) == (exposure, outcome)
-            if supported is not None and (card["card_id"], number) not in supported:
+            source = (card["card_id"], number)
+            if source in (excluded or ()) or (supported is not None and source not in supported):
                 continue
             named = effect.get("exposure_column")
             if exposure_columns is not None and named is not None and named not in exposure_columns:
@@ -591,11 +610,50 @@ def prior_effect_range(
         return None
     measure = min(values, key=lambda m: (-len({c for _, c in values[m]}), m))
     found = values[measure]
-    return {
+    used = sorted({c for _, c in found})
+    out: dict[str, Any] = {
         "measure": measure,
         "low": min(v for v, _ in found),
         "high": max(v for v, _ in found),
-        "card_ids": sorted({c for _, c in found}),
+        "card_ids": used,
+    }
+    # the effect nearest zero, with the card that quotes it and whether that card is indirect, so a
+    # size taken from the range names its own card and its own standing
+    value, card_id = min(found, key=lambda f: (abs(f[0]), f[1]))
+    out["smallest"] = {
+        "value": value,
+        "card_id": card_id,
+        "indirect": card_id in (indirect_ids or set()),
+    }
+    if indirect_ids and (flagged := [c for c in used if c in indirect_ids]):
+        out["indirect_card_ids"] = flagged
+        out["indirect"] = len(flagged) == len(used)
+    return out
+
+
+def indirect_card_ids(
+    appraisals: list[dict[str, Any]] | None, concepts: list[dict[str, Any]] | None
+) -> set[str]:
+    """The cards that bear on the question only indirectly: the appraisal says the study's
+    population is not the review's, or the concept check says an effect measures a narrower
+    construct than the concept or the same construct another way (indirect). Code reads both from
+    the stored checks; it judges nothing."""
+    ids = {a["card_id"] for a in appraisals or [] if not a.get("population_match", True)}
+    ids.update(
+        s["card_id"]
+        for s in concepts or []
+        if any(e["verdict"] in ("narrower", "indirect") for e in s.get("effects") or [])
+    )
+    return ids
+
+
+def size_exclusions(concepts: list[dict[str, Any]] | None) -> set[tuple[str, int]]:
+    """An indirect effect can guide a prediction while its reported size stays at the source."""
+    return {
+        (row["card_id"], effect["effect"])
+        for row in concepts or []
+        for effect in row.get("effects") or []
+        if effect["verdict"] == "indirect" and effect.get("size_transferable") is False
     }
 
 
@@ -690,17 +748,12 @@ def literature_summary(
 # -- harness: tool and contract check -------------------------------------------------------------
 
 
-def placed_effects(
-    cards: list[Card],
-    support: list[dict[str, Any]] | None,
-    concepts: list[dict[str, Any]] | None = None,
-) -> list[Card]:
-    """``cards`` without the effects whose quote the support check judged ``no`` and without the
-    effects the concept check judged ``different``: a quote that says nothing of the claim, or a
-    result about another construct than the concept, places no study in a cell. The card keeps
-    its effects; a card left with none is unplaced. A partial or narrower verdict and an unchecked
-    effect stay."""
-    refuted = {
+def refuted_effects(
+    support: list[dict[str, Any]] | None, concepts: list[dict[str, Any]] | None = None
+) -> set[tuple[str, int]]:
+    """The effects (card id, position from 1) whose quote the support check judged ``no`` or that
+    the concept check judged ``different``."""
+    return {
         (s["card_id"], e["effect"])
         for s in support or []
         for e in s.get("effects") or []
@@ -711,6 +764,19 @@ def placed_effects(
         for e in s.get("effects") or []
         if e["verdict"] == "different"
     }
+
+
+def placed_effects(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None = None,
+) -> list[Card]:
+    """``cards`` without the effects whose quote the support check judged ``no`` and without the
+    effects the concept check judged ``different``: a quote that says nothing of the claim, or a
+    result about another construct than the concept, places no study in a cell. The card keeps
+    its effects; a card left with none is unplaced. A partial or narrower verdict and an unchecked
+    effect stay."""
+    refuted = refuted_effects(support, concepts)
     return [
         c.model_copy(
             update={
@@ -752,33 +818,78 @@ def related_cards(
     return {pair: sorted(ids) for pair, ids in found.items()}
 
 
-def _from_workspace(ws: Workspace) -> EvidenceMap | str:
+def indirect_cards(
+    cards: list[Card],
+    support: list[dict[str, Any]] | None,
+    concepts: list[dict[str, Any]] | None,
+) -> dict[tuple[str, str], list[str]]:
+    """For each (exposure, outcome) pair, the ids of the cards with an effect the concept check
+    judged ``indirect`` whose quote the support check did not refute: the same construct, measured
+    another way or by an intervention. The effect stays placed in the cell; the card is labelled."""
+    refuted = {
+        (s["card_id"], e["effect"])
+        for s in support or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "no"
+    }
+    judged = {
+        (s["card_id"], e["effect"])
+        for s in concepts or []
+        for e in s.get("effects") or []
+        if e["verdict"] == "indirect"
+    }
+    found: dict[tuple[str, str], set[str]] = {}
+    for card in cards:
+        for n, effect in enumerate(card.effects, start=1):
+            if (card.card_id, n) in judged and (card.card_id, n) not in refuted:
+                found.setdefault((effect.exposure, effect.outcome), set()).add(card.card_id)
+    return {pair: sorted(ids) for pair, ids in found.items()}
+
+
+def _from_workspace(ws: Workspace, *, partial: bool = False) -> EvidenceMap | str:
     protocol, cards, appraisals = ws.get("protocol"), ws.get("cards"), ws.get("appraisals")
     missing = [
         name
         for name, value in (("protocol", protocol), ("cards", cards), ("appraisals", appraisals))
-        if value is None
+        if value is None and (not partial or name == "protocol")
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    all_cards = [Card.model_validate(c) for c in cards]
+    all_cards = [Card.model_validate(c) for c in cards or []]
     card_models = placed_effects(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     related = related_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     # A check sees no settings, so the build stores the share it used.
     share = (ws.get("map_rules") or {}).get(
         "conflict_minority_share", HypothesisSettings().conflict_minority_share
     )
+    extracted = {c.record_id for c in all_cards}
+    screening = ws.get("screening") or []
     return build_map(
         Protocol.model_validate(protocol),
         card_models,
-        [Appraisal.model_validate(a) for a in appraisals],
+        [Appraisal.model_validate(a) for a in appraisals or []],
         ws.get("snapshot"),
         share,
         ws.get("search_log"),
         ws.get("outcome_sides"),
-        {s["record_id"] for s in ws.get("screening") or []},
+        {s["record_id"] for s in screening},
         related,
+        indirect_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH)),
+        {
+            s["record_id"]: kept_for(s)[0]
+            for s in screening
+            if s["include"] and s["record_id"] not in extracted
+        },
     )
+
+
+def keep_partial_map(ws: Workspace) -> None:
+    """Give later work the evidence stored so far, without guessing outcome directions."""
+    if check_map(ws).ok:
+        return
+    found = _from_workspace(ws, partial=True)
+    if not isinstance(found, str):
+        ws.put("evidence_map", found.model_dump(mode="json"), Actor.code)
 
 
 class OutcomeSide(BaseModel):
@@ -863,40 +974,40 @@ def map_tools() -> list[HarnessTool]:
     ]
 
 
-def check_cell_support(ws: Workspace) -> CheckResult:
-    """The stop rule of the frozen protocol, read from the stored map: green while no map exists
-    or the protocol states no rule, and when every testable cell holds as many placed studies as
-    the rule asks. A related study is not placed and does not count. A red result names the cells
-    and the work left: the records the round cap left unscreened, then new terms."""
+def thin_cells(ws: Workspace) -> list[dict[str, Any]]:
+    """Report evidence gaps against the protocol's coverage reference."""
     rule = (ws.get("protocol") or {}).get("stop_rule")
-    stored = ws.get("evidence_map")
-    if not rule or stored is None:
-        return CheckResult(True)
-    thin = [
-        c
-        for c in stored.get("cells", [])
-        if c.get("testable") is not False and c["study_count"] < rule["min_studies_per_cell"]
+    reference = (rule or {}).get("min_studies_per_cell", 1)
+    return [
+        {
+            "exposure": c["exposure"],
+            "outcome": c["outcome"],
+            "status": "evidence_gap",
+            "study_count": c["study_count"],
+            "related_count": len(c.get("related_card_ids") or []),
+            "coverage_reference": reference,
+        }
+        for c in (ws.get("evidence_map") or {}).get("cells", [])
+        if c.get("testable") is not False and c["study_count"] < reference
     ]
+
+
+def check_cell_support(ws: Workspace) -> CheckResult:
+    """List thin cells as gaps against the protocol's reference count or the default."""
+    thin = thin_cells(ws)
     if not thin:
         return CheckResult(True)
+    reference = thin[0]["coverage_reference"]
     named = "; ".join(
         f"{c['exposure']} x {c['outcome']} holds {c['study_count']} "
-        f"(and {len(c.get('related_card_ids') or [])} related, not counted)"
+        f"(and {c['related_count']} related, not counted)"
         for c in thin
     )
     backlog = sum(1 for n in ws.get("not_screened") or [] if n["reason"] == "round_cap")
-    first = (
-        f"screen the {backlog} records the round cap left over (review_round with backlog "
-        "true), then "
-        if backlog
-        else ""
-    )
+    left = f"; {backlog} records the round cap left are not screened" if backlog else ""
     return CheckResult(
         False,
-        f"the protocol's stop rule asks for {rule['min_studies_per_cell']} studies in each cell "
-        f"and up to {rule['max_rounds']} rounds: {named}; {first}amend the protocol with new "
-        "English terms the field uses for the concepts, lock it, then call review_round with the "
-        "new strings",
+        f"cells below the coverage reference of {reference} placed studies: {named}{left}",
     )
 
 
@@ -904,6 +1015,9 @@ def check_map(ws: Workspace) -> CheckResult:
     stored = ws.get("evidence_map")
     if stored is None:
         return CheckResult(False, "the evidence map is not built; call build_map")
+    # a map kept after a cut holds no side an agent gave: it stays open until one is
+    if problem := _side_problem(ws, BuildMapArgs()):
+        return CheckResult(False, problem)
     built = _from_workspace(ws)
     if isinstance(built, str):
         return CheckResult(False, built)

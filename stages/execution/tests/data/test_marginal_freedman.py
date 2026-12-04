@@ -4,8 +4,9 @@ one, as the engine computes them on the confirmation rows."""
 import numpy as np
 import pandas as pd
 import pytest
+from logos_contract.disclosure import small_cells
 
-from logos_execution.data.results import freedman_lane_body, program_result
+from logos_execution.data.results import freedman_lane_body, null_bins, program_result
 from tests.data.builders import card as card_of
 from tests.data.builders import program, survey, survey_card, variable
 
@@ -57,6 +58,18 @@ def test_the_freedman_lane_row_of_a_planted_effect_has_a_small_p():
     assert body["status"] == "computed" and body["permutations"] == 199
     assert body["p_value"] == pytest.approx(1 / 200) and body["permutation_floor"] == 1 / 200
     assert body["n_used"] == 300
+    # the null the p reads against: one count per permutation, and the observed t beyond them all
+    null = body["null"]
+    assert sum(b["permutations"] for b in null["bins"]) == 199
+    assert null["observed"] == body["t"] and null["bins"][-1]["bin_high"] == body["t"] > 0
+
+
+def test_the_null_bins_with_one_to_four_permutations_are_no_small_cell():
+    draws = (0.0,) * 1 + (1.0,) * 2 + (2.0,) * 3 + (3.0,) * 4
+    null = null_bins(draws, 3.0)
+    tallies = [b["permutations"] for b in null["bins"] if b["permutations"]]
+    assert {1, 2, 3, 4} <= set(tallies)  # the small tallies are really there
+    assert small_cells({"null": null}, 5) == []
 
 
 def test_on_null_tables_the_freedman_lane_p_is_above_005_about_95_percent_of_the_time():

@@ -15,6 +15,7 @@ from logos_dataset.tools.cleaning import (
     cleaning_tools,
 )
 from logos_dataset.tools.confirm import (
+    CONFIRM_CODES,
     CONFIRM_FLOOR,
     CONFIRM_PROVENANCE,
     CONFIRM_TIMING,
@@ -33,6 +34,7 @@ from logos_dataset.tools.fitness import fitness_tools
 from logos_dataset.tools.gaps import EXPLAIN_FINDING, gap_tools
 from logos_dataset.tools.kinds import UNDO_KIND_FIX, kind_tools
 from logos_dataset.tools.label_groups import GROUP_LABELS, label_group_tools
+from logos_dataset.tools.leads import RECORD_LEADS, SCAN_RELATIONS, lead_tools
 from logos_dataset.tools.method_notes import QUOTE_METHOD, method_tools
 from logos_dataset.tools.orders import ENCODE_ORDER, order_tools
 from logos_dataset.tools.population import ASK_POPULATION, population_tools
@@ -74,6 +76,7 @@ ACTIONS = {
         PROPOSE_VARIANT,
         ASK_POPULATION,
         CONFIRM_TIMING,
+        CONFIRM_CODES,
         CONFIRM_FLOOR,
         CONFIRM_PROVENANCE,
         HARMONISE_PAIR,
@@ -81,6 +84,8 @@ ACTIONS = {
         IMPORT_PUBLIC_DATA,
         READ_DOCUMENT,
         READ_SAMPLE,
+        RECORD_LEADS,
+        SCAN_RELATIONS,
         STATE_BLANK_MEANING,
         UNDO_KIND_FIX,
         ENCODE_ORDER,
@@ -112,5 +117,6 @@ def dataset_tools() -> list[HarnessTool]:
         *variant_tools(),
         *reading_tools(),
         *sample_tools(),
+        *lead_tools(),
         *blank_meaning_tools(),
     ]

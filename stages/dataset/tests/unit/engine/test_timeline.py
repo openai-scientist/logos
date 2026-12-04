@@ -2,8 +2,10 @@
 
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_decisions import COLUMN_TIME, TimeReading
+from logos_contract.handoff_decisions import COLUMN_TIME, COLUMN_UNIT, TimeReading, in_force
 from logos_engine.context import Answer
+from logos_engine.decisions import researcher_answer
+from logos_engine.testing.gate import answered
 
 from logos_dataset import confirmations, documents, ledger
 from logos_dataset.handoff import build_snapshot
@@ -15,6 +17,26 @@ COVARIATE = "WorkExp was recorded at intake, before any exposure could act."
 AFTER = "JobSat was asked in the closing survey, after the work setting."
 NO_NAME = "Everything here was asked at intake, before any exposure could act."
 SCALE = "JobSat: job satisfaction, 1 to 5"
+
+
+@pytest.mark.parametrize("by", ["researcher", "agent", "away"])
+def test_open_timing_keeps_a_reference_and_only_a_researcher_answer_is_confirmed(tmp_path, by):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", away=by == "away")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other", label="Other", text="WorkExp: before", by=by
+    )
+    read = call(ctx, ws, "confirm_timing", reference="RemoteWork", columns=["WorkExp", "JobSat"])
+    assert read["ok"]
+    snapshot = build_snapshot(ws)
+    (timing,) = snapshot.timeline.measurement_timing
+    assert timing.reference == "RemoteWork"
+    assert timing.asked is (by == "researcher")
+    assert timing.columns["JobSat"].status == "unknown"
+    claim = timing.columns["WorkExp"]
+    assert (claim.source, claim.status, claim.value) == (
+        ("researcher", "confirmed", "before") if by == "researcher" else ("code", "unknown", None)
+    )
+    assert not snapshot.question_map and snapshot.timeline.columns["WorkExp"].status == "unknown"
 
 
 def _top(ws):
@@ -108,6 +130,48 @@ def test_a_time_quote_that_is_not_in_the_documents_is_refused(state):
     assert row_of(ws, "RemoteWork").get("time_axis") is None
 
 
+def test_a_unit_quote_follows_its_own_column_in_the_snapshot(state):
+    ctx, ws = state
+    own = _about("Pay", _top(ws))
+    other = _about("Bonus", _top(ws))
+    assert "error" in one_row(ctx, ws, column="Pay", unit="USD", unit_quote=other)
+    assert "error" in one_row(ctx, ws, column="Pay", unit="USD", unit_quote=own + " invented")
+    assert one_row(ctx, ws, column="Pay", unit="USD", unit_quote=own)["ok"]
+    assert one_row(ctx, ws, column="Pay", unit="USD")["ok"]
+    published = in_force(build_snapshot(ws).decisions, COLUMN_UNIT, "Pay")
+    assert published is not None
+    assert (published.value, published.by) == ("USD", "agent")
+    assert published.evidence_refs == ["passage:document:guide.txt"]
+
+
+def test_a_document_search_passage_near_a_page_edge_can_back_a_unit(state):
+    ctx, ws = state
+    pay = "Pay: yearly money in USD for each respondent."
+    text = documents.PAGE_BREAK.join(["Survey documentation for the first wave.", pay, AFTER])
+    records, _ = documents.stored([documents.Member("guide.txt", "document", text.encode())], 9999)
+    put(ws, documents.DOCUMENTS, records)
+
+    (quote,) = call(ctx, ws, "read_document", query="Pay")["passages"]
+    stored = one_row(ctx, ws, column="Pay", unit="USD", unit_quote=quote)
+    assert stored.get("ok"), stored
+    published = in_force(build_snapshot(ws).decisions, COLUMN_UNIT, "Pay")
+    assert published is not None and published.value == "USD"
+    assert published.evidence_refs == ["passage:document:guide.txt, page 2"]
+
+
+def test_a_series_and_an_occasion_are_stored_marked_model_and_published_on_the_row(state):
+    ctx, ws = state
+    one_row(ctx, ws, column="JobSat", series="quantity", occasion=2)
+    row = row_of(ws, "JobSat")
+    assert (row["series"], row["occasion"]) == ("quantity", 2)
+    assert row["source_marks"]["series"] == row["source_marks"]["occasion"] == "model"
+    published = {r["column"]: r for r in build_snapshot(ws).dictionary}["JobSat"]
+    assert (published["series"], published["occasion"]) == ("quantity", 2)
+    # control: an occasion is a positive integer
+    with pytest.raises(ValueError, match="occasion"):
+        one_row(ctx, ws, column="JobSat", occasion=0)
+
+
 def test_only_confirmed_claims_order_columns_and_the_snapshot_publishes_them(state):
     ctx, ws = state
     mapped(ctx, ws)
@@ -138,38 +202,81 @@ def _dated(ctx, ws):
     one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
 
 
-def _researcher(cards, option=confirmations.TIME_ACCEPT, typed=""):
+def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed=""):
     """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
 
     def ask(question, options, recommended, why, **_):
         assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
-        return Answer(option_id=option, label=option, text=typed, by="researcher")
+        return answered(
+            ctx, option_id=option, label=option, text=typed, by="researcher", gate_id="g-test"
+        )
 
     return ask
 
 
-def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
+@pytest.mark.parametrize(
+    ("say", "tier"),
+    [("time_say_before", "before"), ("time_say_unknown", "unknown")],  # unknown: no tier to place
+)
+def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state, say, tier):
     ctx, ws = state
     mapped(ctx, ws)  # no passage dates JobSat: its order against the exposure is owed
     one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
     one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
     cards = []
-    answers = iter(["time_say_before", confirmations.TIME_ACCEPT])
+    answers = iter([say, confirmations.TIME_ACCEPT])
 
     def ask(question, options, recommended, why, **_):
         assert 2 <= len(options) <= 3
         cards.append([o.id for o in options])
         option = next(answers)
-        return Answer(option_id=option, label=option, text="", by="researcher")
+        return answered(
+            ctx, option_id=option, label=option, text="", by="researcher", gate_id="g-test"
+        )
 
     ctx.ask = ask
     confirmations.ask_timing(ctx, ws)
 
     assert [len(c) for c in cards] == [3, 2]
-    for column, tier in (("JobSat", "before"), ("WorkExp", "before")):
-        record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
-        assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
+    # the researcher's own word, an unknown included, is their record, so the design stage finds
+    # it and does not ask again
+    record = researcher_answer(ledger.held(ws), COLUMN_TIME, "JobSat")
+    assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
+    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "WorkExp")
+    assert (record.by, record.status, record.value) == ("researcher", "confirmed", "before")
+
+
+@pytest.mark.parametrize(
+    ("explicit", "researchers"),
+    [(False, 0), (True, 2)],  # True: the positive control
+)
+def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_researcher(
+    state, explicit, researchers
+):
+    """S4: the default of the outcome card is unknown and of the grouped card is leave; taking the
+    default records no time as the researcher's, while an explicit accept does."""
+    ctx, ws = state
+    mapped(ctx, ws)
+    one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
+    chosen = iter(["time_say_before", confirmations.TIME_ACCEPT])
+
+    def ask(question, options, recommended, why, **_):
+        option = next(chosen) if explicit else recommended
+        # an unanswered card falls to its default, which no researcher gave
+        by = "researcher" if explicit else "code"
+        return answered(ctx, option_id=option, label=option, text="", by=by, gate_id="g-test")
+
+    ctx.ask = ask
+    confirmations.ask_timing(ctx, ws)
+
+    held = [
+        r
+        for r in ledger.held(ws)
+        if r.kind == COLUMN_TIME and r.by == "researcher" and r.status == "confirmed"
+    ]
+    assert len(held) == researchers
 
 
 @pytest.mark.parametrize(
@@ -191,7 +298,7 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
     if file_states:
         with_row(ws, "JobSat", time_claim={**row_of(ws, "JobSat")["time_claim"], "source": "file"})
     cards = []
-    ctx.ask = _researcher(cards, option, typed)
+    ctx.ask = _researcher(ctx, cards, option, typed)
     confirmations.ask_timing(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # asked once
 
@@ -217,11 +324,21 @@ def test_a_tier_its_second_reading_disputed_is_proposed_unknown(state, agrees, s
     assert "RemoteWork" not in tiers  # the exposure is the reference, not a column to date
 
 
+def test_a_later_unknown_of_the_agent_replaces_its_earlier_tier_in_the_snapshot(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
+    assert build_snapshot(ws).timeline.columns["WorkExp"].value == "before"  # control: it is read
+    ledger.left_open(ws, "WorkExp", "the documents do not say when it was fixed")
+    claim = build_snapshot(ws).timeline.columns["WorkExp"]
+    assert (claim.value, claim.status) == (None, "unknown")
+
+
 @pytest.mark.parametrize("same_file", [True, False])  # False: the control, another file asks again
 def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path, same_file):
     ctx, ws = state
     _dated(ctx, ws)
-    ctx.ask = _researcher([])
+    ctx.ask = _researcher(ctx, [])
     confirmations.ask_timing(ctx, ws)
     given = [c.model_dump(mode="json") for c in confirmations.snapshot(ws)]
     assert {"WorkExp", "JobSat"} <= {c["column"] for c in given if c["kind"] == "column_time"}
@@ -235,9 +352,11 @@ def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path,
     _dated(ctx, ws)
     ctx.params = {**ctx.params, PRIOR_CONFIRMATIONS_PARAM: given}
     cards = []
-    ctx.ask = _researcher(cards, confirmations.TIME_LEAVE)
+    ctx.ask = _researcher(ctx, cards, confirmations.TIME_LEAVE)
     confirmations.ask_timing(ctx, ws)
 
     assert (cards == []) is same_file
     record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "JobSat")
-    assert (record.by == "researcher") is same_file
+    # a reused answer names no gate of this run and no words of theirs, so it is not recorded as
+    # the researcher's; with another file nothing was reused and the card was asked again
+    assert record.by != "researcher"

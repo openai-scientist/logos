@@ -25,20 +25,20 @@ from logos_contract.handoff_decisions import CLAIM, NEXT_STEP, Decision, in_forc
 from logos_contract.handoff_finding import FindingReview, ResearchFinding
 from logos_contract.tree import ResearchTree
 from logos_engine import research_ledger
-from logos_engine.decisions import DecisionRefused, of_workspace, record
+from logos_engine.decisions import DecisionRefused, of_workspace, record_downgrading
 from logos_engine.harness import Workspace
 from logos_engine.harness.spec import REVIEW
 
-from logos_execution import names, programs, search, shape, table_one, tree
+from logos_execution import figure_sets, names, programs, search, shape, table_one, tree
 from logos_execution.data import tables
 from logos_execution.data.screen import KIND as SCREEN_KIND
 from logos_execution.redesign import KIND as REDESIGN_KIND
 from logos_execution.report.assessment import unposted_rows, with_layers
 from logos_execution.report.bundle import build_bundle as assemble_bundle
+from logos_execution.report.claims import with_declared_prior
 from logos_execution.report.figures import figure_data
 from logos_execution.report.finding_md import finding_markdown
 from logos_execution.report.grade import grade
-from logos_execution.report.headline import column_meanings
 from logos_execution.report.package import replication_package, replicator_report
 from logos_execution.report.records import Unconfirmed, evidence_records
 from logos_execution.report.references import reference_entries
@@ -97,7 +97,14 @@ def package_of(ws: Workspace) -> dict[str, Any]:
         # the approaches the search ran, each from a run result, with the code of each so a third
         # party can run it; the committed one's confirm run is computed once
         code = {n["node_id"]: n["code"] for n in search.nodes_of(ws)}
-        package["search"] = [{**row, "code": code[row["node_id"]]} for row in tried]
+        package["search"] = [
+            {
+                **row,
+                "code": code[row["node_id"]],
+                **({"second_code": s} if (s := search.second_code(ws, row["node_id"])) else {}),
+            }
+            for row in tried
+        ]
     return package
 
 
@@ -259,17 +266,13 @@ def layered_verdicts(ws: Workspace) -> list[dict[str, Any]]:
     workspace holds them now (see ``report.assessment.with_layers``)."""
     plan, verdicts = plan_of(ws), listing(ws, "verdicts")
     deviations, blind_end = listing(ws, "deviations"), ws.get("blind_end") or []
-    snapshot = ws.get("snapshot")
-    meanings = column_meanings(snapshot.get("dictionary") or []) if snapshot else None
     layered = with_layers(
-        plan,
+        with_declared_prior(plan, of_workspace(ws, plan.decisions)),
         verdicts,
         all_results(ws),
         deviations,
         blind_end,
         mapping(ws, "evalues"),
-        mapping(ws, "dry_runs"),
-        meanings,
     )
     return [*layered, *unposted_rows(plan, verdicts, deviations, blind_end, _unposted_reasons(ws))]
 
@@ -313,8 +316,9 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         figures=[
             *figure_data(plan, results, dry_runs, snapshot.split.get("parts")),
             *table_one.figure_entries(ws),
+            *figure_sets.figure_entries(ws),
             *shape.figure_entries(ws),
-            *specification_entries(plan, results, post_hoc),
+            *specification_entries(plan, results),
             *reference_entries(plan, results, verdicts),
         ],
         package=package,
@@ -339,31 +343,32 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
             update={
                 "ended_blind": True,
                 "next_step": NextStepKind.revise_plan,
-                "ledger": research_ledger.carry(ws),
+                "ledger": research_ledger.entries(ws),
             }
         )
     # the plan's records, with the challenges of this stage's review and their answers once the
     # review attached them (``decisions.attach_review``)
-    records = bundle_records(of_workspace(ws, plan.decisions), bundle)
+    records = bundle_records(ws, of_workspace(ws, plan.decisions), bundle)
     case = (ws.ctx.params or {}).get("case") or {}
     findings = build_findings(
-        plan.model_dump(mode="json"),
+        with_declared_prior(plan, records).model_dump(mode="json"),
         bundle.model_dump(mode="json"),
         snapshot=snapshot.model_dump(mode="json"),
         lock=lock.model_dump(mode="json"),
         reviews=review_notes(ws.get(REVIEW), plan.open_gaps),
         records=records,
         question=(case.get("problem") or {}).get("text") or None,
+        question_by=(case.get("problem") or {}).get("source"),
     )
     verdicts, step = settled_steps(bundle.verdicts, findings, plan.hypotheses)
-    records = step_records(records, findings)
+    records = step_records(ws, records, findings)
     return bundle.model_copy(
         update={
             "decisions": records,
             "findings": findings,
             "verdicts": verdicts,
             "next_step": step,
-            "ledger": research_ledger.carry(
+            "ledger": research_ledger.entries(
                 ws,
                 case=research_ledger.finding_entries(findings, mapping(ws, "envelope")),
             ),
@@ -407,11 +412,14 @@ def settled_steps(
     return found, NextStepKind(primary["next_step"]) if primary else None
 
 
-def step_records(records: list[Decision], findings: Sequence[ResearchFinding]) -> list[Decision]:
+def step_records(
+    ws: Workspace, records: list[Decision], findings: Sequence[ResearchFinding]
+) -> list[Decision]:
     """``records`` with code's ``NEXT_STEP`` record of each finding that has a step to settle."""
     for finding in findings:
         if finding.settles is not None and finding.next_step:
             records = _write(
+                ws,
                 records,
                 kind=NEXT_STEP,
                 subject=finding.hypothesis_id,
@@ -423,10 +431,13 @@ def step_records(records: list[Decision], findings: Sequence[ResearchFinding]) -
     return records
 
 
-def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list[Decision]:
+def bundle_records(
+    ws: Workspace, upstream: Sequence[Decision], bundle: EvidenceBundle
+) -> list[Decision]:
     """The plan's records, then the stage's own: the claim code read from the locked rule for
     each main hypothesis, then the researcher's acceptance of a claim. A write the record in
-    force refuses leaves that record as it is. The next step is the finding's (``step_records``)."""
+    force refuses leaves that record as it is, and the stage review lists why. The next step is
+    the finding's (``step_records``)."""
     records = list(upstream)
     writes = []
     for verdict in bundle.verdicts:
@@ -437,26 +448,40 @@ def bundle_records(upstream: Sequence[Decision], bundle: EvidenceBundle) -> list
         rule = f"the locked rule {assessment.get('rule_id')}: {assessment.get('reason')}"
         writes.append(dict(kind=CLAIM, subject=hid, value=assessment["value"], reason=rule))
     for kind in writes:
-        records = _write(records, by="code", derived=True, **kind)
+        records = _write(ws, records, by="code", derived=True, **kind)
     for accepted in bundle.claim_acceptances:
         if not accepted.accepted:
             continue
         claim = in_force(records, CLAIM, accepted.hypothesis_id)
         records = _write(
+            ws,
             records,
             kind=CLAIM,
             subject=accepted.hypothesis_id,
             value=claim.value if claim else None,
             by="researcher" if accepted.by == "user" else "agent",
             reason=accepted.teach_back,
+            # their sentence, stored when they accepted, is the answer the record rests on
+            **(
+                {
+                    "answer_ref": f"quote:teach_back:{accepted.hypothesis_id}",
+                    "said": accepted.teach_back,
+                }
+                if accepted.by == "user"
+                else {}
+            ),
         )
     return records
 
 
-def _write(records: list[Decision], **fields: Any) -> list[Decision]:
+def _write(ws: Workspace, records: list[Decision], **fields: Any) -> list[Decision]:
+    """``records`` with one record. A researcher's no answer of theirs allows is written as the
+    agent's with the refusal in its reason; a write the record in force refuses is listed by the
+    stage review."""
     try:
-        return record(records, stage=names.ENGINE_KEY, **fields)[0]
-    except DecisionRefused:
+        return record_downgrading(records, stage=names.ENGINE_KEY, **fields)[0]
+    except DecisionRefused as why:
+        ws.note_decided(f"Not recorded: {fields['kind']} of {fields['subject']}: {why}")
         return records
 
 
@@ -550,14 +575,21 @@ def build_records(ws: Workspace) -> dict[str, Any]:
 def with_choice(wire: dict[str, Any], ws: Workspace) -> dict[str, Any]:
     """``records.json`` with the findings the researcher chose to confirm (``chosen_findings``, at
     the top level: the Platform's send-back reads them there) and the stage's request to go back
-    to the design stage with them. With none chosen the wire stays as it is."""
-    chosen = list(mapping(ws, "finding_choice").get("chosen") or [])
+    to the design stage with them. A choice that was made and holds none is written as an empty
+    list, so the Platform reads it as the selection cleared; with no choice made the wire stays as
+    it is."""
+    choice = mapping(ws, "finding_choice")
+    chosen = list(choice.get("chosen") or [])
+    if "chosen" in choice and not chosen:
+        wire["chosen_findings"] = []
     if chosen:
         wire["next_step"] = {
             "suggestion": "refine",
             "action": "send_back",
             "target_stage_key": "experiment_design",
-            "rule": "researcher_chose_findings",
+            "rule": "agent_proposed_findings"
+            if choice.get("by") == "agent"
+            else "researcher_chose_findings",
             "record_ids": [],
         }
         wire["chosen_findings"] = chosen

@@ -181,10 +181,12 @@ def test_a_run_without_a_snapshot_follows_the_generic_profile_and_a_broken_one_s
     assert bank_frame_of(_ctx(None)) is None
     assert base_profile(_ctx(None)) is GENERIC
     good = tmp_path / "frame.json"
-    good.write_text(frame("pt.plos-one.empirical").model_dump_json(by_alias=True))
+    good.write_text(frame("pt.plos-one.empirical").model_dump_json(by_alias=True), encoding="utf-8")
     assert base_profile(_ctx(good)).profile_id == "bank:jr.plos-one/pt.plos-one.empirical"
     broken = tmp_path / "broken.json"
-    broken.write_text(json.dumps({**frame_doc("pt.plos-one.empirical"), "collections": {}}))
+    broken.write_text(
+        json.dumps({**frame_doc("pt.plos-one.empirical"), "collections": {}}), encoding="utf-8"
+    )
     with pytest.raises(StepError, match="Writing Bank snapshot is not usable"):
         bank_frame_of(_ctx(broken))
 
