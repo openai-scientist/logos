@@ -25,6 +25,7 @@ from management.research.model_gateway import (
     LeaseRefused,
     admit_call,
     book_call,
+    post_to_provider,
     provider_client,
     response_usage,
     token_hash,
@@ -94,7 +95,13 @@ async def chat_completions(role: str, request: Request) -> Response:
     started = perf_counter()
     try:
         call = asyncio.ensure_future(
-            client.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+            post_to_provider(
+                client,
+                url,
+                body,
+                {"Authorization": f"Bearer {key}"},
+                stream=app_state.settings.model_gateway_stream_upstream,
+            )
         )
         track_call(app_state, tracked, call)
         try:
