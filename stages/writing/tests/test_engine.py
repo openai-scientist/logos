@@ -487,6 +487,10 @@ async def test_a_comment_at_the_lock_sends_the_claims_back_to_be_labelled(tmp_pa
         asked = [t for t in script.tasks if t["kind"] == "statements"]
         assert len(asked) == 2
         assert asked[1]["researcher_comments"][0]["issue"].startswith("Narrow the conclusion")
+        # The claims came back in the same words on the same record: their rulings are kept,
+        # and no critic argues them a second time.
+        critics = [t["critic"] for t in script.tasks if t["kind"] == "critic"]
+        assert critics and len(critics) == len(set(critics))
     finally:
         await h.stop()
 

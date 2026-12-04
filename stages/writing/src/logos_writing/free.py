@@ -85,7 +85,15 @@ from logos_writing.steps.common import (
     side_by_side,
     statements_brief,
 )
-from logos_writing.tokens import CITE, TOKEN, cite_keys, render, token_keys
+from logos_writing.tokens import (
+    CITE,
+    TOKEN,
+    cite_keys,
+    mend_marks,
+    render,
+    render_value,
+    token_keys,
+)
 
 #: The checks of a sentence that let it stand.
 OK = ("entailed", "speculative")
@@ -107,8 +115,8 @@ TOLD = 30
 #: How what is left open names a sentence refused at two looks that no words could replace.
 REFUSED = "refused at two looks, kept for the researcher to rule on"
 
-WRITER = """You write the HEADING section of a research article, for a reader of the field who
-has read the sections before it and will read this one once.
+WRITER = """You write one section of a research article (its heading is in `section`), for a reader
+of the field who has read the sections before it and will read this one once.
 
 You are given the study (`study`), the sections before this one as the reader has them
 (`before`), the statements this section must say (`statements`), the values you may print
@@ -342,6 +350,18 @@ def tidy(text: str) -> str:
     )
 
 
+def mend_answer(o: Any, frame: Frame) -> None:
+    """The writer's answer (an abstract, or a section written free or from its plan) with its
+    marks mended where code can (``tokens.mend_marks``), in place: the answer the check accepts
+    is the one kept, so the paper has the mended text."""
+    if isinstance(o, AbstractOut):
+        o.sentences = [mend_marks(t, frame.ledger, frame.labels) for t in o.sentences]
+        return
+    for p in o.paragraphs:
+        for s in p.sentences:
+            s.text = mend_marks(s.text, frame.ledger, frame.labels)
+
+
 def reads(text: str, frame: Frame) -> str:
     """A sentence as the paper prints it: a study the sentence names by author and year is not
     cited again in its bracket, as in the paper."""
@@ -467,14 +487,26 @@ def section_text_problems(
     frame: Frame,
 ) -> list[str]:
     """The stage's own rules of what a section says, held against (where, text, statements): a
-    result is printed once, and only where the paper reports or recalls it; a sentence that
-    cites prints none of this study's values."""
+    result is printed only where the paper reports or recalls it; a sentence that cites prints
+    none of this study's values. The frame: what breaks one is a fault of the section."""
     allowed = section_printable(section_id, wanted, obligations, frame)
     out: list[str] = []
     for where, text, _ in sentences:
         out += recap_problems(where, section_id, [k for k, _ in token_keys(text)], allowed, frame)
         out += [f"{where}: {x}" for x in citing_problems(text, frame)]
-    out += said_once_problems(
+    return list(dict.fromkeys(out))
+
+
+def section_style_problems(
+    section_id: str, sentences: list[tuple[str, str, list[str]]], frame: Frame
+) -> list[str]:
+    """How a section says it, by the guide's rules of the paragraph: a result printed once, an
+    implication drawn and a gap said once, no sentence carrying only what the one before it
+    carried, a pointer back to what the sentence before names. The writer is told each while it
+    has tries; none is a fault of the section, so none brings in another writing or a rebuild
+    (v144: two of these rules asked for opposite things, and the free Discussion, the better
+    writing, was scored as breaking ten hard rules)."""
+    out = said_once_problems(
         section_id, [(w, Sentence(text=t, statements=st)) for w, t, st in sentences], frame
     )
     out += implication_once_problems(sentences, frame)
@@ -1061,6 +1093,13 @@ def comparison_table_problems(
     ]
 
 
+def rounds_task(given: dict[str, Any], kind: str, this_round: str, **asked: Any) -> dict[str, Any]:
+    """The task of a round after the first: what the first was given, unchanged and first, then
+    what this round adds and how to use it (``this_round``). The writer's system prompt stays the
+    one of the first call, so the provider reuses the whole repeated beginning."""
+    return {**given, **asked, "kind": kind, "this_round": this_round.strip()}
+
+
 def mended(ctx: RunContext, name: str, system: str, out: Any, left: list[str], check) -> tuple:
     """What a writing still breaks after its tries goes back with the writing itself, to be
     mended where it is named (at most ``MEND_ROUNDS`` times)."""
@@ -1120,9 +1159,30 @@ class Written:
     report: dict[str, Any] = field(default_factory=dict)
 
 
+def asked_marks(finding: str, frame: Frame) -> list[str]:
+    """The marks of the values a finding gives by number ("state the gain with its estimate,
+    +0.115, 95% interval [0.097, 0.134]"): the revision may print them, as code renders them
+    (v144: the Introduction's preview kept no number, its mark refused as not in the facts)."""
+    out = []
+    for key, entry in frame.ledger.items():
+        if entry.kind not in ("estimate", "interval", "share", "number"):
+            continue
+        shown = render_value(entry, None).lstrip("+−-").strip("[]")
+        if len(shown) >= 4 and shown in finding:
+            out.append(f"{{{{{key}}}}}")
+    return out
+
+
 def allowed_by(problem: str, allow: frozenset[str]) -> bool:
     """A refusal of an edit that what it answers asks for itself: a name or a mark it asks to be
-    added (… is not in the facts) or replaced (… is missing)."""
+    added (… is not in the facts) or replaced (… is missing). A citation bracket made of keys the
+    paragraph cites (``@key`` in ``allow``) may lose keys or be split: a finding that a citation
+    is given to the wrong source is answered by citing it where it belongs (v144: 3 of the
+    researcher's 7 findings were refused for a bracket not kept whole), and the judge reads the
+    sentence it then supports."""
+    bracket = re.match(r"(\[@[^\]]*\]) (?:is missing|is not in the facts)", problem)
+    if bracket and (keys := cite_keys(bracket[1])) and all(f"@{k}" in allow for k in keys):
+        return True
     return any(
         problem.startswith(
             (f"“{name}” is not in the facts", f"{name} is not in the facts", f"{name} is missing")
@@ -1196,6 +1256,7 @@ def write_section(
     wanted = list(
         dict.fromkeys(x for c in contracts for x in c.statements if x in frame.statements)
     )
+    wanted = with_same_data(frame, wanted)
     obligations = list(dict.fromkeys(o for c in contracts for o in c.obligations))
     moves = list(dict.fromkeys(m for c in contracts for m in c.moves))
     guide = guide_of(ctx, section_id, moves)
@@ -1229,10 +1290,20 @@ def write_section(
     from .steps.signoff import supplement_tables
 
     tables = supplement_tables(ctx, frame)
+    # What every section is given the same way comes first, and the section's own after it: the
+    # provider reuses a prompt's longest repeated beginning, so the sections and the rounds of one
+    # section share theirs (``rounds_task``).
     given = {
-        "kind": "free_section",
-        "section": {"heading": heading},
         "study": brief(frame.evidence, case_of(ctx)),
+        "ledger": ledger_lines(frame.evidence),
+        "readings": [
+            {"measured": seen, "read_as": read}
+            for seen, read in flag_readings(frame.evidence.pkg).values()
+        ],
+        "supplementary_tables": tables,
+        "key_terms": frame.key_terms,
+        "terms": terms,
+        "section": {"heading": heading},
         "before": [
             {"heading": s.heading, "text": "\n\n".join(reads(p.text, frame) for p in s.paragraphs)}
             for s in paper.sections[:here]
@@ -1242,7 +1313,6 @@ def write_section(
         **(
             {"checks": statements_brief({x: frame.statements[x] for x in weighs})} if weighs else {}
         ),
-        "ledger": ledger_lines(frame.evidence),
         "sources": [
             {
                 "key": s.key,
@@ -1259,14 +1329,7 @@ def write_section(
             if any(bounds.values())
             else {}
         ),
-        "supplementary_tables": tables,
         **({"arguments": argued} if (argued := arguments_of(ctx, wanted)) else {}),
-        "readings": [
-            {"measured": seen, "read_as": read}
-            for seen, read in flag_readings(frame.evidence.pkg).values()
-        ],
-        "terms": terms,
-        "key_terms": frame.key_terms,
         "defined_before": sorted(defined_before(section_id, frame)),
         "moves": guide["moves"],
         "rules": guide["draft"],
@@ -1286,7 +1349,7 @@ def write_section(
         ),
         **({"researcher_notes": notes} if notes else {}),
     }
-    held: dict[str, Any] = {"written": None}
+    held: dict[str, Any] = {"written": None, "suggested": False}
 
     def placed(paragraphs: list[DraftParagraph]) -> WrittenSection:
         return WrittenSection(section_id=section_id, heading=heading, paragraphs=paragraphs)
@@ -1295,6 +1358,20 @@ def write_section(
         return guard.section(paper, section_id, paragraphs)
 
     def problems(o: FreeSection, final: bool) -> list[str]:
+        """The frame's faults, and, while the writer has tries, the guide's suggestions: on the
+        last try only the frame's faults stay, so a suggestion never counts against the
+        writing. What code can mend in the marks is mended first, in the answer kept. The
+        suggestions go back once in the section: after that an answer is sent back only for the
+        frame's faults, so suggestions alone never spend more than one try."""
+        mend_answer(o, frame)
+        found = frame_problems(o)
+        if final or held["suggested"]:
+            return found
+        suggested = [x for x in style_problems(o) if x not in found]
+        held["suggested"] = bool(suggested)
+        return list(dict.fromkeys(found + suggested))
+
+    def frame_problems(o: FreeSection) -> list[str]:
         found = draft_problems(o, wanted, set(guide["steps"]), frame, section_id, obligations)
         paragraphs = as_paragraphs(section_id, o)
         if held["written"] is not None and len(paragraphs) > len(held["written"]):
@@ -1303,6 +1380,28 @@ def write_section(
                 f"the section had {len(held['written'])} paragraphs and now has {len(paragraphs)}: "
                 "an answer does not divide a paragraph"
             )
+        # A source's words copied (eight or more in a row): the desk sends the paper back for
+        # it (v144: twelve words of a source in the Introduction), so the writer is told now.
+        found += copied(
+            overlaps(
+                Paper(title="", abstract="", keywords=[], sections=[placed(paragraphs)]),
+                list(frame.sources) + list(frame.candidates),
+                frame.terms,
+            )
+        )
+        return list(dict.fromkeys(found + found_by_guard(paragraphs)[:TOLD]))
+
+    def style_problems(o: FreeSection) -> list[str]:
+        paragraphs = as_paragraphs(section_id, o)
+        found = section_style_problems(
+            section_id,
+            [
+                (f"{p.paragraph_id}.s{n}", s.text, s.statements)
+                for p in paragraphs
+                for n, s in enumerate(p.sentences, start=1)
+            ],
+            frame,
+        )
         text = " ".join(x.text for p in paragraphs for x in p.sentences)
         found += comparison_table_problems(text, wanted, frame, tables)
         found += warrant_copy_problems(paragraphs, argued)
@@ -1321,15 +1420,6 @@ def write_section(
                 if any(k in frame.ledger for k, _ in token_keys(s.text))
             },
         )
-        # A source's words copied (eight or more in a row): the desk sends the paper back for
-        # it (v144: twelve words of a source in the Introduction), so the writer is told now.
-        found += copied(
-            overlaps(
-                Paper(title="", abstract="", keywords=[], sections=[placed(paragraphs)]),
-                list(frame.sources) + list(frame.candidates),
-                frame.terms,
-            )
-        )
         said = {x for p in paragraphs for s in p.sentences for x in s.statements}
         checked = checked_of(frame, wanted) if weighs else {}
         found += checks_together_problems(paragraphs, checked)
@@ -1341,15 +1431,15 @@ def write_section(
                 f"no sentence weighs {unweighed} of `checks`: weigh each, several in one "
                 "sentence where they bear on the finding the same way"
             )
-        return list(dict.fromkeys(found + found_by_guard(paragraphs)[:TOLD]))
+        return list(dict.fromkeys(found))
 
-    system = WRITER.replace("HEADING", heading) + (NOTE_RULE if notes else "")
+    system = WRITER + (NOTE_RULE if notes else "")
     out, left = ask(
         ctx,
         f"free-{section_id}",
         role="stage",
         system=system,
-        task=given,
+        task={**given, "kind": "free_section"},
         schema=FreeSection,
         check=problems,
     )
@@ -1391,12 +1481,13 @@ def write_section(
             ctx,
             f"free-{section_id}-{name}",
             role="stage",
-            system=system + more,
-            task={
-                **given,
-                "kind": name,
-                "written": out.model_dump(mode="json"),
-                "not_following": [
+            system=system,
+            task=rounds_task(
+                given,
+                name,
+                more,
+                written=out.model_dump(mode="json"),
+                not_following=[
                     {
                         "paragraph": sid.rsplit(".s", 1)[0],
                         "sentence": by_sid[sid].text,
@@ -1405,7 +1496,7 @@ def write_section(
                     for sid, r in refused.items()
                     if sid in by_sid
                 ],
-            },
+            ),
             schema=FreeSection,
             check=problems,
         )
@@ -1598,6 +1689,46 @@ def mended_in_place(
     return paragraphs, found
 
 
+def with_same_data(frame: Frame, wanted: list[str]) -> list[str]:
+    """``wanted`` with, after each comparison with a study on this study's own dataset, the
+    record's statement that their agreement is not independent evidence: code knows the shared
+    dataset from the synthesis plan, so the caveat never rests on the debate raising it (an
+    outside review of v144: said in v142's paper, lost in v144's)."""
+    from logos_writing.argument import Statement
+
+    same = set(verify.same_data_keys(frame))
+    by_key = {s.key: s for s in frame.sources}
+    out: list[str] = []
+    for x in wanted:
+        out.append(x)
+        st = frame.statements.get(x)
+        if st is None or st.type != "comparison":
+            continue
+        for key in st.sources:
+            if key not in same:
+                continue
+            sid = f"ACK-{key}.same-data"
+            if sid not in frame.statements:
+                who = short_authors(by_key[key]) if key in by_key else key
+                text = (
+                    f"{who} analysed the same dataset as this study; {verify.SAME_DATA[0].lower()}"
+                    f"{verify.SAME_DATA[1:]}"
+                )
+                frame.statements[sid] = Statement(
+                    statement_id=sid,
+                    type="acknowledgment",
+                    status="established",
+                    text=text,
+                    sources=[key],
+                    links_from=[x],
+                    approved_text=text,
+                    approved_by="record",
+                )
+            if sid not in out and sid not in wanted:
+                out.append(sid)
+    return out
+
+
 # ---------- a paragraph a later step finds a fault in ----------
 def revise_paragraph(
     ctx: RunContext,
@@ -1664,6 +1795,8 @@ def _revised_once(
             *re.findall(r"Supplementary Table (S\d+)", finding),
             *re.findall(r"\{\{[^}]+\}\}", finding),
             *re.findall(r"\b[A-Z][A-Za-z]*-[A-Z][A-Za-z]*\b|\b[A-Z]{2,}\b", finding),
+            *(f"@{k}" for x in para.sentences for k in cite_keys(x.text)),
+            *asked_marks(finding, frame),
         ]
     )
     (new,), (became,) = edited(ctx, frame, heading, [para], rules, name, allow)
@@ -1711,6 +1844,19 @@ def _revised_once(
 
 
 # ---------- the abstract ----------
+def abstract_size_problems(text: str, frame: Frame) -> list[str]:
+    """An abstract says how many units the results are of: the record's count of what was
+    analysed, printed by its mark (an outside review of v144: its abstract dropped the 3,630
+    records and whom the analysis left out, which v142's had)."""
+    analysed = [k for k in frame.ledger if k.endswith(".analysed")]
+    if not analysed or any(k in analysed for k, _ in token_keys(text)):
+        return []
+    return [
+        f"abstract: it does not say how many were analysed: print {{{{{analysed[0]}}}}} with "
+        "whom the analysis left out (`population`)"
+    ]
+
+
 def abstract_problems(sentences: list[str], frame: Frame) -> list[str]:
     """What the stage holds an abstract to that is about what it says: every sentence true to
     the record, no study code, every verdict stated, an opening that stands alone, its length."""
@@ -1721,6 +1867,7 @@ def abstract_problems(sentences: list[str], frame: Frame) -> list[str]:
         for n, t in enumerate(sentences, start=1)
         for x in sentence_truth(f"sentence {n}", t, [message] if message else [], frame)
     ]
+    problems += abstract_size_problems(text, frame)
     problems += abstract_id_problems(text, frame)
     problems += abstract_verdict_problems(text, frame)
     problems += abstract_opening_problems(text, frame)
@@ -1752,7 +1899,6 @@ def write_abstract(
     gap = frame.statements.get(condition) if condition else None
     front = front_brief(ctx) or {}
     given = {
-        "kind": "free_abstract",
         "body": [
             {"heading": s.heading, "text": "\n\n".join(reads(p.text, frame) for p in s.paragraphs)}
             for s in paper.sections
@@ -1790,6 +1936,7 @@ def write_abstract(
         return style.split_sentences(" ".join(tidy(t) for t in o.sentences))
 
     def problems(o: AbstractOut, final: bool) -> list[str]:
+        mend_answer(o, frame)
         sentences = split(o)
         return list(
             dict.fromkeys(
@@ -1803,7 +1950,7 @@ def write_abstract(
         "free-abstract",
         role="stage",
         system=system,
-        task=given,
+        task={**given, "kind": "free_abstract"},
         schema=AbstractOut,
         check=problems,
     )
@@ -1832,13 +1979,14 @@ def write_abstract(
             ctx,
             f"free-abstract-{name}",
             role="stage",
-            system=system + more,
-            task={
-                **given,
-                "kind": name,
-                "written": out.model_dump(mode="json"),
-                "not_following": [{"sentence": t, "why": r["why"]} for t, r in refused.items()],
-            },
+            system=system,
+            task=rounds_task(
+                given,
+                name,
+                more,
+                written=out.model_dump(mode="json"),
+                not_following=[{"sentence": t, "why": r["why"]} for t, r in refused.items()],
+            ),
             schema=AbstractOut,
             check=problems,
         )

@@ -25,6 +25,7 @@ from logos_writing.feedback import Feedback
 from logos_writing.frame import BOUNDING
 from logos_writing.paper import (
     STILL_OPEN,
+    direction_problems,
     exploratory_keys,
     foreign_verdict_problems,
     own_words,
@@ -909,6 +910,24 @@ STANCE_WORDS = re.compile(
 )
 
 
+def source_named_problems(s, sources) -> list[str]:
+    """A comparison names its source by its first author, as the paper cites it: a result given
+    with no study named reads as this study's or as no one's (v144: CMP2 "The ROC-AUC values
+    were 0.836, 0.917 and 0.935, respectively", Feng's values with neither Feng nor the models
+    they belong to)."""
+    by_key = {x.key: x for x in sources}
+    out = []
+    for key in s.sources:
+        source = by_key.get(key)
+        family = source.authors[0].split(",")[0].strip() if source and source.authors else ""
+        if family and family.lower() not in plain(s.text).lower():
+            out.append(
+                f"it sets {key}'s result beside this study's without naming the study: name it by "
+                f"its first author (“{family} …”) and say what each of its values is of"
+            )
+    return out
+
+
 def comparison_statement_problems(
     s: StatementOut, given: dict[str, StatementOut], pairs: list[dict]
 ) -> list[str]:
@@ -1407,6 +1426,15 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 problems += [
                     f"{where}: {p}" for p in comparison_statement_problems(s, given, pairs)
                 ]
+                problems += [
+                    f"{where}: {p}"
+                    for p in source_named_problems(s, [*frame.sources, *frame.candidates])
+                ]
+            if s.status != "blocked":
+                # A direction said of a value whose interval includes 0 (v144: CMP3, CMP4 "GB-E
+                # had a higher estimated recall than LR-E", A3's interval spanning 0, reached the
+                # researcher's lock).
+                problems += [f"{where}: {p}" for p in direction_problems(s.text, evidence.ledger)]
             if s.type == "conclusion" and s.status != "blocked":
                 problems += [f"{where}: {p}" for p in open_in_conclusion_problems(s.text)]
             if s.type in ("conclusion", "implication") and s.status != "blocked":

@@ -1292,3 +1292,152 @@ def test_a_fault_the_rounds_left_is_mended_in_its_paragraph(monkeypatch):
     assert len(seen) == 1 and seen[0][0] == ids[0] and seen[0][2] == f"free-discussion-fix-{ids[0]}"
     assert new[0].sentences[0].text == "It suggests a gain." and new[1] is paragraphs[1]
     assert left == []
+
+
+def test_a_pointer_in_the_verdicts_own_clause_is_held_to_what_the_verdict_rests_on():
+    """v144 Conclusion: “… and H1 was {{H1.verdict}} (Supplementary Table S1)”, the table of
+    the runs; the comparison H1 rests on is in Table 2."""
+    from logos_writing.tokens import carried_pointer_problems
+
+    shown = {"tab:main": {"A1", "A1.ci"}, "Supplementary Table S1": {"t11", "t12"}}
+    text = "GB-ES1 had higher recall than GB-E, and H1 was {{H1.verdict}} (Supplementary Table S1)."
+    (found,) = carried_pointer_problems(text, [["A1", "A1.ci"]], shown)
+    assert found.startswith("Supplementary Table S1 is named")
+    fine = text.replace("Supplementary Table S1", "{{tab:main}}")
+    assert carried_pointer_problems(fine, [["A1", "A1.ci"]], shown) == []
+
+
+def test_the_verifier_reads_what_the_design_fixes_and_what_each_analysis_estimates():
+    """An outside review of v144: “optimizing recall alone may favor rankings with more
+    false-positive contacts” where the number flagged is fixed, and a spread of GB-ES1's recall
+    by course read as a spread of the gain."""
+    frame = _frame()
+    facts = verify.design_facts(frame)
+    assert "R:metrics" in facts and "R:estimands" in facts
+    assert "one model's value is not a difference between models" in facts["R:estimands"]
+    if "R:fixed" in facts:
+        assert "never trade off" in facts["R:fixed"]
+    shared = verify.record(free.Paper(title="", abstract="", keywords=[], sections=[]), frame)
+    assert {"R:metrics", "R:estimands"} <= set(shared)
+
+
+def test_a_comparison_with_a_study_on_the_same_dataset_must_say_the_agreement_is_not_independent():
+    """An outside review of v144: v142's paper said the agreement with a study of the same public
+    dataset is not independent evidence; v144's lost it when the debate did not raise it."""
+    from types import SimpleNamespace
+
+    from logos_writing.argument import Statement
+
+    frame = _frame()
+    key = frame.sources[0].key
+    frame.statements["CMP9"] = Statement(
+        statement_id="CMP9", type="comparison", status="established", sources=[key]
+    )
+    frame.synthesis = SimpleNamespace(
+        of_card=lambda card: [
+            SimpleNamespace(
+                comparable=True, attributes=[SimpleNamespace(attribute="dataset", same=True)]
+            )
+        ]
+    )
+    frame.sources[0] = frame.sources[0].model_copy(update={"card_id": "card-1"})
+    wanted = free.with_same_data(frame, ["F1", "CMP9"])
+    sid = f"ACK-{key}.same-data"
+    assert wanted == ["F1", "CMP9", sid]
+    assert "not independent evidence" in frame.statements[sid].text
+    assert free.with_same_data(frame, ["F1"]) == ["F1"]
+
+
+def test_a_revision_may_recite_a_bracket_and_print_the_values_a_finding_names():
+    """v144: 3 of the researcher's 7 findings were refused because the copy editor's form check
+    keeps a citation bracket whole and adds no mark; the finding asked for exactly that."""
+    from logos_writing.free import allowed_by, asked_marks
+
+    allow = frozenset({"@a2025", "@b2020", "@w2026"})
+    assert allowed_by("[@a2025; @b2020; @w2026] is missing: keep it exactly as written", allow)
+    assert allowed_by("[@w2026] is not in the facts: remove it", allow)
+    assert not allowed_by("[@other2019] is not in the facts: remove it", allow)
+    frame = _frame()
+    entry = frame.ledger["A1"]
+    shown = free.render_value(entry, None).lstrip("+−-")
+    assert "{{A1}}" in asked_marks(f"State the gain with its estimate ({shown}).", frame)
+    assert asked_marks("State the gain plainly.", frame) == []
+
+
+def test_a_comparison_names_its_source_and_says_no_direction_an_interval_does_not_show():
+    """v144: CMP2 gave Feng's values with no study named; CMP3 said GB-E had a higher recall
+    than LR-E though A3's interval includes zero."""
+    from types import SimpleNamespace
+
+    from logos_writing.paper import direction_problems
+    from logos_writing.steps.axis import source_named_problems
+
+    feng = SimpleNamespace(key="feng2026", authors=["Feng, Yanping"])
+    unnamed = SimpleNamespace(sources=["feng2026"], text="The ROC-AUC values were 0.836 and 0.917.")
+    assert source_named_problems(unnamed, [feng])
+    named = SimpleNamespace(
+        sources=["feng2026"], text="Feng (2026) reported ROC-AUC values of 0.836."
+    )
+    assert source_named_problems(named, [feng]) == []
+    frame = _frame()
+    open_ = next(
+        k.removesuffix(".ci")
+        for k, e in frame.ledger.items()
+        if k.endswith(".ci") and isinstance(e.value, tuple) and e.value[0] < 0 < e.value[1]
+    )
+    said = f"this study found GB-E had a higher recall than LR-E, a difference of {{{{{open_}}}}}."
+    assert direction_problems(said, frame.ledger)
+
+
+def test_the_abstract_says_how_many_were_analysed_and_the_title_what_the_comparison_adds():
+    """An outside review of v144: its abstract dropped the 3,630 records, and its title the
+    first-semester results that v142's named."""
+    from logos_writing.free import abstract_size_problems
+    from logos_writing.paper import primary_addition, title_factor_problems
+
+    frame = _frame()
+    key = next(k for k in frame.ledger if k.endswith(".analysed"))
+    assert abstract_size_problems("We analysed records of one polytechnic.", frame)
+    assert abstract_size_problems(f"We analysed {{{{{key}}}}} of one polytechnic.", frame) == []
+    added = primary_addition(frame)
+    assert added == "first-semester results"
+    assert title_factor_problems("Dropout Risk Prediction at 20% Contact Capacity", frame)
+    assert (
+        title_factor_problems("Dropout Risk with First-Semester Results at 20% Capacity", frame)
+        == []
+    )
+
+
+def test_a_result_planned_in_two_paragraphs_is_printed_by_the_first_and_named_by_the_other():
+    """v144: F1 and the check of it (N-A1-split) carried one value, so the Results plan printed
+    it in two paragraphs and was sent back seven times. Code leaves it to the first paragraph."""
+    from logos_writing.paper import (
+        ParagraphContract,
+        SentencePlan,
+        contract_said_once_problems,
+        print_once,
+    )
+
+    frame = _frame()
+    value = next(k for k, e in frame.ledger.items() if e.kind in ("estimate", "number"))
+    other = next(
+        k for k, e in frame.ledger.items() if e.kind in ("estimate", "number") and k != value
+    )
+    plan = [
+        ParagraphContract(
+            paragraph_id="results-1",
+            job="j",
+            moves=["m"],
+            sentences=[SentencePlan(role="evidence", statements=["F1"], keys=[value])],
+        ),
+        ParagraphContract(
+            paragraph_id="results-2",
+            job="j",
+            moves=["m"],
+            sentences=[SentencePlan(role="evidence", statements=["F1"], keys=[value, other])],
+        ),
+    ]
+    assert contract_said_once_problems("results", plan, frame)  # the fault the planner was told
+    print_once("results", plan, frame)
+    assert [s.keys for p in plan for s in p.sentences] == [[value], [other]]
+    assert contract_said_once_problems("results", plan, frame) == []

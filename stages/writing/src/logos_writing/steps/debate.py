@@ -8,6 +8,8 @@ struck. What two rounds leave undecided goes to the researcher."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable
 
 from logos_contract import InteractionMode
@@ -630,6 +632,24 @@ def run(ctx: RunContext) -> StepResult:
         ]
         context["prior_results"] = [a.as_json() for a in frame.atoms if a.key in keys and a.quoted]
     gaps: list[str] = []
+    # A claim argued on an earlier pass of this run, on the same record, with the same words and
+    # the same questions, keeps what was ruled then: a comment at the lock sends the argument
+    # back for the claims it names, not for all of them (v144: one comment argued every claim
+    # again, thirty minutes). The record is everything the critics read but the statements.
+    basis = basis_of(claims, context)
+    carried = carried_exchanges(ctx, basis)
+    for exchange_id, x in carried.items():
+        if exchange_id in exchanges:
+            exchanges[exchange_id] = x
+    open_ = [x for x in open_ if x.exchange_id not in carried]
+    if carried:
+        stage_event(
+            ctx,
+            "debate_carried",
+            {"claims": sorted({x.claim_id for x in carried.values()}), "exchanges": len(carried)},
+            summary=f"Kept the rulings of {len({x.claim_id for x in carried.values()})} claims "
+            "argued before on the same record and words",
+        )
     critics = [
         (critic, mine)
         for critic in ("method", "statistics", "scope", "sources")
@@ -821,12 +841,55 @@ def run(ctx: RunContext) -> StepResult:
                 "claims": rows,
                 "exchanges": [x.model_dump(mode="json") for x in exchanges.values()],
                 "refused_objections": refused,
+                "basis": basis,
             },
             RULINGS: {"claims": list(by_claim.values())},
             DECISIONS: {"decisions": decisions},
         },
         gaps=gaps,
     )
+
+
+#: What the critics read besides the statements: a change in it argues every claim again.
+NOT_RECORD = ("claims", "statements", "settled_by_record")
+
+
+def json_digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, default=str, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def basis_of(claims: list[Statement], context: dict) -> dict[str, str]:
+    """For each claim, the digest of what its argument rests on: its own words, its critical
+    questions and the record the critics read (``context`` without the statements)."""
+    record = json_digest({k: v for k, v in context.items() if k not in NOT_RECORD})
+    return {
+        c.statement_id: json_digest(
+            {
+                "claim": statements_brief({c.statement_id: c}),
+                "questions": [[q.cq_id, q.text, q.critic] for q in questions_of(c)],
+                "record": record,
+            }
+        )
+        for c in claims
+    }
+
+
+def carried_exchanges(ctx: RunContext, basis: dict[str, str]) -> dict[str, Exchange]:
+    """The exchanges of the claims this step argued before, in this run, on the same basis.
+    The step's output of the earlier pass stays in place when a later step sends the run back
+    (the engine archives a copy and drops only the step's logs), so it is read here; on the
+    first pass there is none, and every claim is argued."""
+    if not ctx.exists("debate", DEBATE):
+        return {}
+    before = ctx.read_json("debate", DEBATE)
+    same = {cid for cid, d in (before.get("basis") or {}).items() if basis.get(cid) == d}
+    return {
+        x.exchange_id: x
+        for x in (Exchange.model_validate(e) for e in before.get("exchanges") or [])
+        if x.claim_id in same and x.outcome != "undecided"
+    }
 
 
 def exchanges_of(ctx: RunContext) -> list[Exchange]:

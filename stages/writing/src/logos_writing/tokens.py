@@ -163,6 +163,48 @@ def render_value(entry: Entry, form: str | None) -> str:
     return _number(value, 3, signed=entry.kind == "estimate")
 
 
+#: A mark with a brace short on either side ("{{tab:main}", "{A1}}"), or a whole one.
+HALF_MARK = re.compile(r"(?<!\{)\{\{?\s*([A-Za-z0-9_.:\-]+)\s*\}?\}(?!\})")
+#: A decimal typed as a number, the form a ledger value prints in ("0.094", "-1.25").
+DECIMAL = re.compile(r"(?<![\w.{|])-?\d+\.\d+(?![\w.}%])")
+
+
+def mend_marks(text: str, ledger: dict[str, Entry], labels: Iterable[str]) -> str:
+    """The text with what code can mend in its marks mended, so the writer is not sent back for
+    it: a mark short of a brace around a key of this paper made whole; a figure or table label
+    typed as text put in its mark; a decimal typed as a number put in the mark of the one ledger
+    value that prints exactly so. Nothing is mended where the key or the value is not this
+    paper's, or where two ledger values print alike: those faults still go back to the writer."""
+    exhibits = {x for x in labels if x.startswith(("fig:", "tab:"))}
+    known = set(ledger) | exhibits
+
+    def whole(m: re.Match[str]) -> str:
+        return f"{{{{{m[1]}}}}}" if m[1] in known else m[0]
+
+    text = HALF_MARK.sub(whole, text)
+    for label in sorted(exhibits, key=len, reverse=True):
+        text = re.sub(rf"(?<![\w:\-{{]){re.escape(label)}(?![\w\-}}])", f"{{{{{label}}}}}", text)
+    prints: dict[str, list[str]] = {}
+    for key, entry in ledger.items():
+        if entry.kind != "word":
+            prints.setdefault(render_value(entry, None), []).append(key)
+
+    def own(m: re.Match[str]) -> str:
+        keys = prints.get(m[0], [])
+        return f"{{{{{keys[0]}}}}}" if len(keys) == 1 else m[0]
+
+    # A sentence that cites a study may give that study's own figure, which can print like one of
+    # this paper's values: its numbers stay for the check to judge.
+    if "[@" in text:
+        return text
+    # Only the text between marks: a mark's own key or format is never touched.
+    pieces, last = [], 0
+    for m in TOKEN.finditer(text):
+        pieces += [DECIMAL.sub(own, text[last : m.start()]), m[0]]
+        last = m.end()
+    return "".join([*pieces, DECIMAL.sub(own, text[last:])])
+
+
 def token_problems(
     text: str,
     ledger: dict[str, Entry],
@@ -503,7 +545,13 @@ def carried_pointer_problems(
         # The pointer's clause, from the semicolon before it to the one after it: a pointer may
         # stand before the values it shows ("gives {{fig:fig3}} {{A4-171.n}}").
         clause = text[:at].rsplit(";", 1)[-1] + text[at:].split(";", 1)[0]
-        if any(not x.startswith(("fig:", "tab:")) for x, _ in token_keys(clause)):
+        # A verdict is not a value an exhibit shows: a clause that prints only verdicts points
+        # for what the verdicts rest on (v144: "H1 was {{H1.verdict}} (Supplementary Table S1)",
+        # the table of the runs, where the comparison H1 rests on is in Table 2).
+        if any(
+            not x.startswith(("fig:", "tab:")) and not x.endswith(".verdict")
+            for x, _ in token_keys(clause)
+        ):
             continue  # it prints values: the rule above holds it
         problem = (
             f"{named} is named, but it shows none of the values of what the sentence says; "

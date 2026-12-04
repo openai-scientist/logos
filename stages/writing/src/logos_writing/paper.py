@@ -3139,6 +3139,9 @@ def contract_problems(
     the plan is held only to what the section must carry (statements, obligations, exhibits,
     keys and sources that exist), not to where a sentence or citation stands, which the
     writer's own checks hold the written text to."""
+    # Code leaves each result to the first paragraph that prints it before any rule reads the
+    # plan, so the plan the rules pass is the plan kept.
+    print_once(sec.section_id, c.paragraphs, frame)
     problems: list[str] = []
     seen: set[str] = set()
     carried: set[str] = set()
@@ -4328,6 +4331,38 @@ def section_length_problems(
 MODEL_TITLE = re.compile(r"\b(predict|forecast|classif|model|risk|score)\w*\b", re.I)
 
 
+def primary_addition(frame: Frame) -> str:
+    """What the primary comparison adds to its control, in the glossary's words: the target's
+    name past the control's ("gradient boosting on enrolment data and first-semester results"
+    beside "gradient boosting on enrolment data" adds "first-semester results"). Empty when the
+    two names do not nest."""
+    from logos_writing.steps.common import glossary
+
+    spec = frame.evidence.pkg.protocol.specification
+    first = next((a for a in spec.analyses if a.analysis_class == "confirmatory"), None)
+    m = re.match(r"\s*([\w-]+)\s+vs\.?\s+([\w-]+)", first.comparison or "") if first else None
+    if not m:
+        return ""
+    terms = glossary(frame.evidence.pkg)["terms"]
+    target, control = terms.get(m[1], ""), terms.get(m[2], "")
+    if not (target and control and target.startswith(control)):
+        return ""
+    words = target[len(control) :].strip(" ,.").split()
+    while words and words[0].lower() in style.FUNCTION_WORDS:
+        words.pop(0)
+    return " ".join(words)
+
+
+def title_factor_problems(title: str, frame: Frame) -> list[str]:
+    """A title names what the study's primary comparison adds, the thing studied (an outside
+    review of v144: its title kept the contact capacity and dropped the first-semester results
+    that v142's named)."""
+    added = primary_addition(frame)
+    if not added or style.stems(added) <= style.stems(title):
+        return []
+    return [f"title: name what the primary comparison adds, “{added}”"]
+
+
 def model_title_problems(title: str, frame: Frame) -> list[str]:
     """A predictive study's title says that a prediction model is studied: the first item of the
     reporting checklist for prediction models."""
@@ -4378,6 +4413,7 @@ def front_problems(front: Front, frame: Frame, *, final: bool = False) -> list[s
     problems += frame.text_problems("title", front.title)
     problems += [f"title: {p}" for p in style.title_problems(front.title, set(frame.abbreviations))]
     problems += model_title_problems(front.title, frame)
+    problems += title_factor_problems(front.title, frame)
     problems += [f"abstract: {p}" for p in style.abstract_problems(front.abstract)]
     problems += abstract_verdict_problems(front.abstract, frame)
     problems += abstract_opening_problems(front.abstract, frame)
@@ -4898,6 +4934,32 @@ def said_once_problems(
                     f"{first[key]}; state a verdict once in a section"
                 )
     return list(dict.fromkeys(out))
+
+
+def print_once(section_id: str, paragraphs: list[ParagraphContract], frame: Frame) -> None:
+    """The plan of a section with each result left to the first paragraph that prints it, in
+    place: a later paragraph's sentence keeps naming the result and stops printing it, which is
+    what ``contract_said_once_problems`` asks of the planner. A finding and the check of it
+    carry the same value (v144: F1 and N-A1-split in two paragraphs of the Results), so the
+    planner was sent back for it seven times. A section that only names results is left to
+    that rule."""
+    if section_id in NAMED_ONLY:
+        return
+    owner: dict[str, str] = {}
+    for p in paragraphs:
+        for plan in p.sentences:
+            kept = []
+            for key in plan.keys:
+                entry = frame.ledger.get(key)
+                base = re.sub(r"\.(ci|lo|hi)$", "", key)
+                if (
+                    entry is not None
+                    and entry.kind in VALUE_KINDS
+                    and owner.setdefault(base, p.paragraph_id) != p.paragraph_id
+                ):
+                    continue
+                kept.append(key)
+            plan.keys = kept
 
 
 def contract_said_once_problems(

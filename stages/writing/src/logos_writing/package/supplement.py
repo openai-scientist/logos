@@ -9,6 +9,7 @@ the ACM, 2021).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 from logos_contract.artifacts import ExperimentResultPackage
@@ -371,6 +372,40 @@ SUMMARY_COLUMNS = ["Study", "Population", "Validation", "Measure", "Reported", "
 SUMMARY_TITLE = "Prior studies at a glance"
 
 
+#: Which column of the prior studies at a glance says, in the review's words, what a column of
+#: the comparison quotes from the abstract.
+SUMMARY_FOR = {"Metric": "Measure", "Split": "Validation", "Population": "Population"}
+
+
+def quoted_from_summary(prior: list[list[str]], summary: list[list[str]]) -> list[list[str]]:
+    """The comparison's rows with each "n/r" filled where the review's words for that column
+    stand word for word in what the row already quotes from the study's abstract: the quote is
+    then the abstract's own words for it (an outside review of v144: Feng's metric given as n/r
+    beside a quoted result that reads "ROC-AUC values were 0.836 …", Praptomo's split beside
+    "a stratified 80:20 hold-out design")."""
+    by_study = {row[0]: row for row in summary[:-1]} if summary else {}
+    out = []
+    for row in prior:
+        said = by_study.get(row[0])
+        if said is None:
+            out.append(row)
+            continue
+        quoted = " ".join(c for c in row[1:] if c != "n/r")
+        new = list(row)
+        for column, source in SUMMARY_FOR.items():
+            j, k = PRIOR_COLUMNS.index(column), SUMMARY_COLUMNS.index(source)
+            if new[j] != "n/r" or k >= len(said):
+                continue
+            words = re.sub(r"\s*\([^)]*\)\s*$", "", said[k]).strip()
+            if not words or words == "n/r":
+                continue
+            m = re.search(re.escape(words), quoted, re.I)
+            if m:
+                new[j] = f"“{m[0]}”"
+        out.append(new)
+    return out
+
+
 def supplementary(
     evidence: Evidence,
     prior: list[list[str]] | None = None,
@@ -424,6 +459,7 @@ def supplementary(
             "",
         ]
     if prior and len(prior) > 1:
+        prior = quoted_from_summary(prior, summary or [])
         n += 1
         cell = lambda x: x.replace("|", "/")  # noqa: E731
         # A column no prior study's abstract states holds "n/r" in every row but this study's:

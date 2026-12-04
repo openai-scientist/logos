@@ -183,8 +183,16 @@ the two stand, follows only from the comparison premise (K:key). What a sentence
 cited sources share, or where they differ (their data, population, timing, inputs or measures),
 follows when each source's premise states that source's side; the sharing or the difference is
 then the sentence's reading of those premises, not a fact it adds. A sentence that limits a claim
-(where it holds, what it does not show) follows from that claim's bounds (B:id). If it does not
-follow, copy the words that do not follow.
+(where it holds, what it does not show) follows from that claim's bounds (B:id). A rule of the
+field said of this study (a trade-off between two measures, a spread across groups, what a
+measure favours) follows only where what the design fixes (R:fixed), what each metric is
+(R:metrics) and what each analysis estimates (R:estimands) allow it: a rule that needs a
+quantity the design holds fixed to vary does not follow, and a spread of one model's values is
+not a spread of a difference between models. A value is said as the thing its label names: a
+sentence that calls it another thing (missing for not done, a whole for a part) does not follow.
+A citation attaches what its sentence says to that source: a sentence that cites a source for
+this study's own result does not follow. If it does not follow, copy the words that do not
+follow.
 A sentence given with a "kind" is judged as that kind of sentence:
 - a limitation says what the record does not hold or what a claim does not show: it follows when
   a premise states that lack or bound (that the data have no such date, that a check was not
@@ -225,6 +233,11 @@ premise and the limitation's), rests on each of them: its relation is aggregate 
 sources set side by side; restate, for a claim said again within its limit); give one in premise
 and support_span, and each other one, with its own span, in "also"; it is supported when each
 premise states its own side.
+A rule of the field said of this study (a trade-off, a spread, what a measure favours) is
+supported only where what the design fixes (R:fixed), what each metric is (R:metrics) and what
+each analysis estimates (R:estimands) allow it; one that needs a fixed quantity to vary is
+contradicted. A value called another thing than its label names, or this study's own result
+given a citation of another source, is contradicted.
 A transition that claims nothing has no claims. A doubt raised only to be answered ("At first
 sight, it can seem that X, but Y") claims Y, not X. A sentence given with "answered_by" raises an
 objection the next sentence answers: its claim is the reader's doubt, labelled supported, with
@@ -302,12 +315,63 @@ def record(paper: Paper, frame: Frame, case: dict | None = None) -> dict[str, st
             f" {ASIDE_TABLE} lists the {len(frame.aside)} limitations weighed as changing no "
             "claim of the paper, each with why it changes none."
         )
+    out.update(design_facts(frame))
     # Why each chosen number is what it is, in the hypothesis stage's words.
     out.update({f"R:{k}": v for k, v in frame.evidence.rationales.items()})
     for j in frame.evidence.judgements:
         out[f"V:{j.hypothesis_id}"] = (
             f"{j.hypothesis_id} was {VERDICT_WORDS[j.verdict]}: {j.reason} "
             f"({j.hypothesis_id} states: {j.statement})"
+        )
+    return out
+
+
+def design_facts(frame: Frame) -> dict[str, str]:
+    """What the design holds, as the plan states it, for the sentences that reason from it: what
+    each metric is, what each analysis estimates and over what, and what a ceiling's basis fixes,
+    with what code derives from it. A rule of the field said of this study (a trade-off, a
+    spread) follows only where these allow it (an outside review of v144: "optimizing recall
+    alone may favor rankings with more false-positive contacts", where the number flagged is
+    fixed; a spread of one model's values read as a spread of a gain)."""
+    from logos_writing.evidence import ceiling_of_package
+
+    pkg = frame.evidence.pkg
+    spec = pkg.protocol.specification
+    out: dict[str, str] = {}
+    metrics = [
+        f"{m.name} is the {m.definition[0].lower()}{m.definition[1:]} (higher is "
+        f"{'better' if m.direction == 'higher' else 'worse'})"
+        for m in spec.metrics
+        if m.definition
+    ]
+    if metrics:
+        out["R:metrics"] = (
+            "What each metric is, as the plan defines it: " + "; ".join(metrics) + "."
+        )
+    estimands = [
+        f"{a.analysis_id} estimates {a.estimand.rstrip('.')}"
+        + (f" (compared: {a.comparison.rstrip('.')})" if a.comparison else "")
+        + (f", over each {a.unit_of_analysis}" if a.unit_of_analysis else "")
+        for a in spec.analyses
+        if a.estimand
+    ]
+    if estimands:
+        out["R:estimands"] = (
+            "What each analysis estimates, as the plan states it; a value is of its own "
+            "analysis's quantity, and one model's value is not a difference between models: "
+            + "; ".join(estimands)
+            + "."
+        )
+    ceiling = ceiling_of_package(pkg)
+    basis = (getattr(ceiling, "basis", None) or "").strip() if ceiling else ""
+    if ceiling is not None and basis:
+        metric = next((m.name for m in spec.metrics if m.metric_id == ceiling.metric_id), "")
+        out["R:fixed"] = (
+            f"What the design fixes: {basis.rstrip('.')}. The number flagged in a test set is "
+            f"therefore the same for every ranking of it: a ranking with a higher {metric} finds "
+            "more of the cases among those it flags, so it also flags fewer non-cases and a "
+            "larger share of the cases it flags are cases; between rankings of the same test "
+            "set the two never trade off (code derives this from the fixed number flagged)."
         )
     return out
 
@@ -1230,6 +1294,30 @@ def bounds(statements: list[str], frame: Frame) -> dict[str, str]:
     return out
 
 
+#: What two studies on the same data can and cannot be to each other (an outside review of v144:
+#: the caveat, said in v142's paper, was lost when the debate did not raise it).
+SAME_DATA = (
+    "The two rest on the same dataset, so their agreement is not independent evidence: it shows "
+    "the result holds across the two analyses, not across data."
+)
+
+
+def same_data_keys(frame: Frame) -> list[str]:
+    """The cited sources the synthesis plan finds on the same dataset as this study, with a result
+    set beside this study's: a comparison with one says its agreement is not independent."""
+    if frame.synthesis is None:
+        return []
+    out = []
+    for s in frame.sources:
+        if not s.card_id:
+            continue
+        for c in frame.synthesis.of_card(s.card_id):
+            if c.comparable and any(a.attribute == "dataset" and a.same for a in c.attributes):
+                out.append(s.key)
+                break
+    return out
+
+
 def comparisons(keys: list[str], frame: Frame) -> dict[str, str]:
     """How each cited source compares with this study, as the synthesis plan set it: the
     attributes the two share, those they differ in, those the source does not report, which way
@@ -1265,6 +1353,7 @@ def comparisons(keys: list[str], frame: Frame) -> dict[str, str]:
             lines.append(
                 f"For {c.hypothesis_id}: {'; '.join(x for x in parts if x)}; "
                 f"{RUNS[c.direction]}; {stance}{warrant}."
+                + (f" {SAME_DATA}" if "dataset" in same else "")
             )
         if lines:
             out[f"K:{key}"] = f"{key} compared with this study. " + " ".join(lines)
@@ -1316,8 +1405,10 @@ def _ask_batch(
             f"{name}-b",
             role=role,
             system=PASS_B,
+            # The record shared by every batch first: the provider reuses the repeated beginning.
             task={
                 "kind": "verify_claims",
+                "shared_record": shared,
                 "sentences": [
                     {
                         "sentence_id": i.sid,
@@ -1328,7 +1419,6 @@ def _ask_batch(
                     for i in items
                 ],
                 "premises": {i.sid: i.own for i in items},
-                "shared_record": shared,
             },
             schema=PassB,
             check=complete("sentences"),

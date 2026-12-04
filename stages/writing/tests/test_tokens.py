@@ -1,3 +1,4 @@
+import pytest
 from logos_contract.artifacts import ExperimentResultPackage
 
 from logos_writing.evidence import build_evidence
@@ -6,6 +7,7 @@ from logos_writing.paper import typed_numbers
 from logos_writing.tokens import (
     denominator_problems,
     exhibit_place_problems,
+    mend_marks,
     noun_repeat_problems,
     pointer_problems,
     render,
@@ -359,3 +361,38 @@ def test_a_fraction_of_one_right_before_of_and_a_noun_is_refused():
         f"within {{{{{room}}}}} of the highest value",
     ):
         assert fraction_of_problems(right, LEDGER) == [], right
+
+
+MEND_LEDGER_ROWS = {
+    "A1": ("A1", 0.523, "number", "error of the target model", "a1"),
+    "A2": ("A2", 0.611, "number", "error of the control", "a2"),
+    "B1": ("B1", 0.611, "number", "error of the control, second run", "b1"),
+}
+
+
+@pytest.mark.parametrize(
+    ("typed", "mended"),
+    [
+        # a mark short of a brace around this paper's key is made whole
+        ("as reported in ({{tab:main}).", "as reported in ({{tab:main}})."),
+        ("The error was {A1}}.", "The error was {{A1}}."),
+        # a figure or table label typed as text goes into its mark
+        ("Table tab:main lists the runs.", "Table {{tab:main}} lists the runs."),
+        # a decimal that prints exactly one ledger value goes into that value's mark
+        ("The error was 0.523 on the test rows.", "The error was {{A1}} on the test rows."),
+        # two ledger values print alike: the writer is asked, code does not guess
+        ("The control erred by 0.611.", "The control erred by 0.611."),
+        # a sentence that cites a study keeps its numbers for the check to judge
+        ("Feng [@feng2026] reported 0.523.", "Feng [@feng2026] reported 0.523."),
+        # a key or label this paper does not have is never made into a mark
+        ("as shown in {{tab:other}.", "as shown in {{tab:other}."),
+        ("an error of 0.42", "an error of 0.42"),
+        # whole marks, formats and math braces stay as written
+        ("{{A1}} and {{A2|pct}} with {x}.", "{{A1}} and {{A2|pct}} with {x}."),
+    ],
+)
+def test_mend_marks_mends_only_what_is_this_papers_and_unambiguous(typed, mended):
+    from logos_writing.evidence import Entry
+
+    ledger = {k: Entry(*v) for k, v in MEND_LEDGER_ROWS.items()}
+    assert mend_marks(typed, ledger, {"tab:main", "fig:one"}) == mended
