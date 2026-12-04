@@ -125,7 +125,10 @@ What you can do:
   mark that code fills. accept_claim proposes that the researcher accepts a final claim: they
   approve with one sentence of their own, and you never write it or accept for them.
 - ask_researcher puts a question of your own when a wrong guess would change the study.
-  project_brief, project_records and project_request reach the project's earlier work. note keeps
+  project_brief, project_records and project_request reach the project's earlier work; an
+  "open_question" entry of "research_ledger" whose subject starts with "project_request:" is a
+  request another stage raised to this one: act on it, or tell the researcher why you do not.
+  note keeps
   what you must not lose in a long session.
 
 In an explore round identify the result that matters to the research question and investigate why
