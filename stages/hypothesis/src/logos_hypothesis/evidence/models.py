@@ -39,6 +39,8 @@ class NotScreenedReason(StrEnum):
     round_cap = "round_cap"
     #: The run's token budget left no room for another batch, so screening stopped.
     budget = "budget"
+    #: The agent scoped screening to the records needed for its scientific question.
+    deferred = "deferred"
 
 
 class GapType(StrEnum):
@@ -164,9 +166,7 @@ class Peco(_Record):
 
 
 class StopRule(_Record):
-    """When a brief stops searching, written before the first round and frozen with the protocol:
-    another round runs while a testable cell of the evidence map holds fewer placed studies than
-    ``min_studies_per_cell``, up to ``max_rounds`` rounds."""
+    """Coverage references recorded in the locked protocol. The agent decides when to stop."""
 
     min_studies_per_cell: int = Field(ge=1)
     max_rounds: int = Field(ge=1)
@@ -178,8 +178,7 @@ class Lens(_Record):
     topical paper describes. It says which cell it serves and why."""
 
     string: str = Field(min_length=3)
-    #: ``exposure_key x outcome_key`` of the cell it serves; empty when it serves none in
-    #: particular.
+    #: A cell label when useful. Empty or a label outside the map is valid for a wider lens.
     cell: str = ""
     why: str = Field(min_length=1)
 
@@ -271,6 +270,7 @@ class ReviewMethod(_Record):
     #: Each source that failed for at least one query, with its last error.
     sources_failed: dict[str, str] = Field(default_factory=dict)
     not_done: list[str] = Field(default_factory=list)
+    coverage_gaps: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda x: not x)
 
 
 class Prisma(_Record):
@@ -425,6 +425,7 @@ class Card(_Record):
     scope: Literal["abstract", "full_text"] = "abstract"
     #: Why the agent read this record deeply (its kind and its reason); empty for an abstract card.
     deep_reason: str = Field("", exclude_if=lambda text: not text)
+    extraction_reason: str = Field("", exclude_if=lambda text: not text)
     population: Quoted = Field(default_factory=Quoted)
     setting: Quoted = Field(default_factory=Quoted)
     design: Quoted = Field(default_factory=Quoted)
@@ -547,6 +548,7 @@ class MapCell(_Record):
     #: Records those pages returned that have no screening (left out by the round cap or the token
     #: budget); None when the log or the build holds no record ids.
     unscreened: int | None = None
+    unextracted: int = Field(0, ge=0, exclude_if=lambda count: not count)
     gaps: list[GapType] = Field(default_factory=list)
     #: A ceiling the cell's evidence cannot rise above, set by code from the strongest design and
     #: the downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a

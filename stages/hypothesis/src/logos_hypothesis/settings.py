@@ -52,29 +52,21 @@ class HypothesisSettings(BaseModel):
     #: How deep the literature review goes. ``brief`` answers what the design needs of each pair
     #: of the question: search rounds whose strings also ask for the confounding, the mechanism
     #: and the size of the effect, one screener, then a brief whose claims each rest on a card.
-    #: ``systematic`` is the full rapid review: two screeners with their agreement, the stopping
-    #: rule over up to ``max_search_rounds`` rounds and no brief. Both appraise every card, since
+    #: ``systematic`` uses independent screening with agreement reporting and no brief.
+    #: Both appraise the cards that carry an effect, since
     #: the evidence map grades its cells from the appraisals, and both state in the PRISMA flow
     #: what they did not do.
     review_depth: Literal["brief", "systematic"] = "brief"
-    #: The search stops when its last round added fewer than this many eligible papers.
+    #: Legacy saturation setting, accepted for stored configurations.
     saturation_k: int = Field(2, ge=1)
-    #: The search does not stop before this many records are screened.
+    #: Legacy screening minimum, accepted for stored configurations.
     min_screened: int = Field(20, ge=0)
-    #: Most search rounds of one review; an unmet stopping rule after them is a gap. Two is the
-    #: default: the second round asks a failed source again or widens once. On live runs a third
-    #: round cost minutes and changed no hypothesis, and a review that did not reach saturation
-    #: says so. A study that needs a fuller review raises it.
+    #: Reference number of search rounds when planning a systematic review.
     max_search_rounds: int = Field(2, ge=1)
 
-    #: Most search rounds of a brief. The first round runs the strings of the protocol; a round
-    #: after it starts only while a cell of the evidence map holds fewer than
-    #: ``min_studies_per_cell`` studies, and refines the terms from what the last round found. One
-    #: makes a brief a single round.
+    #: Reference number of search rounds when planning a brief.
     brief_search_rounds: int = Field(3, ge=1)
-    #: The stop rule of a brief, written into its protocol before the first round: another round
-    #: runs while a testable cell of the map holds fewer placed studies than this. A study judged
-    #: to measure another construct is related, not placed, and does not count.
+    #: Coverage reference for naming thin cells. The agent decides whether to search further.
     min_studies_per_cell: int = Field(3, ge=1)
     #: How many times a query that a source refused by a rate limit (or that was not sent because
     #: the source's breaker was open) is asked again, in a later round, before the failure stays a
@@ -84,7 +76,7 @@ class HypothesisSettings(BaseModel):
     source_retry_wait_seconds: float = Field(60.0, ge=0)
 
     def search_rounds(self) -> int:
-        """The rounds the review may run: ``brief_search_rounds`` for a brief."""
+        """The reference number of rounds for the selected review depth."""
         return self.brief_search_rounds if self.review_depth == "brief" else self.max_search_rounds
 
     #: A review with at most this many records has every record screened by two screeners; a

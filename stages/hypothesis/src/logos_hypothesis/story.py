@@ -34,6 +34,7 @@ _GAP_LIMITS = {
 _NOT_SCREENED = {
     NotScreenedReason.round_cap: "the round cap",
     NotScreenedReason.budget: "the token budget",
+    NotScreenedReason.deferred: "the chosen screening scope",
 }
 #: Why a card was read from its abstract although reading full text was on, in the words of the
 #: limit (the reasons of ``evidence.cards``).

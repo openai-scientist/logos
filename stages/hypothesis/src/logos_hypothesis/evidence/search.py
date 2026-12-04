@@ -378,7 +378,7 @@ def _prisma_from(ws: Workspace) -> Prisma:
     )
 
 
-def check_search_log(ws: Workspace) -> CheckResult:
+def check_search_log(ws: Workspace, *, require_retry: bool = True) -> CheckResult:
     if not ws.get("search_log"):
         return CheckResult(False, "no search round has run yet")
     problems = check_prisma(_prisma_from(ws), len(ws.get("records") or []))
@@ -392,122 +392,15 @@ def check_search_log(ws: Workspace) -> CheckResult:
             for source, queries in sorted(failed.items())
         )
         return CheckResult(
-            False,
-            f"a source did not answer ({named}), so its zero hits are not a finding; send the "
-            "queries again with review_round, or call cannot_repair to keep the failure as a gap "
-            "of the review",
+            not require_retry,
+            f"a source did not answer ({named}). Retry with review_round if the missing source "
+            "could affect a hypothesis. The unanswered queries are recorded as a limit.",
         )
     return CheckResult(True)
 
 
-def search_limit(ws: Workspace, max_rounds: int | None) -> str:
-    """The limit that keeps any further search round from running, in plain words; empty while a
-    round can still run. The search stops after ``max_rounds`` rounds; the run's token budget is
-    the only other ceiling and ends the stage itself."""
-    rounds_run = max((entry["round"] for entry in ws.get("search_log") or []), default=0)
-    if max_rounds is not None and rounds_run >= max_rounds:
-        return f"the search ran its limit of {max_rounds} rounds"
-    return ""
-
-
-def check_stopping(
-    ws: Workspace,
-    k: int,
-    min_screened: int = 0,
-    max_rounds: int | None = None,
-) -> CheckResult:
-    """Green when at least ``min_screened`` records are screened, at least two rounds were
-    answered, and the last answered round added fewer than ``k`` records that were screened in.
-    A round in which no source answered does not count: it found nothing, and its empty result
-    is not a sign that the search is complete. After ``max_rounds`` rounds no round can run, and an
-    unmet rule says so: it is a gap of the review."""
-    log = ws.get("search_log") or []
-    if not log:
-        return CheckResult(False, "no search round has run yet")
-    rounds_run = max(entry["round"] for entry in log)
-    reached = search_limit(ws, max_rounds)
-    capped = bool(reached)
-    limit = f"; {reached}" if reached else ""
-    answered = sorted({entry["round"] for entry in log if not entry.get("error")})
-    if not answered:
-        return CheckResult(
-            False,
-            "no source answered in any round, so the search found nothing yet"
-            + (limit if capped else "; call review_round with a string that has not run"),
-        )
-    last = answered[-1]
-    screened = {s["record_id"]: s["include"] for s in ws.get("screening") or []}
-    # The rule reads the screened records: one code left out of the screening (beyond the round
-    # cap, or after the budget stop) is a gap of the review, not a record still to screen.
-    left_out = {n["record_id"] for n in ws.get("not_screened") or []}
-    added = [
-        r["record_id"]
-        for r in ws.get("records") or []
-        if r["found_in_round"] == last and r["record_id"] not in left_out
-    ]
-    if any(record_id not in screened for record_id in added):
-        return CheckResult(
-            False,
-            f"the records of round {last} are not screened; call review_round with no queries",
-        )
-    if not any(screened.values()):
-        return CheckResult(
-            False,
-            "no record is eligible yet, so the search has not found the evidence; amend the "
-            "protocol (more terms for the concepts, or broader criteria), lock it, then call "
-            "review_round",
-        )
-    read = sum(1 for s in ws.get("screening") or [] if not s.get("title_only"))
-    if read < min_screened:
-        return CheckResult(
-            False,
-            f"{read} records are screened and the review needs at least {min_screened}; a record "
-            "read on its title alone does not count"
-            + (
-                limit
-                if capped
-                else "; amend the protocol with new terms for a concept or new sources, lock it, "
-                "then call review_round"
-            ),
-        )
-    if len(answered) < 2:
-        return CheckResult(
-            False,
-            "only one round was answered, and one search cannot show that nothing is missed"
-            + (
-                limit
-                if capped
-                else "; a second round needs a search string that has not run: amend the "
-                "protocol with a new term for a concept, lock it, then call review_round with "
-                "the new strings"
-            ),
-        )
-    eligible = sum(1 for record_id in added if screened[record_id])
-    if eligible < k:
-        return CheckResult(True)
-    if capped:
-        return CheckResult(
-            False,
-            f"the search is not saturated: the last round added {eligible} eligible papers{limit}",
-        )
-    left = (
-        f" ({max_rounds - rounds_run} of {max_rounds} rounds left)"
-        if max_rounds is not None
-        else ""
-    )
-    return CheckResult(
-        False,
-        f"the last round added {eligible} eligible papers and the round limit is not reached"
-        f"{left}; a round needs a search string that has not run: amend the protocol with a new "
-        "term for a concept, lock it, then call review_round with the new strings",
-    )
-
-
 def check_one_round(ws: Workspace) -> CheckResult:
-    """The search of a brief: a round that a source answered, with its records screened or counted
-    as not screened. Whether another round runs is the protocol's stop rule, read from the map
-    (``check_cell_support``). A brief does not search for saturation; the published method says
-    so."""
+    """Whether any source answered and each record was screened or counted as unscreened."""
     log = ws.get("search_log") or []
     if not log:
         return CheckResult(False, "no search round has run yet")
@@ -739,19 +632,6 @@ def _run_search(
                 "that repeats strings finds nothing new. Write a protocol version with a new term "
                 "for a concept of the evidence map, lock it, then search with it"
             }
-        limits = ws.get("limits") or {}
-        cap = limits.get("max_search_rounds", ctx.settings.search_rounds())
-        # A brief asks a source again once for the queries it failed for a reason asking again
-        # can mend: that round finds no new string, it fills the hole of the first.
-        mendable = retryable(log, retries)
-        retry = limits.get("review_depth", ctx.settings.review_depth) == "brief" and all(
-            q in mendable.get(s, []) for q, named in asked.items() for s in named
-        )
-        if round_number > cap + (1 if retry else 0):
-            return {
-                "error": f"the search has run its limit of {cap} rounds; code records the "
-                "stopping item as a gap of the review, so go on with the records you have"
-            }
         sources = sorted({s for named in asked.values() for s in named})
 
         def searching() -> None:
@@ -890,8 +770,8 @@ def _chase_citations(
             "new_records": len(added),
             "provider_errors": report.errors,
             **({"skipped": skipped} if skipped else {}),
-            "next": "call review_round with no queries: it screens the new records, so each is "
-            "kept for a cell or a stated purpose, or left out",
+            "next": "use review_round to screen the citation records that could inform a "
+            "hypothesis. Each is kept for a cell or a stated purpose, or left out",
         }
 
     return run

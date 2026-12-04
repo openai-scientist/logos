@@ -190,6 +190,23 @@ def _literature_candidates(ws: Workspace) -> list[dict[str, Any]]:
                 ),
             }
         )
+    shown = {c["card_id"] for candidate in found for c in candidate["cards"]}
+    titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+    for card_id, card in cards.items():
+        if card_id in shown or not (purpose := card.get("extraction_reason")):
+            continue
+        found.append(
+            {
+                "id": f"literature:{card_id}",
+                "kind": "literature",
+                "label": titles.get(card["record_id"], card_id),
+                "reading_purpose": purpose,
+                "direct_studies": 0,
+                "indirect_studies": 0,
+                "related_studies": 0,
+                "cards": [_card_line(card, appraised.get(card_id) or {}, False)],
+            }
+        )
     return found
 
 
@@ -310,8 +327,11 @@ def _link_problem(c: dict[str, Any], d: Disposition, held: dict[str, dict[str, A
                 f"{h['id']} does not carry the scan trace of rank {c['rank']}: propose it with "
                 "scan_rank"
             )
-    if c["kind"] == "literature" and (h["exposure"], h["outcome"]) != (c["exposure"], c["outcome"]):
-        return f"{h['id']} does not sit on the cell {c['exposure']} x {c['outcome']}"
+    if c["kind"] == "literature":
+        cited = {i for step in h["evidence_trail"] for i in step.get("card_ids") or []}
+        same_pair = (h["exposure"], h["outcome"]) == (c.get("exposure"), c.get("outcome"))
+        if not same_pair and cited.isdisjoint(card["card_id"] for card in c["cards"]):
+            return f"{h['id']} has a different pair and cites no card from {c['id']}"
     if c["kind"] == "rival":
         original = held.get(c["of"])
         if original is not None and (

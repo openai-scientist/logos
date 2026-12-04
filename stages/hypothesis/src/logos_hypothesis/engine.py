@@ -20,11 +20,8 @@ no judgment is left (the student's own claim, a set no larger than the least a s
 
 The setting ``review_depth`` picks the review: a ``brief`` (the default) runs search rounds with
 English strings aimed at the confounding, mechanism and size of each pair, one screener, and then
-the brief of ``evidence/brief.py``; once the map exists it goes on to another round, refining the
-terms, while a cell holds fewer than ``min_studies_per_cell`` studies (the stop rule its protocol
-states) and fewer than ``brief_search_rounds`` rounds ran. A
-``systematic`` review runs two screeners and the stopping rule over more rounds, and writes no
-brief.
+the brief of ``evidence/brief.py``. A ``systematic`` review uses independent screening and writes
+no brief. In either depth, the agent chooses whether another round would advance the hypotheses.
 """
 
 from __future__ import annotations
@@ -32,6 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET
@@ -91,7 +89,12 @@ from logos_hypothesis.evidence.protocol import (
     protocol_draft,
     protocol_tools,
 )
-from logos_hypothesis.evidence.review_round import REVIEW_ROUND, review_limit_gaps, review_tools
+from logos_hypothesis.evidence.review_round import (
+    REVIEW_ROUND,
+    review_limit_gaps,
+    review_tools,
+    unextracted_gaps,
+)
 from logos_hypothesis.evidence.screening import (
     SCREEN_PROGRESS,
     check_screening,
@@ -102,8 +105,6 @@ from logos_hypothesis.evidence.search import (
     chase_tools,
     check_one_round,
     check_search_log,
-    check_stopping,
-    search_limit,
 )
 from logos_hypothesis.evidence.synthesis import SYNTHESISE, synthesis_gaps, synthesis_tools
 from logos_hypothesis.exploration import exploration_scan, scan_gaps
@@ -196,13 +197,14 @@ You turn the researcher's question and the evidence into hypotheses worth testin
 work yourself with your tools: write and lock the review protocol, run the rounds of the review,
 build the evidence map, write the brief, propose the gaps to work on, propose the hypotheses with
 their rivals and select the set. Each step reads what the one before it wrote. A round is one
-call, review_round: code sends the queries, screens, fills the evidence cards and appraises, and
-reports counts and what the stopping rule says. You choose the queries of each round, from the
+call, review_round: code sends the queries, screens, extracts the cards you request and appraises,
+and reports counts and gaps. Use extract or deep with a scientific reason for each selected
+record. You choose the queries of each round, from the
 protocol's terms (a new term is an amendment), and when to stop. Code checks the work and says in
 contract_status what it still lacks; your tools say why they refuse: fix that reason. When no tool
-of yours can repair an item, call cannot_repair with the reason; the researcher sees it. When few
-results come back, change the terms by concept before you stop: a synonym, the mechanism, an
-indirect relation, a neighbouring field. A review that stays thin after that is a stated limit. In
+of yours can repair an item, call cannot_repair with the reason; the researcher sees it. A thin
+cell can suggest a synonym, a mechanism, or an indirect relation worth searching. You may carry
+the gap forward when another search or reading is unlikely to change the hypotheses. In
 a task for an outcome, name the item.
 
 The review serves understanding, not a count of papers. Write the terms of each concept from the
@@ -219,7 +221,9 @@ or a process) is searched by the mechanism that produces it and the bias that fo
 lenses in the protocol, not by the column's name. chase_citations follows the references or the
 citing papers of included records when you judge a thin cell may open that way; it is yours to
 use or leave. Each round's cell_yield says what it added to each cell: read it to judge whether
-another round would add to what you would propose.
+more screening or reading could change a candidate's direction, mechanism, rival, or strength.
+Use a focused screen when source records can address that question. Carry the rest forward as a
+review limit. Take the evidence you use into the hypothesis and explain what its cards changed.
 check_prior_art helps when the pair may already be tested by a paper: use it before you propose
 a claim as new. judge_prior_support helps once cards exist for a pair: it says how far they
 back the claim, so call it before you rely on them. add_rival is for an explanation of a claim
@@ -233,11 +237,10 @@ with the task: edit it, write it and lock it. The project brief may list next re
 last run: those are proposals, and the question is the object "question", never a proposal.
 
 What you must keep:
-- Every number comes from a tool; you write none. Code computes the size of an effect, the counts
-  and the map. A hypothesis on a gap that holds cards rests on cards whose effect is about its
-  own exposure and outcome columns; on a gap that holds none it rests on the question or on a
-  mechanism, as the object "candidate_pool" lists for that gap. Its population is the people the
-  question's map names, never a wider group silently.
+- Every number comes from a tool; you write none. Code computes effect sizes, counts and the map.
+  Use results on the exposure and outcome for a direct prior. A card from another cell or off
+  the map can inform a mechanism, a rival or a method. State how it bears on the hypothesis
+  and the limits of transfer. Its population is the people the question's map names.
 - The literature is searched in English whatever language the run speaks. A rapid review draws on
   indirect evidence (the same mechanism, a neighbouring exposure or population, labelled
   indirect): the population criterion of the protocol admits the target population and
@@ -364,53 +367,24 @@ def _seed_earlier_orders(ctx: RunContext, ws: Workspace, snapshot: DatasetSnapsh
         )
 
 
-#: The end of the reason of a stopping rule that a stage limit left unmet.
-STOPPING_GAP = "no round can run, so the rule stays a gap of the review"
-
-
-def _brief_stopping(ws: Workspace) -> CheckResult:
-    """A brief stops when its round is screened and every cell of the map holds the studies the
-    protocol's stop rule asks for, or a limit keeps another round from running."""
-    result = check_one_round(ws)
-    return result if not result.ok else check_cell_support(ws)
-
-
 def _stopping(ws: Workspace) -> CheckResult:
-    """The stopping rule. Once a limit keeps every further round from running, an unmet rule is
-    not applicable: no repair can meet it, so it opens no repair task (one would only rewrite the
-    protocol and screen again what no round can add to), and ``_stopping_gaps`` records it."""
-    limits: dict[str, Any] = ws.get("limits") or {}
-    defaults = HypothesisSettings()
-    result = (
-        _brief_stopping(ws)
-        if brief.depth(ws) == "brief"
-        else check_stopping(
-            ws,
-            limits.get("saturation_k", defaults.saturation_k),
-            limits.get("min_screened", defaults.min_screened),
-            limits.get("max_search_rounds", defaults.max_search_rounds),
-        )
+    """Record the scientific gaps indicated by the search and the evidence map."""
+    search = check_one_round(ws)
+    cells = check_cell_support(ws)
+    return CheckResult(
+        search.ok and cells.ok, "; ".join(r.reason for r in (search, cells) if not r.ok)
     )
-    reached = _stopping_limit(ws)
-    if result.ok or not reached or result.not_applicable:
-        return result
-    named = result.reason if reached in result.reason else f"{result.reason}; {reached}"
-    return CheckResult(False, f"{named}; {STOPPING_GAP}", not_applicable=True)
 
 
 def _stopping_gaps(ws: Workspace) -> list[str]:
-    """The stopping rule a limit left unmet, as a gap of the stage."""
+    """The measured gaps stay visible regardless of the agent's decision to continue."""
     result = _stopping(ws)
-    return [f"stopping: {result.reason}"] if result.not_applicable else []
+    return [f"Literature coverage: {result.reason}"] if not result.ok else []
 
 
-def _stopping_limit(ws: Workspace) -> str:
-    limits: dict[str, Any] = ws.get("limits") or {}
-    defaults = HypothesisSettings()
-    return search_limit(
-        ws,
-        limits.get("max_search_rounds", defaults.max_search_rounds),
-    )
+def _coverage_recorded(ws: Workspace) -> CheckResult:
+    """This item reports coverage. A scientific gap does not open a repair task."""
+    return CheckResult(True, _stopping(ws).reason)
 
 
 def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
@@ -520,11 +494,8 @@ def _claims_task(ws: Workspace) -> str:
 
 
 def _review_task(ws: Workspace) -> str:
-    """The objective of the literature review once it holds something to judge (the evidence map
-    is built from cards), when the setting asks for it: grounds for the hypotheses, which the
-    agent judges enough, so a row still open then is a stated limit. Before the first map, and
-    when the setting is off, no text: the task is the list of items, which build the review."""
-    if not (ws.get("limits") or {}).get("outcome_tasks") or ws.get("evidence_map") is None:
+    """After the first search, let the agent judge which evidence would change its hypotheses."""
+    if not (ws.get("limits") or {}).get("outcome_tasks") or not ws.get("search_log"):
         return ""
     return (
         "Gather the grounds the hypotheses need: the literature serves them and is not a goal of "
@@ -547,7 +518,7 @@ def _review_task(ws: Workspace) -> str:
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
-        "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
+        "a locked protocol, documented search coverage, screened records, appraised cards, "
         "the evidence map and, in a brief, what the field says of each pair",
         task=_review_task,
         withheld=("propose_hypothesis", "select_set"),
@@ -582,16 +553,15 @@ CONTRACT = [
     ContractItem(
         "search_log",
         "search_log",
-        check_search_log,
+        partial(check_search_log, require_retry=False),
         label="the record of the searches",
         outcome=REVIEW,
     ),
     ContractItem(
         "stopping",
         "search_log",
-        _stopping,
-        label="the check that the search found enough",
-        limit_reached=_stopping_limit,
+        _coverage_recorded,
+        label="the account of search coverage and gaps",
         outcome=REVIEW,
     ),
     ContractItem(
@@ -703,6 +673,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
     return [
         *_stopping_gaps(ws),
         *review_limit_gaps(ws),
+        *unextracted_gaps(ws),
         *not_screened_gaps(ws),
         *brief.brief_gaps(ws),
         *synthesis_gaps(ws),
@@ -746,7 +717,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         ],
         tools=[
             *protocol_tools(),
-            *review_tools(literature, _stopping, _stopping_limit),
+            *review_tools(literature, _stopping),
             *chase_tools(literature, REVIEW_ROUND),
             *map_tools(),
             *brief.brief_tools(),
@@ -880,5 +851,6 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
     return replace(
         spec,
         steps=[_closes_search(step, kit, step is spec.steps[-1]) for step in spec.steps],
+        reuses_prior_run=True,
         optional_integrations=["semantic_scholar", "openalex", "typesafe"],
     )

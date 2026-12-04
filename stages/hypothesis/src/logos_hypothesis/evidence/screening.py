@@ -102,6 +102,10 @@ LIMIT_TEMPLATES: dict[str, tuple[str, str]] = {
         "{n} records were not screened (token budget)",
         "{n} tài liệu chưa được sàng lọc (hết ngân sách token)",
     ),
+    "unscreened_deferred": (
+        "{n} records were left outside the screening scope and remain available",
+        "{n} tài liệu nằm ngoài phạm vi sàng lọc đã chọn và vẫn có thể được xem xét",
+    ),
     "one_screener": (
         "one screener, no agreement check",
         "một người sàng lọc, không kiểm tra đồng thuận",
@@ -122,6 +126,7 @@ def unscreened_lines(reasons: list[NotScreenedReason]) -> list[str]:
         for key, reason in (
             ("unscreened_round_cap", NotScreenedReason.round_cap),
             ("unscreened_budget", NotScreenedReason.budget),
+            ("unscreened_deferred", NotScreenedReason.deferred),
         )
         if (count := reasons.count(reason))
     ]
@@ -130,9 +135,9 @@ def unscreened_lines(reasons: list[NotScreenedReason]) -> list[str]:
 def backlog_hint(left_over: int, cap: int) -> str:
     """What the review round tells the agent when the round cap left records unscreened."""
     return (
-        f"{left_over} records are left over by the round cap of {cap}. Call review_round with "
-        "backlog true to screen up to one more cap of them, and again while some remain and the "
-        "review can still use them; those left at the end are published as a limit of the review."
+        f"{left_over} records remain unscreened after a batch of up to {cap}. If more screening "
+        "could change a hypothesis or how to test it, review_round with backlog true is available. "
+        "The rest are recorded as a limit of the review."
     )
 
 
@@ -146,7 +151,8 @@ _RULES = (
     "only when its findings cannot bear on the question. stratum_comment, when shown, says where "
     "the researcher's own table sits; it is a comment and never a reason to exclude, and where an "
     "inclusion criterion also names that place or course, apply the criterion to the kind of "
-    "person alone. Say what each included paper is for. cells holds the ids of the task's cells "
+    "person alone. For each included paper, explain its relevance in purpose. cells holds the ids "
+    "of the task's cells "
     "whose exposure and outcome the paper reports on, directly or through a neighbouring measure "
     "or population (the appraisal labels that indirect). A paper that bears on no cell is "
     "still included when it can open something the question needs: how an exposure acts "
@@ -250,10 +256,10 @@ def _problems(answer: _Answer, expected: list[str], cells: list[str]) -> list[st
                 f"record {d.record_id}: cells {outside} are not cells of the task "
                 f"({'; '.join(cells)})"
             )
-        if d.include and not d.cells and not (d.purpose or "").strip():
+        if d.include and not (d.purpose or "").strip():
             problems.append(
-                f"record {d.record_id} is included, so it needs a cell it bears on or, with no "
-                "cell, a purpose that says what it can open"
+                f"record {d.record_id} is included, so explain why it bears on the named cells "
+                "or what mechanism, rival, method or hypothesis it could open"
             )
         if not d.include and (d.cells or d.purpose):
             problems.append(f"record {d.record_id} is excluded, so its cells and purpose are empty")
@@ -454,7 +460,11 @@ def round_room(
 
 
 async def _screen(
-    ctx: Any, args: ScreenArgs, literature: Callable[[Any], LiteraturePort]
+    ctx: Any,
+    args: ScreenArgs,
+    literature: Callable[[Any], LiteraturePort],
+    *,
+    selected: list[str] | None = None,
 ) -> dict[str, Any]:
     ws = current_workspace()
     raw = ws.get("protocol")
@@ -468,6 +478,7 @@ async def _screen(
     # A record screened against a version with other eligibility criteria is screened again.
     valid = valid_versions(ws, protocol)
     done = {s.record_id for s in screened if s.protocol_version in valid}
+    ever = {s.record_id for s in screened}
     known = {r.record_id for r in records}
     left_out = _left_out(ws)
     cap = ctx.settings.max_screened_per_round
@@ -475,7 +486,27 @@ async def _screen(
     rooms = round_room(records, screened, set(left_out), ws.get("search_ranks") or {}, cap)
     round_of = {r.record_id: r.found_in_round for r in records}
 
-    if args.record_ids:
+    if selected is not None:
+        wanted = set(selected)
+        if unknown := sorted(wanted - known):
+            return {"error": f"Unknown record id(s): {', '.join(unknown)}."}
+        todo = [r for r in records if r.record_id in wanted and r.record_id not in done]
+        reopening = {r.record_id for r in todo} & left_out.keys()
+        if reopening:
+            ws.put(
+                "not_screened",
+                [row for row in ws.get("not_screened") or [] if row["record_id"] not in reopening],
+                Actor.code,
+            )
+        _leave_out(
+            ws,
+            sorted(known - ever - left_out.keys() - wanted),
+            NotScreenedReason.deferred,
+        )
+        if not todo:
+            ws.put("prisma", _flow(ws), Actor.code)
+            return {"screened": 0, "included": 0}
+    elif args.record_ids:
         unknown = [i for i in args.record_ids if i not in known]
         if unknown:
             return {"error": f"Unknown record id(s): {', '.join(unknown)}."}
@@ -488,7 +519,6 @@ async def _screen(
                 "error": f"Record(s) left out of the screening by code: {', '.join(out)}. They "
                 "are counted as not screened, a gap of the review."
             }
-        ever = {s.record_id for s in screened}
         for number, (room, _) in rooms.items():
             fresh = [i for i in dict.fromkeys(args.record_ids) if round_of[i] == number]
             fresh = [i for i in fresh if i not in ever]
@@ -517,7 +547,6 @@ async def _screen(
         _leave_out(ws, beyond, NotScreenedReason.round_cap)
         # A record screened against older criteria is screened again; it already holds a place
         # under its round's cap.
-        ever = {s.record_id for s in screened}
         stale = [r for r in records if r.record_id in ever and r.record_id not in done]
         order = [i for _, (room, _) in sorted(rooms.items()) for i in room]
         by_id = {r.record_id: r for r in records}
@@ -710,18 +739,23 @@ async def _screen(
     if retracted:
         store(retracted)
 
-    # Batches run at once up to the concurrency of the settings. A batch starts only while the
-    # stage has spent at most the search's share of its tokens, so a large round cannot use the
-    # tokens the cards, the map and the hypotheses need.
+    # Report the peak alongside the current count. Completion events occur just after a slot
+    # frees, so the current count alone understates batch concurrency.
     gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
     failures: list[str] = []
     over_budget = False
     running = 0
+    peak_running = 0
 
     def progress() -> None:
         ctx.emit(
             SCREEN_PROGRESS,
-            {"done": len(added), "total": len(todo), "running": running},
+            {
+                "done": len(added),
+                "total": len(todo),
+                "running": running,
+                "peak_running": peak_running,
+            },
             summary=narrate(
                 ctx,
                 SCREEN_PROGRESS,
@@ -732,7 +766,7 @@ async def _screen(
         )
 
     async def worker(stem: str, n: int, batch: list[Record]) -> None:
-        nonlocal over_budget, running
+        nonlocal over_budget, running, peak_running
         async with gate:
             if over_budget:
                 return
@@ -740,6 +774,7 @@ async def _screen(
                 over_budget = True
                 return
             running += 1
+            peak_running = max(peak_running, running)
             try:
                 failure = await screen_batch(stem, n, batch)
             finally:
@@ -955,12 +990,17 @@ def agreement_restrictions(ws: Workspace) -> list[str]:
 def not_screened_gaps(ws: Workspace) -> list[str]:
     """The records code left out of the screening, as a gap of the review in words written by
     code; empty when every record found was screened."""
-    reasons = list(_left_out(ws).values())
-    if not reasons:
-        return []
+    left = _left_out(ws)
+    reasons = list(left.values())
+    screened = {s["record_id"] for s in ws.get("screening") or []}
+    pending = sum(
+        r["record_id"] not in screened and r["record_id"] not in left
+        for r in ws.get("records") or []
+    )
     cap = ws.get("max_screened_per_round")
     over_cap = reasons.count(NotScreenedReason.round_cap)
     over_budget = reasons.count(NotScreenedReason.budget)
+    deferred = reasons.count(NotScreenedReason.deferred)
     parts = []
     if over_cap:
         parts.append(
@@ -972,9 +1012,15 @@ def not_screened_gaps(ws: Workspace) -> list[str]:
             f"{over_budget} because the run's token budget left no room for more, so screening "
             "stopped and kept what it had screened"
         )
+    if deferred:
+        parts.append(f"{deferred} outside the scope of the screening the agent chose")
+    if pending:
+        parts.append(f"{pending} found but still unscreened")
     total = len(ws.get("records") or [])
+    if not parts:
+        return []
     return [
-        f"Not screened: {len(reasons)} of the {total} unique records found were never screened, "
+        f"Not screened: {len(reasons) + pending} of the {total} unique records found, "
         + " and ".join(parts)
-        + "; the stopping rule and the evidence map read only the screened records."
+        + "; these records did not contribute evidence to the map."
     ]
