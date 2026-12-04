@@ -342,8 +342,7 @@ def check_brief(ws: Workspace) -> CheckResult:
     if not ws.get("cards"):
         return CheckResult(
             True,
-            "no study was included, so no claim can rest on a card",
-            not_applicable=True,
+            "the review has no evidence cards for the brief",
             empty="0 cards: no direction, effect range or third variable was briefed",
         )
     held = {(e["exposure"], e["outcome"]): e for e in ws.get(OBJECT) or []}
@@ -378,8 +377,8 @@ def brief_gaps(ws: Workspace) -> list[str]:
         return []
     if not ws.get("cards"):
         return [
-            "brief: no study was included, so the field gives no common cause, mediator, "
-            "collider, direction or size for any pair"
+            "brief: no evidence card was available to assess third-variable roles, direction "
+            "or size for any pair"
         ]
     found: list[str] = []
     for e in ws.get(OBJECT) or []:
