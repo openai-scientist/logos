@@ -403,9 +403,11 @@ async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
     )
     if accepted is not None:
         own = load(run).problem
-        problem = await problem_from_brief(db, app_state, accepted) if explores_dataset(run) and (
-            own is None or own.source == "dataset_proposed"
-        ) else None
+        problem = (
+            await problem_from_brief(db, app_state, accepted)
+            if explores_dataset(run) and (own is None or own.source == "dataset_proposed")
+            else None
+        )
         settle(run, problem=problem)
 
 
@@ -1520,8 +1522,10 @@ async def accept_stage(
                 StageDecision.status == "applied",
             )
         )
-        if approval and approval.action != "approve" and (
-            approval.action != "answer_gate" or approval.payload.get("option_id") != "approve"
+        if (
+            approval
+            and approval.action != "approve"
+            and (approval.action != "answer_gate" or approval.payload.get("option_id") != "approve")
         ):
             approval = None
     card = await data_card(db, stage_run) if first_stage else None
@@ -1550,9 +1554,9 @@ async def accept_stage(
                     "proposed_by": question.proposed_by,
                     "refs": question.refs,
                     "version": amendment.version,
-                    "decided_by": str(approval.decided_by_user_id) if approval else (
-                        str(user_id) if user_id else actor
-                    ),
+                    "decided_by": str(approval.decided_by_user_id)
+                    if approval
+                    else (str(user_id) if user_id else actor),
                     **({"approval_gate_id": approval.gate_id} if approval else {}),
                 },
                 actor="system",
@@ -2993,8 +2997,8 @@ async def rerun_stage(
 ):
     """Start a FAILED or STOPPED stage again in the same iteration with the same inputs, or with
     `inputs` when the caller read them again. With `start_after` the new row waits for the sweep
-    (see `start_stage`). With `fresh` the engine starts from step 1 instead of keeping the
-    finished steps. `max_heals` is the automatic-rerun bound the decision records."""
+    (see `start_stage`). `fresh` starts from step 1. `max_heals` is the automatic-rerun bound
+    the decision records."""
     if stage_run.status not in {"FAILED", "STOPPED"}:
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage has not failed or stopped")
     run = await db.get(ResearchRun, stage_run.research_run_id)
@@ -3019,8 +3023,6 @@ async def rerun_stage(
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
     if fresh:
         inputs = inputs.model_copy(update={"prior_engine_run_id": None})
-    elif inputs.revision:
-        pass  # a revision starts again from the run it revises, which holds the accepted artifact
     elif reuses and stage_run.engine_run_id and not lost:
         inputs = inputs.model_copy(update={"prior_engine_run_id": stage_run.engine_run_id})
     decision = StageDecision(

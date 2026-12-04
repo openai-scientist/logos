@@ -96,7 +96,11 @@ _DONE_KINDS = {
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
 _REQUEST_OPTIONS = (
-    "response_format", "temperature", "max_tokens", "max_output_tokens", "reasoning_effort"
+    "response_format",
+    "temperature",
+    "max_tokens",
+    "max_output_tokens",
+    "reasoning_effort",
 )
 
 
@@ -176,8 +180,10 @@ class AgentLimits:
     #: progress.
     max_turns: int | None = 12
     max_tokens: int = 150_000
-    max_calls_per_turn: int = 8
-    max_result_chars: int = 12_000
+    #: An optional operational limit; tokens, context and time already bound the default run.
+    max_calls_per_turn: int | None = None
+    #: None when the tool itself paginates its records, including batched reads.
+    max_result_chars: int | None = 12_000
     #: Provider attempts of the whole task, retries included (None: only each call's own retry
     #: limit). A call is sent with no more attempts than are left.
     max_attempts: int | None = None
@@ -920,9 +926,20 @@ class _Fold:
             calls = [ToolCall(f"answer-{record['turn']}", self.finish_name, reply.content)]
         s.open = _Turn(record["turn"], reply, calls, over, record.get("projected_prompt"))
         if not calls and not over:
-            s.messages.append(
-                {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
-            )
+            if reply.finish_reason == "length":
+                self._reject([_CUT])
+                s.messages.append({"role": "user", "content": _rejected_text([_CUT])})
+            else:
+                s.messages.append(
+                    {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
+                )
+
+    def _reject(self, problems: list[str]) -> None:
+        s = self.s
+        s.rejections += 1
+        s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
+        s.last_problems = problems
+        s.trace.rejections.append(problems)
 
     def _compact(self, record: dict[str, Any]) -> None:
         self.close_turn()
@@ -966,10 +983,7 @@ class _Fold:
                 s.accepted = record.get("output")
                 return  # an accepted answer ends the agent: no tool message
             problems = list(record.get("problems") or [])
-            s.rejections += 1
-            s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
-            s.last_problems = problems
-            s.trace.rejections.append(problems)
+            self._reject(problems)
             if self.text_answer:  # no tool call to answer: the problems go back as a user turn
                 s.messages.append({"role": "user", "content": record["content"]})
                 return
@@ -1411,7 +1425,7 @@ class _Agent[T: BaseModel]:
         started = time.monotonic()
         tool = self.by_name.get(call.name)
         cause, error, where = "", "", ""
-        if index >= self.limits.max_calls_per_turn:
+        if self.limits.max_calls_per_turn is not None and index >= self.limits.max_calls_per_turn:
             result, ok = (
                 {"error": f"at most {self.limits.max_calls_per_turn} calls per turn"},
                 False,
@@ -1422,6 +1436,8 @@ class _Agent[T: BaseModel]:
             cause = "undetermined"
         else:
             try:
+                if call.name == self.finish_name and turn.reply.finish_reason == "length":
+                    raise _CutReply(_CUT)
                 try:
                     if self.finish.from_text is not None:  # the text-answer mode
                         args = self.finish.from_text(str(call.arguments))
@@ -1521,7 +1537,13 @@ class _Agent[T: BaseModel]:
             summary=_short(result),
             observed=observed.values,
             chars=len(text),
-            content=self._shown(call, ok, rules.cap_result(text, self.limits.max_result_chars)),
+            content=self._shown(
+                call,
+                ok,
+                text
+                if self.limits.max_result_chars is None
+                else rules.cap_result(text, self.limits.max_result_chars),
+            ),
             latency_ms=round((time.monotonic() - started) * 1000),
         )
         self._write(record)
@@ -1578,7 +1600,10 @@ class _Agent[T: BaseModel]:
             or not tool.read_only
             or call.name == self.finish_name
             or self.text_answer
-            or index >= self.limits.max_calls_per_turn
+            or (
+                self.limits.max_calls_per_turn is not None
+                and index >= self.limits.max_calls_per_turn
+            )
         ):
             return None
         try:

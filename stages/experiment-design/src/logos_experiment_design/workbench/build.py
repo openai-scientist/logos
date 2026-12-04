@@ -462,7 +462,7 @@ def _choice(
     contrast: Any,
     covs: list[str],
     event: str | None = None,
-    per_step: bool = False,
+    per_step: dict[str, Any] | None = None,
     words: bool = False,
     rest: bool = False,
 ) -> dict[str, Any]:
@@ -489,7 +489,7 @@ def _choice(
         ]
         choice["outcome"] = f"{outcome}_score"
     if per_step:
-        choice["transforms"] = [*choice.get("transforms", []), programs.per_step(exposure)]
+        choice["transforms"] = [*choice.get("transforms", []), per_step]
     if isinstance(contrast, list):
         choice["reference_level"] = contrast[0]
         if family in {f.value for f in families.TWO_LEVEL_EXPOSURE}:
@@ -513,7 +513,11 @@ def _program(
     exposure, outcome = ends
     if rows is not None and len(rows["filter"].get("levels") or []) == 1:
         covs = [c for c in covs if c != rows["filter"]["variable"]]
-    per_step = contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
+    per_step = (
+        programs.per_step(ws, exposure)
+        if contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
+        else None
+    )
 
     def choice() -> dict[str, Any]:
         # an outcome of whole-number levels is read as numbers as it stands; only word labels
@@ -644,6 +648,7 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     curve = sesoi_points.power_curve(ws, hid, points, float(stated) if has_margin else None)
     margin_state = ledger.margin_state(ws, hid)
     source = None
+    by_agent = has_margin and statement.get("by") == "agent"
     if has_margin:
         source = _margin_source(ws, hid)
         state.drop_gaps(ws, "sesoi_not_set", hid)
@@ -659,7 +664,16 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
     rule = {
         "sesoi": float(stated) if has_margin else None,
-        "sesoi_source_kind": "researcher" if has_margin else "not_stated",
+        "sesoi_source_kind": (
+            "agent" if by_agent else "researcher" if has_margin else "not_stated"
+        ),
+        # who set the number and why, for the lock question and the result: the agent's proposal
+        # stands until the researcher answers, and is never a record in their name
+        **(
+            {"sesoi_set_by": statement["by"], "sesoi_reason": statement["reason"]}
+            if has_margin
+            else {}
+        ),
         "sesoi_state": margin_state,
         "sesoi_source": source,
         **({"sesoi_range": points} if points else {}),
@@ -709,6 +723,8 @@ def _margin_source(ws: Workspace, hid: str) -> str:
         if statement.get("carried")
         else ""
     )
+    if statement.get("by") == "agent":
+        return f"the agent proposed it: {statement.get('reason') or 'no reason given'}"
     if said := margin_said(ws, hid):
         return f"the researcher stated {said}{again}"
     return f"the value the researcher stated{again}"

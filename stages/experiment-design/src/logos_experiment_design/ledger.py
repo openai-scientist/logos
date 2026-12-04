@@ -746,6 +746,22 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
     return found
 
 
+def margin_in_force(ws: Workspace, hid: str) -> Decision | None:
+    """The margin record in force of ``hid`` when it states a positive number, whoever decided it:
+    the researcher's answer, or the agent's proposal with its reason. The researcher's answer
+    always outranks the agent's, so this is theirs once they gave one."""
+    found = in_force(records(ws), MARGIN, hid)
+    if (
+        found is None
+        or found.by not in ("researcher", "agent")
+        or isinstance(found.value, bool)
+        or not isinstance(found.value, int | float)
+        or found.value <= 0
+    ):
+        return None
+    return found
+
+
 def researcher_order(
     ws: Workspace,
     column: str,

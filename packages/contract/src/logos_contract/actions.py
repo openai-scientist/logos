@@ -85,7 +85,6 @@ CATALOGUE: Mapping[str, ActionType] = {
         "dataset.define_outcome",
         "dataset.join_public_data",
         "hypothesis.state_claim",
-        "hypothesis.select_set",
         "experiment_design.define_estimand",
         "experiment_design.lock_plan",
         "execution.deviate",
@@ -93,6 +92,9 @@ CATALOGUE: Mapping[str, ActionType] = {
         "execution.redesign",
         "paper.export",
     ),
+    #: Choosing the hypothesis set is the agent's judgment that the researcher reviews, not an S4
+    #: decision: the lock is where the researcher commits.
+    **_catalogue(ActionGroup.content_judgment, "hypothesis.select_set"),
     **_catalogue(ActionGroup.technical_fix, "execution.rerun"),
     **_catalogue(
         ActionGroup.read_compute,

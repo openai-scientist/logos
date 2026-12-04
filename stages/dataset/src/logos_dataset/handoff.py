@@ -20,11 +20,12 @@ from logos_contract.artifacts import (
     SurveyDesign,
 )
 from logos_contract.disclosure import disclose
-from logos_contract.handoff import DatasetSnapshot, Fitness
+from logos_contract.handoff import DatasetSnapshot, Fitness, ResearcherAnswer
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
 from logos_engine import StepError, research_ledger
 from logos_engine.harness import REVIEWERS_FAILED, Workspace, review_failure_lines
+from logos_engine.harness.stage_review import STAGE_REVIEW_POINTS
 from logos_engine.store import encode, sha256
 from logos_tables.quality import suppress_together
 from logos_tables.split import split_copy_rule, split_seed
@@ -33,6 +34,7 @@ from logos_dataset import (
     card_lines,
     confirmations,
     consequences,
+    describe,
     ida_summary,
     impact,
     kinds,
@@ -88,6 +90,8 @@ from logos_dataset.workspace import (
 )
 
 SNAPSHOT_ID = "dataset-snapshot"
+#: The source mark of a label that is the dictionary's meaning, by the mark of that meaning.
+_LABEL_FROM = {"model": "llm", "codebook": "codebook", "file": "file", "researcher": "researcher"}
 _CARD_ROLE = {"outcome": "target", "exposure": "input", "covariate": "input", "filter": "input"}
 #: Counts that can be small. The snapshot shows none of them between 1 and ``min_cell - 1``.
 _SMALL = ("failing", "below", "above", "n_missing", "n_changed", "rows_checked")
@@ -193,14 +197,23 @@ def _card(ws: Workspace) -> DataCard:
     card.split = _run_split(ws)
     snapshot = build_snapshot(ws)
     rows = {r["column"]: r for r in snapshot.dictionary}
+    described: set[str] = set()
     for v in card.variables:
         row = rows.get(v.name)
         if row is None:
             continue
         # the dictionary owns the role: a model's role on the card counts for nothing
         v.role = _CARD_ROLE.get(row.get("role"), "none")
+        if row.get("measure") == "ordinal" and v.measure != "ordinal":
+            v.measure, v.measure_source = "ordinal", "code"
         if row.get("meaning"):  # the dictionary owns the meaning: a correction is made there
             v.description = row["meaning"]
+            described.add(v.name)
+            if not v.label:  # a column with no label of the file or the model shows its meaning
+                v.label = row["meaning"][: describe.MAX_LABEL].strip()
+                v.label_source = _LABEL_FROM.get(
+                    (row.get("source_marks") or {}).get("meaning") or "code", "code"
+                )
     placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
         f"dictionary: {column}: no place on the timeline"
@@ -234,7 +247,9 @@ def _card(ws: Workspace) -> DataCard:
     if design := survey_design(ws):
         card.design = SurveyDesign(**design)
     card.sensitive = marks_of(ws)
-    card.gaps = list(dict.fromkeys([*card.gaps, *gaps]))
+    # a column the dictionary now describes is no longer one the model left undescribed
+    gone = {describe.not_described(n) for n in described}
+    card.gaps = [g for g in dict.fromkeys([*card.gaps, *gaps]) if g not in gone]
     for entry in (ws.get("questions") or {}).get("access", []):
         access = AccessRecord.model_validate(entry)
         if access not in card.access:
@@ -415,14 +430,22 @@ def _verdict_of(
 
 
 def _with_kind(
-    row: dict[str, Any], held: dict[str, dict[str, Any]], coded: dict[str, Any]
+    row: dict[str, Any],
+    held: dict[str, dict[str, Any]],
+    coded: dict[str, Any],
+    standing: dict[str, list[str]],
 ) -> dict[str, Any]:
     """The row with the kind a model named for its column, once code found that it fits, and the
     coding of its ordered labels with its status and range."""
-    record = held.get(row["column"]) or {}
+    column = row["column"]
+    record = held.get(column) or {}
     found = {**row, "semantic_type": record["kind"]} if record.get("fit") else dict(row)
-    if row["column"] in coded:
-        entry = coded[row["column"]]
+    if column in standing and row.get("type") == "string":
+        found["measure"] = "ordinal"
+    if (entry := coded.get(column)) and (
+        not orders.in_force(entry)
+        or [item["label"] for item in entry["labels"]] == standing.get(column)
+    ):
         low, high = orders.value_range(entry)
         found["order_coding"] = {**entry, "range": {"min": low, "max": high}}
     return found
@@ -589,6 +612,27 @@ def _audit_gaps(ws: Workspace) -> dict[str, str]:
     return gaps
 
 
+def researcher_answers(ws: Workspace) -> list[ResearcherAnswer]:
+    """Every answer the researcher gave at a gate of this stage, "I don't know" included, with the
+    question as the gate showed it, so a later stage reads what was asked and does not ask it
+    again. An answer an agent gave in the researcher's place is not listed."""
+    return [
+        ResearcherAnswer(
+            stage=ledger.STAGE,
+            action=e.action if not e.action.endswith(".ask") else "",
+            gate_id=e.gate_id,
+            asked=asked,
+            options=[o for o in e.options if o],
+            chosen=e.chosen,
+            typed=e.typed,
+        )
+        for e in ws.decision_entries()
+        if e.answered_by == "researcher"
+        and e.chosen
+        and (asked := (e.proposal.split("\nRecommended:")[0] or e.proposal).strip())
+    ]
+
+
 def audit_gap_lines(ws: Workspace) -> list[str]:
     return review_failure_lines(ws.ctx, _audit_gaps(ws))
 
@@ -651,12 +695,13 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     ]
     pairs = pair_fitness_of(ws)
     profile = table_profile.published(ws, split_inputs(ws))
+    coded, standing = orders.encodings(ws), confirmations.confirmed_orders(ws)
     snapshot = {
         "id": SNAPSHOT_ID,
         "version": 1,
         "sources": sources,
         "dictionary": [
-            _with_kind(_published_row(r, records), kinds_of, orders.encodings(ws))
+            _with_kind(_published_row(r, records), kinds_of, coded, standing)
             for r in dictionary_of(ws)
         ],
         "cleaning_recipe": {
@@ -664,9 +709,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
             "plan_requirements": ws.get("plan_requirements") or [],
         },
         "question_map": rows,
-        "question_reading": ws.get("question_reading") or (
-            {} if (ws.get("intent") or {}).get("objective") else None
-        ),
+        "question_reading": ws.get("question_reading")
+        or ({} if (ws.get("intent") or {}).get("objective") else None),
         "split": published_split(_standing_split(ws), min_cell),
         "source_roles": {s["id"]: s["role"] for s in sources_of(ws)},
         "table_limits": [
@@ -711,6 +755,8 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "sensitive_assumed": ledger.sensitive_assumed(records),
         "public_search": search_record(ws),
         "decisions": [r.model_dump(mode="json") for r in records],
+        "researcher_answers": [a.model_dump(mode="json") for a in researcher_answers(ws)],
+        "review_points": list(ws.get(STAGE_REVIEW_POINTS) or []),
     }
     if failed := _audit_gaps(ws):
         snapshot["dataset_review"] = {"review_complete": False, "gaps": failed}

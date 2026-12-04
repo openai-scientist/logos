@@ -33,7 +33,7 @@ from logos_hypothesis.settings import HypothesisSettings
 from logos_eval.env import ModelEnv
 from logos_eval.review_bench.synergy import Task
 
-#: A budget no screening of a bench pool reaches, so ``search_budget_share`` stops nothing.
+#: A budget no screening of a bench pool reaches, so the budget stops nothing.
 UNLIMITED = 10**12
 #: Calls of ``screen`` for one pool: the first, and again for what a failed batch left.
 TRIES = 3

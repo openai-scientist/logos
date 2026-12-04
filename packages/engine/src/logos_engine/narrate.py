@@ -68,8 +68,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "provider_unavailable": "The model service is not answering; waiting {wait} s, then the "
         "run goes on (pause {pauses} of {limit}).",
         "run_reused": "Continuing from the earlier run: {count} finished step(s) are reused.",
+        "run_reused_checkpoint": "Continuing from the earlier run's saved workspace ({step}).",
         "run_revising": "Revising from the earlier run: {count} finished step(s) are reused and "
         "{findings} remark(s) are to be addressed.",
+        "run_revising_workspace": "Revising from the earlier run: its workspace of {count} "
+        "object(s) is reused and {findings} remark(s) are to be addressed.",
         "step.work": "Starting the work: writing and repairing each item of this stage.",
         "step.review": "Moving on to the review and the hand-off.",
         "assumption": 'Running on its own, the assistant took "{default}" for the question: '
@@ -150,8 +153,11 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "provider_unavailable": "Dịch vụ mô hình tạm không phản hồi; chờ {wait} giây rồi chạy "
         "tiếp (lần chờ {pauses}/{limit}).",
         "run_reused": "Tiếp tục từ lần chạy trước: dùng lại {count} bước đã xong.",
+        "run_reused_checkpoint": "Tiếp tục từ workspace đã lưu của lần chạy trước ({step}).",
         "run_revising": "Sửa lại từ lần chạy trước: dùng lại {count} bước đã xong, còn {findings} "
         "nhận xét cần xử lý.",
+        "run_revising_workspace": "Sửa lại từ lần chạy trước: dùng lại không gian làm việc "
+        "({count} đối tượng), còn {findings} nhận xét cần xử lý.",
         "step.work": "Bắt đầu làm việc: viết và sửa từng mục của giai đoạn này.",
         "step.review": "Chuyển sang rà soát và bàn giao.",
         "assumption": "Chạy tự động, trợ lý chọn «{default}» cho câu hỏi: {question}",

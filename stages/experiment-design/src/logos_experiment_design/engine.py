@@ -48,7 +48,7 @@ from logos_experiment_design.workbench import build
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.prelude import prelude_workbench
 from logos_experiment_design.workbench.prompt import WORKBENCH_PROMPT
-from logos_experiment_design.workspace import AGENT_VIEWS
+from logos_experiment_design.workspace import AGENT_VIEWS, hypotheses_of, mapping
 
 ENGINE_KEY = names.ENGINE_KEY
 
@@ -71,12 +71,34 @@ def _gaps(ws) -> list[str]:
     return aside_gaps(ws) + [workbench.gap_line(g) for g in workbench.gaps_of(ws)]
 
 
+def _ask_context(ws) -> dict:
+    """What an answer to a question the researcher typed at a gate may read: every hypothesis of
+    the plan and the design as it stands for it, not only the one the gate asks about."""
+    programs = mapping(ws, "programs")
+    return {
+        "hypotheses": [
+            {
+                "id": h["id"],
+                "statement": h.get("statement"),
+                "primary": h.get("primary"),
+                "exposure": h.get("exposure"),
+                "outcome": h.get("outcome"),
+                "claim_type": h.get("claim_type"),
+                "family": (programs.get(h["id"]) or {}).get("family"),
+                "adjusts_for": (programs.get(h["id"]) or {}).get("covariates") or [],
+            }
+            for h in hypotheses_of(ws)
+        ],
+    }
+
+
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
         # the answers of the releases: read by code only, so no agent reads an aggregate directly
         hidden=frozenset({"release_answers"}),
         agent_views=AGENT_VIEWS,
+        ask_context=_ask_context,
         views_only=True,
         budgets=BUDGETS,
         activity_types=[build.PROGRESS],
@@ -93,12 +115,6 @@ def harness_spec() -> HarnessSpec:
         reviewers=[METHODOLOGIST],
         statements=statement_frame,
         system_prompt=WORKBENCH_PROMPT,
-        # with the outcome task the agent asks as often as its own questions allow (ask_limit)
-        system_prompt_for=lambda ws: (
-            WORKBENCH_PROMPT.replace("; a stage has few such questions", "")
-            if ws.get("design_outcome_task")
-            else WORKBENCH_PROMPT
-        ),
         keep_findings_as_risks=lambda ws: True,
         # The Platform seals the exact bytes of the plan; the experiment index names them by hash.
         handoff=(names.EXP_PLAN_FILE, names.EXP_PLAN),

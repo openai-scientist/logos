@@ -40,6 +40,7 @@ SET_NEGATIVE_CONTROL = ActionType(
     name="experiment_design.set_negative_control", group=ActionGroup.object_drafting
 )
 SET_FORK = ActionType(name="experiment_design.set_fork", group=ActionGroup.object_drafting)
+SET_FORKS = ActionType(name="experiment_design.set_forks", group=ActionGroup.object_drafting)
 
 _REASON = (
     "in one plain sentence the researcher reads in the lock question. Never a reason about the "
@@ -438,6 +439,28 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
     )
 
 
+class ForksArgs(BaseModel):
+    forks: list[ForkArgs] = Field(
+        min_length=1,
+        description="Every design to add, change or remove, each with its own hypothesis_id and "
+        "the fields set_fork takes, across one or several hypotheses.",
+    )
+
+
+def _forks(ctx: RunContext, args: ForksArgs) -> dict[str, Any]:
+    """Each fork as ``_fork`` takes it, in order, with a result of its own: a fork that is
+    refused changes nothing and leaves the others in the batch."""
+    results = []
+    for item in args.forks:
+        done = _fork(ctx, item)
+        results.append({"hypothesis_id": item.hypothesis_id, "name": item.name, **done})
+    return accepted(
+        results=results,
+        applied=[r["name"] or r["hypothesis_id"] for r in results if "error" not in r],
+        not_applied=[r["name"] or r["hypothesis_id"] for r in results if "error" in r],
+    )
+
+
 def design_choice_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -500,5 +523,22 @@ def design_choice_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_FORK.name,
+        ),
+        HarnessTool(
+            Tool(
+                "set_forks",
+                (
+                    "set_fork for several designs in one call, across one or several hypotheses: "
+                    "each entry takes the arguments of set_fork and gets a result of its own, so "
+                    "a design that is refused changes nothing and leaves the others. Prefer it "
+                    "when you plan more than one design. The designs code lists are suggestions; "
+                    "yours are not limited to them."
+                ),
+                ForksArgs,
+                _forks,
+                memo=False,
+                mutates=True,
+            ),
+            SET_FORKS.name,
         ),
     ]

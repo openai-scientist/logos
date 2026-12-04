@@ -42,6 +42,14 @@ def test_a_last_token_call_runs_and_the_next_is_refused():
         run.ensure_open()
 
 
+def test_a_stage_cap_of_zero_leaves_the_run_budget_the_only_ceiling():
+    root = TokenBudget.stage_root(0, 100)
+    assert (root.limit, root.binding) == (100, "run")
+    root.charge(100)
+    with pytest.raises(BudgetExhausted):
+        root.ensure_open()
+
+
 def _client(root, tokens=(10, 5)):
     usage = UsageMeter(budget=root)
     config = ModelConfig(provider="openai_compatible", model="m")

@@ -33,7 +33,7 @@ from logos_engine.harness import (
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import snapshot_view
-from logos_hypothesis.evidence.models import Concept, Peco, Protocol, StopRule
+from logos_hypothesis.evidence.models import Concept, Lens, Peco, Protocol, StopRule
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,16 @@ class WriteProtocolArgs(BaseModel):
     inclusion: list[str] | None = Field(None, min_length=1)
     exclusion: list[str] | None = Field(None, min_length=1)
     year_min: int | None = None
+    lenses: list[Lens] | None = Field(
+        None,
+        description="Search strings of your own, each with the cell it serves and why: a look at "
+        "the cell that its terms do not give. Use them where topical papers cannot fill a cell, "
+        "such as a column that records a decision or a process: search the mechanism that "
+        "produces it and the bias that follows (selection into the record, reverse causation), "
+        "not the column's name; or a rival explanation or a method the pair needs. They are "
+        "searched in the rounds beside the composed strings and kept in later versions; leave "
+        "the field out to keep the earlier ones, give an empty list to drop them.",
+    )
     amendment_reason: str = Field(
         "",
         description="Why this version differs from the one before, in a plain sentence. Required "
@@ -259,6 +269,11 @@ def _refusal(ws: Workspace, args: WriteProtocolArgs) -> str | None:
         unknown = sorted({col for c in concepts for col in c.columns if col not in known})
         if unknown:
             return "these columns are not in the dataset dictionary: " + ", ".join(unknown)
+    for lens in args.lenses or []:
+        if not lens.string.isascii():
+            return (
+                f"the lens {lens.string!r} must be English: the literature is searched in English"
+            )
     for concept in concepts:
         if not _terms(concept):
             return (
@@ -337,8 +352,16 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
     depth = (ws.get("limits") or {}).get("review_depth", ctx.settings.review_depth)
     compose = brief_queries if depth == "brief" else compose_queries
     queries = compose(args.exposures, args.outcomes, ws.get("snapshot") is not None)
+    lenses = (
+        args.lenses
+        if args.lenses is not None
+        else [Lens.model_validate(x) for x in (previous or {}).get("lenses") or []]
+    )
+    queries = list(
+        dict.fromkeys([*queries, *(" ".join(lens.string.split()) for lens in lenses)]).keys()
+    )
     protocol = Protocol(
-        **dict(args),
+        **{**dict(args), "lenses": lenses},
         sources=list(ctx.settings.literature_sources),
         search_strings=queries,
         version=version,
@@ -412,7 +435,8 @@ def protocol_tools() -> list[HarnessTool]:
         "design whose result bears on the relation (a trial of the exposure is evidence about "
         "it even when the table at hand is observational). "
         "Code composes the search strings from the English "
-        "labels and terms of the concepts, asks every enabled source, and returns the strings. "
+        "labels and terms of the concepts, asks every enabled source, and returns the strings; "
+        "lenses add strings of your own, for a cell the terms do not reach. "
         "After screening it is an amendment: "
         "leave out question, peco, inclusion, exclusion and year_min to keep them as they are; "
         "once it is locked, new terms or sources keep the screening done so far, and a change of "
@@ -436,11 +460,11 @@ def protocol_tools() -> list[HarnessTool]:
 SELECTED_SET = "selected_set"
 #: The refusal of a protocol edit after the selection, with what to do instead.
 FROZEN = (
-    "the researcher approved the selection of hypotheses, so the protocol it rests on is frozen: "
-    "a new version or a new lock would leave the screening, the cards and the evidence map that "
-    "the set relies on stale. Leave an unmet review item as a gap of the review (call "
-    "cannot_repair on it); to study a column that is in no concept, propose a hypothesis with "
-    "basis question or theory, which needs no cell of the map"
+    "a set of hypotheses is selected, so the protocol and the review it rests on are frozen: "
+    "a new version, a new lock or another round would leave the screening, the cards and the "
+    "evidence map that the set relies on stale. Leave an unmet review item as a gap of the "
+    "review (call cannot_repair on it); to study a column that is in no concept, propose a "
+    "hypothesis with basis question or theory, which needs no cell of the map"
 )
 
 
@@ -449,6 +473,6 @@ def frozen_after_selection(action: ActionType, args: dict[str, Any]) -> str | No
     can change the eligibility criteria, which screens every record again and drops the cards of
     records it no longer includes, and can rename the cells that the selection's not-studied
     targets name: either way the approved set would rest on evidence that is gone."""
-    if action.name not in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL):
+    if action.name not in (DRAFT_PROTOCOL.name, ACCEPT_PROTOCOL, "hypothesis.review_round"):
         return None
     return FROZEN if current_workspace().get(SELECTED_SET) is not None else None

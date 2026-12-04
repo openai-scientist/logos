@@ -54,7 +54,7 @@ from logos_execution.tree import (
 )
 from logos_execution.workspace import (
     all_rows_chosen,
-    card_for,
+    card_for_program,
     held,
     hypothesis_of,
     limits_of,
@@ -146,7 +146,7 @@ def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
     hypothesis = _hypothesis(ws, node["hypothesis_id"])
     program = IndexedExperiment.model_validate(node["program"] or hypothesis["program"])
     found = held(ctx, ws)
-    card = card_for(ctx, ws, node["hypothesis_id"], list(program.covariates))
+    card = card_for_program(ctx, ws, node["hypothesis_id"], program)
     keep = part_rows(found.labels, tree.state(ws)["rows"]["part"])
     result = program_result(
         program,
@@ -222,18 +222,22 @@ def _run_job(ctx: RunContext, request: Any, settings: Any) -> Any:
 def _state_empty_rows(ws: Workspace, hid: str, ran: dict[str, Any]) -> None:
     """A limit of the tree for each derived column the runner left empty in some rows: those rows
     are not in the analysis, and the package says how many."""
-    found = tree.state(ws)
-    for column, count in (ran.get("derived_empty") or {}).items():
-        if count == 0:
-            continue
-        rows = f"{count} of {ran['n_rows']}" if count is not None else f"a few of {ran['n_rows']}"
-        said = (
-            f"{column} (derived for {hid}) is empty in {rows} exploration rows, where a source is "
-            "missing or the ratio is undefined; those rows are not in an analysis that reads it"
-        )
-        if said not in found["limits"]:
-            found["limits"].append(said)
-    tree.save(ws, found)
+    with ws.exclusive():  # nodes of other hypotheses may be storing theirs at the same time
+        found = tree.state(ws)
+        for column, count in (ran.get("derived_empty") or {}).items():
+            if count == 0:
+                continue
+            rows = (
+                f"{count} of {ran['n_rows']}" if count is not None else f"a few of {ran['n_rows']}"
+            )
+            said = (
+                f"{column} (derived for {hid}) is empty in {rows} exploration rows, where a "
+                "source is missing or the ratio is undefined; those rows are not in an analysis "
+                "that reads it"
+            )
+            if said not in found["limits"]:
+                found["limits"].append(said)
+        tree.save(ws, found)
 
 
 def _run_code(ctx: RunContext, ws: Workspace, node: dict[str, Any], scored: bool) -> None:
@@ -280,15 +284,16 @@ def _announce(ctx: RunContext, ws: Workspace, node_id: str) -> None:
 
 
 def _store(ws: Workspace, node: dict[str, Any]) -> None:
-    found = tree.state(ws)
-    nodes = found["nodes"]
-    for i, old in enumerate(nodes):
-        if old["node_id"] == node["node_id"]:
-            nodes[i] = node
-            break
-    else:
-        nodes.append(node)
-    tree.save(ws, found)
+    with ws.exclusive():  # read and write back with no other writer between
+        found = tree.state(ws)
+        nodes = found["nodes"]
+        for i, old in enumerate(nodes):
+            if old["node_id"] == node["node_id"]:
+                nodes[i] = node
+                break
+        else:
+            nodes.append(node)
+        tree.save(ws, found)
 
 
 def _execute(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
@@ -334,10 +339,11 @@ def _no_runner(found: dict[str, Any]) -> bool:
 
 
 def _state_no_runner(ws: Workspace) -> None:
-    found = tree.state(ws)
-    if not _no_runner(found):
-        found["limits"].append(NO_RUNNER_LIMIT)
-        tree.save(ws, found)
+    with ws.exclusive():
+        found = tree.state(ws)
+        if not _no_runner(found):
+            found["limits"].append(NO_RUNNER_LIMIT)
+            tree.save(ws, found)
 
 
 def _columns_known(ws: Workspace) -> dict[str, str]:
@@ -403,7 +409,29 @@ def analyze_node(
     ``fork`` it is a comparison design the plan holds (see ``plan_fork``), run through the registry
     on the same rows as the main program and linked to that program's node. A node with a parent
     repairs it (the parent failed) or improves it. ``search.Refused`` says why no node was made; a
-    node that fails is data, not a refusal. Returns the node as the tree states it."""
+    node that fails is data, not a refusal. Returns the node as the tree states it.
+
+    Investigators of different hypotheses call this at the same time. The node is made and stored
+    under the workspace lock, so it has its own id and a twin of it is refused at once; it runs
+    outside the lock, and its result replaces the stored node."""
+    with ws.exclusive():
+        node = _reserve(ws, hid, code, note, parent_id, extra_columns, fork, estimand)
+        _store(ws, node)
+    _execute(ctx, ws, node)
+    return _public(ws, node["node_id"])
+
+
+def _reserve(
+    ws: Workspace,
+    hid: str,
+    code: str | None,
+    note: str,
+    parent_id: str | None,
+    extra_columns: tuple[str, ...],
+    fork: str | None,
+    estimand: str,
+) -> dict[str, Any]:
+    """The checks of ``analyze_node`` and the new node, not yet run."""
     plan = plan_of(ws)
     if hypothesis_of(plan, hid) is None:
         raise search.Refused(f"{hid} is not a hypothesis of the plan")
@@ -491,8 +519,7 @@ def analyze_node(
             extra_columns=list(dict.fromkeys(extra_columns)),
             input_version=INPUT_VERSION,
         )
-    _execute(ctx, ws, node)
-    return _public(ws, node["node_id"])
+    return node
 
 
 def end_tree(ws: Workspace, reason: str = "") -> None:

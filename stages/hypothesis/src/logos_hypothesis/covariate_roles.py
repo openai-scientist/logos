@@ -23,6 +23,7 @@ from logos_engine.answering import OptionSets
 from logos_engine.context import Answer, AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.questions import owed
 from pydantic import BaseModel
 
 from logos_hypothesis import ledger, roles
@@ -184,6 +185,19 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
             sets=[OptionSets(kind=COVARIATE_ROLE)],
         ),
     ]
+    if owed(ctx):
+        # a role is a reading of the parts the agent proposes and a second reading checks; what
+        # only the researcher can settle (when a column was recorded) is asked where it is used,
+        # so the roles stay proposals and each conflict stays an open limit, and the stage review
+        # says so
+        ws.put(ASKED, {"rows": [r["subject"] for r in found], "by": "code"}, Actor.code)
+        open_ = [r["column"] for r in found if r["conflict"]]
+        ws.note_decided(
+            f"Column roles: {len(found)} stay the agent's proposals, none confirmed as yours"
+            + (f"; open conflicts: {', '.join(dict.fromkeys(open_))}" if open_ else "")
+            + ". To set one, say what the column is in your note."
+        )
+        return {"asked": True, "recorded": False}
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "What is each third column to the exposure and the outcome?",

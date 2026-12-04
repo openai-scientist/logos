@@ -37,8 +37,10 @@ class NotScreenedReason(StrEnum):
     #: The round already screened ``max_screened_per_round`` records: the top hits of every
     #: query came first.
     round_cap = "round_cap"
-    #: The stage had spent ``search_budget_share`` of its tokens, so screening stopped.
+    #: The run's token budget left no room for another batch, so screening stopped.
     budget = "budget"
+    #: The agent scoped screening to the records needed for its scientific question.
+    deferred = "deferred"
 
 
 class GapType(StrEnum):
@@ -164,12 +166,21 @@ class Peco(_Record):
 
 
 class StopRule(_Record):
-    """When a brief stops searching, written before the first round and frozen with the protocol:
-    another round runs while a testable cell of the evidence map holds fewer placed studies than
-    ``min_studies_per_cell``, up to ``max_rounds`` rounds."""
+    """Coverage references recorded in the locked protocol. The agent decides when to stop."""
 
     min_studies_per_cell: int = Field(ge=1)
     max_rounds: int = Field(ge=1)
+
+
+class Lens(_Record):
+    """A search string the agent writes itself, beside the strings code composes from the concepts:
+    a new way to look at a cell, for example by the mechanism that produces a column that no
+    topical paper describes. It says which cell it serves and why."""
+
+    string: str = Field(min_length=3)
+    #: A cell label when useful. Empty or a label outside the map is valid for a wider lens.
+    cell: str = ""
+    why: str = Field(min_length=1)
 
 
 class Protocol(_Record):
@@ -183,8 +194,10 @@ class Protocol(_Record):
     inclusion: list[str] = Field(min_length=1)
     exclusion: list[str] = Field(min_length=1)
     sources: list[str] = Field(min_length=1)
-    #: Composed by code from the labels and terms of the concepts; never written by the agent.
+    #: Composed by code from the terms of the concepts, then the strings of the lenses.
     search_strings: list[str] = Field(min_length=1)
+    #: The agent's own strings (``Lens``); they are part of ``search_strings``.
+    lenses: list[Lens] = Field(default_factory=list, exclude_if=lambda lenses: not lenses)
     year_min: int = 0
     #: Why this version differs from the one before; empty on the first version, required for an
     #: edit made after screening began.
@@ -257,6 +270,7 @@ class ReviewMethod(_Record):
     #: Each source that failed for at least one query, with its last error.
     sources_failed: dict[str, str] = Field(default_factory=dict)
     not_done: list[str] = Field(default_factory=list)
+    coverage_gaps: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda x: not x)
 
 
 class Prisma(_Record):
@@ -281,6 +295,10 @@ class Prisma(_Record):
     #: ``excluded_by_reason["no_abstract"]`` is a part of this count, not a second count of it;
     #: the rest were excluded on their title for another reason.
     title_only: int = Field(0, ge=0, exclude_if=lambda count: not count)
+    #: Of the included records, those the screener kept for a purpose other than a cell of the
+    #: question (a mechanism, a rival explanation, a method, a new hypothesis), each with the
+    #: reason it gave; left out when zero. They are included and counted, never dropped.
+    included_without_cell: int = Field(0, ge=0, exclude_if=lambda count: not count)
     #: How the review was run and what it did not do; set in the published base, left out in the
     #: workspace.
     method: ReviewMethod | None = Field(None, exclude_if=lambda method: method is None)
@@ -303,6 +321,12 @@ class ScreeningDecision(_Record):
     #: The screener's confidence that the record meets the inclusion criteria, 0 to 1.
     score: float = Field(ge=0, le=1)
     reason: ExclusionReason | None = None  # required when ``include`` is false
+    #: The cells of the question (``exposure_key x outcome_key``) an included record bears on.
+    cells: list[str] = Field(default_factory=list, exclude_if=lambda cells: not cells)
+    #: Why an included record is kept when it bears on no cell: the mechanism, rival explanation,
+    #: method or hypothesis it can open, in the screener's words. An included record has a cell
+    #: or a purpose.
+    purpose: str = Field("", exclude_if=lambda text: not text)
 
 
 class Screening(_Record):
@@ -325,6 +349,17 @@ class Screening(_Record):
     title_only: bool = False
     include: bool
     reason: ExclusionReason | None = None
+
+
+def kept_for(screening: dict[str, Any]) -> tuple[list[str], str]:
+    """The cells and the purpose a stored screening kept its record for: those of the decisions
+    that included it. Empty for a record that was excluded or screened before cells were asked."""
+    if not screening.get("include"):
+        return [], ""
+    said = [d for d in screening.get("decisions") or [] if d.get("include")]
+    cells = list(dict.fromkeys(c for d in said for c in d.get("cells") or []))
+    purpose = next((d["purpose"] for d in reversed(said) if d.get("purpose")), "")
+    return cells, purpose
 
 
 # -- cards and appraisal --------------------------------------------------------------------------
@@ -388,6 +423,9 @@ class Card(_Record):
     card_id: str
     record_id: str
     scope: Literal["abstract", "full_text"] = "abstract"
+    #: Why the agent read this record deeply (its kind and its reason); empty for an abstract card.
+    deep_reason: str = Field("", exclude_if=lambda text: not text)
+    extraction_reason: str = Field("", exclude_if=lambda text: not text)
     population: Quoted = Field(default_factory=Quoted)
     setting: Quoted = Field(default_factory=Quoted)
     design: Quoted = Field(default_factory=Quoted)
@@ -510,6 +548,7 @@ class MapCell(_Record):
     #: Records those pages returned that have no screening (left out by the round cap or the token
     #: budget); None when the log or the build holds no record ids.
     unscreened: int | None = None
+    unextracted: int = Field(0, ge=0, exclude_if=lambda count: not count)
     gaps: list[GapType] = Field(default_factory=list)
     #: A ceiling the cell's evidence cannot rise above, set by code from the strongest design and
     #: the downgrades named in ``certainty_reasons``; None for a cell with no study. It is not a

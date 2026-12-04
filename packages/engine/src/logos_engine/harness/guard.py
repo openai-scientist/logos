@@ -143,7 +143,11 @@ def _field(finding: HarnessFinding, object_name: str) -> str:
 
 def _why(result: Any) -> str:
     error = getattr(result, "error", None)
-    return f"{type(error).__name__}: {str(error)[:200]}" if error else "no readable answer"
+    if error:
+        return f"{type(error).__name__}: {str(error)[:200]}"
+    if result.metrics.get("truncated_replies"):
+        return "the model hit its output limit and did not return a complete review"
+    return "no readable answer"
 
 
 def _record_failure(ws: Workspace, name: str, why: str) -> None:
@@ -177,9 +181,13 @@ def verify_in(lines: dict[str, str], path: str, evidence: str) -> Verification:
 class _ReadArgs(BaseModel):
     name: str = Field(description="A record name from the list in the task.")
     key: str | None = Field(
-        default=None, description="For a record that is a mapping: the one entry to read."
+        default=None, description="For a mapping: one entry to read, including its later parts."
     )
     offset: int = Field(default=0, ge=0, description="Where to start, for a long record.")
+    keys: list[str] = Field(
+        default_factory=list,
+        description="Several entries of a mapping to read in one call, in place of key.",
+    )
 
 
 def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
@@ -190,6 +198,24 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
         if args.name not in records:
             return {"error": f"no record named {args.name!r}", "records": sorted(records)}
         value = records[args.name]
+        if args.keys:
+            if not isinstance(value, Mapping):
+                return {"error": f"record {args.name!r} is not a mapping, so it has no keys"}
+            entries: dict[str, Any] = {}
+            for key in dict.fromkeys(args.keys):
+                if key not in value:
+                    entries[key] = {
+                        "error": f"no entry {key!r}",
+                        "keys": list(value)[:_KEYS_LISTED],
+                    }
+                    continue
+                text = json.dumps(value[key], ensure_ascii=False, default=str)
+                entries[key] = {"value": text[:READ_CHARS]} | (
+                    {"truncated": True, "next_offset": READ_CHARS, "total": len(text)}
+                    if len(text) > READ_CHARS
+                    else {}
+                )
+            return {"name": args.name, "entries": entries}
         if args.key is not None:
             if not isinstance(value, Mapping) or args.key not in value:
                 keys = list(value)[:_KEYS_LISTED] if isinstance(value, Mapping) else []
@@ -207,11 +233,12 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
     return Tool(
         "read_record",
         "Read a stored record the output was built from, to check a claim of the output against "
-        "it. A long record comes in parts: when the answer says truncated, read again with "
-        "next_offset as the offset.",
+        "it. Several entries of a mapping come in one call with keys. A long record comes in "
+        "parts: when the answer says truncated, read again with next_offset as the offset.",
         _ReadArgs,
         read_record,
         memo=False,
+        read_only=True,
     )
 
 
@@ -230,7 +257,10 @@ def _records_note(records: Mapping[str, Any]) -> str:
     return "\n".join(
         f"- {name}"
         + (
-            f" (a mapping of {len(value)} entries, read by key)"
+            f" (a mapping of {len(value)} entries; keys: "
+            + json.dumps(list(value)[:_KEYS_LISTED], ensure_ascii=False, default=str)
+            + ("; more keys available by reading the record" if len(value) > _KEYS_LISTED else "")
+            + ")"
             if isinstance(value, Mapping)
             else ""
         )
@@ -245,8 +275,14 @@ _REPLY_JSON = (
 _READ_RULE = (
     "You may read the stored records listed after the output with read_record before you answer. "
     "Read only to check a claim of the output (a source that does not say what the output says, "
-    "a number or a choice that the record contradicts); never read to look for style. Answer "
-    "by calling finish with the findings. A finding still quotes the output, never a record."
+    "a number or a choice that the record contradicts); never read to look for style. Reuse any "
+    "full records already shown in the output. Batch entries of the same record in one "
+    "read_record call using keys from the "
+    "inventory. For a truncated entry, continue with key and next_offset as offset. Once you "
+    "have checked the claims, call finish immediately with structured findings, including an "
+    "empty list when sound; do not write a separate report or repeat the review. Each finding "
+    "needs only its exact quote and a concise failure scenario and fix. A finding still quotes "
+    "the output, never a record."
 )
 
 
@@ -311,27 +347,46 @@ def object_guard(
         step = f"review-{name.lower().replace(' ', '-')}"
         shown = frame(_shown(flatten(obj), max_chars), nonce_for(ctx, f"{step}.object"))
         task = f"OBJECT {object_name}\n{shown}"
-        if addresses is not None:
-            listed = json.dumps(review_view(held(ws)), ensure_ascii=False, default=str)
-            task += "\n\nRECORDS (decisions by id)\n" + frame(
-                listed, nonce_for(ctx, f"{step}.records")
-            )
         readable = dict(records(ws)) if records is not None else {}
         turns, tokens = _read_limits(ctx)
-        if readable and (turns is None or turns > 0):
+        can_read = bool(readable) and (turns is None or turns > 0)
+        if addresses is not None:
+            decisions = review_view(held(ws))
+            if can_read:
+                readable["decisions"] = decisions
+            listed = json.dumps(
+                {
+                    key: {k: v for k, v in value.items() if k not in {"value", "reason"}}
+                    for key, value in decisions.items()
+                }
+                if can_read
+                else decisions,
+                ensure_ascii=False,
+                default=str,
+            )
+            label = (
+                "decision index by id; full records in decisions" if can_read else "decisions by id"
+            )
+            task += f"\n\nRECORDS ({label})\n" + frame(listed, nonce_for(ctx, f"{step}.records"))
+        if can_read:
             result = await run_agent(
                 ctx,
                 step,
                 role="review",
                 system=f"{system}\n{_READ_RULE}",
-                task=f"{task}\n\nRECORDS you may read\n{_records_note(readable)}",
+                task=f"{task}\n\nRECORDS you may read\n"
+                + frame(_records_note(readable), nonce_for(ctx, f"{step}.record-index")),
                 tools=[read_tool(readable)],
                 frame_results=True,
                 finish=Finish(shape, lambda *_: []),
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
                 limits=AgentLimits(
-                    max_turns=None if turns is None else turns + 2, max_tokens=tokens
+                    max_turns=None if turns is None else turns + 2,
+                    max_tokens=tokens,
+                    # Each entry already has structured pagination; cutting the batch as plain
+                    # text would lose both later entries and their continuation offsets.
+                    max_result_chars=None,
                 ),
                 call_options=options,
             )
@@ -350,11 +405,9 @@ def object_guard(
             # a reviewer that gave no answer did not review: recorded, never a clean review
             if outage_as_gap and isinstance(result.error, CallDeadline):
                 raise result.error
-            reason = (
-                narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
-                if outage_as_gap
-                else _why(result)
-            )
+            reason = _why(result)
+            if outage_as_gap and not result.error and not result.metrics.get("truncated_replies"):
+                reason = narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
             _record_failure(ws, name, reason)
             return []
         return [

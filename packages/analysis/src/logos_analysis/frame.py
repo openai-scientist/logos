@@ -397,9 +397,12 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         if not written:
             raise NotComputedError("unsupported")
         target = written[0]
-        parts = pd.concat([columns.numeric(n) for n in names], axis=1)
-        total = parts.sum(axis=1, skipna=False)
-        columns.series[target] = total / len(names) if kind == "scale_mean" else total
+        if transform.scores:
+            columns.series[target] = columns.text(names[0]).map(transform.scores)
+        else:
+            parts = pd.concat([columns.numeric(n) for n in names], axis=1)
+            total = parts.sum(axis=1, skipna=False)
+            columns.series[target] = total / len(names) if kind == "scale_mean" else total
         columns.levels.pop(target, None)
     elif kind in PAIR_KINDS:
         if not written:

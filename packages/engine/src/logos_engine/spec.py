@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 if TYPE_CHECKING:
     from .context import RunContext
+    from .store import RunStore
 
 OutputValue = bytes | str | dict[str, Any] | list[Any]
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -60,8 +61,12 @@ class SpecError(ValueError):
 class EngineBaseSettings(BaseModel):
     """Settings every engine has; the engine's own settings model is merged with it."""
 
-    #: The most tokens (input + output) one stage run may use; the run's own budget may be smaller.
-    stage_max_tokens: int = Field(2_000_000, gt=0)
+    #: The most tokens (input + output) one stage run may use; 0, the default, sets no stage cap
+    #: and leaves the run's budget, which the researcher sets, as the only ceiling. A cap ends the
+    #: stage with what it has when it is spent, even while its work still adds value: set one only
+    #: to guard against a stage that loops. Tokens the provider served from its cache are not
+    #: counted either way.
+    stage_max_tokens: int = Field(0, ge=0)
     #: The most questions the agent of one step may choose to ask the researcher. A permission the
     #: researcher's own settings require is not counted.
     ask_limit: int = Field(3, ge=1)
@@ -152,6 +157,8 @@ class EngineSpec:
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
     reuse_prior: Callable[[Path, Path, str, str], None] | None = None
+    # Recover this engine's durable state of the first unfinished step of a compatible rerun.
+    recover_checkpoint: Callable[[RunStore, RunStore, str], bool] | None = None
     # The step a revision run (``inputs.revision``) restarts at: the steps before it are reused from
     # the prior run, although the feedback differs. None: a revision gets no special reuse.
     revise_entry: str | None = None

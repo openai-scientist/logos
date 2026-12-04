@@ -100,6 +100,9 @@ class HarnessTool:
     #: agent: the question is queued as if the researcher were away, the agent goes on, and once
     #: the researcher approves, the harness runs the call with the arguments it was made with.
     answer_later: bool = False
+    #: Whether the question that approves a call is shown whole, as code wrote it: neither cut
+    #: to the length of an ordinary question nor reworded (a plan the researcher reviews).
+    preserve_prompt: bool = False
     #: The options of the question that approves a call, in place of approve and reject, built
     #: from the arguments when the question is put; ``None`` keeps approve and reject. The list
     #: holds ``approve``, which alone runs the call; another option refuses it as a reject does,
@@ -159,8 +162,8 @@ _CODE_CALLS = 3  # calls one item makes by code before its agent task
 _EARLIER = 1_500  # characters of the earlier-attempts section of a repair task
 _RULES = (
     "The reason, the value and the contract status below are current when this task starts. "
-    "Read an object when its value is cut or the repair needs another one, and call "
-    "contract_status after a change to see what is still red. The answer is "
+    "Read an object when the repair needs its details. Use contract_status when you need to "
+    "resolve uncertainty about what is still red. The answer is "
     "accepted only when the item's check passes. If your tools cannot repair it, call "
     "cannot_repair with the reason, then finish.\n"
 )
@@ -168,9 +171,9 @@ _OUTCOME_RULES = (
     "The rows below are feedback on what is still missing or wrong in the work, not the goal: the "
     "goal is the one above. Choose the order and the method, and change any object of the "
     "outcome when the work needs it, including one whose row is green. The reasons, the values "
-    "and the contract status are current when this task starts. Read an object when its value is "
-    "cut or the work needs another one, and call contract_status after a change to see what the "
-    "checks say. The outcome counts as met only when every row is green or not applicable, "
+    "and the contract status are current when this task starts. Read objects whose details you "
+    "need and use contract_status when you need to resolve uncertainty about a check. "
+    "The outcome counts as met only when every row is green or not applicable, "
     "except a row that still waits for an unmet row, or when code has a call ready for a red "
     "row: finish then, and code makes that call, not you. If your tools cannot meet a row, "
     "call cannot_repair with that row and the reason, then finish.\n"
@@ -178,8 +181,8 @@ _OUTCOME_RULES = (
 _GOAL_RULES = (
     "The rows below are feedback on the work, not a list of tasks: choose the order, the method "
     "and what is worth doing. The reasons, the values and the contract status are current when "
-    "this task starts. Read an object when its value is cut or the work needs another one, "
-    "and call contract_status after a change to see what the checks say. "
+    "this task starts. Use the tool results to continue the work. Read objects whose details "
+    "you need and use contract_status when you need to resolve uncertainty about a check. "
     "Finish when you judge the work done. A row without a boundary that is still red then stays "
     "a stated limit of the study, with the check's reason: say in your finish note why you left "
     "it. A row with a boundary must be met, or given up with cannot_repair and the reason.\n"
@@ -526,6 +529,7 @@ def _wrapped(
                 ),
                 options=offered or None,
                 data=data or None,
+                preserve_prompt=ht.preserve_prompt,
             )
             picked = _picked(pipeline, owner, before_entries, offered)
             if ht.take is not None and picked and not box:
@@ -762,6 +766,11 @@ class _ReadArgs(BaseModel):
         description="With one name: the one entry to read, by its key (a mapping) or by its id "
         "(a list whose entries carry an id, card_id, record_id or key), instead of paging.",
     )
+    keys: list[str] = Field(
+        default_factory=list,
+        description="With one name: several entries to read in one call, each by its key or id "
+        "as with key.",
+    )
 
 
 _ENTRY_IDS = ("id", "card_id", "record_id", "key")
@@ -866,6 +875,22 @@ def _builtins(
             ),
         }
 
+    def read_entries(name: str, keys: list[str]) -> dict[str, Any]:
+        """Several entries of one object in one call, each as ``read_one`` gives it with a key."""
+        value = _agent_value(spec, ws, name)
+        if value is None:
+            return read_one(name, 0)
+        entries: dict[str, Any] = {}
+        for key in dict.fromkeys(keys):
+            if (found := _entry(value, key)) is None:
+                entries[key] = {"error": f"object {name!r} has no entry {key!r}"}
+                continue
+            text = json.dumps(found, ensure_ascii=False, default=str)
+            entries[key] = {"value": text[:_READ]} | (
+                {"truncated": True, "total": len(text)} if len(text) > _READ else {}
+            )
+        return {"name": name, "version": ws.history(name)[-1], "entries": entries}
+
     def read_object(ctx: Any, args: _ReadArgs | dict[str, Any]) -> dict[str, Any]:
         if isinstance(args, dict):  # the schema above is raw, so the arguments come as a dict
             try:
@@ -880,6 +905,8 @@ def _builtins(
             dict.fromkeys(part.strip() for n in [args.name, *args.names] for part in n.split(","))
         )
         given = [n for n in given if n]
+        if args.keys and len(given) == 1:
+            return read_entries(given[0], args.keys)
         if len(given) <= 1 and not args.names:
             return read_one(given[0] if given else args.name, args.offset, args.key)
         # several objects in one call: each from its start, so a long one says it is cut
@@ -922,8 +949,9 @@ def _builtins(
             "read_object",
             "Read the latest version of workspace objects by name: one with name, or several in "
             "one call with names. One entry of a long object (a card by its card_id) is read "
-            "with name and key, without paging. A long object comes in parts: when the answer "
-            "says truncated, read it again alone with next_offset as the offset.",
+            "with name and key, without paging, and several in one call with name and keys. A "
+            "long object comes in parts: when the answer says truncated, read it again alone "
+            "with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,

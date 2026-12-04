@@ -48,8 +48,8 @@ class ExecutionSettings(BaseModel):
     # The second computation of an approach committed to the confirmation rows: another agent
     # rewrites the analysis from the locked specification alone. Its turns and tokens, and the
     # relative gap within which the two estimates and their intervals count as the same number.
+    # The turn limit guards against an agent that loops; the tokens are the run budget's.
     second_agent_max_turns: int = Field(16, ge=1)
-    second_agent_max_tokens: int = Field(120_000, ge=1)
     # the least the stage budget must hold to start it; with less, the first computation stands
     # as computed once
     second_agent_min_tokens: int = Field(20_000, ge=1)

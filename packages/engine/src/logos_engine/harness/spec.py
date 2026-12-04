@@ -36,7 +36,7 @@ from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
 from .derive import Derivations, Derive, check_derives
 from .guard import no_fix
-from .journal import SNAPSHOT, HarnessState, Journal
+from .journal import SNAPSHOT, HarnessState, Journal, new_pass, recover_checkpoint
 from .loop import (
     BUILTIN_TOOLS,
     LIMITS,
@@ -320,6 +320,10 @@ class HarnessSpec:
     #: The column names this stage holds in its workspace, for a stage that builds the data's
     #: description itself: the rewrite of a question keeps them as written.
     column_names: Callable[[Workspace], list[str]] | None = None
+    #: What the stage knows that a question put to the researcher does not hold: its plan and its
+    #: hypotheses, as a JSON-able mapping. When the researcher asks about something the question
+    #: does not name, the answer to them reads it.
+    ask_context: Callable[[Workspace], dict[str, Any]] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -590,28 +594,7 @@ def resumed_state(ctx: RunContext, h: HarnessSpec) -> HarnessState | None:
     state = HarnessState.model_validate(prior.read_json(step, SNAPSHOT))
     if not _ended_without_handoff(state, h.engine_key):
         return None
-    status = {
-        key: s.model_copy(
-            update={"spent_tokens": 0}
-            | ({"state": ItemState.red} if s.state is ItemState.needs_you else {})
-        )
-        for key, s in state.status.items()
-    }
-    return state.model_copy(
-        update={
-            "status": status,
-            "allowance": None,
-            "attempts": {},
-            "spent": {},
-            "pending": None,
-            "waiting": {},
-            "limited": {},
-            "cannot_repair": "",
-            "review": None,
-            "stage_review": None,
-            "active_s": 0.0,
-        }
-    )
+    return new_pass(state)
 
 
 def _refused_gaps(state: HarnessState) -> list[str]:
@@ -724,6 +707,11 @@ async def _publish_findings(
     if ws.get(REVIEWERS_FAILED) and not error:
         error = "The independent review did not receive every answer."
     round_no = max(int(review.get("rounds") or 1), 1)
+    # ``passed`` of the wire follows blocking findings only; a major finding nobody resolved is
+    # not a pass, so the event says so in its error field and names how many stay open
+    open_major = sum(1 for f in findings if f.severity is Severity.major and f.open)
+    if open_major and not error:
+        error = f"{open_major} major finding(s) of the review are still open at hand-off"
     if error and not findings:
         ctx.review_completed(round_no, False, None, error)
         return
@@ -949,7 +937,15 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
 
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
-        journal = Journal.open(ctx, resumed_state(ctx, h))
+        seed = resumed_state(ctx, h)
+        journal = Journal.open(ctx, seed)
+        revision = getattr(ctx, "revision", None)
+        if seed is not None and revision is not None and not revision.reused:
+            # the revision goes on from the prior workspace: say so once, as copied steps do
+            ctx.note_revision_reused(
+                revision.prior.engine_run_id if revision.prior is not None else "",
+                len(seed.versions),
+            )
         ctx.bind_answer_log(
             answer_logger(
                 ctx,
@@ -961,6 +957,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         if h.column_names is not None:
             ctx.bind_own_columns(lambda: h.column_names(ws))
+        if h.ask_context is not None:
+            ctx.bind_ask_context(lambda: h.ask_context(ws))
 
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
@@ -1041,6 +1039,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         if h.column_names is not None:
             ctx.bind_own_columns(lambda: h.column_names(ws))
+        if h.ask_context is not None:
+            ctx.bind_ask_context(lambda: h.ask_context(ws))
         if h.before_handoff is not None:
             await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:
@@ -1187,6 +1187,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # a stage that names its hand-off can be revised: the work step goes on from the
         # workspace of the run that ended without it (``resumed_state``)
         revise_entry=WORK if h.handoff_items else None,
+        recover_checkpoint=recover_checkpoint,
         reads_from_previous=h.reads_from_previous,
         activity_types=[
             f"{key}.item",

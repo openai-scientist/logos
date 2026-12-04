@@ -1,15 +1,14 @@
-"""One round of the literature review in one call. Code sends the queries to the sources, screens
-the new records, fills the cards of the included ones, appraises them and counts the flow; the
-agent chooses the queries of each round and whether another round is worth it. The result holds
-counts and what the stopping rule says, all computed: no step of it is a model's number."""
+"""Search, screen and extract evidence selected for a scientific purpose. The result gives
+the agent the documented coverage and the gaps it can investigate or carry forward."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
 from logos_contract.actions import ActionGroup, ActionType
-from logos_engine import Tool
+from logos_engine import BudgetExhausted, StageCapReached, Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.clock import remaining_repair_reason
@@ -24,6 +23,7 @@ from logos_hypothesis.evidence.appraisal import (
     check_appraisal,
 )
 from logos_hypothesis.evidence.cards import (
+    DeepRead,
     ExtractArgs,
     _extract,
     cards_pending,
@@ -37,8 +37,10 @@ from logos_hypothesis.evidence.evidence_map import (
     _build_map_tool,
     check_map,
     keep_partial_map,
+    thin_cells,
 )
-from logos_hypothesis.evidence.models import REVIEW_LIMIT
+from logos_hypothesis.evidence.models import REVIEW_LIMIT, kept_for
+from logos_hypothesis.evidence.round_synthesis import round_synthesis
 from logos_hypothesis.evidence.screening import ScreenArgs, _screen, screening_pending
 from logos_hypothesis.evidence.search import RunSearchArgs, _run_search
 from logos_hypothesis.literature.models import LiteraturePort
@@ -68,20 +70,39 @@ class ReviewRoundArgs(BaseModel):
         default_factory=list,
         description="Search strings of the locked protocol to send in this round. Empty on the "
         "first round sends every string of the protocol; on a later round it only finishes what "
-        "an earlier call left (screening, cards, appraisal), sending nothing.",
+        "an earlier call left or reads selected records, sending nothing.",
     )
     reason: str = Field(
         min_length=1,
         description="Why this round: what the last round or the evidence map showed, in a plain "
         "sentence with no number.",
     )
+    serves: list[str] = Field(
+        default_factory=list,
+        description="What this round is for: the ids of the hypotheses it could support, refute "
+        "or adjust (H1), or a mechanism or rival in words when it explores outside the "
+        "hypotheses you hold. The result then says what changed for each hypothesis.",
+    )
     priority: list[str] = Field(
         default_factory=list,
-        description="Record ids to read first. You may put first the records that bear on the "
-        "researcher's hypothesis and those likely to report an effect, judged from their titles "
-        "and the reasons they were included. The others keep their order after them. When the "
-        "stage budget cuts the reading short, what you listed is what was read first; the "
-        "result says how many of them were read.",
+        description="Order the selected records when some should be read first.",
+    )
+    screen: list[str] | None = Field(
+        default=None,
+        description="Screen these record IDs for the stated purpose. An empty list leaves new "
+        "records available for inspection before choosing which to screen. Omit to use the "
+        "normal round screening. Unscreened records remain available and are counted.",
+    )
+    extract: list[DeepRead] = Field(
+        default_factory=list,
+        description="Included records to extract from abstracts, with the scientific purpose "
+        "of each card. Read the screening decisions to choose records that could change "
+        "a hypothesis or how you would test it.",
+    )
+    deep: list[DeepRead] = Field(
+        default_factory=list,
+        description="Included records to extract using open-access methods and results when "
+        "available, with the scientific purpose of that reading.",
     )
     backlog: bool = Field(
         False,
@@ -93,38 +114,47 @@ def _failed(failures: list[Any]) -> list[Any]:
     return failures[:_SHOWN_FAILURES]
 
 
-def _room(ctx: RunContext, started: int, first: bool = False) -> str:
-    """Why no further batch may start now, or an empty string when one may. The sub-calls of a
-    round draw on the stage cap, and the agent's task budget is read only when the tool returns,
-    so the round counts its own spend here. One call may not take more than ``review_round_share``
-    of the stage cap: the agent calls it again, so this bounds a call it cannot interrupt, not
-    the review."""
-    budget, settings = ctx.budget, ctx.settings
-    if why := remaining_repair_reason(within_share=not first):
-        return why
-    limit = budget.limit
-    if budget.used - started >= int(settings.review_round_share * limit):
-        return "this call spent its share of the stage tokens"
-    return ""
+def _room(first: bool = False) -> str:
+    """Why this call cannot start another batch, or an empty string when it can. The round has no
+    ceiling of its own: the budget the task has left is what stops it."""
+    return remaining_repair_reason(within_share=not first) or ""
 
 
 def review_limit_gaps(ws: Workspace) -> list[str]:
-    """The reading the stage budget left undone, as a gap of the stage; empty when nothing is
-    pending or no round was cut short."""
-    why = (ws.get(REVIEW_LIMIT) or {}).get("reason")
-    cards, appraisals = len(records_without_card(ws)), len(cards_without_appraisal(ws))
-    if not why or not (cards or appraisals):
+    """The work a limit interrupted during the review."""
+    cut = ws.get(REVIEW_LIMIT) or {}
+    if not (why := cut.get("reason")):
         return []
     return [
-        f"literature review cut short ({why}): {cards} included records have no card and "
-        f"{appraisals} cards have no appraisal"
+        f"Literature review cut short ({why}). At that point {cut['cards_pending']} records "
+        f"awaited extraction and {cut['appraisals_pending']} cards awaited appraisal."
     ]
 
 
-def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
+def unextracted_gaps(ws: Workspace) -> list[str]:
+    count = len(records_without_card(ws))
+    return [f"Literature review: {count} included records have no evidence card."] if count else []
+
+
+def _selected_for_extraction(ws: Workspace, args: ReviewRoundArgs) -> list[str]:
+    selected = dict.fromkeys(item.record_id for item in (*args.extract, *args.deep))
+    unread = set(records_without_card(ws))
+    ordered = dict.fromkeys([*args.priority, *selected])
+    return [r for r in ordered if r in selected and r in unread]
+
+
+def _cut_short(
+    ws: Workspace,
+    done: dict[str, Any],
+    why: str,
+    args: ReviewRoundArgs,
+    before: dict[str, set[str]],
+    cards_before: set[str] | None = None,
+) -> dict[str, Any]:
     """The result of a round that stopped before its cards and appraisals were done: what is
     stored stays, and the limit is recorded for the stage to state."""
-    waiting_cards = len(records_without_card(ws))
+    waiting = _selected_for_extraction(ws, args)
+    waiting_cards = len(waiting)
     waiting_appraisals = len(cards_without_appraisal(ws))
     if ws.get("appraisals") is None:
         # the map is built from the cards that were read, so the appraisals exist, empty if need be
@@ -145,9 +175,7 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
     )
     keep_partial_map(ws)
     titles = {r["record_id"]: r.get("title", "") for r in ws.get("records") or []}
-    unread = [{"record_id": r, "title": titles.get(r, "")} for r in records_without_card(ws)][
-        :_SHOWN_UNREAD
-    ]
+    unread = [{"record_id": r, "title": titles.get(r, "")} for r in waiting[:_SHOWN_UNREAD]]
     return {
         **done,
         "prisma": ws.get("prisma"),
@@ -157,12 +185,76 @@ def _cut_short(ws: Workspace, done: dict[str, Any], why: str) -> dict[str, Any]:
             "appraisals_pending": waiting_appraisals,
             "unread_records": unread,
         },
-        "next": "call review_round with no queries to read more while the stage has room, "
-        "naming first (priority) the unread records that bear most on the researcher's "
-        "hypothesis, or go "
-        "on with what is read: the unread cards and appraisals are recorded as a limit of the "
-        "review, and the hypotheses and their set do not wait for them",
+        "next": "If more reading would change a hypothesis, use extract or deep with a reason "
+        "for each record. The unfinished reading is recorded as a limit.",
+        "cell_yield": cell_yield(ws, before),
+        "synthesis": round_synthesis(ws, before, cards_before or set(), args.serves),
     }
+
+
+def cell_yield(ws: Workspace, before: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
+    """What each round added to each cell of the question, from the screening: for a cell, the
+    records kept for it by the round that found them, the studies placed in the map so far, and
+    its last round's addition. A final row holds the records kept for a purpose with no cell and
+    the ones excluded as outside the question. Counts only: whether a cell is thin, or the search
+    has enough, is the agent's judgement."""
+    protocol = ws.get("protocol") or {}
+    round_of = {r["record_id"]: r["found_in_round"] for r in ws.get("records") or []}
+    by_cell: dict[str, dict[int, int]] = {}
+    no_cell: dict[int, int] = {}
+    legacy_unassigned: dict[int, int] = {}
+    newly_kept: Counter[str] = Counter()
+    outside = 0
+    for screened in ws.get("screening") or []:
+        if not screened["include"]:
+            outside += screened.get("reason") in ("wrong_exposure", "wrong_outcome")
+            continue
+        cells, purpose = kept_for(screened)
+        found = round_of.get(screened["record_id"], 1)
+        targets = [by_cell.setdefault(cell, {}) for cell in cells]
+        if not targets:
+            targets = [no_cell if purpose else legacy_unassigned]
+        for target in targets:
+            target[found] = target.get(found, 0) + 1
+        if before is not None:
+            newly_kept.update(set(cells or [""]) - before.get(screened["record_id"], set()))
+    placed = {
+        f"{c['exposure']} x {c['outcome']}": c["study_count"]
+        for c in (ws.get("evidence_map") or {}).get("cells") or []
+    }
+    last = max(
+        (entry["round"] for entry in ws.get("search_log") or []),
+        default=max(round_of.values(), default=1),
+    )
+    rows = [
+        {
+            "cell": f"{e['key']} x {o['key']}",
+            "kept_by_round": dict(sorted(by_cell.get(f"{e['key']} x {o['key']}", {}).items())),
+            "added_last_round": by_cell.get(f"{e['key']} x {o['key']}", {}).get(last, 0),
+            **(
+                {"kept_this_call": newly_kept[f"{e['key']} x {o['key']}"]}
+                if before is not None
+                else {}
+            ),
+            **(
+                {"studies_placed": placed[f"{e['key']} x {o['key']}"]}
+                if f"{e['key']} x {o['key']}" in placed
+                else {}
+            ),
+        }
+        for e in protocol.get("exposures") or []
+        for o in protocol.get("outcomes") or []
+    ]
+    rows.append(
+        {
+            "cell": "kept for a purpose, no cell",
+            "kept_by_round": dict(sorted(no_cell.items())),
+            "legacy_unassigned_by_round": dict(sorted(legacy_unassigned.items())),
+            "excluded_as_outside_the_question": outside,
+            **({"kept_this_call": newly_kept[""]} if before is not None else {}),
+        }
+    )
+    return rows
 
 
 _SHOWN_REASONS = 3
@@ -198,11 +290,44 @@ def _map_mismatch(ws: Workspace) -> dict[str, Any] | None:
 def _review_round(
     literature: Callable[[RunContext], LiteraturePort],
     stopping: Callable[[Workspace], CheckResult],
-    limit: Callable[[Workspace], str],
 ) -> Callable[[RunContext, ReviewRoundArgs], Any]:
     search = _run_search(literature)
 
     async def run(ctx: RunContext, args: ReviewRoundArgs) -> dict[str, Any]:
+        ws = current_workspace()
+        before = {
+            s["record_id"]: set(kept_for(s)[0] or [""])
+            for s in ws.get("screening") or []
+            if s["include"]
+        }
+        cards_before = {c["card_id"] for c in ws.get("cards") or []}
+        try:
+            return await review(ctx, args, before, cards_before)
+        except (BudgetExhausted, StageCapReached) as stop:
+            # the run's token budget ended the round: what it stored stays, and the stage states
+            # that the reading was cut short, so the limit is not lost when the stage ends
+            if ws.get("protocol") is not None:
+                included = included_records(ws)
+                listed = [r for r in dict.fromkeys(args.priority) if r in included]
+                have = {c["record_id"] for c in ws.get("cards") or []}
+                done = (
+                    {"priority": {"listed": len(listed), "read": sum(r in have for r in listed)}}
+                    if listed
+                    else {}
+                )
+                _cut_short(
+                    ws,
+                    done,
+                    f"the token budget ran out ({type(stop).__name__})",
+                    args,
+                    before,
+                    cards_before,
+                )
+            raise
+
+    async def review(
+        ctx: RunContext, args: ReviewRoundArgs, before: dict[str, set[str]], cards_before: set[str]
+    ) -> dict[str, Any]:
         ws = current_workspace()
         protocol = ws.get("protocol")
         if protocol is None or not protocol.get("locked"):
@@ -219,13 +344,9 @@ def _review_round(
                 "next": "call review_round with no queries to go on from this step",
             }
 
-        # Every step of the round draws on the stage cap, and the agent's task budget is read only
-        # when the tool returns, so the round counts its own spend from here. No step starts once
-        # the call has used its share of the cap or the stage is down to the reserve the
-        # hypotheses need. What is left stays pending and stated.
         if args.queries or not ws.get("search_log"):
-            if why := _room(ctx, ctx.budget.used):
-                return _cut_short(ws, done, why)
+            if why := _room():
+                return _cut_short(ws, done, why, args, before, cards_before)
             found = await search(
                 ctx, RunSearchArgs(queries=args.queries or protocol["search_strings"])
             )
@@ -233,14 +354,21 @@ def _review_round(
                 return found
             done["search"] = found
         elif not (
-            args.backlog or screening_pending(ws) or cards_pending(ws) or appraisal_pending(ws)
+            args.backlog
+            or args.screen is not None
+            or args.extract
+            or args.deep
+            or screening_pending(ws)
+            or cards_pending(ws)
+            or appraisal_pending(ws)
         ):
             return {"error": "no round is unfinished: name the search strings of a new round"}
 
-        if (screening_pending(ws) or args.backlog) and (why := _room(ctx, ctx.budget.used)):
-            return _cut_short(ws, done, why)
-        if screening_pending(ws):
-            found = await _screen(ctx, ScreenArgs(), literature)
+        screen_now = args.screen is not None or screening_pending(ws)
+        if (screen_now or args.backlog) and (why := _room()):
+            return _cut_short(ws, done, why, args, before, cards_before)
+        if screen_now:
+            found = await _screen(ctx, ScreenArgs(), literature, selected=args.screen)
             if stop := halted("screening", found):
                 return stop
             done["screening"] = {k: found[k] for k in _SCREENING_KEYS if k in found}
@@ -254,12 +382,10 @@ def _review_round(
         # starts, so a cut always leaves appraisals for the cards that were read and the map can
         # be built from them.
         cut = ""
-        started = ctx.budget.used  # the share of this call is for the cards and appraisals
         extracted: list[str] = []
         failed_cards: list[Any] = []
         appraised: list[str] = []
         failed_batches: list[Any] = []
-        tried: set[str] = set()
         tried_cards: set[str] = set()
         included = included_records(ws)
 
@@ -274,7 +400,7 @@ def _review_round(
                         found = await _appraise(ctx, AppraiseArgs())
                         return "", halted("appraisal", found)
                     return "", None
-                if why := _room(ctx, started, first=not ws.get("appraisals")):
+                if why := _room(first=not ws.get("appraisals")):
                     return why, None
                 # the batches of one step run side by side, so a step holds as many as may run
                 part = part[: ctx.settings.screening_batch * ctx.settings.screening_concurrency]
@@ -285,19 +411,20 @@ def _review_round(
                 appraised.extend(found["appraised"])
                 failed_batches.extend(found["failed"])
 
-        while cards_pending(ws):
-            part = [r for r in records_without_card(ws) if r not in tried]
-            # the agent's priority goes first; the rest keep the order of the screening
-            rank = {r: n for n, r in reversed(list(enumerate(args.priority)))}
-            part.sort(key=lambda r: rank.get(r, len(rank)))
-            if part and (cut := _room(ctx, started, first=not ws.get("cards"))):
+        pending = _selected_for_extraction(ws, args)
+        requested = dict.fromkeys(item.record_id for item in (*args.extract, *args.deep))
+        if ignored := [r for r in requested if r not in included]:
+            done["not_included"] = ignored
+        batch_size = ctx.settings.card_concurrency * 2
+        while pending or cards_pending(ws):
+            part = pending[:batch_size]
+            if part and (cut := _room(first=not ws.get("cards"))):
                 break
-            part = part[: ctx.settings.card_concurrency * 2]
-            if not part and tried:
-                break  # what is left failed in this call
-            tried.update(part)
+            pending = pending[batch_size:]
             # with no record to read, the call only settles the cards the review dropped
-            found = await _extract(ctx, ExtractArgs(record_ids=part))
+            found = await _extract(
+                ctx, ExtractArgs(record_ids=part, extract=args.extract, deep=args.deep)
+            )
             if stop := halted("cards", found):
                 return stop
             extracted += found["extracted"]
@@ -316,7 +443,16 @@ def _review_round(
             made = {c.removeprefix("card-") for c in extracted}  # the cards of this call only
             done["priority"] = {"listed": len(listed), "read": sum(r in made for r in listed)}
         if extracted or failed_cards:
-            done["cards"] = {"extracted": len(extracted), "failed": _failed(failed_cards)}
+            made = set(extracted)
+            done["cards"] = {
+                "extracted": len(extracted),
+                "failed": _failed(failed_cards),
+                "purpose_by_card": {
+                    c["card_id"]: c["extraction_reason"]
+                    for c in ws.get("cards") or []
+                    if c["card_id"] in made and c.get("extraction_reason")
+                },
+            }
         if appraised or failed_batches:
             done["appraisal"] = {
                 "saved": len(appraised),
@@ -324,12 +460,11 @@ def _review_round(
                 "failed_cards": sum(len(f["card_ids"]) for f in failed_batches),
             }
         if cut:
-            return _cut_short(ws, done, cut)
+            return _cut_short(ws, done, cut, args, before, cards_before)
         if ws.get(REVIEW_LIMIT):
             ws.put(REVIEW_LIMIT, {}, Actor.code)
 
-        # The map is rebuilt only when the agent has given its sides: the stopping rule of a brief
-        # reads the stored map, so a stale map would give the rule a wrong answer.
+        # Once sides are known, rebuild the map against the evidence and coverage now held.
         if check_cards(ws).ok and check_appraisal(ws).ok and not check_map(ws).ok:
             _build_map_tool(ctx, BuildMapArgs())
         current = check_map(ws).ok
@@ -338,24 +473,33 @@ def _review_round(
             **({"map_mismatch": mismatch} if mismatch else {}),
             **done,
             "prisma": ws.get("prisma"),
+            "cell_yield": cell_yield(ws, before),
+            "synthesis": round_synthesis(ws, before, cards_before, args.serves),
+            "included_without_card": len(records_without_card(ws)),
         }
+        if not ws.get("hypotheses"):
+            result["next"] = (
+                "Use propose_hypothesis for a provisional direction, mechanism or rival grounded "
+                "in the question, table evidence or cards you hold. Use basis question or theory "
+                "while the map and gap choice are open. Use the draft to decide which records "
+                "or search could change it."
+            )
         if current:
             result["map"] = [
                 {"exposure": c["exposure"], "outcome": c["outcome"], "studies": c["study_count"]}
                 for c in (ws.get("evidence_map") or {}).get("cells") or []
             ]
         if brief.depth(ws) == "brief" and not current:
-            result["stopping_rule"] = {
+            result["coverage"] = {
                 "read": False,
-                "why": "a brief's rule reads the evidence map, which is not built from these "
-                "cards: call build_map with outcome_sides, then read contract_status",
+                "why": "the map can report coverage once you give outcome_sides to build_map",
             }
         else:
             verdict = stopping(ws)
-            result["stopping_rule"] = {
-                "met": verdict.ok,
+            result["coverage"] = {
+                "status": "covered" if verdict.ok else "evidence_gap",
                 "reason": verdict.reason,
-                "another_round_possible": not limit(ws),
+                "cells": thin_cells(ws),
             }
         return result
 
@@ -365,22 +509,29 @@ def _review_round(
 def review_tools(
     literature: Callable[[RunContext], LiteraturePort],
     stopping: Callable[[Workspace], CheckResult],
-    limit: Callable[[Workspace], str],
 ) -> list[HarnessTool]:
     tool = Tool(
         "review_round",
         "Run one round of the literature review in code: send the queries to the sources of the "
-        "locked protocol, screen the new records, fill the cards of the included ones, appraise "
-        "them and update the PRISMA counts. Queries are search strings of the protocol: a new "
+        "locked protocol, screen the new records, and appraise the cards you request. "
+        "Queries are search strings of the protocol: a new "
         "term for a concept is a protocol amendment you write and lock first, and each query "
-        "runs once per source. The result holds counts and what the stopping rule says; it "
+        "runs once per source. The result holds counts and coverage gaps; it "
         "never leaves a round half done without saying where it stopped. Once the evidence map "
-        "has its outcome_sides, the round rebuilds the map, so the stopping rule reads current "
-        "cells. You choose the queries of the next round, and when the review has enough or "
-        "cannot get more. Give priority, record ids you choose, to have those records read first "
-        "when the stage budget may cut the reading short.",
+        "has its outcome_sides, the round rebuilds the map. Use the first synthesis to draft "
+        "hypotheses with propose_hypothesis. Choose further queries or readings for what they "
+        "could change. Give priority, record ids you choose, to have those records read first "
+        "when the stage budget may cut the reading short. Use extract or deep with a kind and a "
+        "reason for each card. Use screen to read a focused subset when more screening could "
+        "change a direction, mechanism, rival or strength of a hypothesis. Unscreened and "
+        "unextracted records remain available and are counted in the hand-off. Name in serves the "
+        "hypotheses or the mechanism the round is for. The result holds a synthesis: per cell "
+        "the studies, their directions and mechanisms and the records the round kept, and per "
+        "hypothesis the new cards on its cell and columns with their directions and its rivals, "
+        "so you read what changed and not the raw screening; read_object with keys gives any "
+        "card or record in full.",
         ReviewRoundArgs,
-        _review_round(literature, stopping, limit),
+        _review_round(literature, stopping),
         mutates=True,
     )
     return [HarnessTool(tool, REVIEW_ROUND.name)]

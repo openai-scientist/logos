@@ -52,9 +52,11 @@ class TokenBudget:
         cls, stage_max_tokens: int, run_tokens: int, *, name: str = "stage"
     ) -> TokenBudget:
         """The root of a stage run: the smaller of the stage cap and the tokens the run has left.
-        ``binding`` says which one that is (a tie goes to the run)."""
-        binding: Binding = "run" if run_tokens <= stage_max_tokens else "stage"
-        return cls(min(stage_max_tokens, run_tokens), name=name, binding=binding)
+        ``binding`` says which one that is (a tie goes to the run). A stage cap of 0 sets none:
+        the run's tokens are the only ceiling, and the run pauses when they are used up."""
+        if stage_max_tokens <= 0 or run_tokens <= stage_max_tokens:
+            return cls(run_tokens, name=name, binding="run")
+        return cls(stage_max_tokens, name=name, binding="stage")
 
     @property
     def binding(self) -> Binding:

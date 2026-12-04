@@ -5,6 +5,7 @@ plan requirements of the snapshot."""
 from __future__ import annotations
 
 from collections.abc import Collection
+from math import isfinite
 from typing import Any
 
 from logos_analysis.program import program_sha256
@@ -64,16 +65,30 @@ ORDERED_MIN_LEVELS = 3
 
 
 def ordered_numbers(ws: Workspace, name: str) -> bool:
-    """Whether ``name`` is an exposure with an order whose levels are numbers: a numeric column
-    the dataset stage reads as an ordered scale, with at least ``ORDERED_MIN_LEVELS`` released
-    levels, each a number. Such a column can be read per one step of its scale (a trend over every
-    level) or as a contrast of two of its levels."""
+    """Whether the released ordinal levels have enough numeric scores to estimate a trend."""
     row = variables_of(ws).get(name) or {}
-    if row.get("type") != "numeric" or row.get("measure") != "ordinal":
+    if row.get("measure") != "ordinal":
         return False
     column = shown_levels(ws, name) or {}
     labels = [str(level["label"]).strip() for level in column.get("levels") or []]
-    return len(labels) >= ORDERED_MIN_LEVELS and all(_is_number(x) for x in labels)
+    if row.get("type") == "numeric":
+        return len(labels) >= ORDERED_MIN_LEVELS and all(_is_number(x) for x in labels)
+    return len(set(labels) & ordered_scores(ws, name).keys()) >= ORDERED_MIN_LEVELS
+
+
+def ordered_scores(ws: Workspace, name: str) -> dict[str, float]:
+    """Scores from the standing Dataset coding, for a text exposure."""
+    row = variables_of(ws).get(name) or {}
+    coding = row.get("order_coding") or {}
+    if row.get("type") != "string" or coding.get("status") not in ("confirmed", "assumed"):
+        return {}
+    return {
+        str(item["label"]).strip(): float(item["value"])
+        for item in coding.get("labels") or []
+        if isinstance(item.get("label"), str)
+        and isinstance(item.get("value"), (int, float))
+        and isfinite(item["value"])
+    }
 
 
 def _is_number(label: str) -> bool:
@@ -84,10 +99,16 @@ def _is_number(label: str) -> bool:
     return True
 
 
-def per_step(exposure: str) -> dict[str, Any]:
+def per_step(ws: Workspace, exposure: str) -> dict[str, Any]:
     """The transform that reads the codes of an ordered exposure as numbers, in place: the
     program then estimates one slope per step of the scale over every level (a trend)."""
-    return {"kind": "scale_mean", "variables": [exposure], "into": exposure}
+    scores = ordered_scores(ws, exposure)
+    return {
+        "kind": "scale_mean",
+        "variables": [exposure],
+        "into": exposure,
+        **({"scores": scores} if scores else {}),
+    }
 
 
 def reads_per_step(program: dict[str, Any]) -> bool:
@@ -276,6 +297,11 @@ def _word_scales(
     made = produced_names(program, known)
     for t in program.get("transforms") or []:
         if t["kind"] not in ("scale_mean", "scale_sum"):
+            continue
+        if scores := t.get("scores"):
+            name = t["variables"][0]
+            if scores != ordered_scores(ws, name):
+                found.append(f"{hid}: the scores for {name} differ from the Dataset coding")
             continue
         for name in t["variables"]:
             words = word_labels(ws, name) if name in known and name not in made else []

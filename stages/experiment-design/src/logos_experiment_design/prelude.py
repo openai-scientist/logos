@@ -62,6 +62,7 @@ _HYPOTHESIS_WHEN_PRESENT = (
     "construct_fit",
     "intent",
     "approved_by",
+    "stratifiers",
 )
 
 
@@ -245,7 +246,11 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "hypotheses", hypotheses, Actor.code)
     ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)
-    named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}
+    named = {
+        v
+        for h in hypotheses
+        for v in (*h["exposure"], *h["outcome"], *h["covariates"], *h.get("stratifiers", []))
+    }
     put(
         ws,
         "hypothesis_variables",

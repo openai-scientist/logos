@@ -68,6 +68,7 @@ class HypothesisVariables(ContractModel):
     outcome: list[str]
     exposure: list[str]
     covariates: list[str] = Field(default_factory=list)
+    stratifiers: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Falsify(ContractModel):

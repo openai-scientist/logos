@@ -37,4 +37,5 @@ class HarnessHost(Protocol):
         header: str = "",
         data: dict[str, Any] | None = None,
         yours: bool = False,
+        preserve_prompt: bool = False,
     ) -> Answer: ...

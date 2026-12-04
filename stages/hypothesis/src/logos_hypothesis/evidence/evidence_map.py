@@ -33,6 +33,7 @@ from .models import (
     MapCell,
     Protocol,
     direction_std,
+    kept_for,
 )
 
 BUILD_MAP = ActionType(name="hypothesis.build_map", group=ActionGroup.read_compute)
@@ -338,6 +339,7 @@ def build_map(
     screened: set[str] | None = None,
     related: Mapping[tuple[str, str], list[str]] | None = None,
     indirect: Mapping[tuple[str, str], list[str]] | None = None,
+    unextracted: Mapping[str, list[str]] | None = None,
 ) -> EvidenceMap:
     """``screened`` holds the ids of the records that have a screening; with a search log that
     records ids, each cell counts the records its search returned that were never screened.
@@ -430,6 +432,12 @@ def build_map(
                         if searched[2] is not None and screened is not None
                         else None
                     ),
+                    unextracted=sum(
+                        f"{exposure.key} x {outcome.key}" in judged_cells
+                        or record_id in (searched[2] or ())
+                        or searched[2] is None
+                        for record_id, judged_cells in (unextracted or {}).items()
+                    ),
                     gaps=gaps,
                     certainty=certainty,
                     certainty_reasons=reasons,
@@ -473,6 +481,8 @@ def not_read(cell: MapCell) -> str:
         return f"{answered} {sources} returned results for it, and we need {MIN_SOURCES_FOR_GAP}"
     if cell.unscreened:
         return f"the search returned {cell.unscreened} records for it that were never screened"
+    if cell.unextracted:
+        return f"{cell.unextracted} included records that may bear on it have no evidence card"
     if cell.search_capped:
         return "a page of its search was full, so records beyond the page were never seen"
     return ""
@@ -852,6 +862,8 @@ def _from_workspace(ws: Workspace, *, partial: bool = False) -> EvidenceMap | st
     share = (ws.get("map_rules") or {}).get(
         "conflict_minority_share", HypothesisSettings().conflict_minority_share
     )
+    extracted = {c.record_id for c in all_cards}
+    screening = ws.get("screening") or []
     return build_map(
         Protocol.model_validate(protocol),
         card_models,
@@ -860,9 +872,14 @@ def _from_workspace(ws: Workspace, *, partial: bool = False) -> EvidenceMap | st
         share,
         ws.get("search_log"),
         ws.get("outcome_sides"),
-        {s["record_id"] for s in ws.get("screening") or []},
+        {s["record_id"] for s in screening},
         related,
         indirect_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH)),
+        {
+            s["record_id"]: kept_for(s)[0]
+            for s in screening
+            if s["include"] and s["record_id"] not in extracted
+        },
     )
 
 
@@ -957,40 +974,40 @@ def map_tools() -> list[HarnessTool]:
     ]
 
 
-def check_cell_support(ws: Workspace) -> CheckResult:
-    """The stop rule of the frozen protocol, read from the stored map: green while no map exists
-    or the protocol states no rule, and when every testable cell holds as many placed studies as
-    the rule asks. A related study is not placed and does not count. A red result names the cells
-    and the work left: the records the round cap left unscreened, then new terms."""
+def thin_cells(ws: Workspace) -> list[dict[str, Any]]:
+    """Report evidence gaps against the protocol's coverage reference."""
     rule = (ws.get("protocol") or {}).get("stop_rule")
-    stored = ws.get("evidence_map")
-    if not rule or stored is None:
-        return CheckResult(True)
-    thin = [
-        c
-        for c in stored.get("cells", [])
-        if c.get("testable") is not False and c["study_count"] < rule["min_studies_per_cell"]
+    reference = (rule or {}).get("min_studies_per_cell", 1)
+    return [
+        {
+            "exposure": c["exposure"],
+            "outcome": c["outcome"],
+            "status": "evidence_gap",
+            "study_count": c["study_count"],
+            "related_count": len(c.get("related_card_ids") or []),
+            "coverage_reference": reference,
+        }
+        for c in (ws.get("evidence_map") or {}).get("cells", [])
+        if c.get("testable") is not False and c["study_count"] < reference
     ]
+
+
+def check_cell_support(ws: Workspace) -> CheckResult:
+    """List thin cells as gaps against the protocol's reference count or the default."""
+    thin = thin_cells(ws)
     if not thin:
         return CheckResult(True)
+    reference = thin[0]["coverage_reference"]
     named = "; ".join(
         f"{c['exposure']} x {c['outcome']} holds {c['study_count']} "
-        f"(and {len(c.get('related_card_ids') or [])} related, not counted)"
+        f"(and {c['related_count']} related, not counted)"
         for c in thin
     )
     backlog = sum(1 for n in ws.get("not_screened") or [] if n["reason"] == "round_cap")
-    first = (
-        f"screen the {backlog} records the round cap left over (review_round with backlog "
-        "true), then "
-        if backlog
-        else ""
-    )
+    left = f"; {backlog} records the round cap left are not screened" if backlog else ""
     return CheckResult(
         False,
-        f"the protocol's stop rule asks for {rule['min_studies_per_cell']} studies in each cell "
-        f"and up to {rule['max_rounds']} rounds: {named}; {first}amend the protocol with new "
-        "English terms the field uses for the concepts, lock it, then call review_round with the "
-        "new strings",
+        f"cells below the coverage reference of {reference} placed studies: {named}{left}",
     )
 
 

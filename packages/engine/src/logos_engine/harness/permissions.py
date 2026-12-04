@@ -47,7 +47,7 @@ def owed_request(request: RunCreateRequest) -> bool:
 
 
 #: The actions that stay ``must_ask`` when only owed gates are asked: every S4 decision (the
-#: question, the hypothesis set, the lock, the final claim). The ``pinned`` group floor holds them;
+#: question, the lock, the final claim). The ``pinned`` group floor holds them;
 #: the name set is kept here so a floor on any other content action is the one that is dropped.
 S4_ACTIONS: frozenset[str] = frozenset(
     name for name, action in CATALOGUE.items() if action.group is ActionGroup.pinned

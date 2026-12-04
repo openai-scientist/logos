@@ -30,7 +30,6 @@ from logos_hypothesis.evidence import rivals
 from logos_hypothesis.hypotheses import (
     DATA,
     EXPLORATION_SCANS,
-    PROPOSE,
     SELECT_SET,
     _hypotheses,
     question_columns,
@@ -190,6 +189,23 @@ def _literature_candidates(ws: Workspace) -> list[dict[str, Any]]:
                 ),
             }
         )
+    shown = {c["card_id"] for candidate in found for c in candidate["cards"]}
+    titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
+    for card_id, card in cards.items():
+        if card_id in shown or not (purpose := card.get("extraction_reason")):
+            continue
+        found.append(
+            {
+                "id": f"literature:{card_id}",
+                "kind": "literature",
+                "label": titles.get(card["record_id"], card_id),
+                "reading_purpose": purpose,
+                "direct_studies": 0,
+                "indirect_studies": 0,
+                "related_studies": 0,
+                "cards": [_card_line(card, appraised.get(card_id) or {}, False)],
+            }
+        )
     return found
 
 
@@ -310,8 +326,11 @@ def _link_problem(c: dict[str, Any], d: Disposition, held: dict[str, dict[str, A
                 f"{h['id']} does not carry the scan trace of rank {c['rank']}: propose it with "
                 "scan_rank"
             )
-    if c["kind"] == "literature" and (h["exposure"], h["outcome"]) != (c["exposure"], c["outcome"]):
-        return f"{h['id']} does not sit on the cell {c['exposure']} x {c['outcome']}"
+    if c["kind"] == "literature":
+        cited = {i for step in h["evidence_trail"] for i in step.get("card_ids") or []}
+        same_pair = (h["exposure"], h["outcome"]) == (c.get("exposure"), c.get("outcome"))
+        if not same_pair and cited.isdisjoint(card["card_id"] for card in c["cards"]):
+            return f"{h['id']} has a different pair and cites no card from {c['id']}"
     if c["kind"] == "rival":
         original = held.get(c["of"])
         if original is not None and (
@@ -394,23 +413,23 @@ def tools() -> list[HarnessTool]:
 # -- the end of the review ------------------------------------------------------------------------
 
 
-def claims_only(*claims_keys: str):
-    """A guard that lets the hypotheses and the set be written only where they belong: in the task
-    of the outcome (or, without outcome tasks, of an item) in ``claims_keys``, in a question put
-    to the researcher, and in a call made by code. Any other task, the literature review and the
-    single-item repairs included, ends at its own items, so the hypotheses wait for the task that
-    follows with its own budget."""
+def selection_only(*claims_keys: str):
+    """A guard that lets the set be selected only where it belongs: in the task of the outcome (or,
+    without outcome tasks, of an item) in ``claims_keys``, in a question put to the researcher, and
+    in a call made by code. A hypothesis may be proposed, revised or sharpened in any task: the
+    literature and the hypotheses grow together, and a draft written after the first round tells
+    the next round what to look for."""
     allowed = (*(f"repair-{key}-" for key in claims_keys), "question:", "by_code:")
 
     def guard(action: Any, args: dict[str, Any]) -> str | None:
-        if action.name not in (PROPOSE.name, SELECT_SET):
+        if action.name != SELECT_SET:
             return None
         unit = current_unit.get()
         if unit is None or unit.startswith(allowed):
             return None
         return (
-            "this task is not the task of the hypotheses; propose them and select the set in the "
-            "task that follows the literature review, which has its own budget"
+            "the set is selected in the task of the hypotheses, once the evidence and the "
+            "hypotheses are judged enough; propose and revise hypotheses in any task before it"
         )
 
     return guard

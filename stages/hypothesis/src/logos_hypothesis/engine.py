@@ -1,12 +1,9 @@
 """The hypothesis engine: a rapid review on the common stage harness. Read this file to know the
 whole flow.
 
-    protocol -> search -> screen -> extract cards -> appraise -> evidence map -> choose gaps
-                                                         (brief: what the field says of each pair)
-                                                                                   |
-                                                                              hypotheses
-                                                                                   |
-                                                                            select the set
+    protocol -> first search and screening -> draft hypotheses
+                                              <-> focused rounds, evidence map and brief
+                                           choose gaps and refine hypotheses -> select the set
 
 Code runs the prelude (the question, the dataset snapshot and a one-call draft of the protocol);
 the agent then drives the review and the hypotheses with the tools of ``evidence/`` and
@@ -20,11 +17,8 @@ no judgment is left (the student's own claim, a set no larger than the least a s
 
 The setting ``review_depth`` picks the review: a ``brief`` (the default) runs search rounds with
 English strings aimed at the confounding, mechanism and size of each pair, one screener, and then
-the brief of ``evidence/brief.py``; once the map exists it goes on to another round, refining the
-terms, while a cell holds fewer than ``min_studies_per_cell`` studies (the stop rule its protocol
-states) and fewer than ``brief_search_rounds`` rounds ran. A
-``systematic`` review runs two screeners and the stopping rule over more rounds, and writes no
-brief.
+the brief of ``evidence/brief.py``. A ``systematic`` review uses independent screening and writes
+no brief. In either depth, the agent chooses whether another round would advance the hypotheses.
 """
 
 from __future__ import annotations
@@ -32,6 +26,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from logos_contract import PLATFORM_DATASET
@@ -91,7 +86,12 @@ from logos_hypothesis.evidence.protocol import (
     protocol_draft,
     protocol_tools,
 )
-from logos_hypothesis.evidence.review_round import REVIEW_ROUND, review_limit_gaps, review_tools
+from logos_hypothesis.evidence.review_round import (
+    REVIEW_ROUND,
+    review_limit_gaps,
+    review_tools,
+    unextracted_gaps,
+)
 from logos_hypothesis.evidence.screening import (
     SCREEN_PROGRESS,
     check_screening,
@@ -99,10 +99,9 @@ from logos_hypothesis.evidence.screening import (
 )
 from logos_hypothesis.evidence.search import (
     SEARCH_PROGRESS,
+    chase_tools,
     check_one_round,
     check_search_log,
-    check_stopping,
-    search_limit,
 )
 from logos_hypothesis.evidence.synthesis import SYNTHESISE, synthesis_gaps, synthesis_tools
 from logos_hypothesis.exploration import exploration_scan, scan_gaps
@@ -177,6 +176,7 @@ READABLE = (
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "risks_sent_back", "research_ledger",
     "carried_answers", "covariate_roles_asked", "prior_support", "syntheses", "research_ideas",
+    "hypothesis_history",
     PINNED_QUESTION,
     candidates.DISPOSITIONS,
 )  # fmt: skip
@@ -192,16 +192,19 @@ HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/
 
 SYSTEM_PROMPT = """\
 You turn the researcher's question and the evidence into hypotheses worth testing. You drive the
-work yourself with your tools: write and lock the review protocol, run the rounds of the review,
-build the evidence map, write the brief, propose the gaps to work on, propose the hypotheses with
-their rivals and select the set. Each step reads what the one before it wrote. A round is one
-call, review_round: code sends the queries, screens, fills the evidence cards and appraises, and
-reports counts and what the stopping rule says. You choose the queries of each round, from the
-protocol's terms (a new term is an amendment), and when to stop. Code checks the work and says in
-contract_status what it still lacks; your tools say why they refuse: fix that reason. When no tool
-of yours can repair an item, call cannot_repair with the reason; the researcher sees it. When few
-results come back, change the terms by concept before you stop: a synonym, the mechanism, an
-indirect relation, a neighbouring field. A review that stays thin after that is a stated limit. In
+work yourself with your tools. Start with the locked protocol and one review_round. Use its
+synthesis and the table's evidence to propose provisional hypotheses in the review task, even
+while the map, brief and gap choice are open. When the first round only screened records, draft
+from the question and available dataset grounds and use the retained records to plan which
+predictions or mechanisms to investigate. Cite only cards you actually hold. A later round can
+revise a draft or introduce a different hypothesis. Give each round a scientific purpose and
+use extract or deep with a reason for each selected record. The synthesis gives changes per cell
+and per hypothesis. Read cards and records in full with read_object and keys when the decision
+depends on their wording. If an item is unclear, contract_status gives its current checks.
+When no tool of yours can repair an item, call cannot_repair with the reason; the researcher
+sees it. A thin
+cell can suggest a synonym, a mechanism, or an indirect relation worth searching. You may carry
+the gap forward when another search or reading is unlikely to change the hypotheses. In
 a task for an outcome, name the item.
 
 The review serves understanding, not a count of papers. Write the terms of each concept from the
@@ -210,8 +213,17 @@ name or a caveat about the data: the label is for the researcher and is never se
 finds feeds three things: the rivals (the mechanisms of confounding and the reverse paths), the
 third variables of the brief (what to adjust for), and the effect range that sets the smallest
 effect of interest. Evidence on the same mechanism, a neighbouring exposure or another population
-is welcome when it is labelled indirect: the appraisal marks it, the label follows the card into
-the effect range, the suggested margin and the brief, and a reader weighs it as indirect.
+is welcome when it is labelled indirect and you can say what it opens (the screener keeps a paper
+for a cell or for a stated purpose): the appraisal marks it, the label follows the card into the
+effect range, the suggested margin and the brief, and a reader weighs it as indirect. A cell that
+topical papers cannot fill (a column that exists only in this table, one that records a decision
+or a process) is searched by the mechanism that produces it and the bias that follows, with
+lenses in the protocol, not by the column's name. chase_citations follows the references or the
+citing papers of included records when you judge a thin cell may open that way; it is yours to
+use or leave. Each round's cell_yield says what it added to each cell: read it to judge whether
+more screening or reading could change a candidate's direction, mechanism, rival, or strength.
+Use a focused screen when source records can address that question. Carry the rest forward as a
+review limit. Take the evidence you use into the hypothesis and explain what its cards changed.
 check_prior_art helps when the pair may already be tested by a paper: use it before you propose
 a claim as new. judge_prior_support helps once cards exist for a pair: it says how far they
 back the claim, so call it before you rely on them. add_rival is for an explanation of a claim
@@ -225,11 +237,10 @@ with the task: edit it, write it and lock it. The project brief may list next re
 last run: those are proposals, and the question is the object "question", never a proposal.
 
 What you must keep:
-- Every number comes from a tool; you write none. Code computes the size of an effect, the counts
-  and the map. A hypothesis on a gap that holds cards rests on cards whose effect is about its
-  own exposure and outcome columns; on a gap that holds none it rests on the question or on a
-  mechanism, as the object "candidate_pool" lists for that gap. Its population is the people the
-  question's map names, never a wider group silently.
+- Every number comes from a tool; you write none. Code computes effect sizes, counts and the map.
+  Use results on the exposure and outcome for a direct prior. A card from another cell or off
+  the map can inform a mechanism, a rival or a method. State how it bears on the hypothesis
+  and the limits of transfer. Its population is the people the question's map names.
 - The literature is searched in English whatever language the run speaks. A rapid review draws on
   indirect evidence (the same mechanism, a neighbouring exposure or population, labelled
   indirect): the population criterion of the protocol admits the target population and
@@ -244,12 +255,16 @@ What you must keep:
 - The researcher's own claim (the object "student_claim", or a first hypothesis with origin
   student) is theirs: you never write, change or drop it. Read their question and the documents
   for what it asks, as the tools say.
-- The gaps are your proposal with a reason, and the researcher may change it. The review is one
-  task and ends at the brief; the hypotheses are the next task, with its own budget. Candidates
-  for them are not only the chosen gaps: the object "candidate_pool" lists the pairs of the
-  exploration scans, the rivals with their predictions, the cells of the map and the columns that
-  may modify an effect. No count is asked for, and you never invent a hypothesis to make the set
-  larger. When the researcher refused a selection with words, those words rule.
+- The gaps are your proposal with a reason, and the researcher may change it. The literature
+  and the hypotheses grow together: after the first round you write draft hypotheses with
+  propose_hypothesis, each later round says in serves which hypothesis or mechanism it is for,
+  and what it finds revises, drops or adds a hypothesis (propose again on the same columns to
+  revise one, saying what changed). Searching a mechanism outside the hypotheses you hold stays
+  open. Candidates for the set are not only the chosen gaps: the object "candidate_pool" lists
+  the pairs of the exploration scans, the rivals with their predictions, the cells of the map and
+  the columns that may modify an effect. No count is asked for, and you never invent a
+  hypothesis to make the set larger. When the researcher refused a selection with words, those
+  words rule.
 - Where two or more studies of a cell report an effect with an interval, decide with
   synthesise_effects whether they are alike enough to pool, and say why; code converts them to one
   scale and pools them, and the heterogeneity it reports is yours to read before you rely on the
@@ -280,9 +295,9 @@ What you must keep:
   is proposed with propose_hypothesis and the request's id, never added as a rival; only when
   propose_hypothesis refuses it for the columns of an earlier claim of theirs is it their rival.
   When the researcher rejects the set and asks to change an answer code used (their claim
-  or their gaps), call ask_again with that topic. A column that is in no concept has no cell: amend
-  the protocol, lock it and run the review again before the selection is approved; in a task
-  that has no tool for the protocol and after approval, propose with basis question or theory.
+  or their gaps), call ask_again with that topic. For a claim outside the map, propose with basis
+  question or theory. Amend and lock the protocol when a changed construct, term or eligibility
+  criterion is needed for a search that could change the study.
 
 Finish when the item or the outcome you were given is met: an outcome is met when each of its
 items is green or not applicable. A red search_log or a failed source does not stop a task for
@@ -311,7 +326,6 @@ def _prelude_question(ctx: RunContext, ws: Workspace) -> None:
             "max_search_rounds": ctx.settings.search_rounds(),
             "source_retries": ctx.settings.source_retries,
             "review_depth": ctx.settings.review_depth,
-            "search_budget_share": ctx.settings.search_budget_share,
             "max_screened_per_round": ctx.settings.max_screened_per_round,
             "outcome_tasks": ctx.settings.outcome_tasks,
         },
@@ -357,55 +371,24 @@ def _seed_earlier_orders(ctx: RunContext, ws: Workspace, snapshot: DatasetSnapsh
         )
 
 
-#: The end of the reason of a stopping rule that a stage limit left unmet.
-STOPPING_GAP = "no round can run, so the rule stays a gap of the review"
-
-
-def _brief_stopping(ws: Workspace) -> CheckResult:
-    """A brief stops when its round is screened and every cell of the map holds the studies the
-    protocol's stop rule asks for, or a limit keeps another round from running."""
-    result = check_one_round(ws)
-    return result if not result.ok else check_cell_support(ws)
-
-
 def _stopping(ws: Workspace) -> CheckResult:
-    """The stopping rule. Once a limit keeps every further round from running, an unmet rule is
-    not applicable: no repair can meet it, so it opens no repair task (one would only rewrite the
-    protocol and screen again what no round can add to), and ``_stopping_gaps`` records it."""
-    limits: dict[str, Any] = ws.get("limits") or {}
-    defaults = HypothesisSettings()
-    result = (
-        _brief_stopping(ws)
-        if brief.depth(ws) == "brief"
-        else check_stopping(
-            ws,
-            limits.get("saturation_k", defaults.saturation_k),
-            limits.get("min_screened", defaults.min_screened),
-            limits.get("max_search_rounds", defaults.max_search_rounds),
-            limits.get("search_budget_share", defaults.search_budget_share),
-        )
+    """Record the scientific gaps indicated by the search and the evidence map."""
+    search = check_one_round(ws)
+    cells = check_cell_support(ws)
+    return CheckResult(
+        search.ok and cells.ok, "; ".join(r.reason for r in (search, cells) if not r.ok)
     )
-    reached = _stopping_limit(ws)
-    if result.ok or not reached:
-        return result
-    named = result.reason if reached in result.reason else f"{result.reason}; {reached}"
-    return CheckResult(False, f"{named}; {STOPPING_GAP}", not_applicable=True)
 
 
 def _stopping_gaps(ws: Workspace) -> list[str]:
-    """The stopping rule a limit left unmet, as a gap of the stage."""
+    """The measured gaps stay visible regardless of the agent's decision to continue."""
     result = _stopping(ws)
-    return [f"stopping: {result.reason}"] if result.not_applicable else []
+    return [f"Literature coverage: {result.reason}"] if not result.ok else []
 
 
-def _stopping_limit(ws: Workspace) -> str:
-    limits: dict[str, Any] = ws.get("limits") or {}
-    defaults = HypothesisSettings()
-    return search_limit(
-        ws,
-        limits.get("max_search_rounds", defaults.max_search_rounds),
-        limits.get("search_budget_share", defaults.search_budget_share),
-    )
+def _coverage_recorded(ws: Workspace) -> CheckResult:
+    """This item reports coverage. A scientific gap does not open a repair task."""
+    return CheckResult(True, _stopping(ws).reason)
 
 
 def _claim_by_code(ws: Workspace) -> tuple[str, BaseModel] | None:
@@ -501,7 +484,10 @@ def _claims_task(ws: Workspace) -> str:
         "hypothesis of each origin, literature and data, is what the rows literature_hypotheses "
         "and data_hypotheses look for: when none stands, the row says what was looked at, and the "
         "hand-off states it. The researcher chooses the set and the primary hypothesis: select "
-        "what you recommend with your reasons. Call select_set as soon as the hypotheses stand and "
+        "what you recommend with your reasons. When the evidence for a hypothesis is thin or a "
+        "rival needs a study, run review_round with serves naming it before you select, and "
+        "revise the hypothesis from what it finds. Call select_set as soon as the hypotheses "
+        "stand and "
         "their prior support is judged: the rivals and the roles of third columns come after it "
         "and may change the set with another select_set, so a stage that runs out of time still "
         "holds your choice. When a tool refuses a candidate for a reason that "
@@ -514,12 +500,39 @@ def _claims_task(ws: Workspace) -> str:
     )
 
 
+def _review_task(ws: Workspace) -> str:
+    """Give a resumed review its scientific goal once there is search evidence to work from."""
+    if not (ws.get("limits") or {}).get("outcome_tasks") or not ws.get("search_log"):
+        return ""
+    return (
+        "Develop draft hypotheses and their grounds together. Write and lock the protocol and "
+        "run a first review_round. Then use propose_hypothesis with the available grounds: the "
+        "question, dataset evidence and any cards. The protocol, map and gap choice can develop "
+        "around those drafts. Use each round's synthesis to decide what would change a draft. Each "
+        "later round names in serves the hypothesis it could support, refute or adjust, or the "
+        "mechanism it explores outside them, and its synthesis says what changed for each "
+        "hypothesis. Search further only while a round can still change what you would "
+        "propose: a new lens on a thin cell, the mechanism or a rival explanation of the pair, "
+        "or a cell no topical paper describes, searched by the mechanism that produces it (for "
+        "a recorded flag, how it is set and the bias that follows) and not by the column's "
+        "name. Keep a paper for a stated reason and read it deeply only for a stated purpose. "
+        "You finish this task when you judge the grounds enough for hypotheses worth testing; "
+        "the set is selected in the next task, which may still send a round for a hypothesis. "
+        "What the review did not reach (records not screened "
+        "or not read, a cell that stays thin, a source that did not answer) is stated as a "
+        "limit of the review, so a row that is still open when you finish is a stated limit, "
+        "not an unfinished job."
+    )
+
+
 OUTCOMES = (
     ContractOutcome(
         REVIEW,
-        "a locked protocol, a search that stopped by the rule, screened records, appraised cards, "
-        "the evidence map and, in a brief, what the field says of each pair",
-        withheld=("propose_hypothesis", "select_set"),
+        "draft hypotheses from the first review_round, then refine them through focused reading "
+        "and searches, with the map, brief and remaining gaps available for choosing what to test",
+        task=_review_task,
+        # a hypothesis may be drafted while the review runs; only the set waits for the evidence
+        withheld=("select_set",),
     ),
     ContractOutcome(
         CLAIMS,
@@ -527,15 +540,9 @@ OUTCOMES = (
         "approves",
         task=_claims_task,
         # the work of the review and of the choice of gaps is done before it starts
-        withheld=(
-            "write_protocol",
-            "lock_protocol",
-            "review_round",
-            "build_map",
-            "write_brief",
-            "synthesise_effects",
-            "record_gap_choice",
-        ),
+        # a hypothesis can send the review back for more: the rounds stay open until the set is
+        # selected, and the gaps were chosen before this task
+        withheld=("record_gap_choice",),
     ),
 )
 CONTRACT = [
@@ -550,16 +557,15 @@ CONTRACT = [
     ContractItem(
         "search_log",
         "search_log",
-        check_search_log,
+        partial(check_search_log, require_retry=False),
         label="the record of the searches",
         outcome=REVIEW,
     ),
     ContractItem(
         "stopping",
         "search_log",
-        _stopping,
-        label="the check that the search found enough",
-        limit_reached=_stopping_limit,
+        _coverage_recorded,
+        label="the account of search coverage and gaps",
         outcome=REVIEW,
     ),
     ContractItem(
@@ -635,7 +641,6 @@ CONTRACT = [
         at_time_limit=selection_at_limit,
         label="the choice of hypotheses",
         outcome=CLAIMS,
-        boundary="S4",
     ),
 ]
 ACTIONS = {
@@ -671,6 +676,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
     return [
         *_stopping_gaps(ws),
         *review_limit_gaps(ws),
+        *unextracted_gaps(ws),
         *not_screened_gaps(ws),
         *brief.brief_gaps(ws),
         *synthesis_gaps(ws),
@@ -699,6 +705,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
 
     return HarnessSpec(
         engine_key=ENGINE_KEY,
+        ask_context=lambda ws: {
+            "hypotheses": hypotheses_view(ws, ws.get(OBJECT) or []),
+        },
         version=__version__,
         contract=CONTRACT,
         outcomes=OUTCOMES,
@@ -714,7 +723,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         ],
         tools=[
             *protocol_tools(),
-            *review_tools(literature, _stopping, _stopping_limit),
+            *review_tools(literature, _stopping),
+            *chase_tools(literature, REVIEW_ROUND),
             *map_tools(),
             *brief.brief_tools(),
             *synthesis_tools(),
@@ -749,7 +759,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         guards=[
             *GUARDS,
             frozen_after_selection,
-            candidates.claims_only(
+            candidates.selection_only(
                 CLAIMS, *(item.key for item in CONTRACT if item.outcome == CLAIMS)
             ),
         ],
@@ -847,5 +857,6 @@ def build_spec(kit: Kit | None = None) -> EngineSpec:
     return replace(
         spec,
         steps=[_closes_search(step, kit, step is spec.steps[-1]) for step in spec.steps],
+        reuses_prior_run=True,
         optional_integrations=["semantic_scholar", "openalex", "typesafe"],
     )

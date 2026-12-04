@@ -21,9 +21,11 @@ from logos_dataset.card import (
     LEGEND,
     QUERY_SELECTION_CAVEAT,
     SCALE_EXTREMES_CAVEAT,
+    SOURCE_MARKS,
 )
 from logos_dataset.card import _COLUMNS as _VARIABLE_COLUMNS
 from logos_dataset.finding_words import Templates, with_some
+from logos_dataset.workspace import ZEROS_RAISED, ZEROS_SUSPECTED, ZEROS_UNASSESSED
 
 _HEADINGS_VI = {
     "What to know first": "Điều cần biết trước",
@@ -49,6 +51,7 @@ _HEADINGS_VI = {
     "Decisions": "Các quyết định",
     "Caveats": "Lưu ý",
     "Appendix: variables": "Phụ lục: các biến",
+    "What was computed for the next stages": "Những gì đã tính cho các bước sau",
     "Scale and count variables": "Biến thang đo và biến đếm",
     "Scale variables": "Biến thang đo",
 }
@@ -622,9 +625,7 @@ def _lines() -> Templates:
             "; một cách đọc tài liệu, chưa được xác nhận)",
         ),
     ]
-    found += [
-        (f"\n- {en} of ", f"\n- {vi}") for en, vi in _CONFIRMED_KINDS_VI.items()
-    ]
+    found += [(f"\n- {en} of ", f"\n- {vi}") for en, vi in _CONFIRMED_KINDS_VI.items()]
     found += [
         (
             "confirmed at an earlier run on the same file, {at}",
@@ -718,6 +719,102 @@ def _lines() -> Templates:
     return found
 
 
+def _scope_notes() -> Templates:
+    """What code writes after a number or a limit: which rows it was computed on, what the agent
+    left as it is, the leads and checks handed on, the review's open findings, and the reasons of
+    a pair that is not assessed."""
+    parts = {"exploration": "khám phá", "confirmation": "xác nhận"}
+    found: Templates = [
+        (
+            f"Computed on the {' and '.join(en)} rows of the split only.",
+            f"Chỉ tính trên các dòng {' và '.join(parts[k] for k in en)} của phần chia dữ liệu.",
+        )
+        for en in (("exploration",), ("confirmation",), ("exploration", "confirmation"))
+    ]
+    found += [
+        ("; left as it is: ", "; giữ nguyên: "),
+        (
+            "\n- Smallest effect the confirmation rows detect, {e}: ",
+            "\n- Hiệu ứng nhỏ nhất mà các dòng xác nhận phát hiện được, {e}: ",
+        ),
+        (
+            "(standard deviations of the outcome (approximate, before the method is chosen))",
+            "(độ lệch chuẩn của kết quả (xấp xỉ, trước khi chọn phương pháp))",
+        ),
+        (
+            "(correlation (approximate, before the method is chosen))",
+            "(hệ số tương quan (xấp xỉ, trước khi chọn phương pháp))",
+        ),
+        ("(unit not stated)", "(chưa nêu đơn vị)"),
+        (
+            "\n- Leakage check: no column found that gives the outcome away",
+            "\n- Kiểm tra rò rỉ: không tìm thấy cột nào làm lộ kết quả",
+        ),
+        (
+            "\n- Leakage check: {n_n} columns flagged as giving the outcome away",
+            "\n- Kiểm tra rò rỉ: {n_n} cột bị đánh dấu là làm lộ kết quả",
+        ),
+        (
+            "\n- Leakage check: not applicable ({r})",
+            "\n- Kiểm tra rò rỉ: không áp dụng ({r})",
+        ),
+        ("\n- Candidate confounder {c}: ", "\n- Yếu tố gây nhiễu tiềm năng {c}: "),
+        (
+            "standardised difference across the exposure {x_w}",
+            "chênh lệch chuẩn hóa theo yếu tố nghiên cứu {x_w}",
+        ),
+        ("p={p_w} with {t_item}", "p={p_w} với {t_item}"),
+        ("p={p_w} given {g_item}", "p={p_w} khi đã tính {g_item}"),
+        ("Statistics are read in: exploration rows.", "Thống kê được đọc trên: các dòng khám phá."),
+        ("Statistics are read in: all rows.", "Thống kê được đọc trên: mọi dòng."),
+        (
+            "| Name | Valid (rows read) | Mean | SD | Min | P25 | Median | P75 | Max |",
+            "| Tên | Hợp lệ (dòng đã đọc) | Trung bình | Độ lệch chuẩn | Nhỏ nhất | P25 | Trung vị "
+            "| P75 | Lớn nhất |",
+        ),
+        ("describe: {c}: not described", "mô tả: {c}: chưa được mô tả"),
+        (
+            ZEROS_UNASSESSED.replace("{column}", "{c}"),
+            "{c}: các số 0 của cột này chưa được đánh giá: chưa ghi nhận cách đọc nào về việc "
+            "chúng là giá trị thật hay thay cho một phép đo không ai thực hiện",
+        ),
+        (
+            ZEROS_RAISED.replace("{column}", "{c}"),
+            "{c}: việc các số 0 của cột này là giá trị thật hay thay cho một phép đo không ai thực "
+            "hiện đã được hỏi người nghiên cứu và chưa có câu trả lời; các số 0 vẫn nằm trong "
+            "bảng, được đọc theo cả hai cách",
+        ),
+        (
+            ZEROS_SUSPECTED.replace("{column}", "{c}"),
+            "{c}: tác nhân đã đánh dấu 0 là một mã thiếu có thể có; ý nghĩa của nó vẫn chưa rõ và "
+            "các giá trị vẫn nằm trong bảng.",
+        ),
+        (
+            "the measurements have not been assessed for a mapped question",
+            "các phép đo chưa được đánh giá cho một câu hỏi đã ánh xạ",
+        ),
+        (
+            "the lead used {n_n} exploration rows; confirmation fitness awaits a design",
+            "phép thăm dò dùng {n_n} dòng khám phá; mức phù hợp của phần xác nhận chờ một thiết kế",
+        ),
+        ("no grouping of rows is stated", "chưa nêu cách gộp các dòng"),
+    ]
+    words = {"major": "chính", "minor": "nhỏ", "blocking": "chặn", "unrated": "chưa xếp mức"}
+    for en, vi in words.items():
+        found += [
+            (
+                f"reviewer's {en} finding is open at hand-off: ",
+                f"phát hiện mức {vi} của người rà soát còn mở khi bàn giao: ",
+            ),
+            (
+                f"reviewer's {en} finding stands at hand-off: ",
+                f"phát hiện mức {vi} của người rà soát vẫn được giữ khi bàn giao: ",
+            ),
+        ]
+    found += [(f" withheld{mark} |", f" không hiển thị{mark} |") for mark in SOURCE_MARKS.values()]
+    return found
+
+
 def _templates() -> Templates:
     return [
         *with_some(
@@ -730,6 +827,7 @@ def _templates() -> Templates:
                 *_lines(),
             ]
         ),
+        *_scope_notes(),
         *finding_words.TEMPLATES,
     ]
 

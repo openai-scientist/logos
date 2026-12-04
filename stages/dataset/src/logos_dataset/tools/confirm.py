@@ -103,7 +103,8 @@ _TIMING_SUMMARY = (
     "columns from the documentation, reads the passages it cites a second time, then asks the "
     "outcome's order against the exposure and one grouped card of the other times. In an open "
     "case, name a reference column (for example the candidate exposure) and the columns to date "
-    "relative to it. Use a separate inquiry for each relevant reference. Give a reading with an "
+    "relative to it. When several references matter, use comparisons to ask their order together. "
+    "Give a reading with an "
     "exact source quote when available. Without an answer the timing stays proposed or unknown."
 )
 _FLOOR_SUMMARY = (
@@ -148,7 +149,11 @@ class TimingReading(BaseModel):
     quote: str = Field(description="Exact passage from read_document stating this relative time.")
 
 
-class TimingArgs(AskArgs):
+class TimingComparison(BaseModel):
+    reference: str | None = Field(
+        default=None,
+        description="Column these measurement times are relative to.",
+    )
     columns: list[str] = Field(
         default_factory=list,
         max_length=20,
@@ -157,14 +162,17 @@ class TimingArgs(AskArgs):
         "the outcome and whose time is only a proposal with no passage behind it can change "
         "what the comparison means. Leave it empty to ask what the run owes.",
     )
-    reference: str | None = Field(
-        default=None,
-        description="For an open case: column these measurement times are relative to. "
-        "Defaults to the working outcome when one exists.",
-    )
     readings: dict[str, TimingReading] = Field(
         default_factory=dict,
         description="For an open case: the column's proposed relative time and exact source quote.",
+    )
+
+
+class TimingArgs(AskArgs, TimingComparison):
+    comparisons: list[TimingComparison] = Field(
+        default_factory=list,
+        description="For an open case with several reference columns, ask all these comparisons "
+        "on one card and name each pair only once.",
     )
 
 
@@ -206,9 +214,11 @@ def _words(ctx: RunContext, ws: Workspace, args: AskArgs) -> str | dict[str, Any
 
 def _timing(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     ws = current_workspace()
-    if is_exploring(ws) and (args.reference is not None or _mapped(ws) is not None):
+    if is_exploring(ws) and (
+        args.comparisons or args.reference is not None or _mapped(ws) is not None
+    ):
         return _open_timing(ctx, ws, args)
-    if args.reference is not None or args.readings:
+    if args.comparisons or args.reference is not None or args.readings:
         return refuse("reference and readings are for an open case without a mapped pair")
     if found := violations(TIMING_RULES[:1], ws):
         return observation(found)
@@ -220,37 +230,75 @@ def _timing(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     if isinstance(said, dict):
         return said
     asked = confirmations.timing_open(ws)
-    if unknown := [c for c in args.columns if c not in asked]:
+    rejected = {c: "its time is not open" for c in args.columns if c not in asked}
+    named = tuple(c for c in args.columns if c not in rejected)
+    if args.columns and not named:
         return refuse(
-            f"not columns whose time is open: {', '.join(unknown)}; open now: {short_list(asked)}"
+            f"not columns whose time is open: {', '.join(rejected)}; open now: {short_list(asked)}"
         )
-    confirmations.ask_timing(ctx, ws, said, tuple(args.columns))
+    confirmations.ask_timing(ctx, ws, said, named)
     left = confirmations.timing_open(ws)
-    return accepted(asked=[c for c in asked if c not in left], not_asked=left)
+    return accepted(
+        asked=[c for c in asked if c not in left],
+        not_asked=left,
+        **({"rejected": rejected} if rejected else {}),
+    )
 
 
 def _open_timing(ctx: RunContext, ws: Workspace, args: TimingArgs) -> dict[str, Any]:
-    reference = args.reference or outcome_column(ws)
-    allowed = {r["column"] for r in dictionary_of(ws) if r.get("role") != "key"}
-    if reference not in allowed:
-        return refuse("name a measured column as the timing reference")
-    requested = args.columns or list(args.readings) or explored_columns(ws)
-    columns = list(dict.fromkeys(c for c in requested if c != reference))
-    if not columns:
-        return refuse("name the columns whose timing relative to the reference matters")
-    if unknown := (set(columns) | args.readings.keys()) - allowed:
-        return refuse(f"not measured columns: {short_list(sorted(unknown))}")
-    if outside := args.readings.keys() - set(columns):
-        return refuse(f"readings must be for the requested columns: {short_list(sorted(outside))}")
     said = _words(ctx, ws, args)
     if isinstance(said, dict):
         return said
+    groups: dict[str, dict[str, Claim]] = {}
+    rejected: dict[str, str] = {}
+    for comparison in args.comparisons or [args]:
+        reference = comparison.reference or outcome_column(ws)
+        if reference is None:
+            rejected["reference"] = "name a measured column as the timing reference"
+            continue
+        claims, omitted = _timing_claims(ctx, ws, reference, comparison)
+        rejected.update(omitted)
+        if claims:
+            groups.setdefault(reference, {}).update(claims)
+    if not groups:
+        return refuse("; ".join(dict.fromkeys(rejected.values())))
+    timings = confirmations.ask_measurement_timing(ctx, ws, groups, said)
+    readings = [t.model_dump(mode="json") for t in timings]
+    return accepted(
+        **({"comparisons": readings} if args.comparisons else readings[0]),
+        **({"rejected": rejected} if rejected else {}),
+    )
+
+
+def _timing_claims(
+    ctx: RunContext, ws: Workspace, reference: str, args: TimingComparison
+) -> tuple[dict[str, Claim], dict[str, str]]:
+    allowed = {r["column"] for r in dictionary_of(ws) if r.get("role") != "key"}
+    if reference not in allowed:
+        return {}, {reference: "name a measured column as the timing reference"}
+    requested = args.columns or list(args.readings) or explored_columns(ws)
+    columns = list(dict.fromkeys(c for c in requested if c != reference))
+    if not columns:
+        return {}, {reference: "name the columns whose timing relative to the reference matters"}
+    rejected: dict[str, str] = {}
+    for column in (set(columns) | args.readings.keys()) - allowed:
+        rejected[column] = "not a measured column"
+    columns = [c for c in columns if c not in rejected]
+    for column in args.readings.keys() - set(columns) - set(rejected):
+        rejected[column] = "a reading must be for a requested column"
     claims = {column: Claim(source="code", status="unknown") for column in columns}
     for column, reading in args.readings.items():
+        if column in rejected:
+            continue
         if why := documents.quote_refusal(ws, reading.quote, ctx.settings.quote_min_chars):
-            return refuse(why)
+            rejected[column] = f"its reading is not kept ({why}); the time stays unknown"
+            continue
         if not documents.names_columns(ws, reading.quote, [column, reference]):
-            return refuse(f"the timing quote must name both {column} and {reference}")
+            rejected[column] = (
+                f"its reading is not kept (the quote must name both {column} and {reference}); "
+                "the time stays unknown"
+            )
+            continue
         evidence = documents.evidence_of(ws, reading.quote)
         claims[column] = Claim(
             value=reading.tier,
@@ -258,8 +306,7 @@ def _open_timing(ctx: RunContext, ws: Workspace, args: TimingArgs) -> dict[str, 
             status="proposed",
             evidence=ClaimEvidence.model_validate(evidence),
         )
-    timing = confirmations.ask_measurement_timing(ctx, ws, reference, claims, said)
-    return accepted(**timing.model_dump(mode="json"))
+    return claims, rejected
 
 
 def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
@@ -278,9 +325,8 @@ def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
 def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> int | None:
     """The exploration rows that hold ``value`` in ``column``: the empty cells a scan finds when
     that value is read as missing, less those it finds without. Code counts; the firewall guards
-    each answer like any scan. The difference is a count of its own, so it is named only when it
-    reaches the floor of a cell: a value held by none and by a few rows are both None, and the
-    count of a small cell never leaves."""
+    each answer like any scan. None when the rows cannot be read. The count never leaves code
+    below the floor of a cell: the caller names it only from ``min_cell`` rows."""
 
     def empty(read: dict[str, list[str]]) -> int | None:
         call = tables.call(
@@ -299,32 +345,48 @@ def _rows_holding(ctx: RunContext, ws: Workspace, column: str, value: str) -> in
     with_value, without = empty({column: [value]}), empty({})
     if with_value is None or without is None:
         return None
-    held = with_value - without
-    return held if held >= limits_of(ws).min_cell else None
+    return with_value - without
 
 
-def _named_codes(ctx: RunContext, ws: Workspace, args: CodesArgs) -> list[dict[str, Any]] | str:
-    """The values the agent named as items of the card, with the rows that hold each, or why one
-    cannot be asked."""
+def _named_codes(
+    ctx: RunContext, ws: Workspace, args: CodesArgs
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The values the agent named as items of the card, with the rows that hold each, and the
+    values that cannot be asked with the reason of each. A value held by fewer than ``min_cell``
+    rows is still asked, with its count withheld: the floor hides the number, not the question."""
     allowed = set(scope_columns(ws))
     if screen.exploration_rows(ws) is None:
-        return "the rows are not split yet, so no value can be counted; ask again after the split"
-    if bad := [v.column for v in args.values if v.column not in allowed]:
-        return f"not columns of the question: {', '.join(dict.fromkeys(bad))}"
-    counted = {(v.column, v.value): _rows_holding(ctx, ws, v.column, v.value) for v in args.values}
-    if none := [f"{c} = {v}" for (c, v), n in counted.items() if n is None]:
-        return f"not enough exploration rows hold {', '.join(none)} to name it"
-    return confirmations.named_code_items(ws, {k: n for k, n in counted.items() if n is not None})
+        why = "the rows are not split yet, so no value can be counted; ask again after the split"
+        return [], {f"{v.column} = {v.value}": why for v in args.values}
+    floor = limits_of(ws).min_cell
+    counted: dict[tuple[str, str], int | None] = {}
+    refused: dict[str, str] = {}
+    for v in args.values:
+        name = f"{v.column} = {v.value}"
+        if v.column not in allowed:
+            refused[name] = "not a column of the question"
+            continue
+        held = _rows_holding(ctx, ws, v.column, v.value)
+        if held is None:
+            refused[name] = "the exploration rows could not be read for it"
+        elif held <= 0:
+            refused[name] = "no exploration row holds this value"
+        else:
+            counted[(v.column, v.value)] = held if held >= floor else None  # None: withheld
+    return confirmations.named_code_items(ws, counted), refused
 
 
 def _codes(ctx: RunContext, args: CodesArgs) -> dict[str, Any]:
     ws = current_workspace()
     named: list[dict[str, Any]] = []
+    refused: dict[str, str] = {}
     if args.values:
-        found = _named_codes(ctx, ws, args)
-        if isinstance(found, str):
-            return refuse(found)
-        named = found
+        named, refused = _named_codes(ctx, ws, args)
+        if not named and not confirmations.codes_open(ws):
+            return refuse(
+                "no value could be asked: "
+                + ("; ".join(f"{k} ({why})" for k, why in refused.items()) or "all were asked")
+            )
     elif found := violations(CODES_RULES, ws):
         return observation(found)
     said = _words(ctx, ws, args)
@@ -337,7 +399,12 @@ def _codes(ctx: RunContext, args: CodesArgs) -> dict[str, Any]:
     for column, value in dict.fromkeys((i["column"], i["value"]) for i in before):
         where = asked if f"{CODE_KIND}:{column}:{value}" in held else not_asked
         where.append(f"{column} = {value}")
-    return accepted(asked=asked, not_asked=not_asked, put_to_researcher=put_to_researcher)
+    return accepted(
+        asked=asked,
+        not_asked=not_asked,
+        put_to_researcher=put_to_researcher,
+        **({"rejected": refused} if refused else {}),
+    )
 
 
 def _provenance(ctx: RunContext, args: AskArgs) -> dict[str, Any]:

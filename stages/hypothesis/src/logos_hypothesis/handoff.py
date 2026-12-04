@@ -49,7 +49,7 @@ from logos_hypothesis import (
 )
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
+from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects, thin_cells
 from logos_hypothesis.evidence.models import (
     Card,
     EvidenceMap,
@@ -59,6 +59,7 @@ from logos_hypothesis.evidence.models import (
     Record,
     ReviewMethod,
 )
+from logos_hypothesis.evidence.review_round import unextracted_gaps
 from logos_hypothesis.evidence.screening import (
     agreement_restrictions,
     limit_line,
@@ -68,6 +69,9 @@ from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
     build_prisma,
     failed_sources,
+    not_searched,
+    not_searched_line,
+    source_cost,
     unsent_sources,
 )
 from logos_hypothesis.hypotheses import (
@@ -317,7 +321,9 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
     records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
     citing: dict[str, list[str]] = {}
     for h in _selected(ws):
-        for card_id in h["card_ids"]:
+        for card_id in dict.fromkeys(
+            i for step in h["evidence_trail"] for i in step.get("card_ids") or []
+        ):
             citing.setdefault(card_id, []).append(h["id"])
     cards: list[EvidenceCard] = []
     for raw in ws.get("cards") or []:
@@ -537,8 +543,11 @@ def review_restrictions(ws: Workspace) -> list[str]:
     external = failed_sources(log, rate_limited=True)
     unsent = unsent_sources(log)
     limited = {s: len(external.get(s, [])) - len(unsent.get(s, [])) for s in hits}
+    never = not_searched(log)
     searched = [
-        f"{source} returned {hits[source]} records for {queries[source]} queries"
+        f"{not_searched_line(source, never[source])}: what it holds is missing from the review"
+        if source in never
+        else f"{source} returned {hits[source]} records for {queries[source]} queries"
         + (f", {len(failed[source])} of them failed" if source in failed else "")
         + (
             f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {limited[source]} "
@@ -575,6 +584,9 @@ def review_restrictions(ws: Workspace) -> list[str]:
         restrictions.append(
             "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
         )
+    restrictions.extend(
+        f"Search cost by cell: {line}." for line in source_cost(ws.get("protocol") or {}, log)
+    )
     if unnamed:
         restrictions.append("Searched but not named in the protocol: " + ", ".join(unnamed) + ".")
     designs = Counter(str(a["design"]) for a in ws.get("appraisals") or [])
@@ -644,24 +656,29 @@ def review_method(ws: Workspace) -> ReviewMethod:
         f"{source} did not answer every query ({error}), so what it holds is missing"
         for source, error in sorted(failed.items())
     ]
+    not_done.extend(
+        f"{not_searched_line(source, why)}, so what it holds is missing"
+        for source, why in sorted(not_searched(log).items())
+    )
     if screeners == 1:
         not_done.append(limit_line("one_screener"))
     rounds_run = max((e["round"] for e in log), default=0)
-    if depth == "brief":
-        not_done.append(
-            f"{rounds_run} of {rounds} allowed search rounds ran: the review did not search until "
-            "a round found nothing new"
-        )
+    not_done.append(
+        f"The review ran {rounds_run} search rounds. Its planning reference was {rounds}. "
+        "The relevance of additional evidence to the hypotheses determines whether to continue."
+    )
+    not_done.extend(unextracted_gaps(ws))
     not_done.extend(
         unscreened_lines([NotScreenedReason(n["reason"]) for n in ws.get("not_screened") or []])
     )
     return ReviewMethod(
         depth=depth,  # type: ignore[arg-type]
         screeners=screeners,
-        rounds_allowed=rounds,
+        rounds_allowed=max(rounds, rounds_run),
         rounds_run=rounds_run,
         sources_asked=sorted({e["source"] for e in log}),
         sources_failed=failed,
+        coverage_gaps=thin_cells(ws),
         not_done=not_done,
     )
 
@@ -725,7 +742,13 @@ def _entry(
     """One hypothesis of the set; its prediction, mechanism and confounders are the records in
     force."""
     variables = h["variables"]
-    columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
+    stratifiers = list(variables.get("stratifiers") or [])
+    columns = [
+        *variables["exposure"],
+        *variables["outcome"],
+        *variables["covariates"],
+        *stratifiers,
+    ]
     cited = [c for c in cards if c["card_id"] in h["card_ids"]]
     prediction = ledger.value_of(records, DIRECTION, h["id"], h["prediction"])
     return HypothesisEntry(
@@ -740,6 +763,7 @@ def _entry(
         exposure=list(variables["exposure"]),
         outcome=list(variables["outcome"]),
         covariates=list(variables["covariates"]),
+        stratifiers=stratifiers,
         prediction=prediction,
         constructs=[c["concept"] for c in h["constructs"]],
         construct_fit=[dict(c) for c in h["constructs"]] or None,
@@ -798,6 +822,7 @@ def _cited_cards(
             "design": c.get("design") or {},
             "population": c.get("population") or {},
             "effects": [{k: e.get(k) for k in kept} for e in c.get("effects") or []],
+            **({"reading_purpose": c["extraction_reason"]} if c.get("extraction_reason") else {}),
         }
         for c in ws.get("cards") or []
         if c["card_id"] in ids
