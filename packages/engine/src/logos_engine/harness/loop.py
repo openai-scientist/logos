@@ -100,6 +100,9 @@ class HarnessTool:
     #: agent: the question is queued as if the researcher were away, the agent goes on, and once
     #: the researcher approves, the harness runs the call with the arguments it was made with.
     answer_later: bool = False
+    #: Whether the question that approves a call is shown whole, as code wrote it: neither cut
+    #: to the length of an ordinary question nor reworded (a plan the researcher reviews).
+    preserve_prompt: bool = False
     #: The options of the question that approves a call, in place of approve and reject, built
     #: from the arguments when the question is put; ``None`` keeps approve and reject. The list
     #: holds ``approve``, which alone runs the call; another option refuses it as a reject does,
@@ -526,6 +529,7 @@ def _wrapped(
                 ),
                 options=offered or None,
                 data=data or None,
+                preserve_prompt=ht.preserve_prompt,
             )
             picked = _picked(pipeline, owner, before_entries, offered)
             if ht.take is not None and picked and not box:

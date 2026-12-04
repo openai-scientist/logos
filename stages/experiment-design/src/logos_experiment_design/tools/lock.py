@@ -1064,6 +1064,7 @@ def lock_tools() -> list[HarnessTool]:
                 current_workspace(), getattr(args, "explanation", "") or ""
             ),
             data=lock_records,
+            preserve_prompt=True,
             on_words=record_objection,
             options=lock_options,
             take=scope_taken,
