@@ -3,6 +3,7 @@ card, in batches. The label says it is a rapid appraisal, not a full risk-of-bia
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from logos_engine import Finish, run_call
@@ -105,7 +106,9 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
     size = ctx.settings.screening_batch
     failed: list[dict[str, Any]] = []
     appraised: list[str] = []
-    for start in range(0, len(wanted), size):
+    gate = asyncio.Semaphore(ctx.settings.screening_concurrency)
+
+    async def batch_of(start: int) -> None:
         ids = wanted[start : start + size]
         nonce = nonce_for(ctx, f"appraise-{start // size + 1}")
         task = {
@@ -124,20 +127,21 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
                 got, _ids, "no appraisal for", "appraisals for cards that are not in the task"
             )
 
-        result = await run_call(
-            ctx,
-            f"appraise-{start // size + 1}",
-            role="stage",
-            system=SYSTEM,
-            task=task,
-            finish=Finish(AppraisalBatch, check),
-            call_options=reading_options(ctx),
-        )
+        async with gate:
+            result = await run_call(
+                ctx,
+                f"appraise-{start // size + 1}",
+                role="stage",
+                system=SYSTEM,
+                task=task,
+                finish=Finish(AppraisalBatch, check),
+                call_options=reading_options(ctx),
+            )
         if result.output is None:
             failed.append({"card_ids": ids, "reason": result.reason})
         else:
             done.update({a.card_id: a for a in result.output.appraisals})
-            appraised += ids
+            appraised.extend(ids)
             # a valid batch is stored before its progress is reported, so a later call reuses it
             _store(ws, cards, done)
         saved, lost = len(appraised), sum(len(f["card_ids"]) for f in failed)
@@ -157,6 +161,16 @@ async def _appraise(ctx: Any, args: AppraiseArgs) -> dict[str, Any]:
                 total=len(wanted),
             ),
         )
+
+    # the batches are independent calls: they run side by side and each is stored as it ends
+    jobs = [asyncio.ensure_future(batch_of(start)) for start in range(0, len(wanted), size)]
+    try:
+        await asyncio.gather(*jobs)
+    except BaseException:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        raise
     # The appraisal of a card that is gone (its record left the review) goes with the card.
     stale = any(i not in cards for i in done)
     if stale or (ws.get("appraisals") is None and not wanted):

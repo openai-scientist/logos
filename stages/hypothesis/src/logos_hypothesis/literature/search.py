@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
 #: The error a lookup records once for a provider it did not ask because its breaker is open.
 _BLOCKED = "not asked: circuit breaker open"
+#: The error a query records when its source used the whole wait of a search call: the other
+#: sources are not held for it, and the query is asked again in a later round like a rate limit.
+WAIT_SPENT = "not answered: this source's wait for the round was spent"
 
 
 class Provider(Protocol):
@@ -102,6 +105,7 @@ class MultiSourceSearch:
         published_before: date | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
         skipped: Collection[str] = (),
+        source_wait: float = 0.0,
     ) -> None:
         """``skipped`` names the providers that are not asked (they need a key and have none); a
         query that names one gets an error that says so."""
@@ -114,6 +118,7 @@ class MultiSourceSearch:
         self._sleep = sleep
         self._published_before = published_before
         self._close = close
+        self._source_wait = source_wait
 
     async def aclose(self) -> None:
         """Close the HTTP client this search made; one it was given stays open for its owner."""
@@ -141,6 +146,7 @@ class MultiSourceSearch:
 
         async def ask(provider: Provider) -> None:
             sent = 0
+            started = time.monotonic()
             for query in queries:
                 if sources is not None and provider.name not in sources.get(query, ()):
                     continue
@@ -148,12 +154,24 @@ class MultiSourceSearch:
                     report.per_source[provider.name].errors.append(f"{query!r}: {SKIPPED_NO_KEY}")
                     answers[(query, provider.name)] = []
                     continue
+                left = (
+                    self._source_wait - (time.monotonic() - started) if self._source_wait else None
+                )
+                if left is not None and left <= 0:
+                    report.per_source[provider.name].errors.append(f"{query!r}: {WAIT_SPENT}")
+                    answers[(query, provider.name)] = []
+                    continue
                 if sent > 0 and self._delay > 0:
                     await self._sleep(self._delay)
                 sent += 1
-                answers[(query, provider.name)] = await self._query_provider(
-                    provider, query, limit, year_min, before, report
-                )
+                try:
+                    answers[(query, provider.name)] = await asyncio.wait_for(
+                        self._query_provider(provider, query, limit, year_min, before, report),
+                        left,
+                    )
+                except TimeoutError:
+                    report.per_source[provider.name].errors.append(f"{query!r}: {WAIT_SPENT}")
+                    answers[(query, provider.name)] = []
 
         await asyncio.gather(*(ask(p) for p in self._providers))
         collected: list[Paper] = []
@@ -361,4 +379,5 @@ def build_literature(
         published_before=settings.literature_published_before,
         close=None if client is not None else http.aclose,
         skipped=[name for name in KEYED if not (api_keys or {}).get(name)],
+        source_wait=settings.literature_source_wait_sec,
     )

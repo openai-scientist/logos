@@ -458,8 +458,9 @@ def _claims_task(ws: Workspace) -> str:
         '"candidate_pool" first: each of its candidates carries its ids and, for a cell of the '
         "map, its cards in a line each (who was studied, which way each effect went, the start of "
         "each quote); a gap you were given that holds no card is listed too, with the bases a "
-        'proposal on it can use. The object "cards" holds the full quotes, and a card is read '
-        "when a proposal turns on its words, not as a survey. Start from what the "
+        'proposal on it can use. The object "cards" holds the full quotes: read one card by its '
+        "card_id with read_object (name cards, key the card_id) when a proposal turns on its "
+        "words, and never page the object. Start from what the "
         'run holds: the object "snapshot" (the dataset hand-off with its findings and limits, '
         "and research leads when it has them), the evidence cards and the map, the brief, "
         '"earlier_results" and "exploration_scans" when they exist, and the researcher\'s own '
@@ -491,7 +492,10 @@ def _claims_task(ws: Workspace) -> str:
         "hypothesis of each origin, literature and data, is what the rows literature_hypotheses "
         "and data_hypotheses look for: when none stands, the row says what was looked at, and the "
         "hand-off states it. The researcher chooses the set and the primary hypothesis: select "
-        "what you recommend with your reasons. When a tool refuses a candidate for a reason that "
+        "what you recommend with your reasons. Call select_set as soon as the hypotheses stand and "
+        "their prior support is judged: the rivals and the roles of third columns come after it "
+        "and may change the set with another select_set, so a stage that runs out of time still "
+        "holds your choice. When a tool refuses a candidate for a reason that "
         "protects the integrity of the study, take the reason as given; when it refuses for "
         "another reason, say so in your finish note."
     )
@@ -746,7 +750,10 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=_before_item,
         before_handoff=_before_handoff,
-        guards=[*GUARDS, frozen_after_selection, candidates.claims_only(
+        guards=[
+            *GUARDS,
+            frozen_after_selection,
+            candidates.claims_only(
                 CLAIMS, *(item.key for item in CONTRACT if item.outcome == CLAIMS)
             ),
         ],

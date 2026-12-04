@@ -265,8 +265,8 @@ def _review_round(
         included = included_records(ws)
 
         async def appraise_waiting() -> tuple[str, dict[str, Any] | None]:
-            """Appraise the cards without an appraisal, one batch at a time: the reason it stopped
-            for room, or the stop of a failed step."""
+            """Appraise the cards without an appraisal, a step of side-by-side batches at a time:
+            the reason it stopped for room, or the stop of a failed step."""
             while True:
                 part = [c for c in cards_without_appraisal(ws) if c not in tried_cards]
                 if not part:
@@ -277,7 +277,8 @@ def _review_round(
                     return "", None
                 if why := _room(ctx, started, first=not ws.get("appraisals")):
                     return why, None
-                part = part[: ctx.settings.screening_batch]
+                # the batches of one step run side by side, so a step holds as many as may run
+                part = part[: ctx.settings.screening_batch * ctx.settings.screening_concurrency]
                 tried_cards.update(part)
                 found = await _appraise(ctx, AppraiseArgs(card_ids=part))
                 if stop := halted("appraisal", found):

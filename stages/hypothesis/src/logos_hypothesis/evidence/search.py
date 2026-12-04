@@ -35,6 +35,7 @@ from logos_hypothesis.literature.models import (
     normalise_doi,
     title_key,
 )
+from logos_hypothesis.literature.search import WAIT_SPENT
 from logos_hypothesis.names import ENGINE_KEY
 
 SEARCH = ActionType(name="hypothesis.search", group=ActionGroup.read_compute)
@@ -113,7 +114,7 @@ RATE_LIMIT = "429"
 #: What a source's error holds when the client stopped asking it.
 _BREAKER = "circuit breaker"
 #: What a source's error holds when it limits the rate, or when the client stopped asking it.
-_EXTERNAL = (RATE_LIMIT, _BREAKER)
+_EXTERNAL = (RATE_LIMIT, _BREAKER, WAIT_SPENT)
 
 
 def _external(error: str) -> bool:
@@ -123,13 +124,14 @@ def _external(error: str) -> bool:
 def _unsent(error: str) -> bool:
     """The client never sent the query. An error that also holds the rate limit was answered by
     the source, and that answer is what stopped the client."""
-    return _BREAKER in error and RATE_LIMIT not in error
+    return (_BREAKER in error and RATE_LIMIT not in error) or WAIT_SPENT in error
 
 
 #: Why a source did not answer, by the words of its first error that is not the breaker's.
 CAUSE_QUOTA = "quota used up"
 CAUSE_RATE = "rate limited"
 CAUSE_TIMEOUT = "timed out"
+CAUSE_SLOW = "too slow for the round's wait"
 CAUSE_UNREACHABLE = "unreachable"
 CAUSE_NOT_CONFIGURED = "not configured"
 CAUSE_UNKNOWN = "stopped after earlier failures"
@@ -147,6 +149,8 @@ def failure_cause(error: str) -> str:
         return CAUSE_QUOTA
     if RATE_LIMIT in error:
         return CAUSE_RATE + (", no API key configured" if "no API key configured" in error else "")
+    if WAIT_SPENT in error:
+        return CAUSE_SLOW
     if "timeout" in error:
         return CAUSE_TIMEOUT
     if "transport error" in error:

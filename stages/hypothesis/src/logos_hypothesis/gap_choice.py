@@ -85,7 +85,8 @@ class ProposeArgs(BaseModel):
     reason: str = Field(
         "",
         description="Why these gaps, in plain sentences with no number: what each would add that "
-        "the others would not, and what the table can answer.",
+        f"the others would not, and what the table can answer. At most {_REASON_CHARS} "
+        "characters: a longer reason is sent back.",
     )
 
 

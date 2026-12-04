@@ -28,6 +28,11 @@ class HypothesisSettings(BaseModel):
     literature_max_results_per_query: int = Field(20, ge=1)
     literature_inter_query_delay_sec: float = Field(1.0, ge=0.0)
     literature_timeout_sec: float = Field(30.0, ge=1.0)
+    #: The most seconds one search call waits for one source. The sources are asked side by
+    #: side, so a slow or failing source costs at most this, not the round; the queries it did not
+    #: answer are recorded as such and asked again in a later round (``source_retries``). Raise it
+    #: for a deep review of many queries on a slow source; 0 waits without a limit.
+    literature_source_wait_sec: float = Field(300.0, ge=0.0)
     literature_max_retries: int = Field(3, ge=1)
     literature_cache: bool = True
     literature_cache_dir: str = ".cache"
@@ -112,7 +117,9 @@ class HypothesisSettings(BaseModel):
     #: before them: the review leaves both, the choice of gaps leaves the first. One proposal turn
     #: of a reasoning model takes minutes, and every turn sends again all that was read, so a
     #: part of seventeen turns of 20 to 40 thousand tokens can spend close to 700 thousand.
-    claims_reserve_seconds: float = Field(420, ge=0)
+    #: A claims part of about thirty turns takes seven minutes or more, and the choice of the set
+    #: comes at its end, so the reserve is what keeps the choice the agent's.
+    claims_reserve_seconds: float = Field(600, ge=0)
     claims_reserve_tokens: int = Field(750_000, ge=0)
     gaps_reserve_seconds: float = Field(240, ge=0)
     gaps_reserve_tokens: int = Field(250_000, ge=0)
@@ -131,7 +138,8 @@ class HypothesisSettings(BaseModel):
     progress_seconds: float = Field(30, gt=0)
     #: Cards filled at the same time: each is one call that fills it from its abstract, then the
     #: call that checks its quotes. The stage reports its progress after each card.
-    card_concurrency: int = Field(4, ge=1)
+    #: More at once reads a wide round sooner and asks more of the model gateway at the same time.
+    card_concurrency: int = Field(8, ge=1)
     #: A card of an included record whose source gives an open-access copy is read from that
     #: copy's methods and results as well as the abstract. False reads abstracts only.
     read_full_text: bool = True

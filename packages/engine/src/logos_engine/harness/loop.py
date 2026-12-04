@@ -757,6 +757,26 @@ class _ReadArgs(BaseModel):
     offset: int = Field(
         default=0, ge=0, description="Where to start, for the next part of a long object."
     )
+    key: str = Field(
+        default="",
+        description="With one name: the one entry to read, by its key (a mapping) or by its id "
+        "(a list whose entries carry an id, card_id, record_id or key), instead of paging.",
+    )
+
+
+_ENTRY_IDS = ("id", "card_id", "record_id", "key")
+
+
+def _entry(value: Any, key: str) -> Any:
+    """The entry ``key`` of a mapping, or of a list whose entries name themselves; the entry
+    ids listed when there is none."""
+    if isinstance(value, Mapping) and key in value:
+        return value[key]
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, Mapping) and key in (str(item.get(k)) for k in _ENTRY_IDS):
+                return item
+    return None
 
 
 class _NoArgs(BaseModel):
@@ -823,12 +843,16 @@ def _builtins(
 
     contract_objects = {item.covers.partition(".")[0] for item in spec.contract}
 
-    def read_one(name: str, offset: int) -> dict[str, Any]:
+    def read_one(name: str, offset: int, key: str = "") -> dict[str, Any]:
         value = _agent_value(spec, ws, name)
         if value is None and name in contract_objects:
             return {"name": name, "version": 0, "value": None, "note": "not written yet"}
         if value is None:
             return {"error": f"no object named {name!r}", "objects": _readable(spec, ws)}
+        if key:
+            if (found := _entry(value, key)) is None:
+                return {"error": f"object {name!r} has no entry {key!r}"}
+            value = found
         text = json.dumps(value, ensure_ascii=False, default=str)
         end = offset + _READ
         return {
@@ -857,7 +881,7 @@ def _builtins(
         )
         given = [n for n in given if n]
         if len(given) <= 1 and not args.names:
-            return read_one(given[0] if given else args.name, args.offset)
+            return read_one(given[0] if given else args.name, args.offset, args.key)
         # several objects in one call: each from its start, so a long one says it is cut
         return {"objects": [read_one(n, 0) for n in given]}
 
@@ -897,8 +921,9 @@ def _builtins(
         Tool(
             "read_object",
             "Read the latest version of workspace objects by name: one with name, or several in "
-            "one call with names. A long object comes in parts: when the answer says truncated, "
-            "read it again alone with next_offset as the offset.",
+            "one call with names. One entry of a long object (a card by its card_id) is read "
+            "with name and key, without paging. A long object comes in parts: when the answer "
+            "says truncated, read it again alone with next_offset as the offset.",
             _ReadArgs,
             read_object,
             memo=False,

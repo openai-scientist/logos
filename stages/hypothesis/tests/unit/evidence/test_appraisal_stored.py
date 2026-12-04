@@ -83,7 +83,9 @@ async def test_the_appraisals_of_a_finished_batch_stay_when_the_stage_cap_ends_t
         Actor.code,
     )
     ctx = ProbeCtx(ENGINE_KEY, [_answer(ids[:2])], budget=1_000)
-    ctx.settings = SimpleNamespace(screening_batch=2, **_READING, **vars(ctx.settings))  # type: ignore[assignment]
+    ctx.settings = SimpleNamespace(
+        screening_batch=2, screening_concurrency=1, **_READING, **vars(ctx.settings)
+    )  # type: ignore[assignment]
     with bound_workspace(ws), pytest.raises(StageCapReached):
         await _appraise(ctx, AppraiseArgs())
     stored = [a["card_id"] for a in ws.get("appraisals") or []]
@@ -136,7 +138,9 @@ async def test_only_the_cards_that_carry_an_effect_are_appraised_and_the_check_i
     ]
     ws.put("cards", [c.model_dump(mode="json") for c in cards], Actor.code)
     ctx = ProbeCtx(ENGINE_KEY, [_answer(["card-r1"])], budget=100_000)
-    ctx.settings = SimpleNamespace(screening_batch=2, **_READING, **vars(ctx.settings))  # type: ignore[assignment]
+    ctx.settings = SimpleNamespace(
+        screening_batch=2, screening_concurrency=1, **_READING, **vars(ctx.settings)
+    )  # type: ignore[assignment]
     with bound_workspace(ws):
         got = await _appraise(ctx, AppraiseArgs())
         met = check_appraisal(ws)
