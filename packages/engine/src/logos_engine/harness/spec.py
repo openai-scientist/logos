@@ -320,6 +320,10 @@ class HarnessSpec:
     #: The column names this stage holds in its workspace, for a stage that builds the data's
     #: description itself: the rewrite of a question keeps them as written.
     column_names: Callable[[Workspace], list[str]] | None = None
+    #: What the stage knows that a question put to the researcher does not hold: its plan and its
+    #: hypotheses, as a JSON-able mapping. When the researcher asks about something the question
+    #: does not name, the answer to them reads it.
+    ask_context: Callable[[Workspace], dict[str, Any]] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -953,6 +957,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         if h.column_names is not None:
             ctx.bind_own_columns(lambda: h.column_names(ws))
+        if h.ask_context is not None:
+            ctx.bind_ask_context(lambda: h.ask_context(ws))
 
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
@@ -1033,6 +1039,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         if h.column_names is not None:
             ctx.bind_own_columns(lambda: h.column_names(ws))
+        if h.ask_context is not None:
+            ctx.bind_ask_context(lambda: h.ask_context(ws))
         if h.before_handoff is not None:
             await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:

@@ -70,6 +70,7 @@ from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import session_tools
 from logos_execution.tools.acceptance import ACCEPT_CLAIM
+from logos_execution.tools.ask import ask_context
 from logos_execution.tools.choose import KEY as CHOICE_KEY
 from logos_execution.tools.common import words_refusal
 from logos_execution.tools.unseal import UNSEAL
@@ -290,6 +291,7 @@ async def run_session(ctx: RunContext) -> StepResult:
     journal = Journal.open(ctx, None)
     ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
     ws = Workspace(ctx, journal)
+    ctx.bind_ask_context(lambda: ask_context(ws))
     state = journal.state
     clock = StageClock(ctx, state.active_s)
     if not state.prelude_done:
