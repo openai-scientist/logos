@@ -52,7 +52,19 @@ _FINDING_WORDS = {
 def column_fields(row: dict[str, Any], timeline: Timeline) -> dict[str, Any]:
     """A dictionary row as a model reads it: name, type, role and meaning, with the tier of the
     column and how far that tier is settled."""
-    fields = {k: row[k] for k in ("column", "type", "role", "meaning") if k in row}
+    fields = {
+        k: row[k]
+        for k in ("column", "type", "role", "meaning", "measure", "semantic_type")
+        if k in row
+    }
+    if coding := row.get("order_coding"):
+        # the order the dataset stage coded the labels in, and whether anyone confirmed it; the
+        # labels only, never a count
+        labels = sorted(coding.get("labels") or [], key=lambda item: item.get("value", 0))
+        fields["order_coding"] = {
+            "status": coding.get("status"),
+            "levels_in_order": [item["label"] for item in labels],
+        }
     claim = timeline.columns.get(str(row.get("column")))
     fields["time_tier"] = claim.value if claim else None
     fields["time_status"] = claim.status if claim else "unknown"

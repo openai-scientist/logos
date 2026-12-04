@@ -143,3 +143,27 @@ def test_the_agent_reads_only_objects_that_have_a_view():
     spec = build_harness()
     assert spec.views_only
     assert {"question", "research_ledger", "cards", "brief"} <= set(spec.agent_views)
+
+
+def test_the_dictionary_view_carries_the_measure_and_the_order_the_dataset_stage_coded():
+    snapshot = _snapshot()
+    snapshot["dictionary"].append(
+        {
+            "column": "age_band",
+            "type": "string",
+            "measure": "nominal",
+            "semantic_type": "ordered_labels",
+            "order_coding": {
+                "status": "proposed",
+                "labels": [
+                    {"label": "old", "value": 3.0},
+                    {"label": "new", "value": 1.0},
+                    {"label": "mid", "value": 2.0},
+                ],
+                "range": {"min": 1.0, "max": 3.0},
+            },
+        }
+    )
+    row = next(r for r in snapshot_view.dictionary_rows(snapshot) if r["column"] == "age_band")
+    assert (row["measure"], row["semantic_type"]) == ("nominal", "ordered_labels")
+    assert row["order_coding"] == {"status": "proposed", "levels_in_order": ["new", "mid", "old"]}
