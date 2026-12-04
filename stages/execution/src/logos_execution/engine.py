@@ -9,10 +9,10 @@ asked, and computes every program on the confirmation part. Each result goes to 
 envelope; the workspace keeps only its receipt, so the Engineer never sees a confirmatory
 estimate before the unseal (S2).
 
-The session is one ``run_agent`` with no limit on its turns: it ends by the stage's tokens, its
-seconds of active time or the agent's own ``finish``. The Engineer picks the method, the order,
-when to ask for the unseal and when to stop; the tools of ``tools/`` compute, store and keep the
-rules. The researcher's decisions are asked by their tools: ``request_unseal``, ``accept_claim``
+The session is one ``run_agent`` with no task-specific turn or time cap. It uses the run's budget
+and ends at the agent's own ``finish`` or a technical stop. The Engineer picks the method, the
+order, when to ask for the unseal and when to stop. The tools compute, store and keep the rules.
+The researcher's decisions are asked by their tools: ``request_unseal``, ``accept_claim``
 and, in an explore round, ``choose_findings``. A tool that computes names its computation in the
 trace.
 
@@ -68,8 +68,10 @@ from logos_execution.assembly import SessionEnd
 from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import session_tools
+from logos_execution.tools.acceptance import ACCEPT_CLAIM
 from logos_execution.tools.choose import KEY as CHOICE_KEY
 from logos_execution.tools.common import words_refusal
+from logos_execution.tools.unseal import UNSEAL
 from logos_execution.workspace import plan_of, sealed
 
 ENGINE_KEY = names.ENGINE_KEY
@@ -121,8 +123,8 @@ What you can do:
   project_brief, project_records and project_request reach the project's earlier work. note keeps
   what you must not lose in a long session.
 
-In an explore round the job is to help the researcher understand why the estimate changes across
-analyses, not to run the planned forks and report them. Work from the plan, snapshot and tree; the
+In an explore round identify the result that matters to the research question and investigate why
+it changes across analyses. Work from the investigation view; the
 planned forks are a starting point. The tree's "contrasts" give the range of each hypothesis's
 estimates, the nodes whose sign is not the planned one, and the covariates each node keeps, drops
 or adds. When the sign or the size moves between nodes, ask which covariate does it and why, and
@@ -137,9 +139,15 @@ results so far with their quantities, the checks computed, the plan's comparison
 what each predicts and whether a node ran it, and the limits of the table. An estimate that moves
 with one covariate is a finding for the researcher in its own right; say what moves it and how sure
 that reading is. Lock checks and confirmation receipts belong to the confirm round. Use analyze
-with the fork name to run a planned comparison when it can distinguish explanations. Read the tree
-between calls and end with choose_findings, once, with your proposal of 0 to 2 findings and your
-reasons. Their reply is the choice, never your proposal. Before you choose, look at what the
+with the fork name to run a planned comparison when it can distinguish explanations. For an
+association or effect estimate, compare models targeting the same quantity and eligible rows.
+Justify the adjustment using timing, overlap and the explanations each variable could represent.
+Held-out error measures prediction. A variable influenced by exposure or outcome may improve that
+score and still bias the estimate. When timing cannot be established, say which conclusions it
+limits and what observation would distinguish them. End with choose_findings once, opening with
+the most informative result and its supporting nodes, then your proposal of 0 to 2 findings and your
+reasons. Their reply takes precedence when they answer. In auto your choice is recorded as yours.
+The researcher decides whether to lock it. Before you choose, look at what the
 choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
 which records come from a source or the researcher and which are only proposed), such as when a
 column was recorded that moves the estimate, put that question with ask_researcher first and weigh
@@ -218,11 +226,9 @@ def _prelude(ctx: RunContext, ws: Workspace) -> None:
 def _task(ctx: RunContext, ws: Workspace) -> str:
     language = NAMES.get(ctx.language, ctx.language)
     instructions = (
-        'This is an explore round. Read "plan" with key "hypotheses" and with key "robustness" '
-        "for the planned comparisons, then investigate on the exploration rows. The question to "
-        "answer is why the estimate changes across analyses; the planned comparisons are where "
-        "to start, and what you find beyond them is the point. Read the object investigation: "
-        "it holds the results so far and the limits of the table beside each hypothesis."
+        "This is an explore round. Start from the facts below, then follow the evidence on the "
+        "exploration rows. Read investigation for the full record of a result or rival when "
+        "needed, and plan for the details of a comparison you are considering."
         if tree.explore_round(ws)
         else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )
@@ -251,7 +257,6 @@ async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tup
             tools=session_tools(ws),
             finish=Finish(Ended, finish_problems(ws)),
             limits=AgentLimits(max_turns=None, max_tokens=max(1, ctx.budget.remaining)),
-            time_limit_s=ctx.settings.session_max_seconds,
             clock=clock.active_s,
             parallel_reads=ctx.settings.concurrency > 1,
             compaction=(
@@ -337,4 +342,5 @@ def build_spec() -> EngineSpec:
             explore.NODE_ADDED,
         ],
         settings_model=_Settings,
+        researcher_decisions=frozenset({UNSEAL.name, ACCEPT_CLAIM}),
     )

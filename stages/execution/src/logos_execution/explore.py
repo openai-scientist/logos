@@ -590,6 +590,8 @@ def _labelled(text: str, ws: Workspace) -> str:
     title, _, rest = text.partition("\n")
     lang = ws.ctx.language
     proposal = mapping(ws, "finding_choice").get("proposal") or {}
+    if not proposal and (note := mapping(ws, "session_end").get("note")):
+        proposal = {"reasons": note}
     said = ""
     for heading, key in (("x_found", "reasons"), ("x_missing", "next_step")):
         if words := proposal.get(key):

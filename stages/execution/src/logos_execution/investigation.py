@@ -95,15 +95,22 @@ def view(ws: Workspace, _stored: Any = None) -> dict[str, Any]:
     plan, found = plan_of(ws), tree.state(ws)
     language = found["language"]
     public = {n["node_id"]: n for n in tree.resolved(ws)}
+    snapshot = snapshot_of(ws)
     hypotheses = []
     for hid in hypothesis_ids(plan):
         hypothesis = hypothesis_of(plan, hid) or {}
         program = hypothesis.get("program") or {}
+        exposures = set(hypothesis.get("exposure") or program.get("exposure") or [])
+        outcomes = set(hypothesis.get("outcome") or program.get("outcome") or [])
+        columns = exposures | outcomes | set(program.get("covariates") or [])
         stored = [n for n in found["nodes"] if n["hypothesis_id"] == hid]
         planned_forks = (plan.robustness.get(hid) or {}).get("forks") or []
         hypotheses.append(
             {
                 "id": hid,
+                "statement": hypothesis.get("statement"),
+                "claim_type": hypothesis.get("claim_type"),
+                "estimand": hypothesis.get("estimand"),
                 "program": {
                     "experiment_id": program.get("experiment_id"),
                     "outcome": program.get("outcome"),
@@ -125,9 +132,24 @@ def view(ws: Workspace, _stored: Any = None) -> dict[str, Any]:
                     for f in planned_forks
                 ],
                 "rivals": _rivals(plan, hid, stored),
+                "pair_fitness": [
+                    {
+                        "exposure": fit.exposure,
+                        "outcome": fit.outcome,
+                        "claim_ceiling": fit.claim_ceiling,
+                        "support": fit.positivity.model_dump(mode="json"),
+                        "timing": fit.timing.model_dump(mode="json"),
+                    }
+                    for fit in snapshot.pair_fitness
+                    if fit.exposure in exposures and fit.outcome in outcomes
+                ],
+                "measurement_sensitivity": [
+                    r.model_dump(mode="json")
+                    for r in snapshot.sensitivity_requests
+                    if r.column in columns
+                ],
             }
         )
-    snapshot = snapshot_of(ws)
     return {
         "rows": found["rows"],
         "hypotheses": hypotheses,
@@ -164,14 +186,21 @@ def task_head(ws: Workspace) -> str:
     found = view(ws)
     lines = ["Facts of this round (read the object investigation for the whole view):"]
     for h in found["hypotheses"]:
+        lines.append(f"- {h['id']} ({h['claim_type']}): {_clip(h['statement'] or '')}")
         done = [
             f"{r['node_id']}: {r['estimate']['value']:.3g} ({r.get('quantity') or 'not stated'})"
             for r in h["results"]
             if r.get("estimate")
         ]
-        lines.append(
-            f"- {h['id']}: results so far: {_clip('; '.join(done), 600) if done else 'none'}"
-        )
+        if done:
+            lines.append(f"  results so far: {_clip('; '.join(done), 600)}")
+        for fit in h["pair_fitness"]:
+            for field in ("support", "timing"):
+                part = fit[field]
+                if part.get("reason") and part.get("status") != "ok":
+                    lines.append(f"  {field}: {_clip(part['reason'])}")
+        for request in h["measurement_sensitivity"]:
+            lines.append(f"  {request['column']}: {_clip(request['reason'])}")
         open_forks = [c["name"] for c in h["comparisons"] if c["run_as"] is None]
         if open_forks:
             lines.append(f"  planned comparisons not run: {', '.join(open_forks)}")

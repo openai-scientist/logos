@@ -175,7 +175,7 @@ def _in_tree(ctx: RunContext, ws: Workspace, args: AnalyzeArgs) -> dict[str, Any
         if k in shown and not (k == "error" and shown[k] is None)
     } | {
         **({"comparison_of": shown["parent_id"]} if args.fork and shown.get("parent_id") else {}),
-        "next": "read the object tree; the adjusted p counts every analysis tried",
+        "next": "the adjusted p counts every test tried; use investigation to compare this result",
     }
 
 

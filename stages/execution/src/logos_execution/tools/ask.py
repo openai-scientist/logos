@@ -20,6 +20,7 @@ from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, Field
 
 from logos_execution.tools.common import refuse
+from logos_execution.tools.look import evidence_view
 from logos_execution.workspace import listing, put
 
 KEY = "agent_questions"
@@ -49,8 +50,7 @@ class AskArgs(BaseModel):
     )
     evidence: list[str] = Field(
         default_factory=list,
-        description="The objects of the workspace the question rests on; every number you write "
-        "must be in one of them.",
+        description="Readable workspace objects or exploration node IDs that ground the question.",
     )
     dont_know_label: str = Field(
         "", description="The words of 'I don't know', in the run language."
@@ -65,9 +65,10 @@ def _problems(ws: Workspace, args: AskArgs) -> list[str]:
             "the ids of the options are distinct and none is 'other', 'dont_know' or "
             "'leave_to_agent' (code adds those)"
         )
-    if unreadable := [n for n in args.evidence if ws.get(n) is None]:
-        found.append(f"these records are not objects of the workspace: {', '.join(unreadable)}")
-    held = [json.dumps(ws.get(n), ensure_ascii=False, default=str) for n in args.evidence]
+    evidence = {name: evidence_view(ws, name) for name in dict.fromkeys(args.evidence)}
+    if unreadable := [name for name, value in evidence.items() if value is None]:
+        found.append(f"these records are not readable evidence: {', '.join(unreadable)}")
+    held = [json.dumps(value, ensure_ascii=False, default=str) for value in evidence.values()]
     words = [
         args.header,
         args.question,
@@ -110,13 +111,19 @@ def ask_researcher_tool(ws: Workspace) -> Tool[Any]:
                 args.why_researcher.strip(),
                 header=args.header.strip(),
                 as_written=True,
+                action="execution.ask_researcher",
             )
         except Exception as error:  # noqa: BLE001
             if type(error).__name__ != "AskLimitReached":
                 raise
             return refuse(f"{error}; decide with your tools and say in finish what is open")
         said = {"option_id": answer.option_id, "label": answer.label, "text": answer.text.strip()}
-        entry = {"question": args.question.strip(), "why": args.why_researcher.strip(), **said}
+        entry = {
+            "question": args.question.strip(),
+            "why": args.why_researcher.strip(),
+            "evidence": args.evidence,
+            **said,
+        }
         by_researcher = answer.by == "researcher"
         put(
             ws,
@@ -135,8 +142,8 @@ def ask_researcher_tool(ws: Workspace) -> Tool[Any]:
             if by_researcher and answer.option_id == "leave_to_agent"
             else "the researcher's answer: act on it with your tools"
             if by_researcher
-            else "nobody answered and the run applied your first option; it is not the "
-            "researcher's answer",
+            else "no researcher answer is recorded. The suggested option is an agent assumption. "
+            "Keep the fact open unless other evidence settles it.",
         }
 
     return Tool(

@@ -60,6 +60,16 @@ def _computed(ws: Workspace, name: str) -> bool:
     return name in COMPUTED and tree.explore_round(ws)
 
 
+def evidence_view(ws: Workspace, name: str) -> Any:
+    if _computed(ws, name):
+        return VIEWS[name](ws, None)
+    if name in VIEWS and (value := ws.get(name)) is not None:
+        return VIEWS[name](ws, value)
+    if tree.explore_round(ws):
+        return next((node for node in tree.resolved(ws) if node["node_id"] == name), None)
+    return None
+
+
 def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> dict[str, Any]:
     computed = _computed(ws, name)
     value = ws.get(name) if name in VIEWS else None

@@ -1,8 +1,7 @@
 """choose_findings: at the end of the exploration round the Engineer proposes 0 to 2 findings of
 the research tree to confirm on the sealed rows, with its reasons, and the researcher approves the
 proposal or changes it. The tool puts one short question with the proposal as its first option and
-records the researcher's own reply: only that reply is the choice. With no researcher the answer
-is none, so the run ends with the exploration package; the proposal alone confirms nothing. A
+records the researcher's reply in light mode and the Engineer's choice in auto. A
 choice of 1 or 2 findings is the stage's request to go back to the design stage with them
 (``chosen_findings``: node id, hypothesis id, line and the method the node ran, as the contract's
 ``ChosenFinding``); the
@@ -88,7 +87,7 @@ def _exploration(args: ChooseArgs) -> Any:
             # the code of each offered node, bounded: the quantity it returns is read from it
             "code_of_offered": {
                 n["node_id"]: stored[n["node_id"]]["code"][:CODE_CHARS]
-                for n in kept_nodes(ws)
+                for n in kept_nodes(ws, args.findings)
                 if (stored.get(n["node_id"]) or {}).get("code")
             },
             "nodes": [
@@ -154,11 +153,13 @@ async def _review(ctx: RunContext, ws: Workspace, args: ChooseArgs) -> list[dict
     return dumped
 
 
-def kept_nodes(ws: Workspace) -> list[dict[str, Any]]:
+def kept_nodes(ws: Workspace, preferred: list[str] | None = None) -> list[dict[str, Any]]:
     """The kept candidate nodes of the research tree, as the search lists them (``tree_summary``);
     only a node with a hypothesis can be confirmed."""
-    nodes = tree.tree_summary(ws)["kept"]
-    return [dict(n) for n in nodes if n.get("hypothesis_id")][:MAX_LISTED]
+    nodes = [n for n in tree.tree_summary(ws)["kept"] if n.get("hypothesis_id")]
+    ids = set(preferred or [])
+    nodes.sort(key=lambda n: n["node_id"] not in ids)
+    return nodes[:MAX_LISTED]
 
 
 def _short(value: Any) -> str:
@@ -208,12 +209,8 @@ def node_line(i: int, node: dict[str, Any], lang: str, line: str | None = None) 
 
 
 def _fit_line(ws: Workspace, best: dict[str, Any], lang: str) -> str:
-    """The sentence on the node with the lowest held-out loss of a hypothesis. It is the best node
-    only for a prediction; for any other claim the loss ranks prediction, not the estimand."""
-    hypothesis = hypothesis_of(plan_of(ws), best["hypothesis_id"]) or {}
+    """The sentence on the held-out fit for a prediction hypothesis."""
     key = best["rule"]
-    if key == tree.HELD_OUT_FIT and hypothesis.get("claim_type") != "prediction":
-        key = "lowest_error"
     text = say(f"choose_best_{key}", lang, hid=best["hypothesis_id"], node=best["node_id"])
     if key == tree.NO_FIT:
         text += " " + _fit_gap(ws, best["hypothesis_id"], lang)
@@ -463,7 +460,7 @@ def _put(
             # proposal is a recommendation and never the record
             **({"proposal": proposal} if proposal is not None else {}),
         },
-        Actor.user if by == "researcher" else Actor.code,
+        Actor.user if by == "researcher" else Actor(by),
         **({"answer": answer} if by == "researcher" else {}),
     )
 
@@ -499,7 +496,7 @@ def _precheck(ws: Workspace, args: ChooseArgs) -> str | None:
     for text in (args.reasons, args.next_step):
         if text and (reason := words_refusal(ws, text)):
             return reason
-    offered = [n["node_id"] for n in kept_nodes(ws)]
+    offered = [n["node_id"] for n in kept_nodes(ws, args.findings)]
     if len(set(args.findings)) != len(args.findings):
         return "a finding is named twice"
     if unknown := [i for i in args.findings if i not in offered]:
@@ -527,7 +524,7 @@ def _choose(
     if not tree.ended(ws):
         # choosing is the agent's own word that the exploration is done
         explore.end_tree(ws, "")
-    nodes = kept_nodes(ws)
+    nodes = kept_nodes(ws, args.findings)
     proposal = {
         "findings": list(args.findings),
         "reasons": args.reasons,
@@ -548,6 +545,7 @@ def _choose(
             ask.recommended,
             ask.why,
             header=ask.header,
+            action="execution.choose_findings",
             counted=False,  # code asks, not the agent: it spends none of the agent's questions
         )
         if answer.by != "researcher" or answer.option_id in (NONE, PROPOSAL):
@@ -555,6 +553,10 @@ def _choose(
         if parse_numbers(answer.text, len(nodes)) is not None and answer.text.strip():
             break
     if answer is None or answer.by != "researcher":
+        if answer is not None and ctx.request.interaction_mode == "auto":
+            _put(ws, nodes, proposed, "agent", args.reasons, proposal)
+            tree.mark_chosen(ws, chosen_ids(ws))
+            return {"ok": True, "chosen": chosen_of(ws), "by": "agent", **_risks(risks)}
         _put(ws, nodes, [], "code", "no researcher answered the question", proposal)
         return {"ok": True, "chosen": [], **_risks(risks)}
     if answer.option_id == NONE:
@@ -610,11 +612,13 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
         TOOL,
         "At the end of the exploration round, propose 0 to 2 findings of the research "
         "tree to confirm on the sealed rows, with your reasons; the researcher approves "
-        "the proposal or changes it, and only their reply is the choice. Read the tree "
-        "first. Weigh what each finding rests on: the held-out fit of its approach, the "
-        "p adjusted over every direction tried, and whether it answers the question the "
-        "plan asked. Do not propose a finding for the size of its effect or the "
-        "smallness of its p: the search tried many directions, and the winner of many "
+        "the proposal or changes it in light mode. In auto the Engineer's choice is recorded "
+        "with its reason, and a confirmation still needs their lock. Read the tree "
+        "first. Weigh whether each finding answers the question and what the adjustment, "
+        "actual rows, measurement and uncertainty allow it to say. Use held-out error for "
+        "prediction, and design and timing evidence for comparisons of effects. Show the "
+        "p adjusted over the tests tried. Do not propose a finding for the size of its effect or "
+        "the smallness of its p: the search tried many directions, and the winner of many "
         "tries is optimistic. 0 chosen ends the run with the exploration package; 1 or 2 "
         "send the run back to the design stage to lock and confirm them. An estimate near "
         "zero, or one that moves with a choice of adjustment, still answers part of the "
