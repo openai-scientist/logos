@@ -54,6 +54,7 @@ from logos_hypothesis.hypotheses import (
     SupportArgs,
     _judge_support,
     _select_set,
+    _unstated_conditioning,
     approve_handed_set,
     check_selected_set,
     record_hypothesis,
@@ -694,6 +695,19 @@ def test_a_judgement_cites_cards_of_the_cell_when_the_hypothesis_pair_holds_none
             hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
             card_ids=["card-p-1"]))  # fmt: skip
     assert (_entry(ws).prior_support.judgement, _entry(ws).map_label) == (judgement, label)
+
+
+def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column_left_out_is_told():
+    ws = workspace()
+    stated = args(statement="Remote work goes with satisfaction within Age groups.")
+    assert record_hypothesis(ws, stated)["id"] == "H1"
+    assert build_hypothesis_set(selected(ws, ["H1"], "H1")).hypotheses[0].covariates == ["Age"]
+    left_out = args(
+        statement="Remote work goes with satisfaction within Age groups.",
+        variables={"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []},
+    )
+    assert _unstated_conditioning(ws, left_out)  # the sentence names Age, the fields do not
+    assert _unstated_conditioning(ws, stated) == ""  # positive control: the field holds it
 
 
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():

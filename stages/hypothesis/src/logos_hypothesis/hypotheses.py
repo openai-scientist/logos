@@ -243,8 +243,11 @@ class ProposeArgs(BaseModel):
     )
     card_ids: list[str] = Field(default_factory=list, description="Cards of that cell it rests on.")
     variables: HypothesisVariables = Field(
-        description="Dataset columns for the exposure and the outcome. Leave covariates empty: "
-        "code chooses them in the design stage and ignores any named here."
+        description="Dataset columns for the exposure and the outcome, and in covariates the "
+        "columns the claim itself is conditional on: the ones it adjusts for, stratifies by or "
+        'holds fixed (a claim "within age bands" names the age band column). They go to the '
+        "design stage as part of the claim. The design stage picks its own adjustment set and "
+        "records any column of yours it does not use."
     )
     draft_estimand: Estimand
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"]
@@ -1329,7 +1332,38 @@ async def _propose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         claim_of(protocol, args.exposure, args.outcome, args),
         effects,
     )
-    return record_hypothesis(ws, args, verdicts=verdicts)
+    stored = record_hypothesis(ws, args, verdicts=verdicts)
+    if "error" not in stored and (note := _unstated_conditioning(ws, args)):
+        stored["note"] = note
+    return stored
+
+
+def _unstated_conditioning(ws: Workspace, args: ProposeArgs) -> str:
+    """Information for the agent when its statement or estimand names a dataset column that the
+    structured fields leave out: the hand-off carries the fields, not the sentence. It refuses
+    nothing."""
+    snapshot = ws.get("snapshot")
+    if snapshot is None:
+        return ""
+    variables = args.variables
+    stated = {
+        *variables.exposure,
+        *variables.outcome,
+        *variables.covariates,
+        *(c.column for c in args.confounders if c.column),
+    }
+    text = " ".join([args.statement, *args.draft_estimand.model_dump().values()])
+    left_out = [
+        c for c in snapshot_view.dictionary(snapshot) if c not in stated and _names(text, c)
+    ]
+    if not left_out:
+        return ""
+    return (
+        f"your statement or estimand names {left_out}, which none of variables.exposure, "
+        "variables.outcome, variables.covariates or the confounders holds. The hand-off carries "
+        "those fields, not the sentence: if the claim is conditional on such a column, propose "
+        "again on the same columns with it in variables.covariates; otherwise ignore this note."
+    )
 
 
 def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
@@ -2116,9 +2150,11 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         "the cell, the cards, the dataset columns or the confounders do not hold. A claim per "
         "pair of columns: proposing again on the columns of your own hypothesis revises it under "
         "the same id (after a review finding or evidence against it); the researcher's own "
-        "hypothesis is never replaced. Name no "
-        "covariates: code chooses them in the design stage and ignores any named here; a column "
-        "that a confirmed tier puts after the outcome is refused as a covariate.",
+        "hypothesis is never replaced. Name in "
+        "variables.covariates every column the statement says the claim is conditional on (an "
+        "adjustment, a stratifier, a held-fixed column): the hand-off carries them, and the "
+        "design stage chooses its own set and records those it does not use. A column that a "
+        "confirmed tier puts after the outcome is refused as a covariate.",
         ProposeArgs,
         _propose,
         mutates=True,
