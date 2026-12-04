@@ -26,9 +26,10 @@ def _number(value: Any) -> str:
 
 
 def _estimate(entry: dict[str, Any], who: str) -> str:
+    metric = entry.get("metric")
     return say(
         "facts_estimate",
-        who=who,
+        who=f"{who} ({metric})" if metric else who,
         value=_number(entry.get("estimate")),
         low=_number(entry.get("ci_low")),
         high=_number(entry.get("ci_high")),
@@ -43,16 +44,18 @@ def estimate_lines(ws: Workspace, hid: str) -> list[str]:
     program = mapping(ws, "programs").get(hid) or {}
     nothing = say("facts_nothing")
     lines = []
-    shown: set[tuple[tuple[str, ...], int | None]] = set()
+    shown: set[str] = set()
     if "estimate" in first:
         main = program.get("covariates") or []
-        shown.add((tuple(sorted(main)), first.get("n_used")))
+        if key := first.get("program_sha256"):
+            shown.add(key)
         lines.append(_estimate(first, say("facts_own", covs=", ".join(main) or nothing)))
     for tried in (ws.get(state.TRIED) or {}).get(hid) or []:
         held = tuple(sorted(tried.get("covariates") or []))
-        key = (held, tried.get("n_used"))
+        key = tried.get("program_sha256")
         if tried.get("estimate") is not None and key not in shown:
-            shown.add(key)
+            if key:
+                shown.add(key)
             lines.append(_estimate(tried, say("facts_tried", covs=", ".join(held) or nothing)))
     return lines
 
@@ -99,7 +102,7 @@ def head(ws: Workspace) -> str:
             f"{title}:\n" + "\n".join(f"  - {x}" for x in lines) for title, lines in parts if lines
         ]
         if shown:
-            blocks.append(f"{hid}\n" + "\n".join(shown))
+            blocks.append(f"{hid}: {h['statement']}\n" + "\n".join(shown))
     limits = [str(x) for x in (mapping(ws, "snapshot").get("table_limits") or [])][:_LIMITS]
     if limits:
         blocks.append(say("facts_limits") + "\n" + "\n".join(f"  - {x}" for x in limits))

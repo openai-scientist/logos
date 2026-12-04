@@ -546,6 +546,20 @@ def program_problems(ws: Workspace, hid: str, row: dict[str, Any]) -> tuple[list
     return [p for p in found if p not in required], required
 
 
+def adjustment_problem(ws: Workspace, hid: str, family: str, columns: list[str]) -> str | None:
+    if not columns or family in families.ADJUSTING:
+        return None
+    alternatives = [
+        option["family"]
+        for option in (ws.get(state.MENU) or {}).get(hid, [])
+        if option["adjusts_for_covariates"]
+    ]
+    message = f"{family} does not estimate a contrast adjusted for {', '.join(columns)}."
+    if alternatives:
+        message += " Use change_family to choose a suitable model: " + ", ".join(alternatives)
+    return message
+
+
 def _dag(
     ctx: RunContext, ws: Workspace, h: dict[str, Any], covs: list[str]
 ) -> dict[str, Any] | None:

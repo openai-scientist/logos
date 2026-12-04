@@ -310,6 +310,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
     if found := violations(ADJUSTMENT_RULES, call_of(ws, args)):
         return observation(found)
+    family = mapping(ws, "programs")[hid]["family"]
+    if reason := build.adjustment_problem(ws, hid, family, columns):
+        return refuse(reason)
     who = ledger.decider(ws, ADJUSTMENT_SET, hid)
     dropped = ledger.left_out_by_researcher(ws, hid)
     if owed := [c for c in ledger.owed_columns(ws, hid) if c not in columns and c not in dropped]:
@@ -336,7 +339,8 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         return refuse(refusal)
     if (kept := _beside_approved(ctx, ws, hid, columns, who, args.reason)) is not None:
         return kept
-    family = mapping(ws, "programs")[hid]["family"]
+    if reason := build.adjustment_problem(ws, hid, family, columns):
+        return refuse(reason)
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     stated = _open_reasons(ws, hid, columns, order_reasons(args.order_parts))

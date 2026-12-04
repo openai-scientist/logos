@@ -171,7 +171,9 @@ def _task(
         "Pick one family for each hypothesis from its menu. Each family shows what its effect "
         "measure means and whether a second, independent path recomputes it (covered) or not "
         f"(computed_once: {COMPUTED_ONCE_MEANS}). Prefer a covered family that answers the "
-        "question.",
+        "question. Use the quantity in the question to choose: a correlation measures a crude "
+        "association, while a change per unit or a comparison that separates rival explanations "
+        "needs a family that estimates that contrast and can adjust for the relevant columns.",
         "",
     ]
     for h in hypotheses_of(ws):
@@ -179,6 +181,10 @@ def _task(
             continue
         lines.append(f"{h['id']}: {h['statement']}")
         lines.append(f"  exposure {', '.join(h['exposure'])}; outcome {', '.join(h['outcome'])}")
+        lines.append(f"  claim type: {h['claim_type']}")
+        for rival in (h.get("inquiry") or {}).get("rivals") or []:
+            if rival.get("statement"):
+                lines.append(f"  rival: {rival['statement']}")
         for o in menus[h["id"]]:
             lines.append(f"  - {o['family']}: {o['meaning']}; second path {o['second_path']}")
         if h["id"] in events and len(events[h["id"]]) > 2:
