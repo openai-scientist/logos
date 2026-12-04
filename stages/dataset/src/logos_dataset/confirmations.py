@@ -136,6 +136,7 @@ def key_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and meaning
             and row.get("source_marks", {}).get("meaning") == "model"
             and not row.get("key_confirmed")
+            and not row.get("key_assumed")
         ):
             found.append(
                 {
@@ -344,6 +345,47 @@ def _finish_card(ws: Workspace, left: list[dict[str, Any]], answer: Any, now: st
             for item in left:
                 _apply(ws, item, answer)
             _record(ws, left, now, earlier=False, answer=answer)
+    elif answer.option_id == KEEP_ALL and answer.by == "agent":
+        # an auto run published "Keep all" as an assumption: the stage follows it, and says it is
+        # the run's assumption, not an answer of the researcher
+        for item in left:
+            _assume(ws, item)
+        _note_assumed(ws, left, now)
+
+
+def _assume(ws: Workspace, item: dict[str, Any]) -> None:
+    """What an assumed "keep" does for one suggestion: the reading stands in the stage's own state
+    and stays marked as not confirmed. Nothing is written in the researcher's name, and no value of
+    the table changes."""
+    if item["kind"] == "na_word":
+        held = next(
+            (
+                a
+                for a, cols in words.open_words(ws)
+                if a["levels"] == [item["answer"]["word"]] and item["column"] in cols
+            ),
+            None,
+        )
+        if held is not None:
+            words.close_columns(ws, held, [item["column"]], confirmed=False)
+    elif item["kind"] == "key_meaning":
+        rows = [
+            {**row, "key_assumed": True} if row["column"] == item["column"] else row
+            for row in dictionary_of(ws)
+        ]
+        put(ws, "dictionary", rows, Actor.code)
+    else:
+        orders.assume(ws, item["column"])
+
+
+def _note_assumed(ws: Workspace, items: list[dict[str, Any]], at: str) -> None:
+    """Keep the readings an auto run assumed apart from the answers of the researcher: a later run
+    on the same file never reuses them as an answer."""
+    held = recorded(ws)
+    new = [
+        {"kind": i["kind"], "column": i["column"], "answer": i["answer"], "at": at} for i in items
+    ]
+    put(ws, OBJECT, {**held, "assumed": [*held.get("assumed", []), *new]}, Actor.code)
 
 
 @dataclass
@@ -376,7 +418,7 @@ def apply_early(ws: Workspace, early: Early) -> None:
     """Write what ``ask_early`` gathered: the reused answers, then each card as it was answered."""
     if not early.reused and not early.cards:
         return
-    kept = any(a.option_id == KEEP_ALL and a.by == "researcher" for _, a in early.cards)
+    kept = any(a.option_id == KEEP_ALL and a.by in ("researcher", "agent") for _, a in early.cards)
     if early.reused or kept:
         # an answer applied here changes what a screening reads; a card left to its own question
         # writes only that it was asked, which no screening reads
@@ -403,6 +445,11 @@ def lines(ws: Workspace) -> list[str]:
         run = f" (run {a.from_run_id})" if a.from_run_id else ""
         where = f"confirmed at an earlier run on the same file{run}, {a.at}" if a.earlier else a.at
         out.append(f"- {a.kind.replace('_', ' ')} of {a.column}: {where}")
+    out += [
+        f"- {a['kind'].replace('_', ' ')} of {a['column']}: kept as an assumption of an auto run, "
+        f"{a['at']}; the researcher has not confirmed it"
+        for a in recorded(ws).get("assumed", [])
+    ]
     return out
 
 
@@ -432,9 +479,12 @@ def confirmed_orders(ws: Workspace) -> dict[str, list[str]]:
     coded = {
         column: [x["label"] for x in entry["labels"]]
         for column, entry in orders.encodings(ws).items()
-        if entry["status"] == "confirmed"
+        if orders.in_force(entry)
     }
     found = dict(coded)  # a coding confirmed with no record of the answer still counts
+    for a in recorded(ws).get("assumed", []):  # an auto run kept this order as an assumption
+        if a["kind"] == ORDER_KIND:
+            found[a["column"]] = list(a["answer"]["labels"])
     for a in recorded(ws)["answers"]:  # in the order they were given
         column, answer = a["column"], a["answer"]
         if a["kind"] == "order_coding" and column in coded:
@@ -563,6 +613,14 @@ def ask_orders(ctx: Any, ws: Workspace) -> None:
                 # an agent's answer in an auto run was assumed by the engine itself
                 why = "the researcher is away" if answer is None else "the answer named no order"
                 ctx.assume(question, [o.label for o in options], options[1].label, why)
+            elif kept is None and answer.option_id == ORDER_YES:
+                # an auto run published "Yes, in this order" as its assumption: the order stands
+                # as the run's, marked as not confirmed
+                _note_assumed(
+                    ws,
+                    [{"kind": ORDER_KIND, "column": column, "answer": {"labels": labels}}],
+                    at,
+                )
         held = recorded(ws)
         asked = [*held["asked"], f"{ORDER_KIND}:{column}"]
         put(ws, OBJECT, {**held, "asked": asked}, Actor.code)

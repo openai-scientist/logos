@@ -115,11 +115,23 @@ def test_a_reused_answer_keeps_its_run_and_is_marked_as_an_earlier_run(first, tm
     assert key["key_confirmed"] and key["source_marks"]["meaning"] == "researcher_earlier_run"
 
 
-def test_an_answer_the_agent_picks_in_an_auto_run_confirms_nothing(first):
+def test_an_answer_the_agent_picks_in_an_auto_run_is_followed_as_its_own_assumption(first):
     ctx, ws = first
     ctx.ask = Asker(confirmations.KEEP_ALL, by="agent")
     confirmations.settle(ctx, ws)
+    confirmations.settle(ctx, ws)
+    # nothing is written in the researcher's name, and a later run never reuses it as their answer
     assert not _key_confirmed(ws) and confirmations.recorded(ws)["answers"] == []
+    assert handoff.build_snapshot(ws).confirmations == []
+    # the stage's own state follows the assumption it published
+    assert next(r for r in dictionary_of(ws) if r["column"] == "ResponseId")["key_assumed"]
+    assert orders.encodings(ws)["YearsCodePro"]["status"] == orders.ASSUMED
+    assert {a["kind"] for a in confirmations.recorded(ws)["assumed"]} >= {
+        "key_meaning",
+        "order_coding",
+    }
+    row = next(r for r in handoff.build_snapshot(ws).dictionary if r["column"] == "YearsCodePro")
+    assert row["measure"] == "ordinal" and row["order_coding"]["status"] == orders.ASSUMED
 
 
 @pytest.mark.parametrize(
