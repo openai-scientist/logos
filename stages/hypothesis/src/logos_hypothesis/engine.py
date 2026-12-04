@@ -705,6 +705,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
 
     return HarnessSpec(
         engine_key=ENGINE_KEY,
+        ask_context=lambda ws: {
+            "hypotheses": hypotheses_view(ws, ws.get(OBJECT) or []),
+        },
         version=__version__,
         contract=CONTRACT,
         outcomes=OUTCOMES,

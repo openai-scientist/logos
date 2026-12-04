@@ -7,6 +7,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from logos_contract.actions import PermissionPolicy, Presence, Preset
 from logos_contract.base import InteractionMode
 from logos_engine.context import Answer
 
@@ -69,3 +70,37 @@ async def test_typed_words_with_no_gap_are_asked_again_with_the_reason(lines):
     picked, _, _ = await gap_choice._decide(ctx, FOUND, asked=ASKED)
     assert picked == ["G3"]
     assert "or type the ids of the gaps you want" in ctx.asked[1]
+
+
+class _Ws:
+    def __init__(self) -> None:
+        self.decided: list[str] = []
+
+    def note_decided(self, line: str) -> None:
+        self.decided.append(line)
+
+
+async def test_a_light_run_does_not_ask_the_gaps_the_agent_proposes_and_says_so(lines):
+    """Gaps are no fact only the researcher knows: under milestones the agent's proposal stands as
+    the agent's, with its reason in the decided lines; a co-work run keeps asking."""
+    ctx, ws = _Ctx(), _Ws()
+    picked, confirmed, by = await gap_choice._decide(
+        ctx, FOUND, asked=ASKED, ws=ws, proposal=(["G3", "G4"], "they hold the question")
+    )
+    assert (picked, confirmed, by, ctx.asked) == (["G3", "G4"], False, "code", [])
+    assert (
+        len(ws.decided) == 1 and "G3, G4" in ws.decided[0] and "hold the question" in ws.decided[0]
+    )
+
+    asking = _Ctx(_answer("proposal"))
+    asking.request = SimpleNamespace(
+        permission_policy=PermissionPolicy(
+            presets={"hypothesis": Preset.co_work}, presence=Presence.present
+        ),
+        interaction_mode=InteractionMode.light,
+        stage_key="hypothesis",
+    )
+    picked, confirmed, by = await gap_choice._decide(
+        asking, FOUND, asked=ASKED, ws=_Ws(), proposal=(["G3", "G4"], "they hold the question")
+    )
+    assert (picked, confirmed, by, len(asking.asked)) == (["G3", "G4"], True, "researcher", 1)

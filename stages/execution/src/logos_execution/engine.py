@@ -43,6 +43,7 @@ from logos_engine import (
     RunContext,
     Step,
     StepResult,
+    carried,
     run_agent,
 )
 from logos_engine.agent_trace import trace_of
@@ -70,6 +71,7 @@ from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import session_tools
 from logos_execution.tools.acceptance import ACCEPT_CLAIM
+from logos_execution.tools.ask import ask_context
 from logos_execution.tools.choose import KEY as CHOICE_KEY
 from logos_execution.tools.common import words_refusal
 from logos_execution.tools.unseal import UNSEAL
@@ -154,7 +156,10 @@ The researcher decides whether to lock it. Before you choose, look at what the
 choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
 which records come from a source or the researcher and which are only proposed), such as when a
 column was recorded that moves the estimate, put that question with ask_researcher first and weigh
-the answer; do not propose stopping for a question you never put. In note of finish, say what you
+the answer; do not propose stopping for a question you never put. A question the researcher already
+answered at an earlier step (the task lists them, "unknown" included) is not put again: ask only
+when you find a contradiction that was not there when they answered, and say which; when they said
+"unknown", go on with the conservative reading and say so. In note of finish, say what you
 checked and why you stop.
 
 Write every sentence for the researcher in the run language, with a number only as a {{ref:...}}
@@ -252,8 +257,10 @@ def _task(ctx: RunContext, ws: Workspace, notes: dict[str, str] | None = None) -
             "hypotheses, follow up what the notes leave open, ask the researcher once and propose "
             "the findings."
         )
-    answer = f"The language of the run is {language}. The plan names {ids}. {instructions}"
-    return answer + head + heard
+    earlier = carried.block(ws.get("snapshot") or {}, ctx.language)
+    earlier = f"\n\n{earlier.rstrip()}" if earlier else ""
+    said = f"The language of the run is {language}. The plan names {ids}."
+    return f"{said} {instructions}{earlier}{head}{heard}"
 
 
 async def _investigators(ctx: RunContext, ws: Workspace, clock: StageClock) -> dict[str, str]:
@@ -311,6 +318,7 @@ async def run_session(ctx: RunContext) -> StepResult:
     journal = Journal.open(ctx, None)
     ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
     ws = Workspace(ctx, journal)
+    ctx.bind_ask_context(lambda: ask_context(ws))
     state = journal.state
     clock = StageClock(ctx, state.active_s)
     if not state.prelude_done:

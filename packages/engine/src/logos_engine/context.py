@@ -504,6 +504,7 @@ class RunContext:
         self._asker: Asker | None = None
         self._presenter: Presenter = AsWritten()
         self._own_columns: Callable[[], list[str]] | None = None
+        self._ask_context: Callable[[], dict[str, Any]] | None = None
         self._ask_close: Callable[[], None] | None = None
         #: The id of the gate the last answered ask was put through; the runner sets it.
         self.last_gate_id = ""
@@ -559,6 +560,15 @@ class RunContext:
         """Harness steps: where a stage that builds the data's description reads the column names
         it holds in its own workspace, which no input of the run carries."""
         self._own_columns = names
+
+    def bind_ask_context(self, context: Callable[[], dict[str, Any]] | None) -> None:
+        """Harness steps: where the answer to a question the researcher types at a gate reads what
+        the stage holds beyond that one question (its plan and its hypotheses)."""
+        self._ask_context = context
+
+    def ask_context(self) -> dict[str, Any]:
+        """The plan and hypotheses the stage binds; empty when it binds none."""
+        return {} if self._ask_context is None else dict(self._ask_context())
 
     def own_columns(self) -> list[str]:
         """The column names the stage holds in its workspace; empty when it binds none."""

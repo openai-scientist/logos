@@ -21,7 +21,7 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.actions import DecisionEntry, Outcome
 from logos_engine.harness.review import Revision
-from logos_engine.harness.stage_review import pass_words
+from logos_engine.harness.stage_review import STAGE_REVIEW_POINTS, pass_words
 from logos_engine.testing import EngineHarness, FakeLLMFactory, tool_reply
 from logos_engine.testing.backoff import Backoff
 
@@ -213,12 +213,14 @@ async def test_stage_review_gate_keeps_every_grounded_point_before_acceptance(
             "replication",
         )
     ]
+    kept: list = []
     spec = to_engine_spec(
         replace(
             TOY_SPEC_PRELUDE_ONLY,
             settings_model=ReviewSettings,
             stage_review=True,
             stage_review_summary=lambda ws: points,
+            on_stage_accepted=lambda ws: kept.append(ws.get(STAGE_REVIEW_POINTS)),
         )
     )
     factory = FakeLLMFactory(
@@ -240,6 +242,8 @@ async def test_stage_review_gate_keeps_every_grounded_point_before_acceptance(
         response = await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
         assert response.status_code == 200, response.text
         await _finish(h, run_id)
+    # the next stage gets the whole list, not the few the gate had room for
+    assert kept == [points]
 
 
 @pytest.mark.parametrize(

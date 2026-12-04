@@ -10,13 +10,14 @@ a limit the plan states, not a defect to remove."""
 from __future__ import annotations
 
 from logos_contract.handoff_decisions import MARGIN
+from logos_engine import carried
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
 from logos_experiment_design.workbench import choices, facts
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workspace import exploring
+from logos_experiment_design.workspace import exploring, mapping
 
 #: The most gap lines a task shows; the object "workbench_gaps" holds them all.
 _SHOWN = 12
@@ -153,4 +154,11 @@ def lock_task(ws: Workspace) -> str:
     lines = open_lines(ws)
     task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
     open_now = "\n".join(lines) if lines else "- nothing"
-    return facts.head(ws) + task + "\nWhat is open now:\n" + open_now + "\n"
+    return (
+        carried.block(mapping(ws, "snapshot"), ws.ctx.language)
+        + facts.head(ws)
+        + task
+        + "\nWhat is open now:\n"
+        + open_now
+        + "\n"
+    )

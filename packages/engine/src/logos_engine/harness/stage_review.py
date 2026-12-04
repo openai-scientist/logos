@@ -37,6 +37,9 @@ AGENT_SAYS = "The agent says:"
 #: The workspace object that keeps what the agent changed from a note when the review closed with
 #: no second question; the research ledger carries each line to the next stage's first screen.
 AGENT_CHANGES = "agent_changes"
+#: The workspace object that keeps every point the review question showed, whole, one line each:
+#: the stage hands the list to the next one.
+STAGE_REVIEW_POINTS = "stage_review_points"
 #: The ids of the carried lines the first screen of this stage already showed.
 AGENT_CHANGES_SHOWN = "agent_changes_shown"
 #: The workspace object that keeps the decided lines of this stage a gate already showed, so a
@@ -236,6 +239,25 @@ def _account(reply: str) -> str:
     return said.strip() if found and said.strip() else reply
 
 
+def review_points(
+    risks: Sequence[str],
+    unmet: Sequence[str] = (),
+    summary: Sequence[str] = (),
+    reply: str = "",
+    asked: Sequence[str] = (),
+    decided: Sequence[str] = (),
+) -> list[str]:
+    """The points of the question, one line each, in the order the researcher reads them."""
+    return [
+        *([f"{REPLY_LABEL} {_account(reply)}"] if reply else []),
+        *asked,
+        *(f"Not finished: {u}" for u in unmet),
+        *decided,
+        *summary,
+        *(f"Open problem: {r}" for r in risks),
+    ]
+
+
 def question_words(
     lines: Sequence[str],
     risks: Sequence[str],
@@ -259,14 +281,7 @@ def question_words(
 
     With ``own`` (the agent's account of its work, in the run's language) it opens the question
     in place of the verdict; every grounded point still follows it."""
-    points = [
-        *([f"{REPLY_LABEL} {_account(reply)}"] if reply else []),
-        *asked,
-        *(f"Not finished: {u}" for u in unmet),
-        *decided,
-        *summary,
-        *(f"Open problem: {r}" for r in risks),
-    ]
+    points = review_points(risks, unmet, summary, reply, asked, decided)
     head = (
         VERDICT_OPEN.format(n=len(points), s="" if len(points) == 1 else "s")
         if points
@@ -581,6 +596,16 @@ async def ask_stage_review(
                 ]
             )
             own = await account(facts, account_room(list(unmet.values()), risks))
+        # the whole list the question holds, kept for the next stage: the gate shows a few
+        shown_points = review_points(
+            risks, list(unmet.values()), decided, review.reply, asked_lines, fresh
+        )
+        held_points = list(ws.get(STAGE_REVIEW_POINTS) or [])
+        ws.put(
+            STAGE_REVIEW_POINTS,
+            [*held_points, *(p for p in shown_points if p not in held_points)],
+            Actor.code,
+        )
         answer = await ctx.ask_async(
             question_words(
                 did,
