@@ -1304,3 +1304,32 @@ def test_the_design_the_plan_chose_among_the_banks_reaches_the_package(done):
     package = built(ws, plan=chosen)
     assert package.protocol.specification.classification.design == "rd.retrospective-records-study"
     assert check_result_package(package) == []
+
+
+def test_a_column_the_researcher_placed_against_another_has_that_time_not_an_unknown():
+    from logos_execution.report.paper_facts import timing_item
+
+    answer = {"source": "researcher", "status": "confirmed", "value": "before"}
+    timeline = {
+        "tiers": ["before", "after"],
+        "columns": {},
+        "measurement_timing": [
+            {"reference": "hours", "columns": {"age": answer, "tenure": answer}}
+        ],
+    }
+    adjusters = timing_item(
+        {"group_id": "H1-adjusters", "column_names": ["age", "tenure"]}, timeline
+    )
+    exposure = timing_item({"group_id": "H1-exposure", "column_names": ["hours"]}, timeline)
+    assert (adjusters["state"], adjusters["said_by"]) == ("confirmed", "researcher")
+    assert adjusters["value"] == "before hours"
+    assert (exposure["state"], exposure["value"]) == ("confirmed", "after age; after tenure")
+    # positive control: a column nobody placed stays unknown
+    none = timing_item({"group_id": "H1-other", "column_names": ["plant"]}, timeline)
+    assert (none["state"], none["value"]) == ("unknown", None)
+    unknown = {**answer, "status": "unknown", "value": None}
+    said = {**timeline, "measurement_timing": [{"reference": "hours", "columns": {"age": unknown}}]}
+    assert (
+        timing_item({"group_id": "H1-adjusters", "column_names": ["age"]}, said)["state"]
+        == "unknown"
+    )
