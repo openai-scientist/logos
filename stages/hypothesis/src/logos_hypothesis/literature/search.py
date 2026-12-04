@@ -37,7 +37,9 @@ _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provi
 _BLOCKED = "not asked: circuit breaker open"
 #: The error a query records when its source used the whole wait of a search call: the other
 #: sources are not held for it, and the query is asked again in a later round like a rate limit.
-WAIT_SPENT = "not answered: this source's wait for the round was spent"
+WAIT_SPENT = (
+    "not answered: the technical safety limit on this source's time in one search call was reached"
+)
 
 
 class Provider(Protocol):

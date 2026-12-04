@@ -31,13 +31,15 @@ class HypothesisSettings(BaseModel):
     #: requests at its documented rate.
     literature_inter_query_delay_sec: float = Field(1.0, ge=0.0)
     literature_timeout_sec: float = Field(30.0, ge=1.0)
-    #: The most seconds one search call waits for one source; 0, the default, waits without a
-    #: limit. A fixed wait drops the strings a slow source has not reached, which is a cut of the
-    #: review made by a clock: each request already ends at ``literature_timeout_sec`` and each
-    #: source stops at its breaker, so a hung source cannot hold the round, and the run budget is
-    #: the ceiling. Set it to trade the completeness of a round for its time; the strings it drops
-    #: are recorded and asked again in a later round (``source_retries``).
-    literature_source_wait_sec: float = Field(0.0, ge=0.0)
+    #: A technical safety limit, not a scientific one: the most seconds one search call spends on
+    #: one source, so a slow or failing source cannot hold the whole study. Each request already
+    #: ends at ``literature_timeout_sec`` and the breaker stops a failing source, but a source that
+    #: answers slowly string after string could still run for an hour. It is set far above the
+    #: time a healthy source needs for a round (concurrent requests, a few minutes). The strings
+    #: it leaves unasked are recorded as unanswered, shown per cell as what the review lost, and
+    #: asked again in a later round (``source_retries``). 0 waits without a limit; raising it
+    #: trades time for completeness of a round.
+    literature_source_wait_sec: float = Field(900.0, ge=0.0)
     literature_max_retries: int = Field(3, ge=1)
     literature_cache: bool = True
     literature_cache_dir: str = ".cache"
