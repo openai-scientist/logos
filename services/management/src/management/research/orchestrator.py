@@ -138,10 +138,8 @@ from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, open_requests, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
-    add_note,
     emit_attention,
     flush_consultations,
-    info_attention,
     pi_active,
     request_consultation,
     run_active,
@@ -1190,7 +1188,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         # said so now, not when someone tries to accept it
         missing = await missing_next_input(db, app_state, run, stage_run)
         if missing is not None:
-            await _end_on_missing_input(db, run, stage_run, missing)
+            await _wait_on_missing_input(db, run, stage_run, missing)
             await db.flush()
             return after_commit
     if (
@@ -1220,8 +1218,8 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 )
         elif changed and stage_run.status == "FAILED":
             await _failed_stage_asks(db, app_state, run, stage_run)
-    elif run.interaction_mode != "auto" and (
-        event.type == "run.gate_opened" or (changed and stage_run.status in {"COMPLETED", "FAILED"})
+    elif opened_gate is not None or (
+        run.interaction_mode != "auto" and changed and stage_run.status in {"COMPLETED", "FAILED"}
     ):
         await _attention(db, run, stage_run)
     await db.flush()
@@ -1947,9 +1945,6 @@ class MissingInput:
     #: The stage a send-back goes to when another stage makes what is missing (an explore round
     #: whose chosen findings the design stage locks before a confirm round), else None.
     target: str | None = None
-    #: An explore round whose researcher chose findings: the researcher locks and confirms them
-    #: next, so even an automatic run stops here and asks.
-    explore_round: bool = False
 
     def error(self) -> APIError:
         return APIError(
@@ -2077,7 +2072,7 @@ async def _next_stage_inputs(
     if parse_schema_id(artifact.schema_id) not in takes and not any(
         parse_schema_id(schema) in takes for schema in others
     ):
-        # an explore round hands the next stage nothing yet: the researcher chose findings, and
+        # an explore round hands the next stage nothing yet when findings await confirmation, and
         # the stage goes back to the one that locks them, as it does when it ends the pipeline
         back = set(pipeline[index].loop_back_to)
         design = next(
@@ -2087,14 +2082,13 @@ async def _next_stage_inputs(
         if chosen:
             return [], MissingInput(
                 (PLATFORM_EXPERIMENT_RESULT,),
-                f"The {stage_run.stage_key} stage explored and the researcher chose "
+                f"The {stage_run.stage_key} stage explored and selected "
                 f"{len(chosen)} finding(s) to confirm; the {next_config.stage_key} stage starts "
                 f"from the result of the round that tests them. Send this stage back to "
                 f"{design}: it locks them with you, then the next round tests them on the "
                 "sealed rows.",
                 None,
                 design,
-                explore_round=True,
             )
         raise APIError(
             409,
@@ -2236,17 +2230,16 @@ async def _unhanded_result(
         return None
     chosen = (await _chosen_findings(db, app_state, stage_run) if design else None) or []
     if chosen:
-        # an explore round: the researcher chose findings to confirm, and the package comes from
+        # an explore round: findings await confirmation, and the package comes from
         # the round that tests them after the design stage locks them
         return MissingInput(
             (PLATFORM_EXPERIMENT_RESULT,),
-            f"The {stage_run.stage_key} stage explored and the researcher chose "
+            f"The {stage_run.stage_key} stage explored and selected "
             f"{len(chosen)} finding(s) to confirm; the result package comes from the round that "
             f"tests them. Send this stage back to {design}: it locks them with you, then the "
             "next round tests them on the sealed rows.",
             None,
             design,
-            explore_round=True,
         )
     cause = _handoff_cause(artifact)
     repair, _ = _repair_offer(caps.revises, await revise_already_failed(db, stage_run))
@@ -2260,11 +2253,8 @@ async def _unhanded_result(
     )
 
 
-async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:
-    """A completed stage the next one cannot start from: nobody can accept it, so the PI is not
-    asked. The primary artifact carries a stage_gap signal. A researcher is told what is missing;
-    an automatic run ends here as completed with the gap recorded, except after an explore round
-    with chosen findings: locking and confirming them is the researcher's, so it asks too."""
+async def _wait_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:
+    """Keep a handoff that lacks required input available for researcher review or repair."""
     artifact = await db.get(RunArtifact, UUID(stage_run.config_snapshot["published_artifact_id"]))
     signal = Signal(
         kind=SignalKind.stage_gap,
@@ -2288,35 +2278,8 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
     if missing.target:
         words["target_stage_key"] = missing.target
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
-    if run.interaction_mode != "auto" or missing.explore_round:
-        await emit_attention(db, run, stage_run, reason | words)
-        return
-    append_run_event(
-        db,
-        run,
-        stage_run,
-        "decision.recorded",
-        {
-            "action": "end",
-            "policy": "missing_next_stage_input",
-            "missing": list(missing.schemas),
-            "gap": missing.message,
-        },
-        actor="system",
-    )
-    add_note(db, run, "observation", missing.message, "pi", stage_key=stage_run.stage_key)
-    info_attention(db, run, stage_run, reason | words)
-    before = run.status
-    run.status, run.finished_at = "completed", datetime.now(UTC)
-    record_audit(
-        db,
-        actor_user_id=None,
-        action="run.status_changed",
-        resource_type="run",
-        resource_id=run.id,
-        project_id=run.project_id,
-        details={"before": before, "after": "completed"},
-    )
+    await sync_run_status(db, run, stage=stage_run)
+    await emit_attention(db, run, stage_run, reason | words)
 
 
 async def _read_from_this_stage(app_state, engine, next_caps) -> list[str]:
