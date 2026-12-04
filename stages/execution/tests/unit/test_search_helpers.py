@@ -133,6 +133,39 @@ def test_the_search_identifies_left_out_entries_only_from_the_structured_refusal
             },
             False,
         ),
+        (  # a three-level text exposure has no overlap or balance: the measure does not apply
+            {
+                "status": search.SCORED,
+                "diagnostics": {
+                    "converged": True,
+                    "fold_failures": 0,
+                    "outcome_cv_loss": 1.0,
+                    "overlap_outside_share": None,
+                    "smd_max": None,
+                    "status": {"overlap_outside_share": "not_computed", "smd_max": "not_computed"},
+                    "status_reason": {
+                        "overlap_outside_share": "exposure_levels",
+                        "smd_max": "exposure_levels",
+                    },
+                },
+            },
+            True,
+        ),
+        (  # control: a measure that could apply and was not computed still never passes
+            {
+                "status": search.SCORED,
+                "diagnostics": {
+                    "converged": True,
+                    "fold_failures": 0,
+                    "outcome_cv_loss": 1.0,
+                    "overlap_outside_share": None,
+                    "smd_max": 0.2,
+                    "status": {"overlap_outside_share": "not_computed", "smd_max": "computed"},
+                    "status_reason": {"overlap_outside_share": "no_fold_scored"},
+                },
+            },
+            False,
+        ),
     ],
 )
 def test_the_search_eligibility_requires_a_computed_fit_inside_each_applicable_bound(
