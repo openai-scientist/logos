@@ -255,7 +255,15 @@ def _review_round(
             # that the reading was cut short, so the limit is not lost when the stage ends
             ws = current_workspace()
             if ws.get("protocol") is not None:
-                _cut_short(ws, {}, f"the token budget ran out ({type(stop).__name__})")
+                included = included_records(ws)
+                listed = [r for r in dict.fromkeys(args.priority) if r in included]
+                have = {c["record_id"] for c in ws.get("cards") or []}
+                done = (
+                    {"priority": {"listed": len(listed), "read": sum(r in have for r in listed)}}
+                    if listed
+                    else {}
+                )
+                _cut_short(ws, done, f"the token budget ran out ({type(stop).__name__})")
             raise
 
     async def review(ctx: RunContext, args: ReviewRoundArgs) -> dict[str, Any]:
