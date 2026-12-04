@@ -321,3 +321,51 @@ def test_a_request_raised_in_the_run_reaches_a_stage_of_the_same_run():
     # control: a record of another run puts every record in view, the request among them
     other = [*kept, a_test(3, run=uuid4())]
     assert read_in_run(other, mine, set()) == other
+
+
+def test_only_the_scope_a_request_was_raised_to_settles_it_and_it_stops_being_open():
+    import asyncio
+
+    from management.research.project_record import settle_request_of_stage
+
+    class Db:
+        def __init__(self, found):
+            self.found, self.added = found, []
+
+        async def get(self, _model, _id):
+            return self.found
+
+        async def scalar(self, _query):
+            return None
+
+        def add(self, row):
+            self.added.append(row)
+
+        async def flush(self):
+            pass
+
+    run = SimpleNamespace(id=uuid4(), project_id=uuid4())
+    asked = a_request(0, to="experiment_design")
+    asked.project_id = run.project_id
+    say = SimpleNamespace(
+        request_id=str(asked.id), state="declined", reason="the plan keeps its test"
+    )
+
+    def settle(scope):
+        db = Db(asked)
+        stage = SimpleNamespace(stage_key=scope)
+        done = asyncio.run(settle_request_of_stage(db, run, stage, say))
+        return done, db.added
+
+    assert settle("execution") == (False, [])  # control: not the scope it was raised to
+    done, added = settle("experiment_design")
+    assert done and len(added) == 1
+    (new,) = added
+    assert (new.supersedes, new.payload["request_state"], new.source) == (
+        asked.id,
+        "declined",
+        "model",
+    )
+    assert new.payload["settled_by"] == "experiment_design"
+    assert open_requests([asked], "experiment_design") == [asked]
+    assert open_requests([asked, new], "experiment_design") == []

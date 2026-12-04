@@ -127,7 +127,8 @@ What you can do:
 - ask_researcher puts a question of your own when a wrong guess would change the study.
   project_brief, project_records and project_request reach the project's earlier work; an
   "open_question" entry of "research_ledger" whose subject starts with "project_request:" is a
-  request another stage raised to this one: act on it, or tell the researcher why you do not.
+  request another stage raised to this one: act on it or decline it, and close it with
+  project_request_settle (its request_id is the entry id after "project_request:") and your reason.
   note keeps
   what you must not lose in a long session.
 

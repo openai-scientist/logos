@@ -659,14 +659,17 @@ async def record_request(db, run: ResearchRun, stage: StageRun, request: Project
     return added
 
 
-async def settle_request(db, run: ResearchRun, request: ProjectRecord, state: str) -> bool:
-    """A request in a new state (answered, declined, superseded): a record that replaces it."""
+async def settle_request(
+    db, run: ResearchRun, request: ProjectRecord, state: str, **settled: Any
+) -> bool:
+    """A request in a new state (answered, declined, superseded): a record that replaces it.
+    ``settled`` is what the stage that settled it adds to the record (its scope and reason)."""
     added = await _add(
         db,
         _record(
             run,
             "request",
-            {**request.payload, "request_state": state},
+            {**request.payload, **settled, "request_state": state},
             stage_run_id=request.stage_run_id,
             snapshot_sha256=request.snapshot_sha256,
             source=request.source,
@@ -677,6 +680,38 @@ async def settle_request(db, run: ResearchRun, request: ProjectRecord, state: st
     if added:
         await db.flush()
     return added
+
+
+async def settle_request_of_stage(db, run: ResearchRun, stage: StageRun, settlement: Any) -> bool:
+    """The open request ``settlement`` names, replaced by a record in the state the stage gave
+    with its reason, as the agent's. Only the scope the request was raised to may settle it, and
+    only while no later record has replaced it."""
+    try:
+        request_id = UUID(settlement.request_id)
+    except ValueError:
+        return False
+    request = await db.get(ProjectRecord, request_id)
+    if (
+        request is None
+        or request.kind != "request"
+        or request.project_id != run.project_id
+        or (request.payload or {}).get("to") != stage.stage_key
+        or (request.payload or {}).get("request_state") != "open"
+    ):
+        return False
+    replaced = await db.scalar(
+        select(ProjectRecord.id).where(ProjectRecord.supersedes == request.id)
+    )
+    if replaced is not None:
+        return False
+    return await settle_request(
+        db,
+        run,
+        request,
+        settlement.state,
+        settled_by=stage.stage_key,
+        settled_reason=settlement.reason,
+    )
 
 
 async def _kept(db, run: ResearchRun, topic: str, column: str) -> bool:
