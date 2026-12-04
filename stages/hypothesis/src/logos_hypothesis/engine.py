@@ -150,6 +150,7 @@ from logos_hypothesis.question_pin import PIN_QUESTION, question_tools
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.review_lines import review_lines
 from logos_hypothesis.settings import HypothesisSettings
+from logos_hypothesis.stage_digest import stage_digest
 from logos_hypothesis.story import build_story
 from logos_hypothesis.student_claim import (
     ATTACH_EVIDENCE,
@@ -200,7 +201,11 @@ predictions or mechanisms to investigate. Cite only cards you actually hold. A l
 revise a draft or introduce a different hypothesis. Give each round a scientific purpose and
 use extract or deep with a reason for each selected record. The synthesis gives changes per cell
 and per hypothesis. Read cards and records in full with read_object and keys when the decision
-depends on their wording. If an item is unclear, contract_status gives its current checks.
+depends on their wording. Each turn is a model round: name every object you need in one
+read_object call (names), and every card or record of one object in one call (keys), and read an
+object only for what your next step needs. A task that opens with a hand-over follows agents that
+already read and wrote; start from their notes and the count, not from the first object again.
+If an item is unclear, contract_status gives its current checks.
 When no tool of yours can repair an item, call cannot_repair with the reason; the researcher
 sees it. A thin
 cell can suggest a synonym, a mechanism, or an indirect relation worth searching. You may carry
@@ -756,6 +761,7 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=_before_item,
         before_handoff=_before_handoff,
+        stage_digest=stage_digest,
         guards=[
             *GUARDS,
             frozen_after_selection,

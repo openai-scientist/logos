@@ -320,6 +320,11 @@ class HarnessSpec:
     #: The column names this stage holds in its workspace, for a stage that builds the data's
     #: description itself: the rewrite of a question keeps them as written.
     column_names: Callable[[Workspace], list[str]] | None = None
+    #: Where the stage stands, counted by code from the workspace, as lines of text. Every task
+    #: after the first opens with it and with what the earlier tasks reported, so an agent that
+    #: starts cold does not read the workspace again to learn what was done. Empty or ``None``:
+    #: the task carries only the notes of the earlier tasks.
+    stage_digest: Callable[[Workspace], str] | None = None
     #: What the stage knows that a question put to the researcher does not hold: its plan and its
     #: hypotheses, as a JSON-able mapping. When the researcher asks about something the question
     #: does not name, the answer to them reads it.
