@@ -59,6 +59,7 @@ from .review import (
     return_blocking,
     review_before,
     review_loop,
+    review_not_done,
     review_words,
     reviewed_record,
     stable_findings,
@@ -712,15 +713,15 @@ async def _publish_findings(
     open_major = sum(1 for f in findings if f.severity is Severity.major and f.open)
     if open_major and not error:
         error = f"{open_major} major finding(s) of the review are still open at hand-off"
-    if error and not findings:
-        ctx.review_completed(round_no, False, None, error)
-        return
+    # A review that did not run to its end is published too, with its reason: no artifact at all
+    # reads as a stage nobody reviewed, and an empty one as a clean review.
     await ctx.publish_review(
         round_no,
         ("reviewed.json", f"{h.engine_key}.reviewed/v1", handoff),
         findings,
         not any(f.severity is Severity.blocking for f in findings),
         error=error,
+        incomplete=review_not_done(ws, review),
     )
 
 
@@ -930,7 +931,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             record = reviewed_record(ws, obj_name) or {}
             words = (
                 review_words({**record, "found": rest}, dict(ws.get(REVIEWERS_FAILED) or {}))
-                if rest or not found
+                if rest or not found or ws.get(REVIEWERS_FAILED)
                 else ""
             )
         return "\n".join(w for w in (words, challenged) if w)

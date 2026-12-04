@@ -42,6 +42,7 @@ from logos_contract.handoff_decisions import (
 
 from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace, requests
+from logos_engine.harness.review import review_not_done
 from logos_engine.harness.stage_review import (
     AGENT_CHANGES,
     AGENT_CHANGES_SHOWN,
@@ -247,6 +248,26 @@ def _open_questions(ws: Workspace) -> list[LedgerEntry]:
     return [_request_entry(r) for r in requests.held(ws)]
 
 
+def _review_not_done(ws: Workspace) -> list[LedgerEntry]:
+    """The independent review of this stage did not run to its end: a limit of its result, which
+    the next stage reads, so no review that ran nothing is taken for a review that found nothing."""
+    if not (why := review_not_done(ws)):
+        return []
+    stage = str(getattr(ws.ctx, "engine_key", "") or "")
+    return [
+        LedgerEntry(
+            id=f"review_not_done:{stage}",
+            kind="limit",
+            subject=f"review:{stage}",
+            value=f"The independent review of the {stage} stage was not done: {why}",
+            source="agent",
+            state="none",
+            by="code",
+            stage=stage,
+        )
+    ]
+
+
 def _limits(ws: Workspace, given: Sequence[Mapping[str, Any]]) -> list[LedgerEntry]:
     snapshot = ws.get("snapshot")
     held = snapshot.get("limit_records") if isinstance(snapshot, Mapping) else None
@@ -377,6 +398,7 @@ def entries(
         *_agent_changes(ws),
         *_open_questions(ws),
         *_limits(ws, limits),
+        *_review_not_done(ws),
         *case,
         *_question(ws),
     ]

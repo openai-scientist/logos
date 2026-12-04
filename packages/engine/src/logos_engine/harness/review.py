@@ -452,6 +452,17 @@ def review_failure_lines(host: Any, failed: dict[str, str]) -> list[str]:
     ]
 
 
+def review_not_done(ws: Workspace, review: dict[str, Any] | None = None) -> str | None:
+    """Why the stage's independent review did not run to its end, or None when it did: a reviewer
+    that gave no answer (with its reason) and the limit that stopped it. Read from the records, so
+    a hand-off, a question and a consultation all say the same thing."""
+    stopped = (review or {}).get("stopped") or ws.review_stop_reason()
+    parts = [f"{name}: {why}" for name, why in dict(ws.get(REVIEWERS_FAILED) or {}).items()]
+    if stopped:
+        parts.append(str(stopped))
+    return "; ".join(parts) or None
+
+
 def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
     """What the researcher reads before the decision: the confirmed findings of this version, or
     why the version was not reviewed. Plain sentences, no code names."""
