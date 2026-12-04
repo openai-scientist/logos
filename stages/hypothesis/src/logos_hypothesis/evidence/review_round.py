@@ -93,19 +93,11 @@ def _failed(failures: list[Any]) -> list[Any]:
     return failures[:_SHOWN_FAILURES]
 
 
-def _room(ctx: RunContext, started: int, first: bool = False) -> str:
+def _room(first: bool = False) -> str:
     """Why no further batch may start now, or an empty string when one may. The sub-calls of a
-    round draw on the stage cap, and the agent's task budget is read only when the tool returns,
-    so the round counts its own spend here. One call may not take more than ``review_round_share``
-    of the stage cap: the agent calls it again, so this bounds a call it cannot interrupt, not
-    the review."""
-    budget, settings = ctx.budget, ctx.settings
-    if why := remaining_repair_reason(within_share=not first):
-        return why
-    limit = budget.limit
-    if budget.used - started >= int(settings.review_round_share * limit):
-        return "this call spent its share of the stage tokens"
-    return ""
+    round draw on the run's budget like every other call; the round has no ceiling of its own,
+    and the budget the task has left is what stops it."""
+    return remaining_repair_reason(within_share=not first) or ""
 
 
 def review_limit_gaps(ws: Workspace) -> list[str]:
@@ -269,7 +261,7 @@ def _review_round(
         # the call has used its share of the cap or the stage is down to the reserve the
         # hypotheses need. What is left stays pending and stated.
         if args.queries or not ws.get("search_log"):
-            if why := _room(ctx, ctx.budget.used):
+            if why := _room():
                 return _cut_short(ws, done, why)
             found = await search(
                 ctx, RunSearchArgs(queries=args.queries or protocol["search_strings"])
@@ -282,7 +274,7 @@ def _review_round(
         ):
             return {"error": "no round is unfinished: name the search strings of a new round"}
 
-        if (screening_pending(ws) or args.backlog) and (why := _room(ctx, ctx.budget.used)):
+        if (screening_pending(ws) or args.backlog) and (why := _room()):
             return _cut_short(ws, done, why)
         if screening_pending(ws):
             found = await _screen(ctx, ScreenArgs(), literature)
@@ -299,7 +291,6 @@ def _review_round(
         # starts, so a cut always leaves appraisals for the cards that were read and the map can
         # be built from them.
         cut = ""
-        started = ctx.budget.used  # the share of this call is for the cards and appraisals
         extracted: list[str] = []
         failed_cards: list[Any] = []
         appraised: list[str] = []
@@ -319,7 +310,7 @@ def _review_round(
                         found = await _appraise(ctx, AppraiseArgs())
                         return "", halted("appraisal", found)
                     return "", None
-                if why := _room(ctx, started, first=not ws.get("appraisals")):
+                if why := _room(first=not ws.get("appraisals")):
                     return why, None
                 # the batches of one step run side by side, so a step holds as many as may run
                 part = part[: ctx.settings.screening_batch * ctx.settings.screening_concurrency]
@@ -335,7 +326,7 @@ def _review_round(
             # the agent's priority goes first; the rest keep the order of the screening
             rank = {r: n for n, r in reversed(list(enumerate(args.priority)))}
             part.sort(key=lambda r: rank.get(r, len(rank)))
-            if part and (cut := _room(ctx, started, first=not ws.get("cards"))):
+            if part and (cut := _room(first=not ws.get("cards"))):
                 break
             part = part[: ctx.settings.card_concurrency * 2]
             if not part and tried:

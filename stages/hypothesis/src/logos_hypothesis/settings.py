@@ -111,10 +111,6 @@ class HypothesisSettings(BaseModel):
     #: review. A wide question composes hundreds of queries and thousands of records, which one
     #: stage cannot screen.
     max_screened_per_round: int = Field(400, ge=1)
-    #: One review_round call starts no further card or appraisal batch once it has spent this
-    #: share of the stage token cap, and returns what it did with what is left pending: the agent
-    #: calls it again, or goes on with what is read. A single call can then not use the whole cap.
-    review_round_share: float = Field(0.2, gt=0, le=1)
     #: The bounds of one model call that reads the literature (screening, a card, an appraisal, the
     #: concept and quote checks): the reply limit with its reasoning, the reasoning effort, the
     #: provider attempts and the seconds it may take. The deadline stays below the provider
