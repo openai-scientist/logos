@@ -104,7 +104,14 @@ def scan_args(ws: Workspace, settings: Any) -> dict[str, Any] | None:
         outcomes = [c for c in dictionary if c in targets]
     exposures = [
         e["column"]
-        for e in exposure_listing.build(snapshot, [], outcomes, include_unassigned=from_leads)
+        # an open case (no question map) assigns no exposure roles, whether its outcome is the
+        # agent's working outcome or a lead's target, so every unassigned column is a candidate
+        for e in exposure_listing.build(
+            snapshot,
+            [],
+            outcomes,
+            include_unassigned=from_leads or not snapshot.get("question_map"),
+        )
         if e["state"] == exposure_listing.CANDIDATE and e["column"] not in outcomes
     ]
     if rows is None or not outcomes or not exposures:
