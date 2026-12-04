@@ -305,3 +305,19 @@ def test_a_redo_reads_the_agents_earlier_judgements_and_never_a_sealed_entry(sta
         (f"i2:{kept}", 2, "the rival is untested")
     ]
     assert shown[0].reason == reason
+
+
+def test_a_request_raised_in_the_run_reaches_a_stage_of_the_same_run():
+    from management.research.project_artifact import read_in_run
+
+    mine = uuid4()
+    request = a_request(0, to="experiment_design")
+    request.run_id = mine
+    kept = [request, a_test(1, run=mine), an_object(2, "a1", uuid4(), run=mine)]
+    seen = read_in_run(kept, mine, set())
+    assert [r.kind for r in seen] == ["request", "test"]
+    views = views_of(seen, scope="experiment_design", run_id=str(mine))
+    assert [r.request_kind for r in views.requests] == ["revisit"]
+    # control: a record of another run puts every record in view, the request among them
+    other = [*kept, a_test(3, run=uuid4())]
+    assert read_in_run(other, mine, set()) == other
