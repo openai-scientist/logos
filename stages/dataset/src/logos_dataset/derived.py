@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Collection
+from dataclasses import replace
 from typing import Any
 
 from logos_contract import TableRecipe
@@ -37,6 +38,7 @@ from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
     PairFacts,
     covariates_of,
+    exploratory_pair_fitness,
     incomplete_reason,
     pair_fitness,
     pairs_of,
@@ -58,22 +60,27 @@ from logos_dataset.workspace import (
     CODE_KIND,
     CODE_MISSING,
     CROSS_PREFIX,
+    NAMED_SUSPECT_CODES,
     PRIMARY,
     anomalies_of,
     code_answers,
     complete_columns,
+    current_leads,
     declared_outcomes,
     dictionary_of,
+    explored_columns,
     findings_of,
     is_exploring,
     limits_of,
     outcome_column,
+    published_split,
     put,
     put_anomalies,
     put_findings,
     question_columns,
     question_outcomes,
     question_rows,
+    scope_columns,
     sources_of,
     with_exploration_statistics,
 )
@@ -143,16 +150,24 @@ def reads_outcome(ws: Workspace, entry: dict[str, Any]) -> bool:
 
 
 def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
-    """The runs of ``checks``, by id. A check that reads an outcome with another column counts the
-    exploration rows only, and none while no split is drawn."""
-    recipe = kept_words_only((ws.get("cleaning_recipe") or {}).get("steps", []))
-    joint = [c for c in checks if reads_outcome(ws, c)]
+    """Open-case checks use the cleaned table on which the exploration mask was drawn."""
+    open_case = is_exploring(ws)
+    stored_recipe = ws.get("cleaning_recipe") or {}
+    recipe = recipe_of(ws) if open_case else kept_words_only(stored_recipe.get("steps", []))
+    joint = [c for c in checks if open_case or reads_outcome(ws, c)]
     runs: dict[str, Any] = {}
     if rest := [c for c in checks if c not in joint]:
-        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=rest)["runs"])
+        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=rest).get("runs", {}))
     if joint and (rows := screen.exploration_rows(ws)) is not None:
+        mask = (ws.get("split") or {}).get("mask_digest") if open_case else None
+        call = tables.call("checks", checks=joint, rows=rows)
+        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], recipe, mask)
+        basis = {"recipe_hash": stored_recipe.get("hash"), "mask_digest": mask} if open_case else {}
         runs.update(
-            tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=joint, rows=rows)["runs"]
+            {
+                key: {**run, "rows": "exploration", **basis}
+                for key, run in answer.get("runs", {}).items()
+            }
         )
     return runs
 
@@ -198,6 +213,8 @@ def run_checks(
     entries = _per_answer(ws, entries)
     before = ws.get("data_checks") or {}
     old = {c["id"]: c for c in before.get("checks", [])}
+    mask = (ws.get("split") or {}).get("mask_digest")
+    recipe_hash = (ws.get("cleaning_recipe") or {}).get("hash")
     runs: dict[str, Any] = {}
     fresh = []
     for entry in entries:
@@ -209,7 +226,13 @@ def run_checks(
             prior is not None
             and old.get(entry["id"]) == entry
             and not changed
-            and not reads_outcome(ws, entry)
+            and (
+                prior.get("rows") == "exploration"
+                and prior.get("mask_digest") == mask
+                and prior.get("recipe_hash") == recipe_hash
+                if is_exploring(ws)
+                else not reads_outcome(ws, entry)
+            )
         ):
             runs[entry["id"]] = prior
         else:
@@ -280,7 +303,7 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     levels where no row has a value; a statistical doubt about values has one per anomaly that
     names rows to leave out and that no recipe step answered. A cell is empty in the table after
     the recipe: a value the recipe cut counts, and a word the recipe keeps as an answer does not."""
-    asked = question_columns(ws)
+    asked = explored_columns(ws)
     answered = {step.cites for step in recipe_steps(ws)}
     counted = ws.get("pair_complete") or {}
     filled = counted.get("columns") or {}
@@ -384,9 +407,15 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     }
     named = [
         key.removeprefix(f"{CODE_KIND}:").rpartition(":")
-        for key in (ws.get("confirmations") or {}).get("asked") or []
+        for key in dict.fromkeys(
+            [
+                *((ws.get("confirmations") or {}).get("asked") or []),
+                *(ws.get(NAMED_SUSPECT_CODES) or []),
+            ]
+        )
         if key.startswith(f"{CODE_KIND}:")
     ]
+    named_scope = set(scope_columns(ws))
     requests += [
         SensitivityRequest(
             id=f"named:{column}:{value}",
@@ -398,7 +427,7 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
             value=value,
         )
         for column, _, value in named
-        if column in asked and (column, value) not in covered and (column, value) not in read
+        if column in named_scope and (column, value) not in covered and (column, value) not in read
     ]
     requests += [
         SensitivityRequest(
@@ -549,12 +578,11 @@ def bounds_from_data(ws: Workspace, check: dict[str, Any]) -> list[str]:
         (v for v in (ws.get("data_card") or {}).get("variables") or [] if v["name"] == column), {}
     )
     params = check.get("params") or {}
-    # the range of the file and the range of the rows the check read both rule out no row
-    seen = (
-        [found.get("summary") or {}, with_exploration_statistics(ws, found)["summary"]]
-        if found
-        else []
-    )
+    if not found:
+        return []
+    seen = [with_exploration_statistics(ws, found)["summary"]]
+    if not is_exploring(ws):
+        seen.append(found.get("summary") or {})
     return [
         bound
         for bound in ("min", "max")
@@ -1117,7 +1145,8 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     if not columns and not is_exploring(ws):
         return None
     arms = (
-        None if working
+        None
+        if working
         else weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
     )
     decision = decide(ws, n_rows, n_complete, arms)
@@ -1174,7 +1203,10 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             listed_levels,
         )
         ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws), arm_name))
-    if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
+    if any(
+        is_exploring(ws) or reads_outcome(ws, c)
+        for c in (ws.get("data_checks") or {}).get("checks", [])
+    ):
         run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
     from logos_dataset import zero_counts  # it reads this module
 
@@ -1276,7 +1308,11 @@ def timeline_of(ws: Workspace) -> Timeline | None:
         return None
     records = ledger.held(ws)
     columns = {r["column"]: time_claim(records, r["column"]) for r in rows}
-    return Timeline(tiers=list(TIME_TIERS), columns=columns)
+    return Timeline(
+        tiers=list(TIME_TIERS),
+        columns=columns,
+        measurement_timing=ws.get("measurement_timing") or [],
+    )
 
 
 def drawn_confirmation_share(ws: Workspace) -> float | None:
@@ -1291,8 +1327,38 @@ def drawn_confirmation_share(ws: Workspace) -> float | None:
 
 
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
-    """How far each exposure and outcome pair of the question map can carry a claim."""
-    return pair_fitness(pair_facts(ws), limits_of(ws))
+    """Fitness of mapped pairs, or fitness scoped to the leads of a still-open question."""
+    limits = limits_of(ws)
+    facts = pair_facts(ws)
+    mapped = pair_fitness(facts, limits)
+    if not is_exploring(ws):
+        return mapped
+    mapped_pairs = {(pair.exposure, pair.outcome) for pair in mapped}
+    split = published_split(ws.get("split") or {}, limits.min_cell)
+    exploration_n = (split.get("parts") or {}).get("exploration")
+    timeline = timeline_of(ws)
+    for lead in current_leads(ws):
+        exposure, outcome = lead["column"], lead["target"]
+        if (exposure, outcome) in mapped_pairs:
+            continue
+        timing = timeline.relative_time(outcome, exposure) if timeline else None
+        mapped.append(
+            exploratory_pair_fitness(
+                exposure,
+                outcome,
+                lead["id"],
+                lead["n"],
+                exploration_n,
+                replace(
+                    facts,
+                    question_map=[],
+                    times={outcome: timing} if timing is not None else {},
+                    timing_reference=exposure,
+                ),
+                limits,
+            )
+        )
+    return mapped
 
 
 def pair_facts(ws: Workspace) -> PairFacts:
@@ -1318,7 +1384,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
         n_rows=counted.get("rows"),
         confirmation_share=drawn_confirmation_share(ws),
         findings=[
-            Finding.model_validate(with_zero_answer(f, said_zero.get(f["columns"][0])))
+            Finding.model_validate(with_zero_answer(f, said_zero.get((f["columns"] or [""])[0])))
             for f in findings_of(ws)
         ],
         attributes=ws.get("source_attributes") or {},
@@ -1330,6 +1396,10 @@ def pair_facts(ws: Workspace) -> PairFacts:
         groupings=screen.groupings_of(ws),
         ordered=confirmations.confirmed_orders(ws),
         times=timeline.columns if (timeline := timeline_of(ws)) else {},
+        timing_reference=next(
+            (r["column"] for r in question_rows(ws) if r["kind"] == "exposure" and r["column"]),
+            None,
+        ),
     )
 
 

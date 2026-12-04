@@ -74,8 +74,10 @@ from logos_dataset.workspace import (
     anomalies_of,
     columns_of,
     dictionary_of,
+    is_exploring,
     limits_of,
     put,
+    question_columns,
     roles_of,
     short_list,
 )
@@ -461,7 +463,9 @@ def _propose_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
         runs = ws.get("data_checks")["runs"]
         # A check that reads no row covers nothing, and an unbacked rule that most rows fail is
         # far likelier wrong than the values: neither is kept.
-        dropped = {c.id: found for c in added if (found := _unkept(ws, c, runs[c.id]))}
+        dropped = {
+            c.id: found for c in added if c.id in runs and (found := _unkept(ws, c, runs[c.id]))
+        }
         if dropped:
             added = [c for c in added if c.id not in dropped]
             derived.run_checks(
@@ -471,19 +475,18 @@ def _propose_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
             refused.extend(refused_entry(i, found, notes.get(i)) for i, found in dropped.items())
         min_cell = limits_of(ws).min_cell
         for check in added:
-            run = runs[check.id]
+            run = runs.get(check.id)
             taken = derived.bounds_from_data(ws, check.model_dump())
             stored.append(
                 {
                     "check_id": check.id,
-                    **shown_run(run, min_cell),
+                    **(shown_run(run, min_cell) if run is not None else {"status": "not_computed"}),
                     **(
                         {
                             "bound_from_data": taken,
-                            "note_bound": "the bound equals the lowest or highest value the file "
-                            "holds, so it rules out no row: it is read off the data and is no "
-                            "test of the column; give the bound the documentation or the "
-                            "researcher states",
+                            "note_bound": "the bound matches an observed extreme. That match "
+                            "alone does not establish a valid range; state the measurement or "
+                            "source that justifies the rule",
                         }
                         if taken
                         else {}
@@ -643,18 +646,24 @@ def _replace_check(ctx: RunContext, raw: Any) -> dict[str, Any]:
         return observation(found)
     check = _built(entry, call.new_id)
     new = _proposed_entry(ws, check, entry.quote)
-    if after := _unkept(ws, check, derived.trial_runs(ctx, ws, [new])[check.id]):
+    trial = derived.trial_runs(ctx, ws, [new]).get(check.id)
+    if trial is None:
+        return refuse("the check could not run on the current table and split")
+    if after := _unkept(ws, check, trial):
         refused = observation(after)
         return {**refused, "error": f"{note}; {refused['error']}" if note else refused["error"]}
     kept = [c for c in derived.proposed_checks(ws) if c["id"] != args.replaces]
     steps = len(derived.recipe_steps(ws))
     derived.run_checks(ctx, ws, [*kept, new])
-    run = ws.get("data_checks")["runs"][check.id]
+    run = ws.get("data_checks")["runs"].get(check.id)
+    result = (
+        shown_run(run, limits_of(ws).min_cell) if run is not None else {"status": "not_computed"}
+    )
     left = steps - len(derived.recipe_steps(ws))
     return accepted(
         replaced=args.replaces,
         check_id=check.id,
-        **shown_run(run, limits_of(ws).min_cell),
+        **result,
         **({"note": note} if note else {}),
         **(
             {"withdrawn": f"{left} recipe step(s) that cut by {args.replaces} left the recipe"}
@@ -673,10 +682,10 @@ def _describe_replace(args: ReplaceCheckArgs) -> str:
 
 class NoRuleArgs(BaseModel):
     kind: Literal["no_bound", "no_unit", "leave_as_is"] = Field(
-        description="no_bound: a numeric covariate has no valid range (a question variable needs "
-        "one and is refused); no_unit: a numeric column has no unit; leave_as_is: a suspect_code "
-        "or extreme_values anomaly of the column (cites) stays in the table as a limit you state, "
-        "with your reason."
+        description="no_bound: no defensible range is known for an exploratory numeric column "
+        "or a numeric covariate; no_unit: a numeric column has no unit; leave_as_is: a "
+        "suspect_code or extreme_values anomaly of the column (cites) stays in the table as a "
+        "limit, with your reason."
     )
     columns: list[str] = Field(min_length=1, max_length=1)
     reason: str = Field(description="Why no such rule holds for the data, or why it is left.")
@@ -693,7 +702,8 @@ class NoRulesArgs(BaseModel):
 
 
 _NO_RULE_SUMMARY = (
-    "Record that a numeric covariate has no valid range (no_bound) or that a numeric column has "
+    "Record that the available sources do not justify a bound for an exploratory numeric column "
+    "or a numeric covariate (no_bound), or that a numeric column has "
     "no unit (no_unit), with the reason, one entry per column. Send every column of the item in "
     "one call. Each entry is checked on its own: the accepted ones are recorded, each refused one "
     "comes back with its reason. Use an entry only when it makes sense for the data."
@@ -722,6 +732,8 @@ def _no_rule_reason(call: _NoRule) -> str | None:
 
 def _no_bound_off_question(call: _NoRule) -> str | None:
     if call.args.kind != "no_bound":
+        return None
+    if is_exploring(call.ws) and not question_columns(call.ws):
         return None
     roles = roles_of(call.ws)
     if any(roles.get(c) in ("exposure", "outcome") for c in call.args.columns):
@@ -757,7 +769,7 @@ NO_RULE_RULES = (
         "write the reason",
     ),
     ToolRule(
-        "A question variable (exposure or outcome) is never recorded as having no valid range.",
+        "A mapped exposure or outcome needs a range; exploratory columns can record no_bound.",
         _no_bound_off_question,
         "propose a range check for it, or record no_unit if that is what is missing",
     ),

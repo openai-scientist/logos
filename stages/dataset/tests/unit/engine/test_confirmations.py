@@ -168,12 +168,24 @@ def test_a_code_of_any_column_is_asked_only_while_the_case_is_open(tmp_path, exp
 
 
 @pytest.mark.parametrize("values", [["7"], ["7", "6"]], ids=["one_value", "two_values"])
-def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_path, values):
+@pytest.mark.parametrize(
+    ("by", "kind"),
+    [
+        ("researcher", "explain"),
+        ("agent", "explain"),
+        ("away", "explain"),
+        ("away", "explore_dataset"),
+    ],
+)
+def test_a_codes_question_without_a_recommendation_defaults_to_not_known(
+    tmp_path, values, by, kind
+):
     from logos_dataset.workspace import code_answers
     from tests.support import mapped
 
-    ctx, ws = prepared(tmp_path, settings={"min_cell": 1})
-    mapped(ctx, ws)
+    ctx, ws = prepared(tmp_path, kind=kind, settings={"min_cell": 1}, away=by == "away")
+    if kind == "explain":
+        mapped(ctx, ws)
     taken: list[str] = []
 
     def take_default(question, options, recommended, why, *, header="", action="", **_):
@@ -181,13 +193,17 @@ def test_a_codes_question_without_a_recommendation_defaults_to_not_known(tmp_pat
         assert 2 <= len(options) <= 3
         taken.append(recommended)
         label = next(o.label for o in options if o.id == recommended)
-        return Answer(option_id=recommended, label=label, text="", by="researcher")
+        return Answer(option_id=recommended, label=label, text="", by=by)
 
     ctx.ask = take_default
-    call(ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": v} for v in values])
+    result = call(
+        ctx, ws, "confirm_codes", values=[{"column": "JobSat", "value": v} for v in values]
+    )
     # several values go one by one, and each card defaults to not known
     lead = [confirmations.ONE_BY_ONE] if len(values) > 1 else []
-    assert taken == [*lead, *[confirmations.CODE_UNKNOWN] * len(values)]
+    expected = [*lead, *[confirmations.CODE_UNKNOWN] * len(values)]
+    assert taken == (expected if by == "researcher" else expected[:1] if by == "agent" else [])
+    assert result["put_to_researcher"] is (by == "researcher")
     assert code_answers(ws) == {} and confirmations.recorded(ws)["answers"] == []
     # nobody read the value, so the later stages analyse it both ways
     from logos_dataset.derived import sensitivity_requests

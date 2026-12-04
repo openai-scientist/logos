@@ -1,6 +1,6 @@
 """The questions that only the researcher can answer about what the stage read: when each column was
 recorded, whether the 0s of an outcome are real scores, and where the data came from. The agent
-decides when to put each one, after the question is mapped; code writes the card, reads the
+decides when to put each one; code writes the card, reads the
 documentation and records the answer. A question nobody asked stays what an away researcher leaves:
 the time is a proposal, the 0s stay real 0s with their limit, and the data card says the origin is
 not stated by the researcher. The contract item ``confirmations`` lists what is still unasked."""
@@ -11,6 +11,7 @@ import json
 from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType, Presence
+from logos_contract.handoff_dataset import Claim, ClaimEvidence
 from logos_engine import Tool
 from logos_engine.ask_text import agent_text_problems, citable_ids
 from logos_engine.context import RunContext
@@ -19,15 +20,20 @@ from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
 from pydantic import BaseModel, Field
 
-from logos_dataset import confirmations, dating, screen, tables, time_reading
+from logos_dataset import confirmations, dating, documents, screen, tables, time_reading
 from logos_dataset.tools import provenance_words
 from logos_dataset.tools.common import refuse
 from logos_dataset.tools.leads import what_if
 from logos_dataset.tools.provenance import PROVENANCE_ASKED, ask_provenance
 from logos_dataset.workspace import (
+    CODE_KIND,
     PRIMARY,
     declared_outcomes,
+    dictionary_of,
+    explored_columns,
+    is_exploring,
     limits_of,
+    outcome_column,
     scope_columns,
     short_list,
 )
@@ -63,12 +69,13 @@ def _codes_open(ws: Workspace) -> str | None:
 
 TIMING_RULES = (
     ToolRule(
-        "The question names its exposure and its outcome.",
+        "Timing for a mapped question uses its exposure and outcome. An open case can name "
+        "a reference column instead.",
         _mapped,
-        "map the question and define the outcome first",
+        "for an open case name a reference column; for a fixed question map the pair first",
     ),
     ToolRule(
-        "A column's time has not been put to the researcher yet.",
+        "A timing question for the mapped pair has a column still to ask about.",
         _timing_open,
         "ask nothing: the times stay as they are",
     ),
@@ -94,9 +101,10 @@ CODES_RULES = (
 _TIMING_SUMMARY = (
     "Put to the researcher when each column was recorded, relative to the exposure: code dates the "
     "columns from the documentation, reads the passages it cites a second time, then asks the "
-    "outcome's order against the exposure and one grouped card of the other times. Call it once "
-    "the question is mapped and the outcome defined. Without an answer the times stay proposals "
-    "and a stated limit."
+    "outcome's order against the exposure and one grouped card of the other times. In an open "
+    "case, name a reference column (for example the candidate exposure) and the columns to date "
+    "relative to it. Use a separate inquiry for each relevant reference. Give a reading with an "
+    "exact source quote when available. Without an answer the timing stays proposed or unknown."
 )
 _FLOOR_SUMMARY = (
     "Ask the researcher whether the 0s of an outcome are real scores or missing values, for an "
@@ -135,6 +143,11 @@ class AskArgs(BaseModel):
     )
 
 
+class TimingReading(BaseModel):
+    tier: Literal["before", "concurrent", "after"]
+    quote: str = Field(description="Exact passage from read_document stating this relative time.")
+
+
 class TimingArgs(AskArgs):
     columns: list[str] = Field(
         default_factory=list,
@@ -143,6 +156,15 @@ class TimingArgs(AskArgs):
         "run asks only what it owes: a column that relates strongly to both the exposure and "
         "the outcome and whose time is only a proposal with no passage behind it can change "
         "what the comparison means. Leave it empty to ask what the run owes.",
+    )
+    reference: str | None = Field(
+        default=None,
+        description="For an open case: column these measurement times are relative to. "
+        "Defaults to the working outcome when one exists.",
+    )
+    readings: dict[str, TimingReading] = Field(
+        default_factory=dict,
+        description="For an open case: the column's proposed relative time and exact source quote.",
     )
 
 
@@ -184,6 +206,10 @@ def _words(ctx: RunContext, ws: Workspace, args: AskArgs) -> str | dict[str, Any
 
 def _timing(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     ws = current_workspace()
+    if is_exploring(ws) and (args.reference is not None or _mapped(ws) is not None):
+        return _open_timing(ctx, ws, args)
+    if args.reference is not None or args.readings:
+        return refuse("reference and readings are for an open case without a mapped pair")
     if found := violations(TIMING_RULES[:1], ws):
         return observation(found)
     dating.date(ctx, ws)
@@ -201,6 +227,39 @@ def _timing(ctx: RunContext, args: TimingArgs) -> dict[str, Any]:
     confirmations.ask_timing(ctx, ws, said, tuple(args.columns))
     left = confirmations.timing_open(ws)
     return accepted(asked=[c for c in asked if c not in left], not_asked=left)
+
+
+def _open_timing(ctx: RunContext, ws: Workspace, args: TimingArgs) -> dict[str, Any]:
+    reference = args.reference or outcome_column(ws)
+    allowed = {r["column"] for r in dictionary_of(ws) if r.get("role") != "key"}
+    if reference not in allowed:
+        return refuse("name a measured column as the timing reference")
+    requested = args.columns or list(args.readings) or explored_columns(ws)
+    columns = list(dict.fromkeys(c for c in requested if c != reference))
+    if not columns:
+        return refuse("name the columns whose timing relative to the reference matters")
+    if unknown := (set(columns) | args.readings.keys()) - allowed:
+        return refuse(f"not measured columns: {short_list(sorted(unknown))}")
+    if outside := args.readings.keys() - set(columns):
+        return refuse(f"readings must be for the requested columns: {short_list(sorted(outside))}")
+    said = _words(ctx, ws, args)
+    if isinstance(said, dict):
+        return said
+    claims = {column: Claim(source="code", status="unknown") for column in columns}
+    for column, reading in args.readings.items():
+        if why := documents.quote_refusal(ws, reading.quote, ctx.settings.quote_min_chars):
+            return refuse(why)
+        if not documents.names_columns(ws, reading.quote, [column, reference]):
+            return refuse(f"the timing quote must name both {column} and {reference}")
+        evidence = documents.evidence_of(ws, reading.quote)
+        claims[column] = Claim(
+            value=reading.tier,
+            source="document",
+            status="proposed",
+            evidence=ClaimEvidence.model_validate(evidence),
+        )
+    timing = confirmations.ask_measurement_timing(ctx, ws, reference, claims, said)
+    return accepted(**timing.model_dump(mode="json"))
 
 
 def _floor(ctx: RunContext, args: AskArgs) -> dict[str, Any]:
@@ -272,10 +331,13 @@ def _codes(ctx: RunContext, args: CodesArgs) -> dict[str, Any]:
     if isinstance(said, dict):
         return said
     before = [*confirmations.codes_open(ws), *named]
-    asked = [f"{i['column']} = {i['value']}" for i in before]
-    confirmations.ask_codes(ctx, ws, said, args.recommend or "", named)
-    left = [f"{i['column']} = {i['value']}" for i in confirmations.codes_open(ws)]
-    return accepted(asked=[c for c in asked if c not in left], not_asked=left)
+    put_to_researcher = confirmations.ask_codes(ctx, ws, said, args.recommend or "", named)
+    held = set(confirmations.recorded(ws)["asked"])
+    asked, not_asked = [], []
+    for column, value in dict.fromkeys((i["column"], i["value"]) for i in before):
+        where = asked if f"{CODE_KIND}:{column}:{value}" in held else not_asked
+        where.append(f"{column} = {value}")
+    return accepted(asked=asked, not_asked=not_asked, put_to_researcher=put_to_researcher)
 
 
 def _provenance(ctx: RunContext, args: AskArgs) -> dict[str, Any]:

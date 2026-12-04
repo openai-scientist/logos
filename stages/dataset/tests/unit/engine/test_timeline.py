@@ -3,6 +3,7 @@
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
 from logos_contract.handoff_decisions import COLUMN_TIME, COLUMN_UNIT, TimeReading, in_force
+from logos_engine.context import Answer
 from logos_engine.decisions import researcher_answer
 from logos_engine.testing.gate import answered
 
@@ -16,6 +17,26 @@ COVARIATE = "WorkExp was recorded at intake, before any exposure could act."
 AFTER = "JobSat was asked in the closing survey, after the work setting."
 NO_NAME = "Everything here was asked at intake, before any exposure could act."
 SCALE = "JobSat: job satisfaction, 1 to 5"
+
+
+@pytest.mark.parametrize("by", ["researcher", "agent", "away"])
+def test_open_timing_keeps_a_reference_and_only_a_researcher_answer_is_confirmed(tmp_path, by):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", away=by == "away")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other", label="Other", text="WorkExp: before", by=by
+    )
+    read = call(ctx, ws, "confirm_timing", reference="RemoteWork", columns=["WorkExp", "JobSat"])
+    assert read["ok"]
+    snapshot = build_snapshot(ws)
+    (timing,) = snapshot.timeline.measurement_timing
+    assert timing.reference == "RemoteWork"
+    assert timing.asked is (by == "researcher")
+    assert timing.columns["JobSat"].status == "unknown"
+    claim = timing.columns["WorkExp"]
+    assert (claim.source, claim.status, claim.value) == (
+        ("researcher", "confirmed", "before") if by == "researcher" else ("code", "unknown", None)
+    )
+    assert not snapshot.question_map and snapshot.timeline.columns["WorkExp"].status == "unknown"
 
 
 def _top(ws):

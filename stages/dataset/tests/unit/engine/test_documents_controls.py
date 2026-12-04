@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from logos_dataset import documents
-from tests.support import prepared
+from tests.support import call, prepared
 
 TAB_ROWS = "\n".join(f"{i}\t{i * 2}\t{i * 3}" for i in range(30))
 
@@ -15,6 +15,12 @@ TAB_ROWS = "\n".join(f"{i}\t{i * 2}\t{i * 3}" for i in range(30))
 @pytest.fixture
 def ws(tmp_path):
     return prepared(tmp_path, validation=False)[1]
+
+
+def test_document_reader_returns_an_empty_inventory(tmp_path):
+    ctx, ws = prepared(tmp_path, validation=False)
+    result = call(ctx, ws, "read_document", query="Pay")
+    assert result["ok"] and result["documents"] == [] and result["passages"] == []
 
 
 def _read(name, content, kind="document"):

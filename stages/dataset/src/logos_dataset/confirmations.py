@@ -23,11 +23,11 @@ from typing import Any
 
 from logos_contract.actions import Presence
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_dataset import TIME_TIERS, Confirmation
+from logos_contract.handoff_dataset import TIME_TIERS, Claim, Confirmation, MeasurementTiming
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
 from logos_engine.answering import under_answer
-from logos_engine.context import AskOption
+from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import Actor, Workspace, owed
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
@@ -39,6 +39,7 @@ from logos_dataset.workspace import (
     CODE_KEEP,
     CODE_KIND,
     CODE_MISSING,
+    NAMED_SUSPECT_CODES,
     PRIMARY,
     agent_question,
     agent_words,
@@ -84,6 +85,7 @@ MAX_LINES = 4
 #: engine adds the option to type the exceptions.
 TIME_KIND = "column_time"
 TIME_HEADER = "Timing"
+MEASUREMENT_TIMING = "measurement_timing"
 TIME_ACCEPT = "time_accept_all"
 TIME_LEAVE = "time_leave"
 #: The prefix of the options that say the order of the outcome against the exposure: ``after``,
@@ -914,7 +916,7 @@ def _finish_codes(ws: Workspace, items: list[dict[str, Any]], answer: Any, now: 
 
 def _ask_codes(
     ctx: Any, ws: Workspace, items: list[dict[str, Any]], said: str, now: str, recommend: str = ""
-) -> None:
+) -> bool:
     facts = _code_facts(items)
     question = agent_question(said, facts) if said else f"{_CODES_ASK}\n\n{facts}"
     answer = _put_codes(
@@ -926,7 +928,7 @@ def _ask_codes(
             _finish_codes(
                 ws, [item], _put_codes(ctx, one, {}, each=False, recommend=recommend), now
             )
-        return
+        return True
     _finish_codes(ws, items, answer, now)
     if not _answered_codes(answer):
         if answer is None:
@@ -939,6 +941,7 @@ def _ask_codes(
         options = _codes_options()
         unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
         ctx.assume(question, [o.label for o in options], unknown, why)
+    return answer is not None and (answer.by == "researcher" or bool(answer.gate_id))
 
 
 def named_code_items(ws: Workspace, counted: dict[tuple[str, str], int]) -> list[dict[str, Any]]:
@@ -964,21 +967,26 @@ def ask_codes(
     said: str = "",
     recommend: str = "",
     named: list[dict[str, Any]] | None = None,
-) -> None:
+) -> bool:
     """Ask once, for the suspect codes of the question, whether they stand for a missing answer:
     reuse what an earlier run said on the same file about the same value, else put one card for all
     of them, or one card each when the researcher asks for it. A researcher who is away, an answer
     an agent gave in an auto run and a reply that picks neither reading confirm nothing: the values
     stay with their limit and a later stage analyses the column both ways. The values never change
     here: the answer is the researcher's reading, kept with the file."""
+    named = named or []
+    if named:
+        earlier_named = ws.get(NAMED_SUSPECT_CODES) or []
+        keys = list(dict.fromkeys([*earlier_named, *(_code_key(n) for n in named)]))
+        put(ws, NAMED_SUSPECT_CODES, keys, Actor.agent)
     items = codes_open(ws)
     items += [
         n
-        for n in named or []
+        for n in named
         if (n["column"], n["value"]) not in {(i["column"], i["value"]) for i in items}
     ]
     if not items:
-        return
+        return False
     earlier: dict[tuple[str, str], dict[str, Any]] = {}
     for given in _prior(ctx, ws).values():
         if given["kind"] == CODE_KIND:
@@ -991,10 +999,20 @@ def ask_codes(
                 ws, {(column, value): given["status"]}, given["at"], True, {column: _from(given)}
             )
     left = [i for i in items if (i["column"], i["value"]) not in earlier]
-    if left and policy_for(ctx.request).presence is not Presence.away:
-        _ask_codes(ctx, ws, left, said, datetime.now(UTC).date().isoformat(), recommend)
-    held = recorded(ws)
-    put(ws, OBJECT, {**held, "asked": [*held["asked"], *(_code_key(i) for i in items)]}, Actor.code)
+    if (
+        left
+        and policy_for(ctx.request).presence is not Presence.away
+        and _ask_codes(ctx, ws, left, said, datetime.now(UTC).date().isoformat(), recommend)
+    ):
+        held = recorded(ws)
+        put(
+            ws,
+            OBJECT,
+            {**held, "asked": [*held["asked"], *(_code_key(i) for i in left)]},
+            Actor.code,
+        )
+        return True
+    return False
 
 
 # -- when each column was recorded ------------------------------------------------------------
@@ -1246,6 +1264,86 @@ def _apply_times(
 
 def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
     return [{"kind": TIME_KIND, "column": c, "answer": {"tier": w}} for c, w in given.items()]
+
+
+def ask_measurement_timing(
+    ctx: RunContext,
+    ws: Workspace,
+    reference: str,
+    columns: dict[str, Claim],
+    said: str,
+) -> MeasurementTiming:
+    """Keep a timing question anchored to its own comparison while the research question is open."""
+    held = [MeasurementTiming.model_validate(item) for item in ws.get(MEASUREMENT_TIMING) or []]
+    present = policy_for(ctx.request).presence is not Presence.away
+    for prior in reversed(held):
+        if (
+            prior.reference == reference
+            and prior.columns.keys() == columns.keys()
+            and prior.question == said
+            and (prior.asked or not present)
+            and all(c.status == "unknown" or c == prior.columns[n] for n, c in columns.items())
+        ):
+            return prior
+
+    answer = None
+    if present:
+        prompt = (
+            f"When were {', '.join(columns)} recorded relative to "
+            f"{reference}? Use Other to enter one line per column: column: before, concurrent, "
+            "after or unknown."
+        )
+        options = [
+            AskOption(id="timing_unknown", label="Timing unknown"),
+            AskOption(id="timing_needs_documentation", label="Need the source documentation"),
+        ]
+        evidence = "\n".join(
+            f'{name}: "{claim.evidence.quote}" ({claim.evidence.locator})'
+            for name, claim in columns.items()
+            if claim.evidence is not None
+        )
+        background = "\n".join(part for part in (prompt, evidence) if part)
+        answer = ctx.ask(
+            agent_question(said, background)
+            if said
+            else agent_question(prompt, evidence)
+            if evidence
+            else prompt,
+            options,
+            options[0].id,
+            _TIME_WHY,
+            header=TIME_HEADER,
+            action=TIME_ACTION,
+            counted=False,
+            **agent_words(ws, said, background),
+        )
+    answers = {}
+    if answer is not None and answer.by == "researcher":
+        answers, echoes = _typed_times(answer.text, set(columns))
+        for line in echoes:
+            ws.note_decided(line)
+        if answer.option_id == "timing_unknown":
+            answers = dict.fromkeys(columns, "unknown")
+    for name, tier in answers.items():
+        columns[name] = (
+            Claim(source="researcher", status="unknown")
+            if tier == "unknown"
+            else Claim(source="researcher", status="confirmed", value=tier)
+        )
+    ref = answer.ref("timing") if answer is not None and answers else None
+    timing = MeasurementTiming(
+        reference=reference,
+        columns=columns,
+        asked=answer is not None and (answer.by == "researcher" or bool(answer.gate_id)),
+        question=said,
+        answer_ref=ref,
+    )
+    entries = [item.model_dump(mode="json") for item in [*held, timing]]
+    if ref:
+        put(ws, MEASUREMENT_TIMING, entries, Actor.user, answer_ref=ref)
+    else:
+        put(ws, MEASUREMENT_TIMING, entries, Actor.agent)
+    return timing
 
 
 def ask_timing(ctx: Any, ws: Workspace, said: str = "", chosen: tuple[str, ...] = ()) -> None:

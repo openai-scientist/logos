@@ -96,6 +96,45 @@ def test_the_view_holds_each_dimension_of_a_pair_its_ceiling_and_the_findings_wi
     ]
 
 
+def test_an_open_snapshot_shows_scoped_timing_and_exploration_evidence():
+    snapshot = _snapshot()
+    snapshot["question_map"] = []
+    snapshot["pair_fitness"][0]["exploratory_lead_id"] = "lead:pay:remote"
+    snapshot["timeline"] = {
+        "tiers": ["before", "concurrent", "after"],
+        "measurement_timing": [
+            {
+                "reference": "remote",
+                "asked": True,
+                "columns": {
+                    "pay": {"value": "after", "source": "researcher", "status": "confirmed"}
+                },
+                "answer_ref": "gate:42",
+            }
+        ],
+    }
+    snapshot["data_checks"] = [
+        {
+            "id": "no_bound:pay",
+            "kind": "no_bound",
+            "columns": ["pay"],
+            "source_mark": "model",
+            "reason": "The score scale is undocumented.",
+        }
+    ]
+    view = snapshot_view.agent_view(None, snapshot)
+    assert view["pair_fitness"][0]["exploratory_lead_id"] == "lead:pay:remote"
+    assert view["measurement_timing"] == [
+        {
+            "reference": "remote",
+            "asked": True,
+            "columns": {"pay": {"value": "after", "source": "researcher", "status": "confirmed"}},
+        }
+    ]
+    assert view["data_checks"] == snapshot["data_checks"]
+    assert snapshot_view.feasibility(snapshot, "pay", "remote")[0] == snapshot_view.NOT_ANSWERABLE
+
+
 def test_the_engine_shows_a_model_the_view_and_not_the_stored_snapshot():
     assert build_harness().agent_views["snapshot"] is snapshot_view.agent_view
 

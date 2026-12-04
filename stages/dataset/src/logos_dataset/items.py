@@ -496,9 +496,9 @@ def _reads_no_row(ws: Workspace, entry: dict[str, Any]) -> bool:
 
 
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
-    """Numeric question columns without a two-sided range, unless a "no bound" entry with a reason
-    says why. A question variable (exposure or outcome) can have no "no bound" entry."""
+    """Which numeric columns still need a range or an explicit limitation."""
     numeric = numeric_columns(ws)
+    open_case = is_exploring(ws) and not question_columns(ws)
     rows = [
         r
         for r in dictionary_of(ws)
@@ -509,7 +509,7 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         (w["kind"], frozenset(w["columns"]))
         for w in ws.get("check_waivers") or []
         if str(w.get("reason", "")).strip()
-        and not (w["kind"] == "no_bound" and roles.get(w["columns"][0]) in ("exposure", "outcome"))
+        and (open_case or roles.get(w["columns"][0]) not in ("exposure", "outcome"))
     }
     bounded = {
         e["columns"][0]
@@ -517,15 +517,19 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         if e["kind"] == "range"
         and not _reads_no_row(ws, e)
         and e.get("source_mark")
-        and e["params"].get("min") is not None
-        and e["params"].get("max") is not None
+        and (
+            any(e["params"].get(b) is not None for b in ("min", "max"))
+            if open_case
+            else all(e["params"].get(b) is not None for b in ("min", "max"))
+        )
     }
     no_bound = [
         r["column"]
         for r in rows
         if r["column"] not in bounded and ("no_bound", frozenset([r["column"]])) not in waived
     ]
-    return [_named("no range check with min and max (or record_no_rule no_bound) for", no_bound)]
+    rule = "a justified range check" if open_case else "a range check with min and max"
+    return [_named(f"needs {rule} or record_no_rule no_bound for", no_bound)]
 
 
 def check_data_checks(ws: Workspace) -> CheckResult:
@@ -569,6 +573,15 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     # a rule the table suggested, which nobody stated, covers nothing: the agent writes a check
     stated = [e for e in entries if e.get("origin") != CODE_ORIGIN]
     covered = {c for e in stated if not _reads_no_row(ws, e) for c in e["columns"]}
+    if is_exploring(ws) and not question_columns(ws):
+        numeric = numeric_columns(ws)
+        covered.update(
+            w["columns"][0]
+            for w in ws.get("check_waivers") or []
+            if w["kind"] == "no_bound"
+            and str(w.get("reason", "")).strip()
+            and w["columns"][0] in numeric
+        )
     uncovered = [c for c in explored_columns(ws) if c not in covered]
     what = "question" if question_columns(ws) else "explored"
     problems.append(_named(f"no data check covers these {what} columns", uncovered))

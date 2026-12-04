@@ -261,7 +261,10 @@ def _meaning_task(ws: Workspace) -> str:
         "relates to both the exposure and the outcome, so read each candidate against both "
         "ends, not the outcome alone; when one relates strongly to both and its time is only "
         "a proposal with no passage behind it, a wrong order changes what the comparison "
-        "means, so put its time to the researcher with confirm_timing(columns=[...]). When "
+        "means, so investigate it with confirm_timing(columns=[...]). In an open case name "
+        "reference=<candidate exposure or outcome>; record separate inquiries when both references "
+        "matter. Use the documentation when available and record unknown timing where it is "
+        "unsettled. When "
         "reading a 0 as missing changes the sample, put it to the researcher with "
         "confirm_codes(values=[...]): the question then carries the counts and both "
         "readings, and an answer of 'I do not know' leaves the values in with their limit. Which "
@@ -278,7 +281,10 @@ def _meaning_task(ws: Workspace) -> str:
         "(confirm_timing, confirm_floor, confirm_codes, confirm_provenance), write the question "
         "yourself from what you found. Record each structure "
         "you find with record_leads: code computes the numbers on the exploration rows, you "
-        "write why it matters and what is uncertain. A lead never changes the question. "
+        "write why it matters and what is uncertain. For a relation that changes when another "
+        "column is held fixed, include that column in given to save the conditional result. "
+        "In an open case the lead also gets an assessment of the exploratory comparison. "
+        "A lead never changes the question. "
         "Recording no lead is a valid result when the data show none. The records of the "
         "dictionary and the question map are where you write what you found."
     )
@@ -290,12 +296,14 @@ def _validity_task(ws: Workspace) -> str:
     if not limits_of(ws).outcome_tasks:
         return ""
     return (
-        "Find out which values in these data cannot be what they look like, and what each does "
-        "to the researcher's question. Write each check from what you know a quantity can "
-        "take (a bound code cannot derive from the values the file holds, since a range built "
-        "from them cannot fail) and read which rows break it: a value that breaks a bound may "
-        "be a missing value written as a number. Test such a reading on the exploration rows "
-        "with scan_relations before you act on it. Then decide what to do with each finding: "
+        "Start with the columns used in the leads or question. Use propose_check to record and "
+        "run each justified rule (range, levels, not_greater, unique, not_missing). For example, "
+        "a duration can have a lower bound of zero even when its upper bound is unknown. Use "
+        "record_no_rule with kind=no_bound for an exploratory numeric column whose range has no "
+        "defensible bound, and state the missing information. Observed extrema do not justify "
+        "bounds. A scan_relations read investigates a pattern but does not record a check. A "
+        "value that breaks a justified bound may be a missing code. Test that reading with "
+        "scan_relations. Then decide what to do with each finding: "
         "a check that shows it, a recipe step that corrects it, a plan requirement that "
         "carries it to the design, or a limit you state and leave. Judge what matters for the "
         "question, not what is merely odd. The rows below are feedback on that work; a row "
@@ -463,8 +471,9 @@ def _before_handoff(ctx: RunContext, ws: Workspace) -> None:
     researcher is asked nothing and the 0s, the codes and the source nobody asked are published as
     the limit."""
     dating.date(ctx, ws)
-    time_reading.read(ctx, ws)
-    confirmations.ask_timing(ctx, ws)  # nothing for an away researcher or a column asked
+    if all(time_reading.anchors(ws)):
+        time_reading.read(ctx, ws)
+        confirmations.ask_timing(ctx, ws)
     if policy_for(ctx.request).presence is not Presence.away:
         confirmations.ask_floor(ctx, ws)  # nothing for a column asked
         confirmations.ask_codes(ctx, ws)  # nothing for a value asked

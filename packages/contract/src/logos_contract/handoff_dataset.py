@@ -127,11 +127,24 @@ class Claim(_Fact):
         return self
 
 
+class MeasurementTiming(_Fact):
+    """A timing inquiry with an explicit reference column, independent of the question map."""
+
+    reference: str = Field(min_length=1)
+    columns: dict[str, Claim]
+    asked: bool = False
+    question: str = Field(default="", exclude_if=lambda value: not value)
+    answer_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Timeline(_Fact):
     """When each column was fixed: ``tiers`` from earliest to latest, one tier claim per column."""
 
     tiers: list[str] = Field(min_length=1)
     columns: dict[str, Claim] = Field(default_factory=dict)
+    measurement_timing: list[MeasurementTiming] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _known_tiers(self) -> Self:
@@ -144,11 +157,32 @@ class Timeline(_Fact):
 
     def precedes(self, first: str, second: str) -> bool:
         """Whether ``first`` was fixed before ``second``: true only when both claims are confirmed
-        and the tier of ``first`` is the earlier one."""
+        against a shared timeline, or the researcher confirmed this relative order directly."""
+        relative = self.relative_time(first, second)
+        if (
+            relative is not None
+            and relative.source == "researcher"
+            and relative.status == "confirmed"
+        ):
+            return relative.value == "before"
         a, b = self.columns.get(first), self.columns.get(second)
         if a is None or b is None or a.status != "confirmed" or b.status != "confirmed":
             return False
         return self.tiers.index(str(a.value)) < self.tiers.index(str(b.value))
+
+    def relative_time(self, column: str, reference: str) -> Claim | None:
+        """The latest researcher reading, or a proposal, for this exact comparison."""
+        claims = []
+        reverse = {"before": "after", "after": "before", "concurrent": "concurrent"}
+        for inquiry in self.measurement_timing:
+            if inquiry.reference == reference and column in inquiry.columns:
+                claims.append(inquiry.columns[column])
+            elif inquiry.reference == column and reference in inquiry.columns:
+                claim = inquiry.columns[reference]
+                claims.append(claim.model_copy(update={"value": reverse.get(str(claim.value))}))
+        answered = [claim for claim in claims if claim.source == "researcher"]
+        known = answered or [claim for claim in claims if claim.status == "proposed"]
+        return known[-1] if known else None
 
     def after_any(self, column: str, others: Iterable[str]) -> bool:
         """Whether a confirmed order puts ``column`` after one of ``others``."""
@@ -235,6 +269,8 @@ class PairFitness(_Fact):
     cluster: PairDimension
     generalisation: PairDimension
     claim_ceiling: ClaimCeiling
+    #: A comparison nominated by an exploration lead, with no confirmatory fitness assessment.
+    exploratory_lead_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # the smallest effect the rows that confirm detect for this pair, at the alpha and power of the
     # split, in the unit named by ``mde_unit``; None while no count of the pair's rows is recorded
     mde: float | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -316,6 +352,8 @@ class Lead(_Fact):
     n: int = Field(ge=0)  # exploration rows that hold both columns
     candidates: int = Field(ge=1)  # columns the search tested, which the bar pays for
     call: dict[str, Any] = Field(default_factory=dict)
+    mask_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    recipe_hash: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The other end of the question's pair (the exposure when ``target`` is the outcome, the
     #: outcome otherwise) and the column's relation with it, read the same way: a column that
     #: relates to both ends can confound the comparison. Left out when it could not be read.
@@ -345,6 +383,7 @@ class Lead(_Fact):
     )
     given_n: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     given_call: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    given_not_computed: str | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Why the agent holds it bears on the researcher's question (a possible selection or effect
     #: modifier), and how far it stands; the numbers above are the computation's, never these words.
     why: str | None = Field(default=None, exclude_if=lambda value: value is None)
