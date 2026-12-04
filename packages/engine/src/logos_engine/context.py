@@ -474,8 +474,10 @@ class RunContext:
         inputs: list[InputFile],
         history: list[InputFile] | None = None,
         max_loops: dict[tuple[str, str], int] | None = None,
+        researcher_decisions: frozenset[str] = frozenset(),
     ):
         self._engine_key = engine_key
+        self.researcher_decisions = researcher_decisions
         self._max_loops = max_loops or {}
         self._store = store
         self._secrets = secrets
@@ -1152,10 +1154,11 @@ class RunContext:
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
         ``other``), and the pick is stored by code and shown only in the event and journal line
-        written after the answer is stored. An auto run still applies it.
+        written after the answer is stored.
 
         In light mode a question gate opens inside the step and the call waits for the answer. In
-        auto mode no gate opens: the recommended option is applied and an assumption recorded.
+        auto mode researcher decisions still open gates. Other questions use the recommended
+        option and record an assumption.
         Questions and answers are stored in the step directory, so a rerun of the step gets the
         stored answer and never asks twice. Raises ``ValueError`` for bad options and
         ``AskLimitReached`` after ``MAX_ASKS`` counted asks in the step. ``MAX_ASKS`` bounds the
@@ -1197,6 +1200,11 @@ class RunContext:
                 ]
                 self._write_asked(entries)
             entry = entries[n]
+            required = action in self.researcher_decisions
+            if required and (entry.get("answer") or {}).get("by") != "researcher":
+                entry["answer"] = None
+            if self.mode == InteractionMode.auto and not required and entry.get("assumption"):
+                return Answer.model_validate(entry["assumption"])
             if entry["answer"] is None:
                 asked_at = time.monotonic()
                 try:
@@ -1215,6 +1223,12 @@ class RunContext:
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
+                if self.mode == InteractionMode.auto and not required:
+                    entry["assumption"] = answer.model_dump()
+                    self._write_asked(entries)
+                    if self._answer_log is not None:
+                        self._answer_log(question, options, recommended, why, answer)
+                    return answer
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
@@ -1265,7 +1279,7 @@ class RunContext:
                 },
                 summary=narrate(self, "ask_user", f"Asking: {question}", question=question),
             )
-        if self.mode == InteractionMode.auto:
+        if self.mode == InteractionMode.auto and action not in self.researcher_decisions:
             self.assume(question, list(labels.values()), labels[recommended], why)
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:

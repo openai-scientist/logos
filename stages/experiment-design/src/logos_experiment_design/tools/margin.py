@@ -13,6 +13,7 @@ from logos_engine.answering import under_answer
 from logos_engine.context import OTHER_OPTION, RunContext
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import (
+    Actor,
     Ask,
     HarnessTool,
     QuestionRefused,
@@ -358,7 +359,19 @@ def _ask(ctx: RunContext, args: MarginArgs) -> dict[str, Any]:
         answer = ask_researcher(ctx, f"margin:{hid}", lambda _: ask, ("decision_rules",))
     except QuestionRefused as exc:
         return refuse(f"{hid}: {exc}")
-    picked = standing.get(answer.option_id) if answer.by == "researcher" else None
+    pending = list(ws.get(state.PENDING_MARGINS) or [])
+    if answer.by != "researcher":
+        if hid not in pending:
+            ws.put(state.PENDING_MARGINS, [*pending, hid], Actor.code)
+        return accepted(
+            hypothesis_id=hid,
+            stated=held is not None and held.value is not None,
+            awaiting_researcher=True,
+            note="There is no new researcher answer. An unset threshold stays unknown.",
+        )
+    if hid in pending:
+        ws.put(state.PENDING_MARGINS, [key for key in pending if key != hid], Actor.code)
+    picked = standing.get(answer.option_id)
     typed = picked[0] if picked else _typed_margin(ctx, ws, hid, answer)
     applied = typed is not None and as_test_reads(ws, hid, typed, event) is not None
     if applied:

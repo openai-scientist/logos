@@ -43,7 +43,7 @@ from logos_experiment_design.review import METHODOLOGIST, OBJECT, snapshot_guard
 from logos_experiment_design.settings import ExperimentDesignSettings
 from logos_experiment_design.tools import ACTIONS, agent_tools
 from logos_experiment_design.tools.aside import aside_gaps
-from logos_experiment_design.tools.lock import LOCK_PLAN
+from logos_experiment_design.tools.lock import LOCK_PLAN, REOPEN_LOCK
 from logos_experiment_design.workbench import build
 from logos_experiment_design.workbench import state as workbench
 from logos_experiment_design.workbench.prelude import prelude_workbench
@@ -87,6 +87,7 @@ def harness_spec() -> HarnessSpec:
         tools=agent_tools(),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
+        researcher_decisions=frozenset({LOCK_PLAN, REOPEN_LOCK}),
         # the snapshot guard runs last: it saves the plan only for a lock the other guards allow
         guards=[*GUARDS, snapshot_guard],
         reviewers=[METHODOLOGIST],

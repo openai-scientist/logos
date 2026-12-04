@@ -2011,6 +2011,12 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     return {"ok": True, "ids": ids, "primary": args.primary}
 
 
+def _keep_auto_selection(ctx: RunContext, args: SelectArgs) -> dict[str, Any] | None:
+    if ctx.mode == InteractionMode.auto:
+        return _select_set(ctx, args)
+    return None
+
+
 SET_HANDED_LINE = "Hypothesis set handed over, not approved: {ids}; primary: {primary}."
 add_templates(
     "vi",
@@ -2196,5 +2202,7 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         HarnessTool(propose, PROPOSE.name),
         HarnessTool(prior_art, CHECK_PRIOR_ART.name),
         HarnessTool(support, JUDGE_PRIOR_SUPPORT.name),
-        HarnessTool(select, SELECT_SET, describe=describe_selection),
+        HarnessTool(
+            select, SELECT_SET, describe=describe_selection, when_queued=_keep_auto_selection
+        ),
     ]

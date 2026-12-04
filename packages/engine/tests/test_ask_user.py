@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
+import pytest
 from logos_contract import Gate, Phase
 from pydantic import BaseModel
 
@@ -136,17 +138,39 @@ PLAN_DATA = {"records": [{"id": "adjustment_set:H1#1", "kind": "adjustment_set",
 
 
 async def data_step(ctx) -> StepResult:
-    await ctx.ask_async("Lock the plan?", OPTS, "a", "it locks", counted=False, data=PLAN_DATA)
-    await ctx.ask_async("Anything else?", OPTS, "a", "it asks", counted=False)
-    return StepResult(outputs={"out.md": "{}"})
+    lock = await ctx.ask_async(
+        "Lock the plan?",
+        OPTS,
+        "a",
+        "it locks",
+        counted=False,
+        action="ask.commit",
+        data=PLAN_DATA,
+    )
+    ordinary = await ctx.ask_async("Anything else?", OPTS, "a", "it asks", counted=False)
+    return StepResult(outputs={"out.md": json.dumps({"lock": lock.by, "ordinary": ordinary.by})})
 
 
-async def test_the_data_of_a_question_travels_on_its_gate_and_a_question_without_none(tmp_path):
-    async with EngineHarness(spec(data_step), tmp_path / "runs") as h:
-        run_id = await h.create("light")
+@pytest.mark.parametrize("mode", ["light", "auto"])
+async def test_question_data_and_authority_follow_the_action(tmp_path, mode):
+    engine = replace(spec(data_step), researcher_decisions=frozenset({"ask.commit"}))
+    async with EngineHarness(engine, tmp_path / "runs") as h:
+        run_id = await h.create(mode)
         first = await next_gate(h, run_id)
         assert first["data"] == PLAN_DATA
+        assert (await h.state(run_id))["phase"] == "awaiting_researcher"
+        rejected = await h.answer(
+            run_id, first["gate_id"], action="answer", option_id="a", actor="system"
+        )
+        assert rejected.status_code == 422
         await h.answer(run_id, first["gate_id"], action="answer", option_id="a")
+        if mode == "auto":
+            await finished(h, run_id)
+            assert output(h) == {"lock": "researcher", "ordinary": "agent"}
+            (recorded,) = h.platform.of_type("ask.ask_user_answered")
+            assert recorded.payload["by"] == "researcher"
+            assert len(h.platform.of_type("ask.assumption")) == 1
+            return
         second = await next_gate(h, run_id, first["gate_id"])
         assert "data" not in second
         await h.answer(run_id, second["gate_id"], action="answer", option_id="a")

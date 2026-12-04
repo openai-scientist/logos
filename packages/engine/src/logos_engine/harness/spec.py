@@ -267,6 +267,7 @@ class HarnessSpec:
     #: The words of each question about an action (action name to checkpoint). An action without
     #: one is shown as its name and arguments.
     checkpoints: Mapping[str, Checkpoint] = field(default_factory=dict)
+    researcher_decisions: frozenset[str] = frozenset()
     #: Pinned action name to the workspace object it commits. Before the pipeline asks about such
     #: an action, the reviewers judge the current version of that object once, with no fix, and the
     #: confirmed findings join the question. Needs ``reviewers``.
@@ -1196,4 +1197,5 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             *h.activity_types,
         ],
         settings_model=_settings_model(h),
+        researcher_decisions=h.researcher_decisions,
     )

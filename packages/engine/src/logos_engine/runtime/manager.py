@@ -489,6 +489,8 @@ class RunManager:
                 return self.state(engine_run_id)  # the same answer again: a retry, not a refusal
             raise ApiError(409, GATE_NOT_OPEN, "that gate is not open")
         if gate.kind == GateKind.question:
+            if gate.action in self.spec.researcher_decisions and answer.actor != "user":
+                raise ApiError(422, GATE_ACTION_INVALID, "this decision needs the researcher")
             if answer.action != "answer":
                 raise ApiError(422, GATE_ACTION_INVALID, "a question gate takes action 'answer'")
             if answer.option_id not in {o.option_id for o in gate.options}:

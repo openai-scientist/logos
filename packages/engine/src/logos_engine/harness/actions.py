@@ -352,6 +352,9 @@ class ActionPipeline:
         request = getattr(self._ctx, "request", None)
         owed = request is not None and owed_request(request)
         level = effective_level(action, self._policy, self._stage_key, hint, owed)
+        required = action.name in getattr(self._ctx, "researcher_decisions", ())
+        if required:
+            level = Level.must_ask
         note = floor_note(action, self._policy, owed)
         proposal = text or describe(action, args)
         for guard in self._guards:
@@ -383,7 +386,7 @@ class ActionPipeline:
                 return self._finish(
                     action, level, args, actor, Outcome.refused, returned, proposal=proposal
                 )
-            if self._policy.presence is Presence.away or later:
+            if not required and (self._policy.presence is Presence.away or later):
                 item = self._add_item(InboxKind.question, action, args, blocks, text, notes)
                 if on_queued is not None:
                     on_queued(item)

@@ -21,6 +21,7 @@ FIRST_ANSWERS = "first_answers"
 #: The designs tried on the exploration rows beside the design of the plan, by hypothesis: each
 #: ``{covariates, by, ...}`` with the estimate and interval of a first answer.
 TRIED = "tried_designs"
+PENDING_MARGINS = "pending_margin_questions"
 #: The families each hypothesis may use, each with the state of its second path.
 MENU = "family_menu"
 

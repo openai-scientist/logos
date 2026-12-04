@@ -587,7 +587,9 @@ def with_choice(wire: dict[str, Any], ws: Workspace) -> dict[str, Any]:
             "suggestion": "refine",
             "action": "send_back",
             "target_stage_key": "experiment_design",
-            "rule": "researcher_chose_findings",
+            "rule": "agent_proposed_findings"
+            if choice.get("by") == "agent"
+            else "researcher_chose_findings",
             "record_ids": [],
         }
         wire["chosen_findings"] = chosen

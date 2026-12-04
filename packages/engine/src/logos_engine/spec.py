@@ -157,6 +157,8 @@ class EngineSpec:
     revise_entry: str | None = None
     # Admin-tunable settings of the engine, every field with a default. None means none of its own.
     settings_model: type[BaseModel] | None = None
+    # Stage actions that require a researcher answer even in auto mode.
+    researcher_decisions: frozenset[str] = frozenset()
     # Called when the stage completes: the ids the Platform accepts at accept time, from the
     # published outputs. It replaces the selection of the gates. None means no final selection.
     final_selection: Callable[[RunContext], GateSelection | None] | None = None

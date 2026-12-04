@@ -63,10 +63,13 @@ def _open(ws: Workspace) -> dict[str, str]:
     for gap in workbench.gaps_of(ws):
         # a margin the researcher said they do not know is an answer: it is not asked again
         if gap["kind"] == "sesoi_not_set" and not researcher_answer(held, MARGIN, gap["field"]):
-            found[f"margin {gap['field']}"] = (
-                f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
-                "will say a direction only and no power is measured (ask_margin asks)"
-            )
+            hid = gap["field"]
+            if hid in (ws.get(workbench.PENDING_MARGINS) or []):
+                found[f"margin {hid}"] = f"the threshold question for {hid} has no answer yet"
+            else:
+                found[f"margin {hid}"] = (
+                    f"nobody asked about a practical threshold for {hid} (ask_margin asks)"
+                )
         if gap["kind"] == "population_not_filtered" and (
             unmet := choices.not_filtered(ws, gap["field"])
         ):
@@ -114,17 +117,17 @@ def open_lines(ws: Workspace) -> list[str]:
 
 EXPLORE_TASK = """\
 This is the first experiment brief: the researcher approves a direction, and nothing is confirmed. \
-Code built a complete first design for every hypothesis; the programs read the exploration rows \
-only. Start from the research question and what a design must separate to answer it, and improve \
-the design where it helps, with your tools. The comparison, forecasts and the prior look can \
-wait: they stay gaps the plan states and the next round asks them. Two questions are asked now, \
-because the researcher would answer them differently after seeing a number: the smallest effect \
-that matters (ask_margin, the primary hypothesis first, before you tell the researcher any \
-estimate of a first answer or a try) and, when a program or a comparison design adjusts for a \
-column, or leaves it out, only because nobody established when it was recorded, its order \
-(confirm_timing, which shows no estimate). The answers are the researcher's records and later \
-rounds reuse them. Then call lock_plan: it asks one short question, the direction to try. \
-If your tools cannot finish, call cannot_repair with the reason, then finish."""
+Use the facts above to choose an analysis that estimates the quantity in the question and \
+distinguishes the main rival explanations. The initial programs are proposals. When adjustment \
+changes the answer, compare the candidate causes on the same eligible rows where possible. \
+Use timing and measurement to distinguish common causes from consequences, and carry material \
+uncertainties about support or coding into the design. Explain what would settle an open rival.
+
+Use the records to propose a grounded direction. Ask for missing facts or practical thresholds \
+that matter in words the researcher can answer before seeing estimates. An unknown threshold \
+stays unset. Explain the design and its strongest limit before asking the researcher to lock. \
+If the design is ready, you can finish and code puts the lock question. If it cannot be built, \
+call cannot_repair with the reason, then finish."""
 
 
 DESIGN_TASK = """\
