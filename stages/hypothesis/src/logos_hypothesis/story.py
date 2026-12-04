@@ -122,11 +122,12 @@ def build_story(ws: Workspace) -> StageStory:
 
     # -- search limits
     log = ws.get("search_log") or []
-    for source in sorted(not_searched(log)):
+    for source, why in sorted(not_searched(log).items()):
         name = b.fact(f"search.not_searched.{source}.name", source, "search_log")
         b.limitation(
             Validity.external,
-            f"The source {name} was not searched, so what it holds is missing from the review.",
+            f"The source {name} was not searched ({why}), so what it holds is missing from the "
+            "review.",
             "search_log",
         )
     for source, queries in sorted(failed_sources(log).items()):

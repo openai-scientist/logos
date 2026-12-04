@@ -25,6 +25,7 @@ from logos_hypothesis.evidence.search import (
     coverage_line,
     failed_sources,
     not_searched,
+    not_searched_line,
     source_causes,
     unsent_sources,
 )
@@ -73,7 +74,7 @@ def _source_lines(log: list[dict[str, Any]]) -> list[str]:
         sent = len(queries) - len(unsent.get(source, []))
         failed.append((source, len(queries), sent, len(unsent.get(source, [])), causes[source]))
     lines = [
-        f"Not searched: {source} ({why}); what it holds is missing from the review."
+        f"{not_searched_line(source, why)}; what it holds is missing from the review."
         for source, why in sorted(never.items())
     ]
     if not failed:

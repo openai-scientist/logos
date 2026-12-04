@@ -69,6 +69,7 @@ from logos_hypothesis.evidence.search import (
     build_prisma,
     failed_sources,
     not_searched,
+    not_searched_line,
     source_cost,
     unsent_sources,
 )
@@ -541,7 +542,7 @@ def review_restrictions(ws: Workspace) -> list[str]:
     limited = {s: len(external.get(s, [])) - len(unsent.get(s, [])) for s in hits}
     never = not_searched(log)
     searched = [
-        f"{source} was not searched ({never[source]}): what it holds is missing from the review"
+        f"{not_searched_line(source, never[source])}: what it holds is missing from the review"
         if source in never
         else f"{source} returned {hits[source]} records for {queries[source]} queries"
         + (f", {len(failed[source])} of them failed" if source in failed else "")
@@ -653,7 +654,7 @@ def review_method(ws: Workspace) -> ReviewMethod:
         for source, error in sorted(failed.items())
     ]
     not_done.extend(
-        f"{source} was not searched ({why}), so what it holds is missing"
+        f"{not_searched_line(source, why)}, so what it holds is missing"
         for source, why in sorted(not_searched(log).items())
     )
     if screeners == 1:

@@ -225,7 +225,7 @@ def source_cost(protocol: dict[str, Any], search_log: list[dict[str, Any]]) -> l
     total: dict[str, int] = {}
     for query in strings:
         total[cell_of(query, protocol)] = total.get(cell_of(query, protocol), 0) + 1
-    lost: dict[str, dict[str, int]] = {source: dict(total) for source in not_searched(search_log)}
+    lost: dict[str, dict[str, int]] = {}  # a source never asked is stated once, not by cell
     for source, queries in failed_sources(search_log).items():
         counts: dict[str, int] = {}
         for query in queries:
@@ -250,12 +250,27 @@ def _latest(search_log: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str,
 
 def not_searched(search_log: list[dict[str, Any]]) -> dict[str, str]:
     """The sources the search never asked, each with why: one that needs a key and has none. It is
-    a limit of the whole review, stated once, and not a failure of each query."""
+    a limit of the whole review, stated once, and not a failure of each query. A source given a
+    key later is asked with no change of code."""
     return {
-        entry["source"]: SKIPPED_NO_KEY
+        entry["source"]: NO_KEY_REASON
         for entry in search_log
         if SKIPPED_NO_KEY in (entry.get("error") or "")
     }
+
+
+NO_KEY_REASON = "no API key configured"
+_SOURCE_NAMES = {
+    "semantic_scholar": "Semantic Scholar",
+    "openalex": "OpenAlex",
+    "crossref": "Crossref",
+    "arxiv": "arXiv",
+}
+
+
+def not_searched_line(source: str, why: str) -> str:
+    """The one sentence that states a source was never asked."""
+    return f"{_SOURCE_NAMES.get(source, source)} not searched: {why}"
 
 
 def failed_sources(
