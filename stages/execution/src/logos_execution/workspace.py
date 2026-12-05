@@ -33,7 +33,7 @@ from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.reading import TableError
 
-from logos_execution import names
+from logos_execution import live_events, names
 from logos_execution.data import rehearsal, tables
 from logos_execution.settings import ExecutionSettings
 
@@ -66,6 +66,7 @@ class Held:
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code, **given: Any) -> None:
     """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
     ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
+    live_events.after_put(ws, name)
 
 
 def _as_stored(ws: Workspace, value: Any) -> Any:

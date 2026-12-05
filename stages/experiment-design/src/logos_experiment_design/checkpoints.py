@@ -64,6 +64,7 @@ CHECKPOINTS: dict[str, Checkpoint] = {
         "not from your rows. It can take minutes.",
         risk="A stand-in is only an approximation of your data, so a good diagnosis does not "
         "guarantee a good result.",
+        header="Diagnosis",
     ),
     "experiment_design.confirm_timing": Checkpoint(
         idea=(

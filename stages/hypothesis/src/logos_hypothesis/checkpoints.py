@@ -22,6 +22,7 @@ _EN: dict[str, Checkpoint] = {
         "recorded as an amendment.",
         risk="If the plan has a weakness, every search and screening step that follows "
         "inherits it.",
+        header="Protocol",
     ),
     "hypothesis.review_round": Checkpoint(
         decides="Run one round of the literature review: search with strings of the locked plan, "
@@ -208,6 +209,7 @@ _VI: dict[str, Checkpoint] = {
         if_approved="Phiên bản mới nhất được khóa và việc tìm kiếm có thể bắt đầu. Một thay đổi "
         "về sau được ghi như một bản sửa đổi.",
         risk="Nếu kế hoạch có điểm yếu, mọi bước tìm và sàng sau đó đều thừa hưởng nó.",
+        header="Kế hoạch",
         done_by="khóa kế hoạch tổng quan tài liệu",
     ),
     "hypothesis.review_round": Checkpoint(

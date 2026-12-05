@@ -23,6 +23,7 @@ from logos_engine.narrate import narrate
 from logos_engine.quotes import normalise_quote
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis import live_events
 from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.names import ENGINE_KEY
@@ -535,7 +536,7 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             read[record_id] = sections
         elif why_not:
             unread[record_id] = why_not
-        return _build(
+        card = _build(
             card_id,
             record_id,
             result.output,
@@ -543,6 +544,8 @@ async def _extract(ctx: Any, args: ExtractArgs) -> dict[str, Any]:
             f"{why_deep.kind}: {why_deep.reason}" if why_deep is not None else "",
             f"{purpose.kind}: {purpose.reason}",
         )
+        live_events.emit_card_extracted(ctx, card, record)
+        return card
 
     filled, stop = await _each(ctx, "extract", wanted, fill)
     # read in the order of ``wanted``, so the stored cards do not depend on which call ends first

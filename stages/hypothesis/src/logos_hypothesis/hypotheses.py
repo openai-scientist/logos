@@ -14,6 +14,7 @@ import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
+from logos_hypothesis import live_events
 from logos_contract import InteractionMode
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
@@ -1328,6 +1329,7 @@ def record_hypothesis(
             )
     else:
         ws.put("hypotheses", [*found, stored], actor, answer=answer)
+    live_events.emit_hypothesis_drafted(getattr(ws, "ctx", None), ws, stored)
     refused = ledger.record_hypothesis(ws, stored, "researcher" if actor is Actor.user else "agent")
     closed = bool(args.request_id) and asked.close(ws, args.request_id, PROPOSE.name)
     return {
@@ -2044,6 +2046,7 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     if left_out:
         chosen["not_studied"] = left_out
     ws.put("selected_set", chosen, Actor.agent)
+    live_events.emit_hypothesis_selected(getattr(ws, "ctx", None), ids)
     ws.put(EXPOSURE_LISTING, listing_of(ws, ids), Actor.code)
     known_gaps(ws)
     return {"ok": True, "ids": ids, "primary": args.primary}
