@@ -908,7 +908,8 @@ async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_an
     assert not [p for p in plain.premises if p.kind == COLUMN_TIME]
 
     resting = findings["H4"]
-    assert resting.claim == claims["H4"] == "supported"
+    # adjustment_flips lowers a supported claim to exploratory with its reason
+    assert resting.claim == claims["H4"] == "exploratory"
     assert "adjustment_flips" in resting.codes and resting.decisive is None
     (premise,) = [p for p in resting.premises if p.kind == COLUMN_TIME]
     assert (premise.subject, premise.state, premise.by, premise.reason, premise.record_id) == (
