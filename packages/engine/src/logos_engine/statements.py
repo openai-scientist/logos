@@ -221,7 +221,9 @@ table, a chart or an average of its rows. Quote the words that say what was seen
 Words that say they have seen nothing of it are no prior_look item. Words about a finding of \
 this study's own run that the run showed them on its exploration rows (a finding they chose to \
 confirm, an estimate of the exploration step) are no prior_look item: the run shows these by \
-design, before the confirmation rows are touched.
+design, before the confirmation rows are touched. Words that restate or read a result this \
+study's own run showed them after its lock (the estimate, interval or verdict of a claim they are \
+asked to accept) are no prior_look item either: the run unsealed it for them.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
 no unclear item.
