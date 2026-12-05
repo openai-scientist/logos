@@ -19,6 +19,7 @@ from logos_execution import handoff, names
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.report_words import TEMPLATES, say
 from logos_execution.tools.common import refuse, words_refusal
+from logos_execution.tools.finding import fill_marks
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
 KEY = "claim_acceptances"
@@ -221,7 +222,7 @@ def _question(ws: Workspace, args: AcceptArgs) -> str:
     """What the researcher reads: what they decide, the claim in words from the plan and code, what
     the agent asks them to weigh, and what accepting records."""
     frame = CHECKPOINTS[ACCEPT_CLAIM].in_language(ws.ctx.language)
-    explained = args.explanation.strip()
+    explained, _ = fill_marks(ws, args.explanation.strip())
     words = _claim_words(ws, args.hypothesis_id)
     return "\n\n".join(
         part for part in (frame.decides, explained, words, frame.if_approved, frame.risk) if part
@@ -231,7 +232,13 @@ def _question(ws: Workspace, args: AcceptArgs) -> str:
 def _precheck(ws: Workspace, args: AcceptArgs) -> str | None:
     if found := violations(RULES, _Call(None, ws, args)):
         return "; ".join(problem for _, problem in found)
-    return words_refusal(ws, args.explanation) if args.explanation else None
+    if not args.explanation:
+        return None
+    if reason := words_refusal(ws, args.explanation):
+        return reason
+    if unresolved := fill_marks(ws, args.explanation)[1]:
+        return f"{', '.join(unresolved)} names no number of a result: use a hypothesis of the plan"
+    return None
 
 
 def _ask(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> Any:

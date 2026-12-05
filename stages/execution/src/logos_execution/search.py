@@ -231,7 +231,8 @@ def researcher_approaches(ws: Workspace) -> list[dict[str, Any]]:
 def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
     """Whether the locked bounds let the approach be committed: it scored, every fold fitted, the
     held-out exposure odds stay inside the overlap bounds and the weighted imbalance is small. A
-    measure that does not apply (a continuous exposure) is no bound; one that was not computed,
+    measure that does not apply (a continuous exposure, a text exposure of more than two levels)
+    is no bound; one that was not computed,
     failed or cannot be judged never passes, and its approach stays listed with that state."""
     diag = node.get("diagnostics")
     if node["status"] != SCORED or not diag:
@@ -248,6 +249,12 @@ def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
     ):
         state_of = _measure_state(diag, measure)
         if state_of == "not_applicable":
+            continue
+        if state_of == "not_computed" and (diag.get("status_reason") or {}).get(measure) == (
+            "exposure_levels"
+        ):
+            # a text exposure that is not two levels has no overlap or balance to measure: the
+            # measure does not apply, which is no failure of the fit
             continue
         value = diag.get(measure)
         if state_of != "computed" or value is None or value > limit:

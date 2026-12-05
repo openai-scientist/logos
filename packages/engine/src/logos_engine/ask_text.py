@@ -72,11 +72,39 @@ def split_background(question: str) -> tuple[str, str]:
     return (shown, background) if found else (question, "")
 
 
+#: The least room, in characters, a line of a cut prompt keeps while every line stays.
+_LEAST_LINE = 30
+
+
+def _shares(sizes: list[int], room: int, least: int) -> list[int] | None:
+    """The room each line of a prompt gets when all of them must stay: a line that fits an equal
+    share keeps its length, and what it leaves goes to the longer lines. None when the lines are
+    too many for ``least`` characters each (the newlines count one each)."""
+    lines = len(sizes)
+    room -= lines - 1
+    if room < least * sum(1 for s in sizes if s):
+        return None
+    shares = [0] * lines
+    open_ = list(range(lines))
+    while open_:
+        fair = room // len(open_)
+        short = [i for i in open_ if sizes[i] <= fair]
+        if not short:
+            for i in open_:
+                shares[i] = fair
+            break
+        for i in short:
+            shares[i] = sizes[i]
+            room -= sizes[i]
+        open_ = [i for i in open_ if i not in short]
+    return shares
+
+
 def capped(prompt: str, limit: int, pointer: str) -> str:
-    """``prompt`` cut to fit ``limit`` characters with ``pointer`` as its last line. The first
-    line, the decision, always stays. A later line that does not fit is shortened at a word, not
-    dropped, while room remains; a header (a line ending in a colon) never ends the text with none
-    of its items. A prompt within the limit is unchanged."""
+    """``prompt`` cut to fit ``limit`` characters with ``pointer`` as its last line. Every line
+    stays, the decision first, each shortened at a word to its share of the room; only when the
+    lines are too many for that does a later line drop, and a header (a line ending in a colon)
+    never ends the text with none of its items. A prompt within the limit is unchanged."""
     if len(prompt) <= limit:
         return prompt
     room = limit - len(pointer) - 2
@@ -87,6 +115,12 @@ def capped(prompt: str, limit: int, pointer: str) -> str:
         return line[: max(space, 3) - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
 
     first, *rest = prompt.split("\n")
+    shares = _shares([len(first), *map(len, rest)], room, _LEAST_LINE)
+    if shares is not None:
+        # every line stays: a line within its share is whole, the longer ones are shortened at a
+        # word, so a line late in the prompt (a proposal, a hint on how to answer) is not lost
+        kept = [fit(line, s) for line, s in zip([first, *rest], shares, strict=True)]
+        return "\n".join(kept).rstrip() + f"\n\n{pointer}"
     kept = [fit(first, room)]
     used = len(kept[0])
     for line in rest:

@@ -836,3 +836,32 @@ async def test_every_request_of_a_typed_note_is_carried_with_its_state_and_reaso
     # what the next stage's first screen carries: one line for the request, with its reason
     carried = [x for x in _latest(tmp_path, "agent_changes") if TYPED[part] in x]
     assert len(carried) == 1 and reason in carried[0]
+
+
+def test_a_request_another_stage_raised_reaches_the_ledger_of_the_stage_and_is_not_carried_on(ws):
+    from logos_contract.artifacts import ProjectRecordView, ProjectViews
+
+    from logos_engine import research_ledger
+
+    def asked(to):
+        return ProjectRecordView(
+            record_id=f"rec-{to}",
+            kind="request",
+            run_id="r1",
+            recorded_at="2026-12-01T00:00:00Z",
+            source="model",
+            from_scope="execution",
+            to=to,
+            request_kind="change_design",
+            reasons=["the finding is an ordered trend"],
+            request_state="open",
+        )
+
+    views = ProjectViews(run_id="r1", requests=[asked("experiment_design"), asked("dataset")])
+    research_ledger.seed(ws, [], asked=research_ledger.asked_of(views, "experiment_design"))
+    found = [e for e in research_ledger.entries(ws) if e.id.startswith(research_ledger.ASKED)]
+    assert [(e.kind, e.stage, e.request_state, e.value["reasons"]) for e in found] == [
+        ("open_question", "execution", "open", ["the finding is an ordered trend"])
+    ]
+    # the request addressed to another scope is not seeded, and the next stage reads the project
+    assert research_ledger.carry(ws) == []

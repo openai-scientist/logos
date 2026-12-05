@@ -55,6 +55,7 @@ __all__ = [
     "SEALED_KINDS",
     "UNSEAL",
     "Entry",
+    "asked_of",
     "carry",
     "earlier_judgements",
     "entries",
@@ -99,14 +100,53 @@ def _digest(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).casefold().encode()).hexdigest()[:10]
 
 
-def seed(ws: Workspace, upstream: Iterable[Any], earlier: Iterable[Any] = ()) -> None:
+#: The subject prefix of an entry that is a request another stage raised to this one. It is read
+#: from the project each time a stage starts, so ``carry`` does not hand it on.
+ASKED = "project_request:"
+
+
+def asked_of(views: Any, scope: str) -> list[LedgerEntry]:
+    """The open requests other stages raised to ``scope``, from the project views, as entries of
+    the agent's asking: what was asked, by whom and why. Nothing here applies a request."""
+    return [
+        LedgerEntry(
+            id=f"{ASKED}{r.record_id}",
+            kind="open_question",
+            subject=f"{ASKED}{r.request_kind or 'other'}",
+            value={
+                "from": r.from_scope,
+                "kind": r.request_kind,
+                "reasons": r.reasons,
+                "evidence_refs": r.evidence_refs,
+            },
+            source="agent",
+            state="none",
+            by="agent",
+            at=r.recorded_at,
+            stage=r.from_scope or "",
+            request_state="open",
+        )
+        for r in (getattr(views, "requests", None) or [])
+        if r.to == scope and r.request_state in (None, "open")
+    ]
+
+
+def seed(
+    ws: Workspace,
+    upstream: Iterable[Any],
+    earlier: Iterable[Any] = (),
+    asked: Iterable[Any] = (),
+) -> None:
     """Keep the entries the upstream hand-off carried (``LedgerEntry`` or their dumps), then the
-    entries of earlier tries of this stage (``earlier``), once: a stage that already holds its
-    object (a resumed run) is not seeded again. They are context for the agent: nothing here
-    applies them. S2: an earlier entry that rests on a confirmatory result (``_sealed``) is not
-    kept, as the agent reads this object as it is stored."""
+    entries of earlier tries of this stage (``earlier``) and the requests other stages raised to
+    it (``asked``), once: a stage that already holds its object (a resumed run) is not seeded
+    again. They are context for the agent: nothing here applies them. S2: an earlier entry that
+    rests on a confirmatory result (``_sealed``) is not kept, as the agent reads this object as it
+    is stored."""
     kept = [e for e in map(LedgerEntry.model_validate, earlier) if not _sealed(ws, e)]
-    held = [LedgerEntry.model_validate(e).model_dump(mode="json") for e in [*upstream, *kept]]
+    held = [
+        LedgerEntry.model_validate(e).model_dump(mode="json") for e in [*upstream, *kept, *asked]
+    ]
     if held and ws.get(OBJECT) is None:
         ws.put(OBJECT, held, Actor.code)
 
@@ -434,7 +474,9 @@ def carry(
     case: Sequence[LedgerEntry] = (),
 ) -> list[dict[str, Any]]:
     """The entries the stage's hand-off publishes (``ledger``), as dumps."""
-    return [e.model_dump(mode="json") for e in entries(ws, limits, case)]
+    return [
+        e.model_dump(mode="json") for e in entries(ws, limits, case) if not e.id.startswith(ASKED)
+    ]
 
 
 def earlier_judgements(ws: Workspace) -> list[EarlierJudgement]:

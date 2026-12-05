@@ -13,7 +13,7 @@ from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
 from logos_engine import RunContext, StepError, research_ledger
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, load_views
 from pydantic import ValidationError
 
 from logos_experiment_design import families, ledger, names
@@ -240,7 +240,12 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
-    research_ledger.seed(ws, hypothesis_set.ledger, ledger.earlier_entries(ctx))
+    research_ledger.seed(
+        ws,
+        hypothesis_set.ledger,
+        ledger.earlier_entries(ctx),
+        research_ledger.asked_of(load_views(ctx), "experiment_design"),
+    )
     if hypothesis_set.evidence_cards:
         put(ws, "evidence_cards", hypothesis_set.evidence_cards, Actor.code)
     put(ws, "hypotheses", hypotheses, Actor.code)

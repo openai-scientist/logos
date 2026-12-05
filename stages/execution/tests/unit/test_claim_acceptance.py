@@ -207,3 +207,20 @@ def test_a_change_to_the_lock_or_the_unseal_needs_the_researchers_approval(
         assert entry["approval"] == ("approved by the researcher" if approved else "not approved")
     if not approved:
         assert "not approved" in done["error"] or "researcher" in done["error"]
+
+
+def test_the_question_prints_each_number_mark_of_the_explanation_and_refuses_one_that_names_none(
+    opened,
+):
+    from logos_execution.tools import acceptance, finding
+    from logos_execution.tools.acceptance import AcceptArgs
+
+    _, ws = opened
+    said = "It rests on {{ref:H1.estimate}} within {{ref:H1.interval}}."
+    asked = acceptance._question(ws, AcceptArgs(hypothesis_id="H1", explanation=said))
+    assert "{{ref:" not in asked
+    filled, unresolved = finding.fill_marks(ws, said)
+    assert unresolved == [] and filled in asked and filled != said
+    # control: a mark that names no number of a result is refused before the question is asked
+    bad = AcceptArgs(hypothesis_id="H1", explanation="It rests on {{ref:H9.estimate}}.")
+    assert "H9.estimate" in (acceptance._precheck(ws, bad) or "")
