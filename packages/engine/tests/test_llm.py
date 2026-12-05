@@ -273,3 +273,57 @@ def test_a_call_asks_for_a_streamed_reply_and_folds_its_parts_with_the_usage():
     assert reply.content == "done"
     assert reply.usage is not None and reply.usage.input_tokens == 11
     assert reply.usage.output_tokens == 2
+
+
+REFUSED_CHOICE = (
+    '{"error":{"code":"invalid_request_error","message":"tool_choice: type \\"tool\\" and '
+    '\\"any\\" are not supported for this model."}}'
+)
+
+
+def test_a_refused_forced_tool_choice_is_asked_for_in_words_and_remembered():
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if body["tool_choice"] != "auto":
+            return httpx.Response(400, text=REFUSED_CHOICE)
+        return httpx.Response(200, json=OK_BODY)
+
+    c = client(handler)
+    forced = {"type": "function", "function": {"name": "finish"}}
+    reply = c.complete(MESSAGES, [TOOL], tool_choice=forced)
+    assert reply.tool_calls[0].name == "finish"
+    assert [b["tool_choice"] for b in sent] == [forced, "auto"]
+    assert sent[1]["messages"][:-1] == MESSAGES
+    assert sent[1]["messages"][-1]["role"] == "user"
+    assert c.auto_only
+    # a later forced call is asked for in words at once; the caller's messages stay as they were
+    c.complete(MESSAGES, [TOOL], tool_choice="required")
+    assert [b["tool_choice"] for b in sent[2:]] == ["auto"]
+    assert len(sent[2]["messages"]) == len(MESSAGES) + 1
+    assert MESSAGES == [{"role": "user", "content": "hi"}]
+
+
+def test_auto_and_other_refusals_are_left_as_they_were():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, text='{"error":{"message":"max_tokens is too large"}}')
+
+    c = client(handler)
+    with pytest.raises(ProviderRejected):
+        c.complete(MESSAGES, [TOOL], tool_choice="required")
+    assert len(sent) == 1 and not c.auto_only
+    sent.clear()
+
+    def refuse_choice(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(400, text=REFUSED_CHOICE)
+
+    c = client(refuse_choice)
+    with pytest.raises(ProviderRejected):
+        c.complete(MESSAGES, [TOOL], tool_choice="auto")
+    assert len(sent) == 1 and sent[0]["messages"] == MESSAGES

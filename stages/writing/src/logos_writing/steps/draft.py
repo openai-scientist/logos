@@ -26,7 +26,7 @@ from logos_writing.exhibits import (
     tables,
 )
 from logos_writing.feedback import Feedback
-from logos_writing.free import REFUSED
+from logos_writing.free import REFUSED, mend_answer
 from logos_writing.journal import BOUNDS_USE, use_bounds
 from logos_writing.limit_weighing import aside_problems
 from logos_writing.moves import recipes_for
@@ -222,6 +222,7 @@ def write_section(
         # sentence that names none of several is asked again for its trace, never held against
         # the section on the last try.
         bank_writing.settle_steps(bank, d, contracts)
+        mend_answer(d, frame)
         return (
             draft_problems(d, contracts, frame)
             + aside_problems(
@@ -1065,8 +1066,14 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                         }
                         for sid, w in zip(others, more, strict=True)
                     }
+            # The free writing is the paper's writing: what its writer is told by the guide's
+            # rules never counts against it, and what the frame still finds it mended where it
+            # is. Only a fault of the frame left after that brings the planned writing in, as a
+            # fallback a run with no one to ask can take; a sentence refused at two looks is
+            # the researcher's to rule on, on the free writing (v144: the planned Discussion,
+            # Introduction and Conclusion cost 13, 8 and 7 minutes, and a clumsier one won once).
             written("free", f"The {heading} written free", "free", got.section, got.left)
-            if got.left:
+            if [g for g in got.left if not g.startswith(REFUSED)]:
                 built, left = planned()
                 written("built", f"The {heading} as planned", "as planned", built, left)
             first = got.section

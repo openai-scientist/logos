@@ -156,6 +156,20 @@ def _lease_refused(code: int, response: httpx.Response) -> bool:
     return isinstance(error, dict) and error.get("code") == _LEASE_REFUSALS[code]
 
 
+def _forced_choice_refused(code: int, text: str) -> bool:
+    """A provider that takes only ``auto`` (a model that reasons before it answers) refuses a
+    ``tool_choice`` that makes the model call a tool."""
+    low = text.lower()
+    return code == 400 and "tool_choice" in low and "not supported" in low
+
+
+def _ask_for_tool(tool_choice: str | dict) -> dict[str, str]:
+    """The words that ask for the call ``tool_choice`` would have forced."""
+    name = tool_choice.get("function", {}).get("name") if isinstance(tool_choice, dict) else None
+    ask = f"call the `{name}` tool" if name else "call one of your tools"
+    return {"role": "user", "content": f"Now {ask}; your answer goes in its arguments."}
+
+
 def _retry_after(response: httpx.Response | None) -> float | None:
     if response is None:
         return None
@@ -396,6 +410,8 @@ class OpenAIClient:
         self.max_attempts = cfg.max_retries + 1  # the default; ``complete(max_attempts=)`` per call
         self.checkpoint: Callable[[], None] | None = None
         self._usage_keys_logged = False
+        #: Set once the provider refused a forced ``tool_choice``: later calls ask in words.
+        self.auto_only = False
         self._http = httpx.Client(
             timeout=cfg.timeout_sec,
             transport=transport,
@@ -535,6 +551,15 @@ class OpenAIClient:
         use_tools = bool(tools) and tool_choice is not None
         if use_tools:
             request |= {"tools": tools, "tool_choice": tool_choice}
+        forced = use_tools and tool_choice not in ("auto", "none")
+
+        def ask_in_words() -> None:
+            # the model is free to answer in words; the agent asks again when it does
+            request["tool_choice"] = "auto"
+            request["messages"] = [*messages, _ask_for_tool(tool_choice)]
+
+        if forced and self.auto_only:
+            ask_in_words()
         recorded = {
             "model": self.cfg.model,
             "messages": messages,
@@ -595,6 +620,20 @@ class OpenAIClient:
                         response = self._post(
                             url, request, min(self.cfg.timeout_sec, max(left, 0.001))
                         )
+                        if (
+                            forced
+                            and not self.auto_only
+                            and _forced_choice_refused(response.status_code, response.text)
+                        ):
+                            # the refusal did no work: send the same call again at once
+                            self.auto_only = True
+                            ask_in_words()
+                            log.info("the provider takes no forced tool_choice; asking in words")
+                            started = time.monotonic()
+                            left = deadline - (started - began)
+                            response = self._post(
+                                url, request, min(self.cfg.timeout_sec, max(left, 0.001))
+                            )
                     finally:
                         self.limiter.release()
                     code = response.status_code

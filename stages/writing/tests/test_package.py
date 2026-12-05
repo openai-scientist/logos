@@ -578,3 +578,49 @@ def test_a_record_paragraph_said_in_prose_reports_what_its_code_sentences_say():
     kept = states(prose, frame)
     for key in (("REFORMS", "4c"), ("REFORMS", "5e"), ("TRIPOD+AI", "7"), ("TRIPOD+AI", "12b")):
         assert kept[key] == "reported", key
+
+
+def test_a_comparison_cell_left_n_r_quotes_the_review_s_words_the_abstract_states():
+    """An outside review of v144: S9 gave Feng's metric as n/r beside a quoted result reading
+    "ROC-AUC values were 0.836 …", and Praptomo's split beside "a stratified 80:20 hold-out"."""
+    from logos_writing.package.supplement import quoted_from_summary
+
+    prior = [
+        [
+            "Feng (2026)",
+            "“An 80/20 stratified split”",
+            "n/r",
+            "n/r",
+            "n/r",
+            "n/r",
+            "“ROC-AUC values were 0.836”",
+        ],
+        [
+            "Praptomo (2026)",
+            "“using a stratified 80:20 hold-out design”",
+            "n/r",
+            "n/r",
+            "n/r",
+            "n/r",
+            "“accuracy of 77.18%”",
+        ],
+        ["This study", "d", "p", "o", "m", "s", "r"],
+    ]
+    summary = [
+        ["Feng (2026)", "3,630", "one 80/20 stratified split", "ROC-AUC", "0.836", "none reported"],
+        [
+            "Praptomo (2026)",
+            "4,424",
+            "stratified 80:20 hold-out",
+            "accuracy",
+            "77.18%",
+            "none reported",
+        ],
+        ["This study", "p", "v", "m", "r", "i"],
+    ]
+    out = quoted_from_summary(prior, summary)
+    assert (
+        out[0][4] == "“ROC-AUC”" and out[0][5] == "n/r"
+    )  # the review's split is not the abstract's words
+    assert out[1][4] == "“accuracy”" and out[1][5] == "“stratified 80:20 hold-out”"
+    assert out[2] == prior[2]

@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     model_gateway_lease_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
     model_gateway_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
     model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
+    # The gateway asks the provider to stream an answer the engine asked for whole, and hands the
+    # engine the whole answer: bytes keep flowing while a model thinks, so a proxy in front of
+    # the provider that cuts a silent connection (Cloudflare after 100 s) does not cut the call.
+    model_gateway_stream_upstream: bool = True
     # How long a reasoning model thinks per call. Engines send it to reasoning models only; a
     # model profile's own ``extra.reasoning_effort`` wins. None: the provider's default applies.
     model_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
