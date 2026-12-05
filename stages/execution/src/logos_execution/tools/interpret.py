@@ -36,7 +36,15 @@ from logos_engine import Finish, Tool
 from logos_engine.context import RunContext
 from logos_engine.decisions import of_workspace
 from logos_engine.framing import frame, nonce_for
-from logos_engine.harness import Actor, CallSpec, HarnessRule, Workspace
+from logos_engine.harness import (
+    VISUALS_HELP,
+    Actor,
+    CallSpec,
+    HarnessRule,
+    VisualChoice,
+    Workspace,
+    keep_visuals,
+)
 from logos_engine.harness.calls import call, system_of
 from logos_engine.harness.rules import violations
 from pydantic import BaseModel, Field, ValidationError
@@ -361,6 +369,16 @@ class _Answer(BaseModel):
 
 class NoArgs(BaseModel):
     pass
+
+
+class InterpretArgs(BaseModel):
+    visuals: list[VisualChoice] = Field(
+        default_factory=list,
+        max_length=12,
+        description=f"{VISUALS_HELP} Ids: finding_cards, estimates, effect, verdicts, "
+        "diagnostics, robustness_plot, robustness, second_computation, research_tree, "
+        "table_one; a second figure of a kind ends in .2.",
+    )
 
 
 # -- what the task shows -------------------------------------------------------------------------
@@ -1319,7 +1337,7 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
 
 
 def interpret_tool(ws: Workspace) -> Tool[Any]:
-    async def run(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    async def run(ctx: RunContext, args: InterpretArgs) -> dict[str, Any]:
         if ws.get("unseal") is None:
             return {"error": "the results are sealed until request_unseal succeeds"}
         if accepted_ids(ws) and not open_hypotheses(ws):
@@ -1327,7 +1345,8 @@ def interpret_tool(ws: Workspace) -> Tool[Any]:
         previous = mapping(ws, KEY)
         if previous.get("readings") and not _blocking(previous):
             return {"error": "the interpretation is written already"}
-        return await interpret(ctx, ws)
+        written = await interpret(ctx, ws)
+        return {**written, **keep_visuals(ws, args.visuals, build_story)}
 
     return Tool(
         TOOL,
@@ -1338,7 +1357,7 @@ def interpret_tool(ws: Workspace) -> Tool[Any]:
         "rival tests. Call it again if its checks left blocking findings: each part that "
         "passes replaces the held one and a part that fails keeps it; the reading of an "
         "accepted claim stays as it is. It changes no verdict, grade or tier.",
-        NoArgs,
+        InterpretArgs,
         run,
         mutates=True,
     )

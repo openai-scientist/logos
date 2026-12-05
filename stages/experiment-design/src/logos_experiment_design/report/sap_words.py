@@ -142,6 +142,7 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "e_measure": ("- Effect measure: {v}", "- Thước đo tác động: {v}"),
     "e_summary": ("- Summary measure: {v}", "- Thước đo tóm tắt: {v}"),
     "interpretation_none": ("No interpretation table.", "Không có bảng diễn giải."),
+    "computed_after_lock": ("(computed after the lock)", "(được tính sau khi khóa)"),
     # the condition of a verdict
     "c_never": ("never", "không bao giờ"),
     "c_otherwise": ("none of the other conditions holds", "không điều kiện nào khác thỏa"),

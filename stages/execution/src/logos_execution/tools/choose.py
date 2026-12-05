@@ -277,7 +277,6 @@ def _text(
     nodes: list[dict[str, Any]],
     proposed: list[int],
     reasons: str,
-    retry: bool,
     risks: list[dict[str, Any]],
 ) -> str:
     lang = ws.ctx.language
@@ -307,7 +306,7 @@ def _text(
             reasons=_card_reasons(reasons),
         )
     )
-    lines.append(say("choose_retry" if retry else "choose_type_hint", lang))
+    lines.append(say("choose_type_hint", lang))
     return with_background("\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
 
 
@@ -316,7 +315,6 @@ def _ask(
     nodes: list[dict[str, Any]],
     proposed: list[int],
     reasons: str,
-    retry: bool = False,
     risks: list[dict[str, Any]] | None = None,
 ) -> Ask | None:
     if not nodes:
@@ -349,7 +347,7 @@ def _ask(
     )
     return Ask(
         header="Phát hiện" if lang == "vi" else "Findings",
-        text=_text(ws, nodes, proposed, reasons, retry, risks or []),
+        text=_text(ws, nodes, proposed, reasons, risks or []),
         options=tuple(options),
         recommended=PROPOSAL if proposed else NONE,
         why=say("choose_why", lang),
@@ -534,30 +532,26 @@ def _choose(
         return {"ok": True, "chosen": [], **_risks(risks)}
     ids = [n["node_id"] for n in nodes]
     proposed = [ids.index(i) + 1 for i in args.findings]
-    answer = None
-    for attempt in range(2):
-        ask = _ask(ws, nodes, proposed, args.reasons, bool(attempt), risks)
-        assert ask is not None  # nodes is not empty
-        answer = ctx.ask(
-            ask.text,
-            list(ask.options),
-            ask.recommended,
-            ask.why,
-            header=ask.header,
-            action="execution.choose_findings",
-            counted=False,  # code asks, not the agent: it spends none of the agent's questions
-        )
-        if answer.by != "researcher" or answer.option_id in (NONE, PROPOSAL):
-            break
-        if parse_numbers(answer.text, len(nodes)) is not None and answer.text.strip():
-            break
-    if answer is None or answer.by != "researcher":
-        if answer is not None and ctx.request.interaction_mode == "auto":
+    ask = _ask(ws, nodes, proposed, args.reasons, risks)
+    assert ask is not None  # nodes is not empty
+    answer = ctx.ask(
+        ask.text,
+        list(ask.options),
+        ask.recommended,
+        ask.why,
+        header=ask.header,
+        action="execution.choose_findings",
+        counted=False,  # code asks, not the agent: it spends none of the agent's questions
+    )
+    if answer.by != "researcher":
+        if ctx.request.interaction_mode == "auto":
             _put(ws, nodes, proposed, "agent", args.reasons, proposal)
             tree.mark_chosen(ws, chosen_ids(ws))
             return {"ok": True, "chosen": chosen_of(ws), "by": "agent", **_risks(risks)}
         _put(ws, nodes, [], "code", "no researcher answered the question", proposal)
         return {"ok": True, "chosen": [], **_risks(risks)}
+    typed = answer.text.strip()
+    said = {"researcher_words": typed} if typed else {}
     if answer.option_id == NONE:
         _put(
             ws,
@@ -568,30 +562,33 @@ def _choose(
             proposal,
             answer,
         )
-        return {"ok": True, "chosen": [], **_risks(risks)}
+        return {"ok": True, "chosen": [], **said, **_risks(risks)}
     if answer.option_id == PROPOSAL:
         picked = proposed
         why = "the researcher approved the proposed findings"
     else:
-        picked = parse_numbers(answer.text, len(nodes)) or []
+        picked = parse_numbers(typed, len(nodes)) or []
         why = "the researcher chose these findings to confirm"
+    if not picked and typed:
+        # words, not a choice: nothing is recorded, so the Engineer reads them and chooses again
+        return {
+            "ok": True,
+            "chosen": [],
+            **said,
+            "next": "the researcher answered in words and chose nothing yet: weigh their words, "
+            "then call choose_findings again",
+            **_risks(risks),
+        }
     if not picked:
-        _put(
-            ws,
-            nodes,
-            [],
-            "researcher",
-            "no valid choice of findings was typed",
-            proposal,
-            answer,
-        )
-        return {"ok": True, "chosen": [], **_risks(risks)}
+        _put(ws, nodes, [], "researcher", "no finding was chosen", proposal, answer)
+        return {"ok": True, "chosen": [], **said, **_risks(risks)}
     _put(ws, nodes, picked, "researcher", why, proposal, answer)
     tree.mark_chosen(ws, chosen_ids(ws))
     return {
         "ok": True,
         "chosen": chosen_of(ws),
         "next": "send_back_to_experiment_design",
+        **said,
         **_risks(risks),
     }
 
@@ -603,7 +600,7 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
         else:
             risks = await _review(ctx, ws, args)
         found = await asyncio.to_thread(_choose, ctx, ws, args, risks)
-        if found.get("ok"):
+        if found.get("ok") and ws.get(KEY) is not None:
             observe("decision", [KEY])
         return found
 

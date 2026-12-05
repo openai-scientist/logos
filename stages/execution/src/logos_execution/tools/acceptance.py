@@ -24,6 +24,8 @@ from logos_execution.tools.finding import fill_marks
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
 KEY = "claim_acceptances"
+#: The claims the researcher rejected, apart from the acceptances so that none reads as one.
+REJECTED = "claim_rejections"
 TOOL = "accept_claim"
 ACCEPT_CLAIM = "execution.accept_claim"
 APPROVE, REJECT = "approve", "reject"
@@ -274,6 +276,16 @@ def _accept(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> dict[str, Any]:
         )
     sentence = answer.text.strip()
     if answer.option_id != APPROVE:
+        if answer.option_id == REJECT:
+            # the rejection is on the record: the claim stays open and the package says so
+            entry = {
+                "hypothesis_id": args.hypothesis_id,
+                "accepted": False,
+                "teach_back": sentence,
+                "by": "user",
+                "at": now(),
+            }
+            put(ws, REJECTED, [*listing(ws, REJECTED), entry], Actor.user, answer=answer)
         typed = f' and wrote: "{sentence}"' if sentence else ""
         return refuse(
             f"the researcher did not approve this{typed}; the claim stays open. Change your "

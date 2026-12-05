@@ -523,4 +523,16 @@ def _open_gaps(ws: Workspace, _value: Any) -> Any:
     return gaps_of(ws)
 
 
-AGENT_VIEWS = {**dict.fromkeys(READABLE, _as_stored), "workbench_gaps": _open_gaps}
+def _without_sections(ws: Workspace, value: Any) -> Any:
+    """The snapshot or the lock as a model reads it: without the package sections it carries,
+    which repeat what the rest of the object says."""
+    if not isinstance(value, dict):
+        return value
+    return {k: v for k, v in value.items() if k != "erp_sections"}
+
+
+AGENT_VIEWS = {
+    **dict.fromkeys(READABLE, _as_stored),
+    "snapshot": _without_sections,
+    "workbench_gaps": _open_gaps,
+}

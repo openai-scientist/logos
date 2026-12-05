@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import zipfile
 from uuid import UUID
 
@@ -18,6 +20,8 @@ from logos_contract.artifacts import (
     PROJECT_VIEWS,
 )
 from logos_contract.base import REVIEW_FINDINGS
+from logos_contract.erp import ErpSection, section_key
+from logos_contract.handoff_finding import FindingAnswer, ResearchFinding
 from sqlalchemy import select
 
 from management.core.engine_settings import EngineSettings
@@ -1215,3 +1219,303 @@ async def test_a_send_back_carries_findings_when_none_were_sent_and_none_when_th
     execution.primary_content = blob({**BUNDLE, "chosen_findings": []})
     await flow.finish(run, "execution")
     assert await send_back_to_design() == []
+
+
+STORY = {
+    "stage": "execution",
+    "overview": "The run computed an estimate.",
+    "steps": [{"key": "results", "title": "Results"}],
+    "facts": [{"key": "rows.used", "label": "Rows used", "value": 120, "source": "plan"}],
+    "figures": [
+        {
+            "kind": "effect",
+            "caption": "The estimate from {{rows.used}} rows",
+            "data": {},
+            "step": "results",
+            "id": "effect",
+            "chart": "interval",
+            "rows": [{"label": "=H1", "value": 2.0, "low": 1.0, "high": 3.0}],
+            "rows_label": "confirmation",
+        },
+        {"kind": "older", "caption": "A figure saved without rows", "data": {}},
+    ],
+    "tables": [
+        {
+            "step": "results",
+            "id": "estimates",
+            "caption": "Estimates from {{rows.used}} rows",
+            "columns": ["analysis", "estimate"],
+            "rows": [["=H1", -2.0]],
+        }
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_stage_story_is_served_as_steps_figures_and_files_to_members_only(
+    harness: Harness,
+) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/research-package"
+        assert (await client.get(f"{base}/stories")).json()["data"]["stages"] == []
+        assert (await client.get(f"{base}/stories/execution")).status_code == 404
+
+        execution = await add_stage(harness, run["id"], "execution", "execution")
+        await add_artifact(
+            harness,
+            run["id"],
+            execution,
+            "story.json",
+            blob(STORY),
+            version=1,
+            schema_id="stage.story/v1",
+        )
+        listed = (await client.get(f"{base}/stories")).json()["data"]["stages"]
+        assert [(s["stage"], s["choice"]) for s in listed] == [("execution", "none")]
+
+        view = (await client.get(f"{base}/stories/execution")).json()["data"]
+        results, other = view["steps"]
+        step = await client.get(f"{base}/stories/execution/steps/results")
+        assert step.json()["data"] == results
+        (figure,) = results["figures"]
+        assert figure["caption"] == "The estimate from 120 rows"
+        assert [(n["number"], bool(n["reason"])) for n in view["not_drawn"]] == [(2, True)]
+        assert other["figures"][0]["files"] == {}
+
+        figures = f"{base}/stories/execution/figures"
+        svg = await client.get(f"{figures}/{figure['files']['svg']}")
+        assert svg.headers["content-type"].startswith("image/svg+xml") and b"<svg" in svg.content
+        png = await client.get(f"{figures}/{figure['files']['png']}")
+        assert png.content.startswith(b"\x89PNG")
+        # a cell a spreadsheet would run as a formula leaves as text; a negative number stays one
+        table = await client.get(f"{base}/stories/execution/tables/estimates.csv")
+        assert table.text.splitlines() == ["analysis,estimate", "'=H1,-2.0"]
+        page = await client.get(f"{base}/stories/execution/report")
+        assert page.headers["content-type"].startswith("text/html")
+        export = await client.get(f"{base}/stories/execution/export")
+        assert set(zipfile.ZipFile(io.BytesIO(export.content)).namelist()) == {
+            "report.html",
+            "figures/effect.svg",
+            "figures/effect.png",
+            "figures/effect.csv",
+            "tables/estimates.csv",
+        }
+        assert (await client.get(f"{figures}/absent.svg")).status_code == 404
+
+    async with harness.client() as stranger:
+        await login(harness, stranger, uid="stranger", email="stranger@example.com")
+        for path in ("stories", "stories/execution", "stories/execution/figures/effect.svg"):
+            assert (await stranger.get(f"{base}/{path}")).status_code in (403, 404)
+
+
+async def hand_over(
+    harness: Harness, run_id: str, stage_key: str, iteration: int, objects: dict
+) -> None:
+    """An accepted stage run holding ``objects`` by schema id; an earlier accepted run of the
+    stage is superseded, as a send-back leaves it."""
+    async with harness.factory() as db:
+        for earlier in await db.scalars(
+            select(StageRun).where(
+                StageRun.research_run_id == UUID(run_id),
+                StageRun.stage_key == stage_key,
+                StageRun.status == "ACCEPTED",
+            )
+        ):
+            earlier.status = "SUPERSEDED"
+        stage = StageRun(
+            research_run_id=UUID(run_id),
+            stage_key=stage_key,
+            engine_key=stage_key,
+            status="ACCEPTED",
+            iteration=iteration,
+        )
+        db.add(stage)
+        await db.commit()
+    for schema, body in objects.items():
+        name = schema.replace("/", ".") + ".json"
+        await add_artifact(
+            harness, run_id, stage.id, name, blob(body), version=iteration, schema_id=schema
+        )
+
+
+def published(*found: ErpSection) -> list[dict]:
+    return [s.model_dump(mode="json") for s in found]
+
+
+def on(*found: ErpSection) -> dict[str, str]:
+    return {section_key(s.key): s.sha256 for s in found}
+
+
+@pytest.mark.asyncio
+async def test_the_result_package_names_what_is_missing_or_stale_and_supersedes_its_version(
+    harness: Harness, tmp_path
+) -> None:
+    data = ErpSection.build("data_intelligence", {"variables": ["hours"]})
+    origin = ErpSection.build("provenance", {"sources": []})
+    foundation = ErpSection.build("scientific_foundation", {"hypotheses": []}, on(data))
+    protocol = ErpSection.build("protocol", {"row_mode": "confirm"}, on(data, foundation))
+    design = ErpSection.build("design", {"family": 1}, on(data, foundation))
+    story = {
+        "stage": "dataset",
+        "steps": [{"key": "profile", "title": "Profile"}],
+        "figures": [
+            {
+                "kind": "profile",
+                "caption": "Rows by group",
+                "shows": "the groups are uneven",
+                "data": {},
+                "step": "profile",
+                "id": "groups",
+                "chart": "bar",
+                "rows": [{"label": "a", "value": 3}, {"label": "b", "value": 7}],
+            }
+        ],
+    }
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/runs/{run['id']}/research-package/erp"
+        assert (await client.get(base)).status_code == 404
+
+        async def read(path: str = "") -> tuple[dict, dict]:
+            top = (await client.get(f"{base}{path}")).json()["data"]
+            return top, {s["key"]: s for s in top.get("sections", [])}
+
+        await hand_over(
+            harness,
+            run["id"],
+            "dataset",
+            1,
+            {
+                "dataset.snapshot/v1": {"erp_sections": published(data, origin)},
+                "stage.story/v1": story,
+            },
+        )
+        await hand_over(
+            harness,
+            run["id"],
+            "hypothesis",
+            1,
+            {"hypothesis.set/v1": {"erp_sections": published(foundation)}},
+        )
+        top, held = await read()
+        assert (top["status"], top["version"], top["supersedes_version"]) == ("partial", 1, None)
+        assert held["scientific_foundation"]["state"] == "present"
+        for key in ("protocol", "results"):
+            assert held[key]["state"] == "missing" and held[key]["reason"], held[key]
+        (figure,) = top["key_figures"]
+        marks = figure["spec"]["data"]["values"]
+        assert [(m["item_id"], m["value"]) for m in marks] == [
+            ("dataset/groups/0", 3),
+            ("dataset/groups/1", 7),
+        ]
+
+        finding = ResearchFinding(
+            hypothesis_id="H1",
+            question="Do more hours go with higher scores?",
+            question_by="researcher",
+            claim="inconclusive",
+            answers=[
+                FindingAnswer(
+                    premise="the plan",
+                    experiment_id="H1-main",
+                    verdict="supported",
+                    claim="inconclusive",
+                    estimate=2.0,
+                    ci_low=1.0,
+                    ci_high=3.0,
+                    rows=10,
+                )
+            ],
+        )
+        own = ErpSection.build("results", {"verdicts": []}, on(protocol, design, data))
+        rest = [ErpSection.build(k, {}, on(protocol)) for k in ("figures", "quality")]
+        await hand_over(
+            harness,
+            run["id"],
+            "experiment_design",
+            1,
+            {
+                "experiment_design.plan/v1": PLAN,
+                "experiment_design.lock/v1": {"erp_sections": published(protocol, design)},
+            },
+        )
+        await hand_over(
+            harness,
+            run["id"],
+            "execution",
+            1,
+            {
+                "execution.bundle/v1": {**BUNDLE, "findings": [finding.model_dump(mode="json")]},
+                "platform.experiment_result/v1": {"sections": published(own, *rest)},
+            },
+        )
+        top, held = await read()
+        assert (top["status"], top["version"]) == ("complete", 1), held
+        (card,) = top["answers"]
+        number = card["key_number"]
+        assert (number["value"], number["low"], number["high"], number["rows"]) == (2, 1, 3, 10)
+        # execution, verdict and claim stay apart: a rule that reads supported does not raise
+        # the claim
+        assert card["codes"] == {
+            "execution_status": "computed",
+            "verdict": "supported",
+            "claim": "inconclusive",
+        }
+        assert card["states"]["verdict"] != card["states"]["claim"].lower()
+
+        corrected = ErpSection.build("data_intelligence", {"variables": ["hours", "age"]})
+        await hand_over(
+            harness,
+            run["id"],
+            "dataset",
+            2,
+            {
+                "dataset.snapshot/v1": {"erp_sections": published(corrected, origin)},
+                "stage.story/v1": story,
+            },
+        )
+        top, held = await read()
+        assert (top["status"], top["version"], top["supersedes_version"]) == ("partial", 2, 1)
+        assert top["change_notes"] and held["data_intelligence"]["change_note"] == "variables"
+        assert held["provenance"]["state"] == "present"
+        for key in ("scientific_foundation", "protocol", "design", "results"):
+            assert held[key]["state"] == "stale" and held[key]["reason"], held[key]
+        # the change reached a locked protocol: it is a deviation the claim shows
+        assert held["protocol"]["deviation"] in top["answers"][0]["limits"]
+        assert held["protocol"]["deviation"] and not held["scientific_foundation"]["deviation"]
+
+        async with harness.factory() as db:
+            db.add(
+                StageRun(
+                    research_run_id=UUID(run["id"]),
+                    stage_key="hypothesis",
+                    engine_key="hypothesis",
+                    status="RUNNING",
+                    iteration=2,
+                )
+            )
+            await db.commit()
+        _, held = await read()
+        assert held["scientific_foundation"]["state"] == "under_reassessment"
+        whole = (await client.get(f"{base}/full")).json()["data"]
+        assert [k["kind"] for k in whole["reproducibility"]] == [
+            "analysis",
+            "presentation",
+            "independent_verification",
+        ]
+        assert (await client.get(f"{base}/report")).headers["content-type"].startswith("text/html")
+        export = await client.get(f"{base}/export")
+        zipfile.ZipFile(io.BytesIO(export.content)).extractall(tmp_path)
+        rebuild = tmp_path / "reproducibility" / "presentation" / "rebuild.py"
+        subprocess.run([sys.executable, str(rebuild)], check=True, capture_output=True)
+        assert (rebuild.parent / "rebuilt" / "figures" / "dataset" / "groups.svg").is_file()
+
+    async with harness.client() as stranger:
+        await login(harness, stranger, uid="stranger", email="stranger@example.com")
+        for path in ("", "/full", "/export"):
+            assert (await stranger.get(f"{base}{path}")).status_code in (403, 404)

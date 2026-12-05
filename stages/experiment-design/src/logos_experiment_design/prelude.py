@@ -232,6 +232,10 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
                 "id": hypothesis_set.id,
                 "version": hypothesis_set.version,
                 "hash": content_hash(hypothesis_set),
+                "sections": [
+                    s.model_dump(mode="json", exclude={"content"})
+                    for s in hypothesis_set.erp_sections
+                ],
             },
         },
         Actor.code,

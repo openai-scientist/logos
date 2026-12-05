@@ -14,7 +14,6 @@ import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
-from logos_hypothesis import live_events
 from logos_contract import InteractionMode
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts.evidence import claim_key, pair_key
@@ -35,13 +34,16 @@ from logos_engine.agent import Trace
 from logos_engine.ask_text import agent_text_problems, citable_ids, show_marks
 from logos_engine.context import RunContext
 from logos_engine.harness import (
+    VISUALS_HELP,
     Actor,
     CheckResult,
     HarnessTool,
+    VisualChoice,
     Workspace,
     answer_ref,
     answered_by,
     current_workspace,
+    keep_visuals,
     review_failure_lines,
 )
 from logos_engine.harness import requests as asked
@@ -58,6 +60,7 @@ from logos_hypothesis import (
     exposure_listing,
     gaps,
     ledger,
+    live_events,
     question_pin,
     snapshot_view,
     time_order,
@@ -372,6 +375,13 @@ class SelectArgs(BaseModel):
         default_factory=list,
         description="Every testable target with no hypothesis (a protocol cell, or a dataset "
         "column that is in no concept), each with a short reason.",
+    )
+    visuals: list[VisualChoice] = Field(
+        default_factory=list,
+        max_length=12,
+        description=f"{VISUALS_HELP} Ids: search_plot, search_coverage, prisma_flow, exclusions, "
+        "literature_cards, evidence_map, map_cells, syntheses, synthesis, gap_anatomy, "
+        "hypotheses, rivals; a second figure of a kind ends in .2.",
     )
 
 
@@ -2060,7 +2070,11 @@ def _select_set(ctx: RunContext, args: SelectArgs) -> dict[str, Any]:
     live_events.emit_hypothesis_selected(getattr(ws, "ctx", None), ids)
     ws.put(EXPOSURE_LISTING, listing_of(ws, ids), Actor.code)
     known_gaps(ws)
-    return {"ok": True, "ids": ids, "primary": args.primary}
+    # imported here: the story reads the gaps and the literature, whose modules read this one
+    from logos_hypothesis.story import build_story
+
+    said = keep_visuals(ws, args.visuals, build_story)
+    return {"ok": True, "ids": ids, "primary": args.primary, **said}
 
 
 SET_HANDED_LINE = "Hypothesis set handed over, not approved: {ids}; primary: {primary}."

@@ -11,7 +11,13 @@ from dataclasses import replace
 from typing import Any
 
 from logos_contract.artifacts import SettledPremise
-from logos_contract.handoff_decisions import COLUMN_TIME, COVARIATE_ROLE, in_force, of_kind
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    COVARIATE_ROLE,
+    RELATIVE_TIME,
+    in_force,
+    of_kind,
+)
 from logos_contract.handoff_finding import ResearchFinding, first_screen
 
 from management.research.package import data, tableone
@@ -121,6 +127,7 @@ def _who(value: Any) -> str:
 #: What each kind of decision record is about, with its subject in place.
 _RECORD_WORDS = {
     COLUMN_TIME: "when {s} was fixed",
+    RELATIVE_TIME: "when {s}",
     "column_meaning": "what {s} means",
     "column_unit": "the unit of {s}",
     "column_type": "the type of {s}",
@@ -149,7 +156,10 @@ def _record_row(d: Mapping[str, Any]) -> tuple[Any, ...] | None:
         status == "overruled" and by == "code"
     ):
         return None
-    about = _RECORD_WORDS.get(str(d.get("record_kind")), "{s}").format(s=d.get("subject"))
+    subject = d.get("subject")
+    if d.get("record_kind") == RELATIVE_TIME:
+        subject = str(subject).replace("@", " was recorded against ")
+    about = _RECORD_WORDS.get(str(d.get("record_kind")), "{s}").format(s=subject)
     value = d.get("value")
     said = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     line = f"{about}: {said}" + (f", because {d['reason']}" if d.get("reason") else "")
@@ -1071,10 +1081,12 @@ class _Builder:
                 )
             elif kind == "claim_acceptance":
                 verb = "Accepted" if d.get("accepted") else "Did not accept"
+                words = d.get("teach_back")
                 rows.append(
                     (
                         _who(d.get("by")),
-                        f"{verb} the claim of {d.get('hypothesis_id')}",
+                        f"{verb} the claim of {d.get('hypothesis_id')}"
+                        + (f': "{words}"' if words else ""),
                         d.get("at") or "",
                     )
                 )

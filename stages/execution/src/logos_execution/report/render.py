@@ -1526,6 +1526,21 @@ def _answer_lines(interpretation: dict[str, Any] | None, language: str) -> list[
     return [say("r_answer", language), "", *out, ""] if out else []
 
 
+def _claim_lines(bundle: EvidenceBundle, hid: str, language: str) -> list[str]:
+    """The researcher's last act on the claim of ``hid``, beside the claim, with their words."""
+    # an acceptance stands over any rejection made before it
+    acts = [
+        a for a in [*bundle.claim_rejections, *bundle.claim_acceptances] if a.hypothesis_id == hid
+    ]
+    if not acts:
+        return []
+    act = acts[-1]
+    key = "r_claim_accepted" if act.accepted else "r_claim_not_accepted"
+    words = " ".join(act.teach_back.split())
+    said = say("r_claim_words", language, words=words) if words else ""
+    return [say(key, language) + said, ""]
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1570,6 +1585,7 @@ def results_md(
                 *_margin_lines(bundle, verdict["hypothesis_id"]),
             ],
         )
+        out += _claim_lines(bundle, verdict["hypothesis_id"], language)
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
     out += _no_reading_lines(bundle.interpretation)
     out += _computed_lines(bundle, plan)

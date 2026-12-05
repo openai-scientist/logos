@@ -471,6 +471,14 @@ def _diagnose_one(
         sd_max=settings.twin_sd_max,
     )
     entry["split"] = split_entry(ws, analysed, entry["power"]["value"], entry)
+    entry["power"].update(science_label.power_band(entry["power"]["value"]))
+    null = entry["null"]
+    if null["replicates"]:
+        null.update(
+            science_label.calibration_band(
+                null["false_positive_rate"], null["mcse"], entry["alpha"]
+            )
+        )
     return entry
 
 

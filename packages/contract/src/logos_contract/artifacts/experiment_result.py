@@ -23,6 +23,7 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, ConfigDict, Field
 
 from logos_contract.base import PLATFORM_EXPERIMENT_RESULT, ContractModel
+from logos_contract.erp import ErpSectionRef
 from logos_contract.handoff import ClaimAcceptance, NextStepKind
 from logos_contract.handoff_finding import ResearchFinding
 from logos_contract.runs import StageModelUse
@@ -1496,6 +1497,9 @@ class ExperimentResultPackage(_Open):
     figures: list[FigureData]
     provenance: Provenance
     quality: Quality
+    #: The version of each section of the package: those the earlier stages published and those
+    #: this one built, with what each was built from. Left out when the producer kept none.
+    sections: list[ErpSectionRef] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: What the dataset stage understood of the data. Left out when the producer built none.
     data_intelligence: DataIntelligence | None = Field(
         default=None, exclude_if=lambda value: value is None

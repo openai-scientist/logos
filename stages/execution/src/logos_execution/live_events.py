@@ -33,6 +33,7 @@ _RELEASED_VIEWS = {
     "post_hoc": ("evidence", "Updated evidence from follow-up analyses."),
     "interpretation": ("interpret", "Updated the interpretation of released evidence."),
     "claim_acceptances": ("interpret", "Recorded a researcher claim decision."),
+    "claim_rejections": ("interpret", "Recorded a researcher claim decision."),
 }
 _OUTPUTS = {
     names.BUNDLE_FILE: ("interpret", "bundle", "Assembled the evidence bundle."),
@@ -93,7 +94,15 @@ def _safe_patch(name: str, value: Any) -> dict[str, Any]:
 
 def _bundle_patch(body: dict[str, Any]) -> dict[str, Any]:
     # The scene reads these aggregate and narrative sections of the published bundle.
-    return _pick(body, "decisions", "interpretation", "claim_acceptances", "deviation_log", "envelope_log")
+    return _pick(
+        body,
+        "decisions",
+        "interpretation",
+        "claim_acceptances",
+        "claim_rejections",
+        "deviation_log",
+        "envelope_log",
+    )
 
 
 def after_put(ws: Workspace, name: str) -> None:

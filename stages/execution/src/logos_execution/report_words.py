@@ -468,62 +468,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "kế hoạch không có giả thuyết nào để nêu kết quả",
     ),
     "not_computed": ("not computed", "chưa tính"),
-    "know_no_question_map": (
-        "the dataset stage recorded no question map",
-        "giai đoạn dữ liệu không ghi bản đồ câu hỏi",
-    ),
-    "know_no_pair_fitness": (
-        "the snapshot holds no fitness of a pair",
-        "bản chụp dữ liệu không có mức phù hợp của cặp biến nào",
-    ),
-    "know_no_timeline": (
-        "the snapshot places no column in time",
-        "bản chụp dữ liệu không xếp cột nào lên trục thời gian",
-    ),
-    "know_no_check_summary": (
-        "no summary of the data checks was recorded, so an empty list of findings does not say "
-        "that the checks found nothing",
-        "không có bản tóm tắt các kiểm tra dữ liệu, nên danh sách phát hiện trống không có nghĩa "
-        "là các kiểm tra không thấy gì",
-    ),
-    "know_no_hypothesis_set": (
-        "the run received no hypothesis set from the hypothesis stage",
-        "lần chạy không nhận tập giả thuyết từ giai đoạn giả thuyết",
-    ),
-    "know_no_literature": (
-        "the run received no literature base from the hypothesis stage",
-        "lần chạy không nhận cơ sở tài liệu từ giai đoạn giả thuyết",
-    ),
-    "know_no_pair_cell": (
-        "the evidence map has no cell for the pairs this plan tests",
-        "bản đồ bằng chứng không có ô nào cho các cặp biến mà kế hoạch này kiểm định",
-    ),
-    "know_no_pair_studies": (
-        "no direct and no related study of {pair} reached the package; search record: {record}",
-        "không có nghiên cứu trực tiếp hay liên quan nào về {pair} đến được gói kết quả; "
-        "hồ sơ tìm kiếm: {record}",
-    ),
-    "know_search_capped": ("the search was capped", "lượt tìm kiếm bị giới hạn"),
-    "know_search_unscreened": (
-        "{n} records returned were never screened",
-        "{n} bản ghi tìm được chưa được sàng lọc",
-    ),
-    "know_search_sources": ("{n} sources answered", "{n} nguồn đã trả lời"),
-    "know_no_search_record": ("the cell holds no search record", "ô không có hồ sơ tìm kiếm"),
-    "know_no_syntheses": (
-        "the literature base holds no decision on pooling the effects of a cell",
-        "cơ sở tài liệu không có quyết định gộp hiệu ứng nào của một ô",
-    ),
-    "know_no_research_ideas": (
-        "the hypothesis set holds no idea for a next study",
-        "tập giả thuyết không có ý tưởng nào cho nghiên cứu tiếp theo",
-    ),
-    "know_cards_unread": (
-        "the evidence map names cards the run could not read ({ids}); the study count of their "
-        "cell includes them and its studies do not",
-        "bản đồ bằng chứng nêu các card mà lần chạy không đọc được ({ids}); số nghiên cứu của ô "
-        "đó có tính chúng còn danh sách nghiên cứu thì không",
-    ),
     "condition_stopped": (
         "the run stopped before it finished ({kind}): {reason}",
         "lần chạy dừng trước khi xong ({kind}): {reason}",
@@ -926,6 +870,19 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "f_premise_family": ("Model", "Mô hình"),
     "f_premise_margin": ("Smallest difference that matters", "Chênh lệch nhỏ nhất có ý nghĩa"),
     "f_premise_other": ("{kind} of {subject}", "{kind} của {subject}"),
+    "r_claim_accepted": (
+        "**The researcher accepted this claim.**",
+        "**Nhà nghiên cứu đã chấp nhận kết luận này.**",
+    ),
+    "r_claim_not_accepted": (
+        "**The researcher did not accept this claim; it stays open.**",
+        "**Nhà nghiên cứu chưa chấp nhận kết luận này; nó vẫn để ngỏ.**",
+    ),
+    "r_claim_words": (' In their words: "{words}"', ' Theo lời của họ: "{words}"'),
+    "f_rejected_line": (
+        '- You did not accept the claim and wrote: "{words}"',
+        '- Bạn chưa chấp nhận kết luận và viết: "{words}"',
+    ),
     "f_said_head": ("**What you said.**", "**Điều bạn đã nói.**"),
     "f_said_line": (
         '- After the results, in your own words: "{words}"',
@@ -1291,10 +1248,6 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "result): {risk}",
         "Một người đọc phần khám phá nêu rủi ro này ({severity}; là nhận định, không phải kết "
         "quả đã tính): {risk}",
-    ),
-    "choose_retry": (
-        "No valid number was typed: type the numbers from the list.",
-        "Chưa có số hợp lệ: hãy gõ các số trong danh sách.",
     ),
     "choose_why": (
         "Only you decide which finding is worth testing on rows no try has touched.",

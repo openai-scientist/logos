@@ -2,7 +2,13 @@
 
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_decisions import COLUMN_TIME, COLUMN_UNIT, TimeReading, in_force
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    COLUMN_UNIT,
+    RELATIVE_TIME,
+    TimeReading,
+    in_force,
+)
 from logos_engine.context import Answer
 from logos_engine.decisions import researcher_answer
 from logos_engine.testing.gate import answered
@@ -63,6 +69,34 @@ def test_one_timing_answer_carries_several_comparisons_into_the_snapshot(tmp_pat
     assert timeline.precedes("WorkExp", "RemoteWork")
     assert timeline.precedes("WorkExp", "JobSat")
     assert timeline.relative_time("JobSat", "RemoteWork") is None
+
+
+def test_a_chain_of_typed_orders_is_the_researchers_and_orders_the_two_ends(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other",
+        label="Other",
+        text="WorkExp: before\nJobSat: after",
+        by="researcher",
+        gate_id="ask_user-1",
+    )
+    assert call(
+        ctx,
+        ws,
+        "confirm_timing",
+        reference="RemoteWork",
+        columns=["WorkExp", "JobSat"],
+    )["ok"]
+    snapshot = build_snapshot(ws)
+    assert snapshot.timeline.precedes("WorkExp", "JobSat")
+    assert not snapshot.timeline.precedes("JobSat", "WorkExp")
+    told = {
+        (d.subject, d.value, d.by, d.status) for d in ledger.held(ws) if d.kind == RELATIVE_TIME
+    }
+    assert told == {
+        ("WorkExp@RemoteWork", "before", "researcher", "confirmed"),
+        ("JobSat@RemoteWork", "after", "researcher", "confirmed"),
+    }
 
 
 def _top(ws):

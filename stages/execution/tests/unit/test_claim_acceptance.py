@@ -86,6 +86,25 @@ def test_no_acceptance_is_made_without_the_researchers_approval_and_sentence(
     }
 
 
+def test_a_rejected_claim_is_published_apart_from_the_acceptances(opened):
+    ctx, ws = opened
+    ctx.reply, ctx.said = ("agent", "reject"), SENTENCE
+    accept(ctx, ws)
+    assert handoff.build_bundle(ws).claim_rejections == []  # control: no researcher said it
+    ctx.reply = ("researcher", "reject")
+    accept(ctx, ws, "H2")
+    bundle = handoff.build_bundle(ws)
+    (kept,) = bundle.claim_rejections
+    assert (kept.hypothesis_id, kept.teach_back, kept.by, kept.accepted) == (
+        "H2",
+        SENTENCE,
+        "user",
+        False,
+    )
+    assert bundle.claim_acceptances == []
+    assert len(assembly.open_claims(ws)) == 2
+
+
 def test_a_prior_look_declared_after_the_lock_limits_the_claim_and_keeps_the_plan(opened):
     from logos_analysis.verdict import weak_confirmation
     from logos_contract.handoff_decisions import PRIOR_LOOK, PRIOR_LOOK_SUBJECT

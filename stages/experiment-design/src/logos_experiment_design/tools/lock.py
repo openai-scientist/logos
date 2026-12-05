@@ -10,12 +10,15 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.context import AskOption, RunContext
 from logos_engine.harness import (
+    VISUALS_HELP,
     Actor,
     HarnessTool,
+    VisualChoice,
     Workspace,
     answer_ref,
     answer_text,
     current_workspace,
+    keep_visuals,
     load_views,
 )
 from logos_engine.harness import requests as asked
@@ -31,6 +34,7 @@ from logos_experiment_design.chosen import code_gate_lines, exploratory_findings
 from logos_experiment_design.earlier import carried_lines
 from logos_experiment_design.lock_words import say
 from logos_experiment_design.plan import assemble, current_diagnosis, label_reason, lock_for
+from logos_experiment_design.story import build_story
 from logos_experiment_design.tools import bank_design, described, folded, mediated, teach_back
 from logos_experiment_design.tools.aside import set_aside_words
 from logos_experiment_design.tools.common import first, refuse
@@ -122,6 +126,13 @@ class LockArgs(BaseModel):
         description="First round only: for each scope you want to word, one line of what it "
         "would try for this question. Code keeps a line that holds no number the question does "
         "not and words the others itself.",
+    )
+    visuals: list[VisualChoice] = Field(
+        default_factory=list,
+        max_length=12,
+        description=f"{VISUALS_HELP} Ids: adjustment_set, dag, power_curve, estimands, designs, "
+        "design_alternatives, covariate_grounds, programs, forks, challenges, twin.H1, "
+        "margins.H1; a second figure of a kind ends in .2.",
     )
 
 
@@ -822,6 +833,11 @@ def mediated_refusal(ctx: RunContext, ws: Workspace) -> str | None:
 
 
 def _lock(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
+    done = _lock_plan(ctx, args)
+    return {**done, **keep_visuals(current_workspace(), args.visuals, build_story)}
+
+
+def _lock_plan(ctx: RunContext, args: LockArgs) -> dict[str, Any]:
     ws = current_workspace()
     if reason := lock_refusal(ws):
         return refuse(reason)

@@ -12,6 +12,37 @@ from typing import Any
 
 import pandas as pd
 
+#: The shares of power at the SESOI where the band of a diagnosis changes. A band describes the
+#: power; it sets no claim.
+POWER_ADEQUATE, POWER_MARGINAL = 0.8, 0.6
+
+
+def power_band(power: float) -> dict[str, str]:
+    """The band of the power at the SESOI, with the rule that gives it."""
+    if power >= POWER_ADEQUATE:
+        band = "adequate"
+    else:
+        band = "marginal" if power >= POWER_MARGINAL else "low"
+    return {
+        "label": band,
+        "label_rule": f"adequate from {POWER_ADEQUATE:.2f}, marginal from {POWER_MARGINAL:.2f}, "
+        "low below",
+    }
+
+
+def calibration_band(rate: float, mcse: float, alpha: float) -> dict[str, str]:
+    """Whether the false-positive rate agrees with the level of the test within two Monte Carlo
+    errors, with the rule that says so."""
+    if rate - 2 * mcse > alpha:
+        band = "above_level"
+    else:
+        band = "below_level" if rate + 2 * mcse < alpha else "calibrated"
+    return {
+        "label": band,
+        "label_rule": f"calibrated when the level {alpha:g} lies within two Monte Carlo errors "
+        "of the false-positive rate, above_level or below_level otherwise",
+    }
+
 
 def spread_gap(frame: pd.DataFrame, answer: dict[str, Any], names: Sequence[str]) -> dict[str, Any]:
     """The largest relative gap between the standard deviation of a numeric column among

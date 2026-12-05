@@ -171,7 +171,8 @@ class Timeline(_Fact):
         return self.tiers.index(str(a.value)) < self.tiers.index(str(b.value))
 
     def relative_time(self, column: str, reference: str) -> Claim | None:
-        """The latest researcher reading, or a proposal, for this exact comparison."""
+        """The latest researcher reading for this exact comparison; else the order their answers
+        give through a chain of comparisons; else a proposal."""
         claims = []
         reverse = {"before": "after", "after": "before", "concurrent": "concurrent"}
         for inquiry in self.measurement_timing:
@@ -181,8 +182,56 @@ class Timeline(_Fact):
                 claim = inquiry.columns[reference]
                 claims.append(claim.model_copy(update={"value": reverse.get(str(claim.value))}))
         answered = [claim for claim in claims if claim.source == "researcher"]
-        known = answered or [claim for claim in claims if claim.status == "proposed"]
-        return known[-1] if known else None
+        if answered:
+            return answered[-1]
+        if chained := self._chained(column, reference):
+            return Claim(source="researcher", status="confirmed", value=chained)
+        proposed = [claim for claim in claims if claim.status == "proposed"]
+        return proposed[-1] if proposed else None
+
+    def placed_by_answer(self, column: str) -> bool:
+        """Whether a confirmed answer of the researcher orders ``column`` against another."""
+        return any(column in pair for pair in self._stated())
+
+    def _stated(self) -> dict[tuple[str, str], str]:
+        """The researcher's confirmed comparisons, ``(column, reference)`` to the word, the
+        latest answer on a pair replacing any earlier one."""
+        found: dict[tuple[str, str], str] = {}
+        for inquiry in self.measurement_timing:
+            for column, claim in inquiry.columns.items():
+                if claim.source != "researcher":
+                    continue
+                found.pop((column, inquiry.reference), None)
+                found.pop((inquiry.reference, column), None)
+                if claim.status == "confirmed" and claim.value is not None:
+                    found[column, inquiry.reference] = str(claim.value)
+        return found
+
+    def _chained(self, column: str, reference: str) -> str | None:
+        """``before``, ``concurrent`` or ``after`` when the stated comparisons give that order of
+        ``column`` against ``reference``; None when they do not, or contradict each other."""
+        links: dict[str, list[tuple[str, int]]] = {}
+        for (a, b), word in self._stated().items():
+            step = {"before": 1, "concurrent": 0, "after": -1}[word]
+            links.setdefault(a, []).append((b, step))
+            links.setdefault(b, []).append((a, -step))
+        # walk forward in time only (steps 0 and 1) so a chain never mixes two directions
+        found: set[str] = set()
+        for start, end, strict in ((column, reference, "before"), (reference, column, "after")):
+            seen = {(start, False)}
+            queue = [(start, False)]
+            while queue:
+                node, later = queue.pop()
+                if node == end:
+                    found.add(strict if later else "concurrent")
+                for other, step in links.get(node, []):
+                    state = (other, later or step == 1)
+                    if step >= 0 and state not in seen:
+                        seen.add(state)
+                        queue.append(state)
+        if len(found) != 1:
+            return None
+        return found.pop()
 
     def after_any(self, column: str, others: Iterable[str]) -> bool:
         """Whether a confirmed order puts ``column`` after one of ``others``."""

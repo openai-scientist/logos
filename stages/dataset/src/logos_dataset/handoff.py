@@ -20,10 +20,12 @@ from logos_contract.artifacts import (
     SurveyDesign,
 )
 from logos_contract.disclosure import disclose
+from logos_contract.erp import DATA_INTELLIGENCE, PROVENANCE, ErpSection
 from logos_contract.handoff import DatasetSnapshot, Fitness, ResearcherAnswer
 from logos_contract.handoff_dataset import MIXED_UNIT, SCALE_SHIFT
 from logos_contract.handoff_decisions import FITNESS, ORIGIN_PART, QUESTION_COLUMN, Decision
 from logos_engine import StepError, research_ledger
+from logos_engine.erp import data_intelligence_whole, ledger_of
 from logos_engine.harness import REVIEWERS_FAILED, Workspace, review_failure_lines
 from logos_engine.harness.stage_review import STAGE_REVIEW_POINTS
 from logos_engine.store import encode, sha256
@@ -174,6 +176,7 @@ def _run_split(ws: Workspace) -> Split | None:
         exploration_fraction=stored["fractions"].get("exploration", 0.0),
         n_exploration=published["parts"].get("exploration", 0),
         n_confirmation=published["parts"].get("confirmation", 0),
+        n_reserve=published["parts"].get("reserve", 0),
         mask_sha256=stored["mask_digest"],
     )
 
@@ -218,7 +221,9 @@ def _card(ws: Workspace) -> DataCard:
     gaps = [
         f"dictionary: {column}: no place on the timeline"
         for column, claim in placed.items()
-        if claim.status == "unknown" and rows[column].get("role") != "key"
+        if claim.status == "unknown"
+        and rows[column].get("role") != "key"
+        and not snapshot.timeline.placed_by_answer(column)
     ]
     if ws.get("split") and not _standing_split(ws):
         gaps.append(_STALE_SPLIT_GAP)
@@ -761,7 +766,35 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
     if failed := _audit_gaps(ws):
         snapshot["dataset_review"] = {"review_complete": False, "gaps": failed}
     snapshot["ledger"] = research_ledger.carry(ws, snapshot["limit_records"])
-    return DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
+    built = DatasetSnapshot.model_validate(_scrub(to_jsonable(snapshot), min_cell))
+    return built.model_copy(update={"erp_sections": _sections(built, ws.ctx.language)})
+
+
+def _sections(snapshot: DatasetSnapshot, language: str) -> list[ErpSection]:
+    """The sections of the result package this stage owns: what it understood of the data and
+    where the data came from. Both read only the snapshot as it is published."""
+    held = snapshot.model_dump(mode="json")
+    ledger_ref = ledger_of(snapshot.decisions)
+    return [
+        ErpSection.build(
+            DATA_INTELLIGENCE, data_intelligence_whole(snapshot, language), ledger_ref
+        ),
+        ErpSection.build(
+            PROVENANCE,
+            {
+                # where the bytes are held is a fact of the run, not of where the data came from
+                "sources": [
+                    {k: v for k, v in s.items() if k != "location"} for s in held["sources"]
+                ],
+                "origin": held.get("origin") or {},
+                "timeline": held.get("timeline"),
+                "split": held.get("split") or {},
+                "checks_run": held.get("ida_summary") or {},
+                "access": held.get("public_search"),
+            },
+            ledger_ref,
+        ),
+    ]
 
 
 # -- brief.json and brief.md ------------------------------------------------------------------

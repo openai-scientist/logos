@@ -589,6 +589,29 @@ def test_e2e_takes_the_advice_of_a_pi_consultation_that_waits_for_the_researcher
     assert {"stage": None, "kind": "charter", "rule": "endorse PI"} in record.answers
 
 
+def test_e2e_never_records_a_pi_accept_or_a_policy_unseal_as_the_researchers(
+    tmp_path: Path,
+) -> None:
+    fake = FakePlatform()
+    advice = {"status": "awaiting_researcher", "stage_key": None}
+    fake.consultations = [
+        {**advice, "id": "c1", "kind": "charter", "result": {"decision": {"action": "accept"}}},
+        {**advice, "id": "c2", "kind": "failure", "result": {"decision": {"action": "send_back"}}},
+    ]
+    run_flow(fake, tmp_path)
+    assert ("POST", "/projects/p1/runs/r1/pi/consultations/c1/endorse") not in fake.calls
+    assert ("POST", "/projects/p1/runs/r1/pi/consultations/c2/endorse") in fake.calls  # control
+
+    class Tagged:
+        def project_tags(self, project_id: str) -> list[str]:
+            return [e2e.EVAL_TAG]
+
+    gate = {"options": [{"option_id": e2e.UNSEAL_APPROVE}, {"option_id": "not_now"}]}
+    held = {"action": "answer", "option_id": "not_now"}
+    config = e2e.Config(unseal=e2e.UNSEAL_APPROVE, answerer=lambda g, s: (held, "channel"))
+    assert e2e.answer_unseal(Tagged(), "p1", gate, config)[0] == held  # type: ignore[arg-type]
+
+
 def test_e2e_an_api_error_carries_its_status_and_stable_code(tmp_path: Path) -> None:
     fake = FakePlatform(error_on=("POST", "/projects"))
     platform = signed_in(fake)

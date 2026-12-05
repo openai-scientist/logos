@@ -391,6 +391,17 @@ def _unmet(journal: Journal, review: StageReview) -> dict[str, str]:
     }
 
 
+def _named(note: str, unmet: Mapping[str, str]) -> list[str]:
+    """The unmet items the note names: by the item's key, or by the label its line opens with."""
+    found = []
+    for key, line in unmet.items():
+        names = (key, key.replace("_", " "), line.partition(" is not finished.")[0])
+        patterns = [rf"(?<!\w){re.escape(n)}(?!\w)" for n in names if n]
+        if any(re.search(p, note, re.IGNORECASE) for p in patterns):
+            found.append(key)
+    return found
+
+
 RECOMMENDED_MARK = " (recommended)"
 
 
@@ -639,7 +650,9 @@ async def ask_stage_review(
             break
         left_asked = False
         note = _note_of(answer)
-        for key in unmet:
+        # an accept leaves every item as a gap; a note answers only the items it names, and the
+        # others stay open for the next question
+        for key in unmet if note is None else _named(note, unmet):
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
         if note is None and requests.open_of(ws) and (last or forced):
             # an accept is never soft: no revision is left for what is still open, so each request

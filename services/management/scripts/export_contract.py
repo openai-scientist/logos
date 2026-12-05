@@ -304,7 +304,10 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "version": 1,
         "primary": True,
     }
+    section = {"key": "provenance", "stage": "dataset", "sha256": "a" * 64}
     samples = {
+        "ErpSection": section | {"content": {"sources": []}},
+        "ErpSectionRef": section,
         "Charter": charter,
         "Intent": research_case["intent"],
         "Problem": research_case["problem"],
