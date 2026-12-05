@@ -10,6 +10,7 @@ writer refuses (``DecisionRefused``) leaves the stronger record in force; the st
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Sequence
@@ -207,6 +208,21 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
 
 #: The file the researcher's records of this stage are published as.
 DECISIONS_FILE = "decisions.json"
+#: Publishes sent from a task of the run's loop, held until they end so none is dropped midway.
+_PUBLISHING: set[asyncio.Task[Any]] = set()
+
+
+def _published(run_id: str, held: Sequence[Any]) -> Any:
+    def done(task: asyncio.Task[Any]) -> None:
+        _PUBLISHING.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "the researcher's records of run %s could not be published (kinds: %s)",
+                run_id,
+                ", ".join(sorted({r.kind for r in held})),
+            )
+
+    return done
 
 
 def publish(ws: Workspace) -> None:
@@ -236,6 +252,16 @@ def publish(ws: Workspace) -> None:
         if r.kind == COLUMN_TIME and (groups := timing.exposure_groups(ws, r.subject))
     }
     body = {"decisions": [r.model_dump(mode="json") for r in held], "orders": orders}
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None:
+        # called on the run's loop (a guard of an async tool): send it from a task of that loop
+        task = loop.create_task(ws.ctx.upload(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body))
+        _PUBLISHING.add(task)
+        task.add_done_callback(_published(ws.ctx.run_id, held))
+        return
     try:
         ws.ctx.upload_blocking(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body)
     except Exception:

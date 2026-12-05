@@ -848,6 +848,14 @@ class RunContext:
         if self._loop is None:
             call.close()
             raise RuntimeError("upload is only available while a run is being driven")
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            # waiting here would hold the very loop the call needs: the run would hang for ever
+            call.close()
+            raise RuntimeError("a blocking call was made on the run's own event loop")
         return asyncio.run_coroutine_threadsafe(call, self._loop).result()
 
     def _require_uploader(self) -> Uploader:
