@@ -573,7 +573,7 @@ def harness_spec() -> HarnessSpec:
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
-        activity_types=[progress.PROGRESS, PUBLIC_SEARCH_EVENT, PUBLIC_IMPORT_EVENT],
+        activity_types=[progress.PROGRESS, progress.SCAN, PUBLIC_SEARCH_EVENT, PUBLIC_IMPORT_EVENT],
         settings_model=DatasetSettings,
         # a rule or a word that cuts or fills a value of the data is the researcher's to confirm
         researcher_decisions=frozenset({CONFIRM_RULE.name, ANSWER_WORD.name}),

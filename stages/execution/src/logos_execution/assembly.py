@@ -23,7 +23,7 @@ from logos_engine import RunContext, StepResult
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import explore, handoff, names, prelude, story, tree
+from logos_execution import explore, handoff, live_events, names, prelude, story, tree
 from logos_execution.report import result_package
 from logos_execution.tools.acceptance import open_hypotheses
 from logos_execution.workspace import mapping, put, sealed
@@ -141,7 +141,9 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
     limits += kept_blocking_points(of_workspace(ws))
     ctx.write(STATED_LIMITS_FILE, [x.model_dump(mode="json") for x in limits])
     name, _, build = PRIMARY
-    ctx.write(name, _body(build(ws)))
+    body = _body(build(ws))
+    ctx.write(name, body)
+    live_events.after_output(ws, name, body)
     for out_name, _, build in OUTPUTS:
         try:
             built = build(ws)
@@ -150,7 +152,9 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
             gaps.append(f"{out_name} was not made ({type(error).__name__}: {error})")
             continue
         if built is not None:
-            ctx.write(out_name, _body(built))
+            body = _body(built)
+            ctx.write(out_name, body)
+            live_events.after_output(ws, out_name, body)
     if not tree.explore_round(ws) or not mapping(ws, "finding_choice").get("chosen"):
         # the package is built last: it lists the files written before it and points at the trace.
         # An explore round whose researcher chose findings hands over none: the round that tests

@@ -61,6 +61,20 @@ KEPT_ACTIONS: frozenset[str] = frozenset(
 )
 
 
+#: Stage milestone actions that open a real researcher checkpoint gate in ``light`` mode
+#: (``owed=True``: ``milestones`` preset with the researcher present) unless the researcher
+#: explicitly overrides them in ``policy.overrides``. Autonomous runs (``owed=False``) keep the
+#: preset level so ``auto`` mode never blocks.
+MILESTONE_CHECKPOINTS: frozenset[str] = frozenset(
+    {
+        "dataset.map_question",
+        "hypothesis.accept_protocol",
+        "hypothesis.select_set",
+        "experiment_design.run_diagnosis",
+    }
+)
+
+
 def effective_level(
     action: ActionType,
     policy: PermissionPolicy,
@@ -70,9 +84,16 @@ def effective_level(
 ) -> Level:
     """The strictest of the stage preset's level (or the user's override), the caller's hint, the
     action's floor and the floor of its group. An override can lower a level only to a floor.
-    With ``owed``, a ``must_ask`` floor of an action outside ``S4_ACTIONS`` does not apply."""
+    With ``owed``, a ``must_ask`` floor of an action outside ``S4_ACTIONS`` does not apply, while
+    ``MILESTONE_CHECKPOINTS`` promote to ``must_ask`` unless explicitly overridden."""
     preset = policy.presets.get(stage_key, Preset.milestones)
-    base = policy.overrides.get(action.name) or PRESET_LEVELS[preset][action.group]
+    override = policy.overrides.get(action.name)
+    if override is not None:
+        base = override
+    elif owed and action.name in MILESTONE_CHECKPOINTS:
+        base = Level.must_ask
+    else:
+        base = PRESET_LEVELS[preset][action.group]
     candidates = [base, hint, *_floors(action, owed)]
     return max((level for level in candidates if level is not None), key=LEVEL_ORDER.__getitem__)
 
