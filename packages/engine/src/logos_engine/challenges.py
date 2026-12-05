@@ -17,7 +17,7 @@ with ``answer_challenge``:
 The state follows the record in force: a challenge on a record that is no longer in force is
 ``changed``, whether or not the agent said so (``decisions.follow_changes``). A limit is stored
 as ``kept`` with its words. The question that follows lists every challenge with its state
-(``challenge_lines``); one the budget left open shows as unanswered. Answering is an order of
+(``challenge_entries``); one the budget left open shows as unanswered. Answering is an order of
 steps, never a gate."""
 
 from __future__ import annotations
@@ -269,14 +269,16 @@ def _outcome(records: Sequence[Decision], record: Decision, raised: Any) -> str:
     return "The agent changed it."
 
 
-def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
+def challenge_entries(records: Sequence[Decision], stage: str) -> list[tuple[bool, str]]:
     """Each challenge the stage raised: what the record decides, the challenge, what became of
     it and the agent's words, for the question that commits the records. Plain words; the state
-    is said from the records, so a label never says the opposite of the answer."""
+    is said from the records, so a label never says the opposite of the answer. The first entry
+    is the opening line; each other entry says whether its challenge is settled (the agent
+    changed the record) or still stands (open, or kept as a limit or a rejection)."""
     found = [(r, c) for r in records for c in r.challenges if c.stage == stage]
     if not found:
         return []
-    lines = ["Points the review raised on the decisions, and what became of each:"]
+    lines = [(True, "Points the review raised on the decisions, and what became of each:")]
     for r, c in found:
         # A limit the agent holds is a kept challenge, and a kept challenge has no mark that
         # tells a limit from a rejection, so no kept line is cut.
@@ -285,5 +287,5 @@ def challenge_lines(records: Sequence[Decision], stage: str) -> list[str]:
         line = f"- On {_about(r)}: {issue} {_outcome(records, r, c)}"
         if c.answer and c.state != "open":
             line += f" {' '.join(c.answer.split()) if whole else _sentences(c.answer)}"
-        lines.append(line)
+        lines.append((c.state == "changed", line))
     return lines

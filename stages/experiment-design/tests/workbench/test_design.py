@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from logos_analysis.verdict import verdict_at_alpha
-from logos_contract.handoff_decisions import EXPOSURE_FORM
+from logos_contract.handoff_decisions import EXPOSURE_FORM, in_force
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
 
@@ -691,3 +691,49 @@ def test_a_covariate_the_hypothesis_states_starts_the_set_or_is_held_out_with_a_
     assert held[ends] == "it is the exposure or the outcome of this hypothesis"
     assert ends not in record["chosen"]
     assert any(ends in line for line in covariates.limitation_texts(ws, "H2"))
+
+
+def test_the_agent_orders_a_text_exposure_the_card_gives_no_order_for(tmp_path):
+    body = world.set_dict()
+    h2 = body["hypotheses"][1]
+    h2["exposure"] = ["OrgSize"]
+    h2["variables"] = [
+        "OrgSize",
+        *[v for v in h2["variables"] if v not in ("RemoteWork", "OrgSize")],
+    ]
+    h2["covariates"] = [v for v in h2["covariates"] if v != "OrgSize"]
+    snapshot = _snapshot(measures={"OrgSize": "ordinal"})
+    pick = {hid: "linear_regression" for hid in ("H1", "H2", "H3")}
+    ctx, ws, _ = _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick)
+    scale = ["Small", "Medium", "Large"]
+    refused = world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id="H2",
+        form="per_step",
+        order=["Small", "Large"],
+        reason="company size runs from small to large",
+    )
+    assert refused.get("ok") is not True, refused
+    done = world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id="H2",
+        form="per_step",
+        order=scale,
+        reason="company size runs from small to large",
+    )
+    assert done.get("ok"), done
+    transform = ws.get("programs")["H2"]["transforms"][-1]
+    assert transform["scores"] == {"Small": 1.0, "Medium": 2.0, "Large": 3.0}
+    with bound_workspace(ws):
+        plan = assemble(ws)
+    shown = next(h for h in plan.hypotheses if h["id"] == "H2")
+    assert shown["program"]["transforms"][-1]["scores"] == transform["scores"]
+    with bound_workspace(ws):
+        ledger.sync(ws, "H2")
+        record = in_force(ledger.records(ws), EXPOSURE_FORM, "H2")
+    assert "Small < Medium < Large" in record.reason
+    assert record.by == "agent"

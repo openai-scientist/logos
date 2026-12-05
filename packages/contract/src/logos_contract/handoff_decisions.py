@@ -88,6 +88,7 @@ __all__ = [
     "QUESTION_COLUMN",
     "QUESTION_KIND",
     "QUESTION_KINDS",
+    "RELATIVE_TIME",
     "RIVAL",
     "FORK",
     "RIVAL_JUDGEMENT",
@@ -127,6 +128,9 @@ COLUMN_MEASURE = "column_measure"
 COLUMN_ROLE = "column_role"
 #: When a column was fixed, as a tier of the timeline: before, concurrent, after or unknown.
 COLUMN_TIME = "column_time"
+#: When a column was recorded against one other column the researcher named: before, concurrent,
+#: after or unknown; the subject is ``<column>@<reference>``.
+RELATIVE_TIME = "relative_time"
 #: Which column covers one requirement of the question; the subject is ``<kind>:<requirement>``.
 QUESTION_COLUMN = "question_column"
 #: One part of the claim the researcher stated (``question``, ``exposure`` or ``outcome``, the
@@ -260,6 +264,7 @@ RESEARCHER_DECISIONS: dict[str, str] = {
     "next_step": "claim",
     "fitness": "claim",
     "column_time": "premise",
+    "relative_time": "premise",
     "covariate_role": "premise",
     "unmeasured_cause": "premise",
     "assignment": "premise",
@@ -281,6 +286,7 @@ RESEARCHER_OBJECTS: dict[str, str] = {
     "floor_choices": "plan",
     "finding_choice": "plan",
     "claim_acceptances": "claim",
+    "claim_rejections": "claim",
     "student_claim": "goal",
     "selected_set": "goal",
     "selected_gaps": "goal",

@@ -30,6 +30,8 @@ __all__ = [
     "ProjectRequest",
     "ProjectViews",
     "REQUEST_RAISED",
+    "REQUEST_SETTLED",
+    "RequestSettlement",
     "RivalView",
     "SettledPremise",
     "TriedCount",
@@ -86,6 +88,21 @@ class ProjectRequest(ContractModel):
     kind: RequestKind
     reasons: list[str] = Field(min_length=1)
     evidence_refs: list[str] = Field(default_factory=list)
+
+
+#: The last part of the activity event ``<engine_key>.request_settled`` a stage sends when it has
+#: dealt with a request raised to it, or declines it (``RequestSettlement``).
+REQUEST_SETTLED = "request_settled"
+
+
+class RequestSettlement(ContractModel):
+    """What the stage a request was raised to did with it: ``answered`` (it acted on the request or
+    answers it) or ``declined``, always with its reason. The Platform replaces the open request
+    with a record in that state; it schedules nothing from it."""
+
+    request_id: str
+    state: Literal["answered", "declined"]
+    reason: str = Field(min_length=12)
 
 
 class ProjectRecordView(ContractModel):

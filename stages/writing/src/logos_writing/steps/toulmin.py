@@ -459,9 +459,10 @@ def review_warrants(
         },
         summary=f"{len(open_)} warrants no source states, for you to decide",
     )
+    listed = "\n".join(f"- {c.claim_id}: {c.warrant}" for c in open_)
     answer = ctx.ask(
         f"{len(open_)} warrant{'s' if len(open_) != 1 else ''} no source states. Do you hold "
-        "them as the study's own assumptions?",
+        f"them as the study's own assumptions?\n{listed}",
         [
             AskOption(id="keep", label="Keep them marked as reconstructed"),
             AskOption(id="endorse", label="Endorse them as our assumptions"),
@@ -470,6 +471,8 @@ def review_warrants(
         "keep",
         "No source states these principles; readers must grant them for the reasons to count. "
         + "; ".join(f"{c.claim_id}: {c.warrant}" for c in open_),
+        # the researcher decides on these warrants, so every one of them is shown whole
+        preserve_prompt=True,
     )
     if answer.option_id == "endorse":
         return [

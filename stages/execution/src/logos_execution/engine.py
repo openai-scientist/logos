@@ -23,7 +23,7 @@ keeps the work and a rerun continues it.
 
 A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
 The Engineer analyses on the exploration rows (``analyze``, ``explore.py``, ``tree.py``) and ends
-with ``choose_findings``: it proposes 0 to 2 findings to confirm with its reasons, and the
+with ``choose_findings``: it proposes the findings to confirm, or none, with its reasons, and the
 researcher approves or changes the proposal.
 """
 
@@ -126,7 +126,11 @@ What you can do:
   mark that code fills. accept_claim proposes that the researcher accepts a final claim: they
   approve with one sentence of their own, and you never write it or accept for them.
 - ask_researcher puts a question of your own when a wrong guess would change the study.
-  project_brief, project_records and project_request reach the project's earlier work. note keeps
+  project_brief, project_records and project_request reach the project's earlier work; an
+  "open_question" entry of "research_ledger" whose subject starts with "project_request:" is a
+  request another stage raised to this one: act on it or decline it, and close it with
+  project_request_settle (its request_id is the entry id after "project_request:") and your reason.
+  note keeps
   what you must not lose in a long session.
 
 In an explore round identify the result that matters to the research question and investigate why
@@ -151,9 +155,9 @@ Justify the adjustment using timing, overlap and the explanations each variable 
 Held-out error measures prediction. A variable influenced by exposure or outcome may improve that
 score and still bias the estimate. When timing cannot be established, say which conclusions it
 limits and what observation would distinguish them. End with choose_findings once, opening with
-the most informative result and its supporting nodes, then your proposal of 0 to 2 findings and your
-reasons. Their reply takes precedence when they answer. In auto your choice is recorded as yours.
-The researcher decides whether to lock it. Before you choose, look at what the
+the most informative result and its supporting nodes, then the findings you propose to confirm,
+or none, and your reasons. Their reply takes precedence when they answer. In auto your choice is
+recorded as yours. The researcher decides whether to lock it. Before you choose, look at what the
 choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
 which records come from a source or the researcher and which are only proposed), such as when a
 column was recorded that moves the estimate, put that question with ask_researcher first and weigh

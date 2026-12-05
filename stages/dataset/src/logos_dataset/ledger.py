@@ -36,6 +36,7 @@ from logos_contract.handoff_decisions import (
     FITNESS,
     ORIGIN_PART,
     QUESTION_COLUMN,
+    RELATIVE_TIME,
     SENSITIVE,
     Decision,
     TimeReading,
@@ -123,6 +124,18 @@ def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
         reason=record.reason,
         evidence_refs=record.evidence_refs,
         time_reading=reading,
+    )
+
+
+def relative_time(ws: Workspace, column: str, reference: str, tier: str, answer: Any) -> None:
+    """Write the researcher's time of ``column`` against ``reference``, as ``answer`` gave it."""
+    _note(
+        ws,
+        kind=RELATIVE_TIME,
+        subject=f"{column}@{reference}",
+        value=tier,
+        by="researcher",
+        answer=answer,
     )
 
 

@@ -4,7 +4,7 @@ plan requirements of the snapshot."""
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from math import isfinite
 from typing import Any
 
@@ -63,6 +63,11 @@ def read_columns(program: dict[str, Any], known: Collection[str]) -> list[str]:
 #: a contrast of the two levels are the same comparison.
 ORDERED_MIN_LEVELS = 3
 
+#: The order of the levels of a text exposure that the data card gives no order for, set with
+#: set_comparison per step: ``{variable: {"labels": [{"label": ..., "value": ...}], "reason":
+#: "...", "by": ..., "refs": [...]}}``. The order the Dataset stage confirmed comes first.
+ORDERS = "order_choices"
+
 
 def ordered_numbers(ws: Workspace, name: str) -> bool:
     """Whether the released ordinal levels have enough numeric scores to estimate a trend."""
@@ -77,11 +82,15 @@ def ordered_numbers(ws: Workspace, name: str) -> bool:
 
 
 def ordered_scores(ws: Workspace, name: str) -> dict[str, float]:
-    """Scores from the standing Dataset coding, for a text exposure."""
+    """Scores for a text exposure: the standing Dataset coding, else the order the agent set
+    (``agent_order_scores``)."""
     row = variables_of(ws).get(name) or {}
     coding = row.get("order_coding") or {}
-    if row.get("type") != "string" or coding.get("status") not in ("confirmed", "assumed"):
+    if row.get("type") != "string":
         return {}
+    if coding.get("status") not in ("confirmed", "assumed"):
+        chosen = (ws.get(ORDERS) or {}).get(name) or {}
+        return {str(i["label"]): float(i["value"]) for i in chosen.get("labels") or []}
     return {
         str(item["label"]).strip(): float(item["value"])
         for item in coding.get("labels") or []
@@ -89,6 +98,21 @@ def ordered_scores(ws: Workspace, name: str) -> dict[str, float]:
         and isinstance(item.get("value"), (int, float))
         and isfinite(item["value"])
     }
+
+
+def agent_order_scores(ws: Workspace, name: str, order: Sequence[str]) -> dict[str, float] | str:
+    """Scores 1, 2, ... for ``order`` (lowest first) of a text exposure with no standing order;
+    the refusal when ``order`` is not every shown level of the column once, in three or more."""
+    row = variables_of(ws).get(name) or {}
+    if row.get("measure") != "ordinal" or row.get("type") != "string":
+        return f"{name} is not an ordered column of words"
+    shown = [str(x["label"]).strip() for x in (shown_levels(ws, name) or {}).get("levels") or []]
+    labels = [str(x).strip() for x in order]
+    if len(set(labels)) != len(labels) or len(labels) < ORDERED_MIN_LEVELS:
+        return f"order must name {ORDERED_MIN_LEVELS} or more different levels, lowest first"
+    if shown and set(labels) != set(shown):
+        return f"order must name every level of {name} once; its levels are {sorted(shown)}"
+    return {label: float(i) for i, label in enumerate(labels, start=1)}
 
 
 def _is_number(label: str) -> bool:

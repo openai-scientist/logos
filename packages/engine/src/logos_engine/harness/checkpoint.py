@@ -48,9 +48,27 @@ def worded(base: Checkpoint, **languages: Checkpoint) -> Checkpoint:
     return replace(base, said=dict(languages))
 
 
-def in_language(checkpoints: Mapping[str, Checkpoint], language: str) -> dict[str, Checkpoint]:
+class _InLanguage(Mapping[str, Checkpoint]):
+    """A view of ``checkpoints`` in one language. Each lookup goes through the source mapping, so
+    a frame the stage picks at read time (by the round of the run) is the one shown."""
+
+    def __init__(self, checkpoints: Mapping[str, Checkpoint], language: str) -> None:
+        self._checkpoints = checkpoints
+        self._language = language
+
+    def __getitem__(self, name: str) -> Checkpoint:
+        return self._checkpoints[name].in_language(self._language)
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        return iter(self._checkpoints)
+
+    def __len__(self) -> int:
+        return len(self._checkpoints)
+
+
+def in_language(checkpoints: Mapping[str, Checkpoint], language: str) -> Mapping[str, Checkpoint]:
     """Each action's frame as written for ``language``."""
-    return {name: found.in_language(language) for name, found in checkpoints.items()}
+    return _InLanguage(checkpoints, language)
 
 
 def done_by_labels(checkpoints: Mapping[str, Checkpoint], language: str) -> dict[str, str]:

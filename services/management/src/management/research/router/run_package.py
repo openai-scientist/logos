@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import zipfile
@@ -25,6 +26,7 @@ from management.research.case import run_posture
 from management.research.models import StageDecision
 from management.research.orchestrator import start_manuscript_run
 from management.research.package import (
+    erp,
     figure_files,
     manifest,
     package_readme,
@@ -33,26 +35,38 @@ from management.research.package import (
     report_md,
     table_files,
 )
+from management.research.package.common import EXPLORATORY_LABEL
 from management.research.package.finding import (
     asked_columns,
     findings_of,
     hypothesis_exposure,
     selects_under,
 )
+from management.research.package.stories import (
+    export_files,
+    figure_file,
+    present,
+    table_file,
+)
+from management.research.package.stories import report_html as story_html
 from management.research.package_build import (
     EXECUTION_STAGE,
     answered,
     build_package,
     ensure_labelled,
+    erp_run,
     newest_accepted,
     package_now,
     seal_is_open,
+    stage_stories,
     stated_limits,
 )
 from management.research.platform_settings import load_platform_settings
 from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.project_record import record_premise
+from management.research.schemas.erp import ErpFull, ErpOverview
 from management.research.schemas.runs import RUN_ERRORS
+from management.research.schemas.stories import RunStories, StageStoryView, StoryStepView
 from management.research.service import get_run
 from management.research.translation import translate
 
@@ -198,6 +212,340 @@ async def export_package(
         media_type="application/zip",
         headers={
             **attachment_headers(f"research-package-{built['package_hash'][:12]}.zip"),
+            "Content-Length": str(len(body)),
+        },
+    )
+
+
+async def _stories(
+    db: AsyncSession, store: FileStore, project_id: UUID, run_id: UUID, principal: Principal
+) -> dict[str, dict[str, Any]]:
+    """The story of each accepted stage of the run, laid out; a run needs no Execution for the
+    stories of its earlier stages."""
+    await require_project_access(db, principal, project_id)
+    run = await get_run(db, project_id, run_id)
+    await ensure_versions_allowed(
+        db, project_id, (run.dataset_version_id, run.validation_dataset_version_id)
+    )
+    label = EXPLORATORY_LABEL if run_posture(run) == "exploratory" else None
+    found = await stage_stories(db, store, run)
+    # drawing takes seconds: off the event loop, like every route below that draws
+    return await asyncio.to_thread(
+        lambda: {stage: present(stage, raw, label) for stage, raw in found.items()}
+    )
+
+
+async def _story(
+    db: AsyncSession,
+    store: FileStore,
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal,
+    stage: str,
+) -> dict[str, Any]:
+    views = await _stories(db, store, project_id, run_id, principal)
+    if stage not in views:
+        raise APIError(404, "NOT_FOUND", "No accepted story of this stage is there")
+    return views[stage]
+
+
+def _file(body: bytes, filename: str) -> Response:
+    media = {"svg": "image/svg+xml", "png": "image/png", "csv": "text/csv; charset=utf-8"}
+    return Response(
+        body,
+        media_type=media[filename.rpartition(".")[2]],
+        headers=attachment_headers(filename),
+    )
+
+
+@router.get(
+    "/stories",
+    response_model=ApiResponse[RunStories],
+    summary="The steps each accepted stage of a run has a story of",
+    description="Built on request from the accepted artifacts of the run; a stage not yet "
+    "accepted is not listed.",
+    responses=NOT_FOUND,
+)
+async def get_stories(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[RunStories]:
+    views = await _stories(db, store, project_id, run_id, principal)
+    stages = [
+        {
+            **view,
+            "steps": [
+                {
+                    "key": step["key"],
+                    "title": step["title"],
+                    **{
+                        name: len(step[name])
+                        for name in ("figures", "tables", "code", "limitations", "decisions")
+                    },
+                }
+                for step in view["steps"]
+            ],
+        }
+        for view in views.values()
+    ]
+    return ok(RunStories.model_validate({"stages": stages}))
+
+
+@router.get(
+    "/stories/{stage}",
+    response_model=ApiResponse[StageStoryView],
+    summary="The report of one stage as structured data",
+    description="Every step with its figures (and the rows each is drawn from), tables, code, "
+    "limits and decisions. A figure with no drawing says why. 404 when no accepted run of the "
+    "stage published a story.",
+    responses=NOT_FOUND,
+)
+async def get_stage_story(
+    project_id: UUID,
+    run_id: UUID,
+    stage: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[StageStoryView]:
+    view = await _story(db, store, project_id, run_id, principal, stage)
+    return ok(StageStoryView.model_validate(view))
+
+
+@router.get(
+    "/stories/{stage}/steps/{step}",
+    response_model=ApiResponse[StoryStepView],
+    summary="The story of one step of a stage",
+    responses=NOT_FOUND,
+)
+async def get_step_story(
+    project_id: UUID,
+    run_id: UUID,
+    stage: str,
+    step: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[StoryStepView]:
+    view = await _story(db, store, project_id, run_id, principal, stage)
+    found = next((s for s in view["steps"] if s["key"] == step), None)
+    if found is None:
+        raise APIError(404, "NOT_FOUND", "The story of this stage has no such step")
+    return ok(StoryStepView.model_validate(found))
+
+
+@router.get(
+    "/stories/{stage}/figures/{filename}",
+    summary="One figure of a stage's story as SVG, PNG or the CSV of its rows",
+    response_class=Response,
+    responses={
+        200: {"content": {"image/svg+xml": {}, "image/png": {}, "text/csv": {}}},
+        **NOT_FOUND,
+    },
+)
+async def get_story_figure(
+    project_id: UUID,
+    run_id: UUID,
+    stage: str,
+    filename: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> Response:
+    view = await _story(db, store, project_id, run_id, principal, stage)
+    body = await asyncio.to_thread(figure_file, view, filename)
+    if body is None:
+        raise APIError(404, "NOT_FOUND", "The story of this stage has no such figure file")
+    return _file(body, filename)
+
+
+@router.get(
+    "/stories/{stage}/tables/{filename}",
+    summary="One table of a stage's story as CSV",
+    response_class=Response,
+    responses={200: {"content": {"text/csv": {}}}, **NOT_FOUND},
+)
+async def get_story_table(
+    project_id: UUID,
+    run_id: UUID,
+    stage: str,
+    filename: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> Response:
+    view = await _story(db, store, project_id, run_id, principal, stage)
+    body = table_file(view, filename)
+    if body is None:
+        raise APIError(404, "NOT_FOUND", "The story of this stage has no such table")
+    return _file(body, filename)
+
+
+@router.get(
+    "/stories/{stage}/report",
+    summary="The report of one stage as one HTML page with its figures inline",
+    response_class=Response,
+    responses={200: {"content": {"text/html": {}}}, **NOT_FOUND},
+)
+async def get_story_report(
+    project_id: UUID,
+    run_id: UUID,
+    stage: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> Response:
+    view = await _story(db, store, project_id, run_id, principal, stage)
+    page = await asyncio.to_thread(story_html, view)
+    return Response(page, media_type="text/html; charset=utf-8")
+
+
+@router.get(
+    "/stories/{stage}/export",
+    summary="Download the report of one stage as a zip",
+    description="The report page, each figure as SVG and PNG with the CSV of its rows, each "
+    "table as CSV and the code files. No dataset file.",
+    response_class=Response,
+    responses={200: {"content": {"application/zip": {}}}, **NOT_FOUND},
+)
+async def export_story(
+    project_id: UUID,
+    run_id: UUID,
+    stage: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> Response:
+    view = await _story(db, store, project_id, run_id, principal, stage)
+    spool = io.BytesIO()
+    with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, body in (await asyncio.to_thread(export_files, view)).items():
+            archive.writestr(path, body)
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="research_run",
+        resource_id=run_id,
+        project_id=project_id,
+        details={"what": "stage_story", "stage": view["stage"]},
+    )
+    body = spool.getvalue()
+    return Response(
+        body,
+        media_type="application/zip",
+        headers={
+            **attachment_headers(f"{view['stage']}-report.zip"),
+            "Content-Length": str(len(body)),
+        },
+    )
+
+
+async def _erp(
+    db: AsyncSession, store: FileStore, project_id: UUID, run_id: UUID, principal: Principal
+) -> erp.Run:
+    await require_project_access(db, principal, project_id)
+    run = await get_run(db, project_id, run_id)
+    await ensure_versions_allowed(
+        db, project_id, (run.dataset_version_id, run.validation_dataset_version_id)
+    )
+    return await erp_run(db, store, run)
+
+
+@router.get(
+    "/erp",
+    response_model=ApiResponse[ErpOverview],
+    summary="The research overview of a run's experiment result package",
+    description="What opens first: the answer to each hypothesis with execution status, verdict "
+    "and claim on separate lines, the key figures, the estimates, the limits that change a claim "
+    "and the next work. Built over what the stages have handed over so far: every section that is "
+    "missing, stale or under reassessment is named with its reason. 404 before any handoff.",
+    responses=NOT_FOUND,
+)
+async def get_erp(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[ErpOverview]:
+    found = await _erp(db, store, project_id, run_id, principal)
+    return ok(ErpOverview.model_validate(await asyncio.to_thread(erp.overview, found)))
+
+
+@router.get(
+    "/erp/full",
+    response_model=ApiResponse[ErpFull],
+    summary="The full research package of a run as structured data",
+    responses=NOT_FOUND,
+)
+async def get_erp_full(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> ApiResponse[ErpFull]:
+    found = await _erp(db, store, project_id, run_id, principal)
+    return ok(ErpFull.model_validate(await asyncio.to_thread(erp.full, found)))
+
+
+@router.get(
+    "/erp/report",
+    summary="The experiment result package as one HTML page with its figures inline",
+    response_class=Response,
+    responses={200: {"content": {"text/html": {}}}, **NOT_FOUND},
+)
+async def get_erp_report(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> Response:
+    found = await _erp(db, store, project_id, run_id, principal)
+    page = await asyncio.to_thread(lambda: erp.report_html(erp.overview(found), erp.full(found)))
+    return Response(page, media_type="text/html; charset=utf-8")
+
+
+@router.get(
+    "/erp/export",
+    summary="Download the experiment result package as a zip",
+    description="The report page, both levels as data, each figure as SVG, PNG, CSV and its "
+    "Vega-Lite specification, the tables and the three kinds of reproducibility. No dataset file.",
+    response_class=Response,
+    responses={200: {"content": {"application/zip": {}}}, **NOT_FOUND},
+)
+async def export_erp(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> Response:
+    found = await _erp(db, store, project_id, run_id, principal)
+    spool = io.BytesIO()
+    with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, body in (await asyncio.to_thread(erp.export_files, found)).items():
+            archive.writestr(path, body)
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="research_run",
+        resource_id=run_id,
+        project_id=project_id,
+        details={"what": "experiment_result_package"},
+    )
+    body = spool.getvalue()
+    return Response(
+        body,
+        media_type="application/zip",
+        headers={
+            **attachment_headers("experiment-result-package.zip"),
             "Content-Length": str(len(body)),
         },
     )

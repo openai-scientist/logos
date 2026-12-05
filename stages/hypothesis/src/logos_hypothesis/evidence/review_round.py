@@ -14,7 +14,7 @@ from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, cur
 from logos_engine.harness.clock import remaining_repair_reason
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence import brief
+from logos_hypothesis.evidence import brief, prescreen
 from logos_hypothesis.evidence.appraisal import (
     AppraiseArgs,
     _appraise,
@@ -291,7 +291,7 @@ def _review_round(
     literature: Callable[[RunContext], LiteraturePort],
     stopping: Callable[[Workspace], CheckResult],
 ) -> Callable[[RunContext, ReviewRoundArgs], Any]:
-    search = _run_search(literature)
+    search = _run_search(literature, early=prescreen.start)
 
     async def run(ctx: RunContext, args: ReviewRoundArgs) -> dict[str, Any]:
         ws = current_workspace()

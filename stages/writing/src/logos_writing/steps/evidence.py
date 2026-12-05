@@ -243,14 +243,17 @@ def run(ctx: RunContext) -> StepResult:
         + "\n"
     )
 
+    shown = "\n".join(f"- {s} {t[:1].upper() + t[1:]}" for s, t in summary)
     answer = ctx.ask(
-        "Start writing from this record?",
+        f"Start writing from this record?\n{shown}" if shown else "Start writing from this record?",
         [
             AskOption(id="go", label="Start from this record, and nothing else"),
             AskOption(id="hold", label="Hold until the record is completed"),
         ],
         "go",
         "; ".join(t for _, t in summary[:4]),
+        # the researcher starts the paper from what they read: the readiness lines stay whole
+        preserve_prompt=True,
     )
     if answer.option_id == "hold":
         raise StepError(

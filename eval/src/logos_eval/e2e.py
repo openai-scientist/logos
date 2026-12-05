@@ -246,7 +246,9 @@ class Platform:
 
     def set_models(self, env: RunEnv) -> None:
         for role, model in (("stage", env.stage), ("review", env.review)):
-            self.call("PUT", f"/admin/models/{role}", json={**model.as_request(), "extra": {}})
+            self.call(
+                "PUT", f"/admin/models/{role}", json={**model.as_request(), "extra": model.extra()}
+            )
         for name, value in env.integrations.items():
             self.call("PUT", f"/admin/integrations/{name}", json={"value": value})
 
@@ -518,10 +520,14 @@ def answer_unseal(
     """The simulated researcher's answer to the unseal gate and the rule, or ``None`` and why the
     gate stays open. It answers only when the Platform, asked now, reports the eval tag on the
     project, and only through the researcher's own gate route, so the engine reads the answer as
-    the researcher's. Never an automatic approval: the answer is the task's scripted policy."""
+    the researcher's. A run with a researcher's channel (``config.answerer``) puts the gate to
+    that channel and never answers it from the policy; without one the answer is the task's
+    scripted policy."""
     tags = platform.project_tags(project_id)
     if EVAL_TAG not in tags:
         return None, f"unseal left open: project {project_id} lacks the {EVAL_TAG} tag ({tags})"
+    if config.answerer is not None:
+        return config.answerer(gate, "execution")
     if config.unseal is None:
         return None, "unseal left open: the task's researcher policy has no answer for it"
     if config.unseal not in {o["option_id"] for o in gate.get("options") or []}:
@@ -812,6 +818,11 @@ def drive(
             if row["status"] == AWAITING_RESEARCHER and row["id"] not in endorsed:
                 endorsed.add(row["id"])
                 takes, rule = endorses(row, record.answers)
+                advised = ((row.get("result") or {}).get("decision") or {}).get("action")
+                if takes and advised == "accept":
+                    # endorsing stores the PI's accept as the researcher's own decision; the
+                    # scripted researcher accepts the stage on its own route instead
+                    takes, rule = False, "PI accept not endorsed: the researcher decides the stage"
                 if not takes:
                     # the researcher reads the advice and goes on: no wait for this stage
                     declined.add(row.get("stage_key"))

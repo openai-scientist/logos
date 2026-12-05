@@ -259,8 +259,27 @@ class Workspace:
         return None if found is None else (found[0], set(found[1]))
 
     async def review_status(self, stage_key: str | None) -> str | None:
-        """One line on what the latest review blocks, for the briefing; None without a review
-        or when an artifact cannot be read (the agent can still read them itself)."""
+        """What the latest review blocks, for the briefing; None without a review or when an
+        artifact cannot be read (the agent can still read them itself). A review that did not run
+        to its end says so first: no finding then is not a clean stage."""
+        blocks = await self._review_blocks(stage_key)
+        doc = await self._latest_review_or_none(stage_key)
+        why = doc.get("incomplete") if isinstance(doc, dict) else None
+        if not why:
+            return blocks
+        line = (
+            f"Latest independent review: NOT DONE ({why}). Findings below are only those it "
+            "reached; no finding is not evidence that the stage is clean."
+        )
+        return f"{line}\n{blocks}" if blocks else line
+
+    async def _latest_review_or_none(self, stage_key: str | None):
+        try:
+            return await self._latest_review(stage_key)
+        except ArtifactError:
+            return None
+
+    async def _review_blocks(self, stage_key: str | None) -> str | None:
         try:
             blocked = await self.blocked(stage_key)
             if blocked is None:

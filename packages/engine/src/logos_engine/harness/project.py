@@ -8,16 +8,18 @@ snapshot than this run's (the Platform decided that when it wrote the file)."""
 
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.artifacts import (
     ANSWER_KEPT,
     PROJECT_VIEWS,
     REQUEST_RAISED,
+    REQUEST_SETTLED,
     EarlierAnswer,
     KeptAnswer,
     ProjectRequest,
     ProjectViews,
+    RequestSettlement,
     SettledPremise,
 )
 from logos_contract.artifacts.project import RequestKind, RequestTarget
@@ -29,7 +31,12 @@ from ..answering import OptionSets
 from ..context import Answer, RunContext
 from ..narrate import narrate
 
-PROJECT_TOOL_NAMES = ("project_brief", "project_records", "project_request")
+PROJECT_TOOL_NAMES = (
+    "project_brief",
+    "project_records",
+    "project_request",
+    "project_request_settle",
+)
 _SHORT = 8
 #: How the Platform ends a question it cut to keep it short.
 _CUT = "..."
@@ -192,9 +199,54 @@ class RequestArgs(BaseModel):
     )
 
 
+#: What a request of each kind needs before anything happens: the Platform only records it, and no
+#: stage reruns because of it. The tool says so, so no agent tells the researcher it will happen.
+_WHO_ACTS = {
+    "revisit": "the researcher sends the run back to that stage",
+    "reopen": "the researcher reopens that stage",
+    "change_design": "the stage it is addressed to reads it when it next starts",
+    "question": "the researcher answers it",
+}
+
+
 def _request(ctx: RunContext, args: RequestArgs) -> dict[str, Any]:
     raise_request(ctx, ProjectRequest(**args.model_dump()))
-    return {"recorded": True, "note": "the request is recorded; nothing runs because of it yet"}
+    acts = _WHO_ACTS.get(args.kind, "the stage or researcher it is addressed to reads it")
+    return {
+        "recorded": True,
+        "runs_by_itself": False,
+        "note": f"request recorded; nothing runs it until {acts}. Do not tell the researcher "
+        "it will be done.",
+    }
+
+
+class SettleArgs(BaseModel):
+    request_id: str = Field(description="The record_id of an open request addressed to this stage.")
+    state: Literal["answered", "declined"] = Field(
+        description="answered: you acted on it or it is answered; declined: you will not act."
+    )
+    reason: str = Field(min_length=12, description="Why, in words the researcher can read.")
+
+
+def _settle(ctx: RunContext, args: SettleArgs) -> dict[str, Any]:
+    views = current_views(ctx)
+    open_ids = {r.record_id for r in (views.requests if views is not None else [])}
+    if args.request_id not in open_ids:
+        return {"recorded": False, "note": "no open request of that id is addressed to this stage"}
+    settlement = RequestSettlement(**args.model_dump())
+    ctx.emit(
+        f"{ctx.engine_key}.{REQUEST_SETTLED}",
+        settlement.model_dump(mode="json"),
+        narrate(
+            ctx,
+            "request_settled",
+            f"Request {args.request_id} {args.state}: {args.reason}",
+            request=args.request_id,
+            state=args.state,
+        ),
+        check=False,
+    )
+    return {"recorded": True, "state": args.state}
 
 
 def _brief(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
@@ -272,6 +324,16 @@ def project_tools() -> list[Tool[Any]]:
             "shown to the target; it does not start anything.",
             RequestArgs,
             _request,
+            memo=False,
+        ),
+        Tool(
+            "project_request_settle",
+            "Close an open request another stage raised to this one (see the open_question "
+            "entries 'project_request:' of research_ledger, or project_brief): answered when you "
+            "acted on it, declined when you will not, each with your reason. Never leave a "
+            "request you read without one of the two.",
+            SettleArgs,
+            _settle,
             memo=False,
         ),
     ]

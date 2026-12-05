@@ -419,6 +419,7 @@ def build_bundle(
     post_hoc: Sequence[Mapping[str, Any]] = (),
     screen: Mapping[str, Any] | None = None,
     claim_acceptances: Sequence[Mapping[str, Any]] = (),
+    claim_rejections: Sequence[Mapping[str, Any]] = (),
 ) -> EvidenceBundle:
     """Fill every field of the bundle.
 
@@ -479,4 +480,5 @@ def build_bundle(
         envelope_log=[dict(entry) for entry in envelope_log],
         next_step=next_step,
         claim_acceptances=[ClaimAcceptance(**a) for a in claim_acceptances],
+        claim_rejections=[ClaimAcceptance(**a) for a in claim_rejections],
     )

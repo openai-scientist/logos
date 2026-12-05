@@ -149,6 +149,9 @@ answer would mean for the question (set_fork: predicts).
 When you start this stage again, entries of "research_ledger" that carry an iteration are your own
 forks and rival judgements from the earlier try, with your reason and what sent it back. Nothing
 applies them: make one again to keep it, change it, or leave it out; the plan lists which.
+An "open_question" entry whose subject starts with "project_request:" is a request another stage
+raised to this one, with its reasons: act on it or decline it, and close it with
+project_request_settle (its request_id is the entry id after "project_request:") and your reason.
 Tell the researcher what the design can show and what it cannot: who it speaks for, what it
 adjusts for and what stays unadjusted, what the first answer suggests and why it is only a hint.
 When the researcher is ready, call lock_plan with two or three plain sentences that read the

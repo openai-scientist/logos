@@ -13,7 +13,7 @@ from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
 from logos_engine import RunContext, StepError, research_ledger
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, load_views
 from pydantic import ValidationError
 
 from logos_experiment_design import families, ledger, names
@@ -25,7 +25,6 @@ from logos_experiment_design.workspace import (
     CONFIRM,
     EXPLORE,
     LIMIT_FIELDS,
-    MAX_CHOSEN,
     ROUND,
     chosen_findings,
     findings_of,
@@ -149,9 +148,9 @@ def _round(
     ctx: RunContext, ws: Workspace, hypotheses: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Fix the round of the stage and, in the second round, keep only the hypotheses of the
-    findings the researcher chose (at most two). With no chosen finding this is the first
-    experiment brief: the plan reads the exploration rows only and nothing is confirmed."""
-    chosen = chosen_findings(ctx.request)[:MAX_CHOSEN]
+    findings the researcher chose. With no chosen finding this is the first experiment brief:
+    the plan reads the exploration rows only and nothing is confirmed."""
+    chosen = chosen_findings(ctx.request)
     ids = {str(c.get("hypothesis_id")) for c in chosen}
     kept = [h for h in hypotheses if h["id"] in ids]
     if chosen and not kept:
@@ -233,6 +232,10 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
                 "id": hypothesis_set.id,
                 "version": hypothesis_set.version,
                 "hash": content_hash(hypothesis_set),
+                "sections": [
+                    s.model_dump(mode="json", exclude={"content"})
+                    for s in hypothesis_set.erp_sections
+                ],
             },
         },
         Actor.code,
@@ -240,7 +243,12 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
-    research_ledger.seed(ws, hypothesis_set.ledger, ledger.earlier_entries(ctx))
+    research_ledger.seed(
+        ws,
+        hypothesis_set.ledger,
+        ledger.earlier_entries(ctx),
+        research_ledger.asked_of(load_views(ctx), "experiment_design"),
+    )
     if hypothesis_set.evidence_cards:
         put(ws, "evidence_cards", hypothesis_set.evidence_cards, Actor.code)
     put(ws, "hypotheses", hypotheses, Actor.code)

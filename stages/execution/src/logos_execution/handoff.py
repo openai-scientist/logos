@@ -329,6 +329,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         candidates=found,
         post_hoc=post_hoc,
         claim_acceptances=listing(ws, "claim_acceptances"),
+        claim_rejections=listing(ws, "claim_rejections"),
     )
     if (written := ws.get("interpretation")) is not None:
         # the reading the result package carries, checked against the same shape

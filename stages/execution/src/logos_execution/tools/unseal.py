@@ -8,7 +8,7 @@ from logos_contract.actions import CATALOGUE
 from logos_contract.envelope import UnsealRequest
 from logos_engine import AskOption, EnvelopeRefused, Tool, observe
 from logos_engine.context import RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel
@@ -17,11 +17,13 @@ from logos_execution import judging, programs, search
 from logos_execution.names import ENGINE_KEY
 from logos_execution.report_words import say
 from logos_execution.tools.common import refuse
-from logos_execution.workspace import lock_of, mapping, plan_of, sealed
+from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
 _SHOWN = 3  # problems named in one reason
 UNSEALED = f"{ENGINE_KEY}.unsealed"
+#: The workspace object that holds what the researcher typed when they did not open the results.
+UNSEAL_DECLINED = "unseal_declined"
 add_sentences(
     {
         "en": {
@@ -134,9 +136,12 @@ def _researcher_approval(
             "stay sealed and the run ends with the unseal open, so do not call it again"
         )
     if answer.option_id != APPROVE or not answer.gate_id:
+        words = " ".join(answer.text.split())
+        put(ws, UNSEAL_DECLINED, words, Actor.user, answer=answer)
+        said = f' They said: "{words}".' if words else ""
         return "", (
             "the researcher did not open the results now; they stay sealed, so do not call "
-            "request_unseal again and finish with the unseal open"
+            f"request_unseal again and finish with the unseal open.{said}"
         )
     return answer.gate_id, ""
 

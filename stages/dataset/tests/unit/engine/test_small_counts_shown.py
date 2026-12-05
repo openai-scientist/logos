@@ -19,6 +19,8 @@ from logos_dataset.workspace import (
     NOT_SPLIT,
     STATISTICS,
     ZERO_COUNTS,
+    ZEROS_NOT_KNOWN,
+    ZEROS_RAISED,
     put,
     put_anomalies,
     question_columns,
@@ -317,7 +319,13 @@ def test_zeros_nobody_read_are_a_limit_and_a_named_zero_removes_it(tmp_path, ope
     )
     assert column not in zeros_unassessed(ws)  # it was put to the researcher: raised, not unread
     assert column in zeros_raised(ws)  # and it stays a limit until they answer
-    assert any(f"{column}: whether the 0s" in x for x in stated_limits(ws))
+    assert ZEROS_RAISED.format(column=column) in stated_limits(ws)
+    # "not known" is an answer of the researcher, not a missing one, and the limit says so
+    put(ws, "confirmations", {**held, "asked": [f"suspect_code:{column}:0"],
+                              "not_known": [f"suspect_code:{column}:0"]}, Actor.code)  # fmt: skip
+    limits = stated_limits(ws)
+    assert ZEROS_NOT_KNOWN.format(column=column) in limits
+    assert ZEROS_RAISED.format(column=column) not in limits
     answer = {"kind": "suspect_code", "column": column, "answer": {"values": {"0": "keep"}}}
     put(ws, "confirmations", {**held, "answers": [answer], "asked": []}, Actor.code)
     assert column not in zeros_unassessed(ws)  # positive control: a stored answer is a reading

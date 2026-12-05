@@ -32,6 +32,15 @@ from logos_contract.artifacts import (
     check_result_package,
 )
 from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
+from logos_contract.erp import (
+    DATA_INTELLIGENCE,
+    DESIGN,
+    PROTOCOL,
+    SCIENTIFIC_FOUNDATION,
+    ErpSection,
+    execution_contents,
+    section_key,
+)
 from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
@@ -41,6 +50,12 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_engine.ask_text import show_marks
+from logos_engine.erp import (
+    data_intelligence,
+    data_intelligence_for,
+    scientific_foundation,
+    scientific_foundation_for,
+)
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
@@ -49,7 +64,7 @@ from logos_execution.data.lockcheck import program_hash
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.names import HYPOTHESIS_SET, LITERATURE
 from logos_execution.programs import MAIN, slots
-from logos_execution.report.artifact_records import artifact_records
+from logos_execution.report.artifact_records import PLAN_FILE, artifact_records, plan_document
 from logos_execution.report.assessment import (
     computed_once,
     second_path_differs,
@@ -79,7 +94,6 @@ from logos_execution.report.judge import (
     SCALES_DISAGREE,
     fork_purposes,
 )
-from logos_execution.report.knowledge import data_intelligence, scientific_foundation
 from logos_execution.report.paper_facts import (
     comparison_rows,
     data_status,
@@ -629,22 +643,18 @@ def _merge_rule(plan: AnalysisPlan, cards: Mapping[str, DataCard] | None) -> dic
 
 
 def _known_at(snapshot: DatasetSnapshot, columns: Sequence[str], lang: str = "en") -> str | None:
-    """When the columns became known, from the timeline's confirmed tiers: the tier when they
-    share one, else the tiers in order from the earliest to the latest. None when the timeline
-    leaves one column unconfirmed (a model's reading is not a record)."""
-    timeline = snapshot.timeline
-    if timeline is None or not columns:
+    """When the columns became known, from the confirmed record: the tier when they share one,
+    else the tiers in order from the earliest to the latest, and the order the researcher gave a
+    column against another. None when one column has no confirmed time (a model's reading is not
+    a record)."""
+    if snapshot.timeline is None or not columns:
         return None
-    tiers: set[str] = set()
-    for column in columns:
-        claim = timeline.columns.get(column)
-        if claim is None or claim.status != "confirmed" or claim.value is None:
-            return None
-        tiers.add(str(claim.value))
-    ordered = [t for t in timeline.tiers if t in tiers]
-    if len(ordered) == 1:
-        return ordered[0]
-    return say("known_range", lang, first=ordered[0], last=ordered[-1])
+    found = timing_item(
+        {"group_id": "", "column_names": list(columns)},
+        snapshot.timeline.model_dump(mode="json"),
+        say("known_range", lang, first="{first}", last="{last}"),
+    )
+    return str(found["value"]) if found["state"] == "confirmed" else None
 
 
 def _input_groups(
@@ -899,6 +909,7 @@ def _specification(
     requests: Sequence[Mapping[str, Any]] = (),
     results: Mapping[str, Mapping[str, Any]] | None = None,
     receipts: Mapping[str, Any] | None = None,
+    document: str | None = None,
 ) -> dict[str, Any]:
     lang = missing.language
     results, receipts = results or {}, receipts or {}
@@ -1093,7 +1104,8 @@ def _specification(
             )
         )
     rules.append(say("rule_verdict_by_code", lang))
-    missing.note("missing_plan_as_written", "protocol.specification", "missing_plan_action")
+    if document is None:
+        missing.note("missing_plan_as_written", "protocol.specification", "missing_plan_action")
     outcome = _outcome_definition(snapshot, lead, lang)
     if outcome is None:
         missing.note(
@@ -1106,7 +1118,7 @@ def _specification(
         "ees_id": plan.id,
         "version": plan.version,
         "sha256": sha256,
-        "document_artifact_id": None,
+        "document_artifact_id": document,
         "title": question,
         "question": question,
         "objective": lead["statement"],
@@ -1676,6 +1688,40 @@ def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str
     return found
 
 
+def _composed(
+    snapshot: DatasetSnapshot,
+    plan: AnalysisPlan,
+    lock: Lock | None,
+    hypothesis_set: Mapping[str, Any] | None,
+    literature: Mapping[str, Any] | None,
+    lang: str,
+) -> dict[str, Any]:
+    """What the earlier stages own in the package: their published sections narrowed to the plan,
+    with the version of each. An object saved before a stage published its section is read by the
+    same builder."""
+    held = [
+        *snapshot.erp_sections,
+        *(ErpSection.model_validate(s) for s in (hypothesis_set or {}).get("erp_sections") or []),
+        *(lock.erp_sections if lock else []),
+    ]
+    published = {s.key: s for s in held}
+    data = published.get(DATA_INTELLIGENCE)
+    found = published.get(SCIENTIFIC_FOUNDATION)
+    return {
+        "data_intelligence": data_intelligence_for(data.content, plan)
+        if data
+        else data_intelligence(snapshot, plan, lang),
+        "scientific_foundation": scientific_foundation_for(found.content, plan, lang)
+        if found
+        else scientific_foundation(hypothesis_set, literature, plan, lang),
+        **(
+            {"sections": [s.model_dump(mode="json", exclude={"content"}) for s in held]}
+            if held
+            else {}
+        ),
+    }
+
+
 def result_package(
     plan: AnalysisPlan,
     lock: Lock | None,
@@ -1734,6 +1780,7 @@ def result_package(
         ],
         results={r["experiment_id"]: r for r in bundle.confirmatory_results},
         receipts=bundle.replication_package.get("envelope_result_sha256") or {},
+        document=next((a["artifact_id"] for a in artifacts if a.get("uri") == PLAN_FILE), None),
     )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)
@@ -2037,7 +2084,7 @@ def result_package(
     estimates = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     acceptances = {
         a.hypothesis_id: a.model_dump(mode="json", exclude={"hypothesis_id"})
-        for a in bundle.claim_acceptances
+        for a in [*bundle.claim_rejections, *bundle.claim_acceptances]
     }
     by_id = {h["id"]: h for h in plan.hypotheses}
     for v in bundle.verdicts:
@@ -2431,8 +2478,7 @@ def result_package(
                 (a["artifact_id"] for a in artifacts if a.get("kind") == "trace"), None
             ),
         },
-        "data_intelligence": data_intelligence(snapshot, plan, lang),
-        "scientific_foundation": scientific_foundation(hypothesis_set, literature, plan, lang),
+        **_composed(snapshot, plan, lock, hypothesis_set, literature, lang),
     }
     if not artifacts:
         missing.note("missing_artifacts", "artifacts", "missing_artifacts_action")
@@ -3050,7 +3096,10 @@ def assemble(
             question,
             models=ws.ctx.request.inputs.stage_models,
             cards=_cards(ws),
-            artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
+            artifacts=[
+                *artifact_records(ws.ctx, PACKAGE_FILE),
+                *([found] if (found := plan_document(ws.ctx)) else []),
+            ],
             language=ws.ctx.language,
             hypothesis_set=upstream_of(ws.ctx, HYPOTHESIS_SET),
             literature=upstream_of(ws.ctx, LITERATURE),
@@ -3085,7 +3134,20 @@ def assemble(
         package["quality"]["assurance"]["conditions"].append(line)
         if package["status"] == "complete":
             package["status"] = "partial"
+    _own_sections(package)
     return package, bundle
+
+
+def _own_sections(package: dict[str, Any]) -> None:
+    """Add the versions of the sections this stage builds, each on the earlier sections it read."""
+    earlier = {section_key(s["key"]): s["sha256"] for s in package.get("sections") or []}
+    reads = (PROTOCOL, DESIGN, DATA_INTELLIGENCE, SCIENTIFIC_FOUNDATION)
+    built_from = {k: v for k, v in earlier.items() if k.partition(":")[2] in reads}
+    own = [
+        ErpSection.build(key, content, built_from).model_dump(mode="json", exclude={"content"})
+        for key, content in execution_contents(package).items()
+    ]
+    package["sections"] = [*(package.get("sections") or []), *own]
 
 
 def build_package(ws: Workspace) -> dict[str, Any] | None:

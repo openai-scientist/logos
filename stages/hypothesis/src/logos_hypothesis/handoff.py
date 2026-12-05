@@ -21,6 +21,7 @@ from logos_contract.artifacts.hypothesis import (
     HypothesisVariables,
     Quantity,
 )
+from logos_contract.erp import DATA_INTELLIGENCE, SCIENTIFIC_FOUNDATION, ErpSection, section_key
 from logos_contract.handoff import (
     DatasetReviewStatus,
     DatasetSnapshot,
@@ -36,6 +37,7 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
+from logos_engine.erp import ledger_of, scientific_foundation_whole
 from logos_engine.harness import Workspace
 
 from logos_hypothesis import (
@@ -77,6 +79,7 @@ from logos_hypothesis.evidence.search import (
 from logos_hypothesis.hypotheses import (
     EXPLORATION_SCANS,
     EXPOSURE_LISTING,
+    direction_unclear,
     falling_is_good,
     handed_over,
     map_label,
@@ -774,7 +777,12 @@ def _entry(
             ws,
             h,
             literature_summary(
-                cited, h["exposure"], h["outcome"], prediction, falling_is_good(ws, h)
+                cited,
+                h["exposure"],
+                h["outcome"],
+                prediction,
+                falling_is_good(ws, h),
+                direction_unclear(ws, h),
             )
             if cited
             else None,
@@ -847,7 +855,7 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
     if question and question.get("refines") and selection.get("approved_by") == "researcher":
         question = {**question, "approval_gate_id": selection.get("gate_id")}
     audit = (ws.get("snapshot") or {}).get("dataset_review")
-    return HypothesisSet(
+    built = HypothesisSet(
         id=HYPOTHESIS_SET_ID,
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
@@ -869,4 +877,24 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
                 [by_id[i] for i in selection["ids"]], "hypothesis"
             ),
         ),
+    )
+    return built.model_copy(update={"erp_sections": [_foundation(ws, built, base)]})
+
+
+def _foundation(ws: Workspace, held: HypothesisSet, base: LiteratureBase) -> ErpSection:
+    """The section of the result package this stage owns: the whole of what it knew of the field,
+    built on the data intelligence it was given."""
+    upstream = {
+        section_key(s["key"]): s["sha256"]
+        for s in (ws.get("snapshot") or {}).get("erp_sections") or []
+        if s["key"] == DATA_INTELLIGENCE
+    }
+    return ErpSection.build(
+        SCIENTIFIC_FOUNDATION,
+        scientific_foundation_whole(
+            held.model_dump(mode="json"),
+            base.model_dump(mode="json"),
+            getattr(ws.ctx, "language", "en"),
+        ),
+        {**upstream, **ledger_of(held.decisions)},
     )

@@ -23,7 +23,13 @@ from typing import Any
 
 from logos_contract.actions import Presence
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_dataset import TIME_TIERS, Claim, Confirmation, MeasurementTiming
+from logos_contract.handoff_dataset import (
+    TIME_TIERS,
+    Claim,
+    Confirmation,
+    MeasurementTiming,
+    Timeline,
+)
 from logos_contract.handoff_decisions import COLUMN_TIME
 from logos_engine import typed_words
 from logos_engine.answering import under_answer
@@ -775,6 +781,8 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
                     if answer.option_id == CODE_UNKNOWN
                     else "the answer chose neither"
                 )
+                if answer is not None and answer.option_id == CODE_UNKNOWN:
+                    _note_not_known(ws, [key])
                 # what the run does with no answer: the 0s stay and are analysed both ways
                 unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
                 ctx.assume(question, [o.label for o in options], unknown, why)
@@ -970,7 +978,17 @@ def _answered_codes(answer: Any) -> bool:
     )
 
 
+def _note_not_known(ws: Workspace, keys: list[str]) -> None:
+    """Keep the questions the researcher answered "not known", apart from the ones nobody answered:
+    both leave the values as they are, but a limit must say which of the two it is."""
+    held = recorded(ws)
+    kept = held.get("not_known", [])
+    put(ws, OBJECT, {**held, "not_known": [*kept, *(k for k in keys if k not in kept)]}, Actor.code)
+
+
 def _finish_codes(ws: Workspace, items: list[dict[str, Any]], answer: Any, now: str) -> None:
+    if answer is not None and answer.by == "researcher" and answer.option_id == CODE_UNKNOWN:
+        _note_not_known(ws, [_code_key(i) for i in items])
     if _answered_codes(answer):
         said = {(i["column"], i["value"]): answer.option_id for i in items}
         with under_answer(answer.ref("codes")):
@@ -1084,6 +1102,19 @@ def ask_codes(
 # -- when each column was recorded ------------------------------------------------------------
 
 
+def _answered_against(timeline: Timeline, column: str, exposure: str | None) -> bool:
+    """Whether the researcher already answered the time of ``column`` as a comparison: against the
+    exposure, or, in an open case with no exposure, against any column ("cannot tell" included)."""
+    if exposure is not None:
+        claim = timeline.relative_time(column, exposure)
+        return claim is not None and claim.source == "researcher"
+    return any(
+        claim.source == "researcher" and column in (name, inquiry.reference)
+        for inquiry in timeline.measurement_timing
+        for name, claim in inquiry.columns.items()
+    )
+
+
 def time_items(ws: Workspace) -> list[dict[str, Any]]:
     """The tier the stage proposes for each column the researcher has not answered, from the
     timeline (``derived.timeline_of``): ``column``, the ``tier`` (``unknown`` when none is
@@ -1101,6 +1132,8 @@ def time_items(ws: Workspace) -> list[dict[str, Any]]:
     for column in dict.fromkeys([*ends, *timeline.columns]):
         claim = timeline.columns.get(column)
         if claim is None or column in keys or column == exposure or claim.source == "researcher":
+            continue
+        if _answered_against(timeline, column, exposure):
             continue
         record = ledger.in_force(records, COLUMN_TIME, column)
         reading = record.time_reading if record is not None else None
@@ -1447,6 +1480,9 @@ def ask_measurement_timing(
     entries = [item.model_dump(mode="json") for item in [*held, *timings]]
     if ref:
         put(ws, MEASUREMENT_TIMING, entries, Actor.user, answer_ref=ref)
+        for name, tier in answers.items():
+            reference, column = names[name]
+            ledger.relative_time(ws, column, reference, tier, answer)
     else:
         put(ws, MEASUREMENT_TIMING, entries, Actor.agent)
     found.update((timing.reference, timing) for timing in timings)

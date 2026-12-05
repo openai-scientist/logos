@@ -370,14 +370,18 @@ def _section(
 
     # what the researcher said after the results
     taught = [
-        c.get("teach_back")
-        for c in bundle.get("claim_acceptances") or []
+        c
+        for c in [
+            *(bundle.get("claim_rejections") or []),
+            *(bundle.get("claim_acceptances") or []),
+        ]
         if c.get("hypothesis_id") == hid and c.get("teach_back")
     ]
     if taught:
         lines.append(_t("f_said_head", lang))
-        for words in taught:
-            lines.append(_t("f_said_line", lang, words=words))
+        for act in taught:
+            key = "f_said_line" if act.get("accepted") else "f_rejected_line"
+            lines.append(_t(key, lang, words=act["teach_back"]))
         lines.append("")
 
     # what would change the conclusion, and what to do next

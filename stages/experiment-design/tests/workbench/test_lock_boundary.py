@@ -36,6 +36,15 @@ def _gaps(ws):
         return {(g["kind"], g["field"]) for g in assemble(ws).open_gaps}
 
 
+def test_the_confirmation_round_carries_every_finding_the_researcher_chose(tmp_path):
+    """The lock is of every hypothesis whose finding the researcher sent back, three included."""
+    ctx, ws = world.world(tmp_path, chosen=("H1", "H2", "H3"))
+    world.build(ctx, ws)
+    with bound_workspace(ws):
+        assert {h["id"] for h in assemble(ws).hypotheses} == {"H1", "H2", "H3"}
+        assert len(mapping(ws, "round")["chosen"]) == 3
+
+
 def test_a_plan_without_a_protocol_forecasts_or_questions_locks_and_states_each(tmp_path):
     ctx, ws = _missing_parts(tmp_path)
     with bound_workspace(ws):

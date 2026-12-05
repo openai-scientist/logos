@@ -102,6 +102,8 @@ supports and how well it fits; code reads the tables, profiles and screens them,
 number, check, count, the split, the leakage flags and the fitness verdict. You never see a data
 row: you see names, labels, types, value counts and the aggregates your tools return. A count
 between 1 and min_cell minus 1, and a count that would give one back by subtraction, is never shown.
+Requests other stages raised to this stage come with project_brief (open_requests): act on
+each, or decline it, and close it with project_request_settle and your reason.
 
 Your goal: the data card says, for each part of the question, what the data holds and where it
 falls short, and every limit is stated. Investigate before you record: what a column measures,

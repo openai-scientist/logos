@@ -24,7 +24,15 @@ from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Tool
 from logos_engine.ask_text import agent_text_problems, citable_ids
 from logos_engine.context import RunContext
-from logos_engine.harness import CheckResult, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import (
+    VISUALS_HELP,
+    CheckResult,
+    HarnessTool,
+    VisualChoice,
+    Workspace,
+    current_workspace,
+    keep_visuals,
+)
 from logos_engine.harness.tool_rules import accepted, describe
 from pydantic import BaseModel, Field
 
@@ -140,6 +148,13 @@ class RecordLeadsArgs(BaseModel):
         "an open case, the column you explore as its outcome or any other you chose."
     )
     leads: list[LeadNote] = Field(max_length=_MOST)
+    visuals: list[VisualChoice] = Field(
+        default_factory=list,
+        max_length=12,
+        description=f"{VISUALS_HELP} Ids: row_flow, missing_map, columns, label_provenance, "
+        "dictionary, data_checks, repairs, timeline, pair_fitness, research_leads_plot, "
+        "research_leads.",
+    )
 
 
 def check_research_leads(ws: Workspace) -> CheckResult:
@@ -522,7 +537,12 @@ def _given_reads(
 
 def _record_leads(ctx: RunContext, raw: Any) -> dict[str, Any]:
     args = raw if isinstance(raw, RecordLeadsArgs) else RecordLeadsArgs.model_validate(raw)
-    return _store_leads(ctx, current_workspace(), args)
+    # imported here: the story reads the snapshot, whose builder reads the leads of this module
+    from logos_dataset.story import build_story
+
+    ws = current_workspace()
+    stored = _store_leads(ctx, ws, args)
+    return {**stored, **keep_visuals(ws, args.visuals, build_story)}
 
 
 def _store_leads(ctx: RunContext, ws: Workspace, args: RecordLeadsArgs) -> dict[str, Any]:

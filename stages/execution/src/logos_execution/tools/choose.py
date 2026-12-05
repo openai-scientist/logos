@@ -1,8 +1,8 @@
-"""choose_findings: at the end of the exploration round the Engineer proposes 0 to 2 findings of
+"""choose_findings: at the end of the exploration round the Engineer proposes the findings of
 the research tree to confirm on the sealed rows, with its reasons, and the researcher approves the
 proposal or changes it. The tool puts one short question with the proposal as its first option and
 records the researcher's reply in light mode and the Engineer's choice in auto. A
-choice of 1 or 2 findings is the stage's request to go back to the design stage with them
+choice of one or more findings is the stage's request to go back to the design stage with them
 (``chosen_findings``: node id, hypothesis id, line and the method the node ran, as the contract's
 ``ChosenFinding``); the
 design stage locks them with the researcher and the next round tests them on rows no try has
@@ -40,8 +40,8 @@ from logos_execution.workspace import hypothesis_of, mapping, now, plan_of, put
 
 KEY = "finding_choice"
 TOOL = "choose_findings"
-#: The most findings one round confirms, and the most the question lists.
-MAX_CHOSEN, MAX_LISTED = 2, 6
+#: The most findings the question lists; the proposed ones are listed first.
+MAX_LISTED = 6
 NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
 #: The most characters of the Engineer's reasons on the card; the rest is in the background.
@@ -277,7 +277,6 @@ def _text(
     nodes: list[dict[str, Any]],
     proposed: list[int],
     reasons: str,
-    retry: bool,
     risks: list[dict[str, Any]],
 ) -> str:
     lang = ws.ctx.language
@@ -307,7 +306,7 @@ def _text(
             reasons=_card_reasons(reasons),
         )
     )
-    lines.append(say("choose_retry" if retry else "choose_type_hint", lang))
+    lines.append(say("choose_type_hint", lang))
     return with_background("\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
 
 
@@ -316,7 +315,6 @@ def _ask(
     nodes: list[dict[str, Any]],
     proposed: list[int],
     reasons: str,
-    retry: bool = False,
     risks: list[dict[str, Any]] | None = None,
 ) -> Ask | None:
     if not nodes:
@@ -349,7 +347,7 @@ def _ask(
     )
     return Ask(
         header="Phát hiện" if lang == "vi" else "Findings",
-        text=_text(ws, nodes, proposed, reasons, retry, risks or []),
+        text=_text(ws, nodes, proposed, reasons, risks or []),
         options=tuple(options),
         recommended=PROPOSAL if proposed else NONE,
         why=say("choose_why", lang),
@@ -468,8 +466,7 @@ def _put(
 class ChooseArgs(BaseModel):
     findings: list[str] = Field(
         default_factory=list,
-        max_length=MAX_CHOSEN,
-        description="The node ids of the 0 to 2 kept findings you propose to confirm on the "
+        description="The node ids of the kept findings you propose to confirm on the "
         "sealed rows; empty when no finding is worth confirming.",
     )
     reasons: str = Field(
@@ -535,30 +532,26 @@ def _choose(
         return {"ok": True, "chosen": [], **_risks(risks)}
     ids = [n["node_id"] for n in nodes]
     proposed = [ids.index(i) + 1 for i in args.findings]
-    answer = None
-    for attempt in range(2):
-        ask = _ask(ws, nodes, proposed, args.reasons, bool(attempt), risks)
-        assert ask is not None  # nodes is not empty
-        answer = ctx.ask(
-            ask.text,
-            list(ask.options),
-            ask.recommended,
-            ask.why,
-            header=ask.header,
-            action="execution.choose_findings",
-            counted=False,  # code asks, not the agent: it spends none of the agent's questions
-        )
-        if answer.by != "researcher" or answer.option_id in (NONE, PROPOSAL):
-            break
-        if parse_numbers(answer.text, len(nodes)) is not None and answer.text.strip():
-            break
-    if answer is None or answer.by != "researcher":
-        if answer is not None and ctx.request.interaction_mode == "auto":
+    ask = _ask(ws, nodes, proposed, args.reasons, risks)
+    assert ask is not None  # nodes is not empty
+    answer = ctx.ask(
+        ask.text,
+        list(ask.options),
+        ask.recommended,
+        ask.why,
+        header=ask.header,
+        action="execution.choose_findings",
+        counted=False,  # code asks, not the agent: it spends none of the agent's questions
+    )
+    if answer.by != "researcher":
+        if ctx.request.interaction_mode == "auto":
             _put(ws, nodes, proposed, "agent", args.reasons, proposal)
             tree.mark_chosen(ws, chosen_ids(ws))
             return {"ok": True, "chosen": chosen_of(ws), "by": "agent", **_risks(risks)}
         _put(ws, nodes, [], "code", "no researcher answered the question", proposal)
         return {"ok": True, "chosen": [], **_risks(risks)}
+    typed = answer.text.strip()
+    said = {"researcher_words": typed} if typed else {}
     if answer.option_id == NONE:
         _put(
             ws,
@@ -569,30 +562,33 @@ def _choose(
             proposal,
             answer,
         )
-        return {"ok": True, "chosen": [], **_risks(risks)}
+        return {"ok": True, "chosen": [], **said, **_risks(risks)}
     if answer.option_id == PROPOSAL:
         picked = proposed
         why = "the researcher approved the proposed findings"
     else:
-        picked = parse_numbers(answer.text, len(nodes)) or []
+        picked = parse_numbers(typed, len(nodes)) or []
         why = "the researcher chose these findings to confirm"
-    if not picked or len(picked) > MAX_CHOSEN:
-        _put(
-            ws,
-            nodes,
-            [],
-            "researcher",
-            "no valid choice of 1 or 2 findings was typed",
-            proposal,
-            answer,
-        )
-        return {"ok": True, "chosen": [], **_risks(risks)}
+    if not picked and typed:
+        # words, not a choice: nothing is recorded, so the Engineer reads them and chooses again
+        return {
+            "ok": True,
+            "chosen": [],
+            **said,
+            "next": "the researcher answered in words and chose nothing yet: weigh their words, "
+            "then call choose_findings again",
+            **_risks(risks),
+        }
+    if not picked:
+        _put(ws, nodes, [], "researcher", "no finding was chosen", proposal, answer)
+        return {"ok": True, "chosen": [], **said, **_risks(risks)}
     _put(ws, nodes, picked, "researcher", why, proposal, answer)
     tree.mark_chosen(ws, chosen_ids(ws))
     return {
         "ok": True,
         "chosen": chosen_of(ws),
         "next": "send_back_to_experiment_design",
+        **said,
         **_risks(risks),
     }
 
@@ -604,13 +600,13 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
         else:
             risks = await _review(ctx, ws, args)
         found = await asyncio.to_thread(_choose, ctx, ws, args, risks)
-        if found.get("ok"):
+        if found.get("ok") and ws.get(KEY) is not None:
             observe("decision", [KEY])
         return found
 
     return Tool(
         TOOL,
-        "At the end of the exploration round, propose 0 to 2 findings of the research "
+        "At the end of the exploration round, propose the findings of the research "
         "tree to confirm on the sealed rows, with your reasons; the researcher approves "
         "the proposal or changes it in light mode. In auto the Engineer's choice is recorded "
         "with its reason, and a confirmation still needs their lock. Read the tree "
@@ -619,8 +615,8 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
         "prediction, and design and timing evidence for comparisons of effects. Show the "
         "p adjusted over the tests tried. Do not propose a finding for the size of its effect or "
         "the smallness of its p: the search tried many directions, and the winner of many "
-        "tries is optimistic. 0 chosen ends the run with the exploration package; 1 or 2 "
-        "send the run back to the design stage to lock and confirm them. An estimate near "
+        "tries is optimistic. none chosen ends the run with the exploration package; one or "
+        "more send the run back to the design stage to lock and confirm them. An estimate near "
         "zero, or one that moves with a choice of adjustment, still answers part of the "
         "question: propose none only when confirming would tell the researcher nothing "
         "about it, and then say in reasons what they did learn and in next_step what would "

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_engine import AskOption, Tool, observe, statements
+from logos_engine.ask_text import with_background
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.tool_rules import ToolRule, describe, violations
@@ -19,9 +20,12 @@ from logos_execution import handoff, names
 from logos_execution.checkpoints import CHECKPOINTS
 from logos_execution.report_words import TEMPLATES, say
 from logos_execution.tools.common import refuse, words_refusal
+from logos_execution.tools.finding import fill_marks
 from logos_execution.workspace import hypothesis_of, listing, now, plan_of, put, sealed
 
 KEY = "claim_acceptances"
+#: The claims the researcher rejected, apart from the acceptances so that none reads as one.
+REJECTED = "claim_rejections"
 TOOL = "accept_claim"
 ACCEPT_CLAIM = "execution.accept_claim"
 APPROVE, REJECT = "approve", "reject"
@@ -218,20 +222,26 @@ def _claim_words(ws: Workspace, hid: str) -> str:
 
 
 def _question(ws: Workspace, args: AcceptArgs) -> str:
-    """What the researcher reads: what they decide, the claim in words from the plan and code, what
-    the agent asks them to weigh, and what accepting records."""
+    """What the researcher reads: what they decide, the claim in words from the plan and code, and
+    what the agent asks them to weigh. What accepting records is the approving option's own words
+    and stays in the background with the risk."""
     frame = CHECKPOINTS[ACCEPT_CLAIM].in_language(ws.ctx.language)
-    explained = args.explanation.strip()
+    explained, _ = fill_marks(ws, args.explanation.strip())
     words = _claim_words(ws, args.hypothesis_id)
-    return "\n\n".join(
-        part for part in (frame.decides, explained, words, frame.if_approved, frame.risk) if part
-    )
+    shown = "\n\n".join(part for part in (frame.decides, words, explained) if part)
+    return with_background(shown, "\n".join(filter(None, (frame.if_approved, frame.risk))))
 
 
 def _precheck(ws: Workspace, args: AcceptArgs) -> str | None:
     if found := violations(RULES, _Call(None, ws, args)):
         return "; ".join(problem for _, problem in found)
-    return words_refusal(ws, args.explanation) if args.explanation else None
+    if not args.explanation:
+        return None
+    if reason := words_refusal(ws, args.explanation):
+        return reason
+    if unresolved := fill_marks(ws, args.explanation)[1]:
+        return f"{', '.join(unresolved)} names no number of a result: use a hypothesis of the plan"
+    return None
 
 
 def _ask(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> Any:
@@ -250,6 +260,8 @@ def _ask(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> Any:
         action=ACCEPT_CLAIM,
         yours=frame.yours,
         counted=False,  # code asks, not the agent: it spends none of the agent's questions
+        # the researcher accepts what they read: the claim and its numbers are never cut
+        preserve_prompt=True,
     )
 
 
@@ -264,6 +276,16 @@ def _accept(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> dict[str, Any]:
         )
     sentence = answer.text.strip()
     if answer.option_id != APPROVE:
+        if answer.option_id == REJECT:
+            # the rejection is on the record: the claim stays open and the package says so
+            entry = {
+                "hypothesis_id": args.hypothesis_id,
+                "accepted": False,
+                "teach_back": sentence,
+                "by": "user",
+                "at": now(),
+            }
+            put(ws, REJECTED, [*listing(ws, REJECTED), entry], Actor.user, answer=answer)
         typed = f' and wrote: "{sentence}"' if sentence else ""
         return refuse(
             f"the researcher did not approve this{typed}; the claim stays open. Change your "

@@ -1,0 +1,41 @@
+{
+  "$id": "urn:research-contract:ErpSection",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A section as the stage that owns it published it.",
+  "properties": {
+    "built_from": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Built From",
+      "type": "object"
+    },
+    "content": {
+      "additionalProperties": true,
+      "title": "Content",
+      "type": "object"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Sha256",
+      "type": "string"
+    },
+    "stage": {
+      "minLength": 1,
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "stage",
+    "sha256"
+  ],
+  "title": "ErpSection",
+  "type": "object"
+}

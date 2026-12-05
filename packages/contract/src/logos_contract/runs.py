@@ -385,10 +385,12 @@ class GateAnswer(ContractModel):
         elif (
             self.option_id is not None
             or self.params
-            or not self.findings
+            or not (self.findings or (self.text and self.text.strip()))
             or any(f.author != "researcher" for f in self.findings)
         ):
-            raise ValueError("comment requires researcher findings and forbids option_id/params")
+            raise ValueError(
+                "comment requires researcher findings or text and forbids option_id/params"
+            )
         return self
 
 

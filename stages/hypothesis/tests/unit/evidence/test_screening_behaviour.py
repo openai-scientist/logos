@@ -603,3 +603,74 @@ async def test_screening_rejects_unknown_already_screened_and_left_out_explicit_
             ctx, ScreenArgs(record_ids=["r1"]), lambda _: _Literature(SearchReport())
         )
     assert "left out of the screening" in left["error"]
+
+
+def _kept(record_id: str, score: float) -> dict[str, Any]:
+    return {
+        "record_id": record_id,
+        "include": True,
+        "score": score,
+        "reason": None,
+        "purpose": "It bears on the named cell.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_decision_made_while_the_search_ran_is_reused_and_the_round_selects_the_same():
+    from logos_hypothesis.evidence.prescreen import Prescreen
+    from logos_hypothesis.evidence.search import _new_records, query_ranks
+
+    papers = [
+        Paper(paper_id=f"p{n}", title=f"Paper {n}", doi=f"10.1000/p{n}", abstract=f"text {n}")
+        for n in range(1, 6)
+    ]
+    records = _new_records(papers, [], 1)
+    ids = [r.record_id for r in records]
+    settings = {"review_depth": "brief", "max_screened_per_round": 3, "screening_batch": 10}
+
+    async def whole_round(ctx: _Ctx, ws: Workspace) -> list[str]:
+        ws.put("records", [r.model_dump(mode="json") for r in records], Actor.code)
+        ranks = query_ranks(
+            SearchReport(ranked={"q": {"openalex": papers}}), [r.model_dump() for r in records]
+        )
+        ws.put("search_ranks", ranks, Actor.code)
+        with bound_workspace(ws):
+            await _screen(ctx, ScreenArgs(), lambda _: _Literature(SearchReport()))
+        return [s["record_id"] for s in ws.get("screening")]
+
+    # the reference: the round screens the first three places of the ranks, all in one call
+    ref = _Ctx([_reply(*(_kept(i, 0.5) for i in ids[:3]))], **settings)
+    chosen = await whole_round(ref, _workspace(ref, []))
+    assert chosen == ids[:3] and ref.llm.calls == 1
+
+    # a source answered with two papers before the round ended: they are read then; the round,
+    # which holds the whole ranking, selects the same three and asks only for the third
+    ctx = _Ctx([_reply(*(_kept(i, 0.91) for i in ids[:2])), _reply(_kept(ids[2], 0.5))], **settings)
+    ws = _workspace(ctx, [])
+    early = Prescreen(ctx, ws, 1)  # type: ignore[arg-type]
+    with bound_workspace(ws):
+        early.add("openalex", {"q": papers[:2]})
+        await early.finish()
+    assert ctx.llm.calls == 1 and len(ws.get("screen_cache")) == 2
+    assert await whole_round(ctx, ws) == chosen
+    assert ctx.llm.calls == 2
+    scores = {s["record_id"]: s["decisions"][0]["score"] for s in ws.get("screening")}
+    assert scores == {ids[0]: 0.91, ids[1]: 0.91, ids[2]: 0.5}
+
+    # positive control: a record whose words changed since it was read early is read again
+    ctx = _Ctx(
+        [
+            _reply(*(_kept(i, 0.91) for i in ids[:2])),
+            _reply(_kept(ids[0], 0.2), _kept(ids[2], 0.5)),
+        ],
+        **settings,
+    )
+    ws = _workspace(ctx, [])
+    early = Prescreen(ctx, ws, 1)  # type: ignore[arg-type]
+    with bound_workspace(ws):
+        early.add("openalex", {"q": papers[:2]})
+        await early.finish()
+    records[0] = records[0].model_copy(update={"abstract": "another source's words"})
+    assert await whole_round(ctx, ws) == chosen
+    scores = {s["record_id"]: s["decisions"][0]["score"] for s in ws.get("screening")}
+    assert scores == {ids[0]: 0.2, ids[1]: 0.91, ids[2]: 0.5}

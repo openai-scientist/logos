@@ -70,6 +70,22 @@ async def live_project_views(db, run: ResearchRun, scope: str) -> ProjectViews:
     return await _assemble(db, run, records, set(), scope, ledger)
 
 
+def read_in_run(records, run_id, own: set[str]):
+    """The records a stage run reads. A run whose project holds no record of another run reads its
+    own work from the hand-off objects; only the tests it has already tried count, since a later
+    stage of the run reads them as tried on the same rows, the researcher's answers, what its own
+    earlier stage runs settled, since a stage run that starts again has lost them, and the
+    requests a stage raised, which no hand-off object carries."""
+    if not all(r.run_id == run_id for r in records):
+        return records
+    return [
+        r
+        for r in records
+        if r.kind in ("test", "answer", "request")
+        or (r.kind == "premise" and str(r.stage_run_id) in own)
+    ]
+
+
 async def build_project_views(
     db, app_state, run: ResearchRun, stage_key: str | None = None
 ) -> ProjectViews | None:
@@ -97,17 +113,7 @@ async def build_project_views(
                     )
                 )
             }
-        if all(r.run_id == run.id for r in records):
-            # a run reads its own work from the hand-off objects; only the tests it has already
-            # tried count, since a later stage of the run reads them as tried on the same rows,
-            # the researcher's answers and what its own earlier stage runs settled, since a stage
-            # run that starts again has lost them
-            records = [
-                r
-                for r in records
-                if r.kind in ("test", "answer")
-                or (r.kind == "premise" and str(r.stage_run_id) in own)
-            ]
+        records = read_in_run(records, run.id, own)
         ledger = await partition_views(db, run, snapshot_of(run))
         earlier = (
             earlier_entries(await earlier_tries(db, app_state, run, stage_key))

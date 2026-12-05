@@ -164,7 +164,7 @@ def record_missing(ws: Workspace) -> None:
         (
             prior.KEY,
             prior_knowledge_of(ws)["status"] == "not_recorded",
-            "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa",
+            say("prior_look_not_asked"),
         ),
     )
     for field, missing, text in asked:

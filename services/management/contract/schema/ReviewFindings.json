@@ -148,6 +148,18 @@
       "title": "Findings",
       "type": "array"
     },
+    "incomplete": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Incomplete"
+    },
     "passed": {
       "title": "Passed",
       "type": "boolean"

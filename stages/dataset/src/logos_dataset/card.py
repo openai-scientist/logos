@@ -396,9 +396,10 @@ def _split_line(card: DataCard) -> str | None:
         return None
     by_unit = f"; by unit of {card.split.unit_column}" if card.split.unit_column else ""
     explored = f"{card.split.n_exploration} exploration rows, " if card.split.n_exploration else ""
+    kept = f", {card.split.n_reserve} reserve rows" if card.split.n_reserve else ""
     return (
         f"Split: seed {card.split.seed}; {explored}{card.split.n_confirmation} "
-        f"confirmation rows{by_unit}"
+        f"confirmation rows{kept}{by_unit}"
     )
 
 

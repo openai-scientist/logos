@@ -848,6 +848,14 @@ class RunContext:
         if self._loop is None:
             call.close()
             raise RuntimeError("upload is only available while a run is being driven")
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            # waiting here would hold the very loop the call needs: the run would hang for ever
+            call.close()
+            raise RuntimeError("a blocking call was made on the run's own event loop")
         return asyncio.run_coroutine_threadsafe(call, self._loop).result()
 
     def _require_uploader(self) -> Uploader:
@@ -990,11 +998,14 @@ class RunContext:
         findings: Sequence[Finding],
         passed: bool,
         error: str | None = None,
+        incomplete: str | None = None,
     ) -> str:
         """Publish one review: upload the draft ``(name, schema id, body)``, the findings that
         name it (``reviewed_artifact_id``; an anchor without an artifact gets the draft) and the
         ``review.completed`` event. Returns the id of the findings artifact. ``error`` marks a
-        review that could not be completed; the findings then say what was inspected."""
+        review that could not be completed; the findings then say what was inspected.
+        ``incomplete`` is why the review did not run to its end, carried on the findings so an
+        empty list is not read as a clean review."""
         draft_id = await self.upload(*draft)
         report = ReviewFindings(
             round=round,
@@ -1009,6 +1020,7 @@ class RunContext:
                 for f in findings
             ],
             passed=passed,
+            incomplete=incomplete,
         )
         findings_id = await self.upload(
             REVIEW_FINDINGS_FILE, REVIEW_FINDINGS, report.model_dump(mode="json")

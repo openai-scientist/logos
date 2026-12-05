@@ -51,7 +51,7 @@ from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
 from logos_hypothesis.names import ENGINE_KEY
 
-from . import construct
+from . import construct, prescreen
 from .models import (
     ExclusionReason,
     NotScreened,
@@ -616,6 +616,7 @@ async def _screen(
         )
     judged = [r for r in live if r.abstract.strip()]
     titled = [r for r in live if not r.abstract.strip()]
+    early_first = prescreen.cached(ws, protocol, valid, judged)
 
     by_id = {r.record_id: r for r in judged}
     title_ids = {r.record_id for r in titled}
@@ -693,10 +694,24 @@ async def _screen(
         (on every record of the batch when the agreement so far is low) and the third on a
         disagreement. The plain reason when a screener gave no valid answer."""
         nonlocal escalated
-        got = await _decide(ctx, f"{stem}-{n}", "stage", FIRST_SYSTEM, protocol, batch, "first")
+        # a first decision made while the search was still running stands: the same screener read
+        # the same words against the same criteria, so it is not asked again
+        early = early_first if stem == "screen-first" else {}
+        unread = [r for r in batch if r.record_id not in early]
+        got: list[ScreeningDecision] | str = []
+        if unread:
+            got = await _decide(
+                ctx,
+                f"{stem}-{n}" if len(unread) == len(batch) else f"{stem}-{n}-rest",
+                "stage",
+                FIRST_SYSTEM,
+                protocol,
+                unread,
+                "first",
+            )
         if isinstance(got, str):
             return got
-        for d in got:
+        for d in [*got, *(early[r.record_id] for r in batch if r.record_id in early)]:
             decisions[d.record_id] = [d]
         if stem != "screen-first" or single:
             return None

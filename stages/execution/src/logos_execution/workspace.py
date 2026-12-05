@@ -105,6 +105,14 @@ def _investigation_shown(ws: Workspace) -> dict[str, Any]:
     return investigation.view(ws)
 
 
+def _without_sections(ws: Workspace, value: Any) -> Any:
+    """The snapshot or the lock as a model reads it: without the package sections it carries,
+    which repeat what the rest of the object says."""
+    if not isinstance(value, dict):
+        return value
+    return {k: v for k, v in value.items() if k != "erp_sections"}
+
+
 #: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
 #: repair task and for the reviewers. An object that has no entry cannot be read. Each holds
 #: aggregates, receipts and the words of code, never a data row, so most are shown as stored.
@@ -140,6 +148,7 @@ AGENT_VIEWS = {
             "redesigns",
             "interpretation",
             "claim_acceptances",
+            "claim_rejections",
             "finding_choice",
             "table_one",
             "exposure_shape",
@@ -154,6 +163,8 @@ AGENT_VIEWS = {
         ),
         _as_stored,
     ),
+    "snapshot": _without_sections,
+    "lock": _without_sections,
     "run_record": _run_record_shown,
     "search": _search_shown,
     # computed from the tree and the plan as they stand; the stored value is not read

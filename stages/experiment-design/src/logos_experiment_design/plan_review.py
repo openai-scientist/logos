@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from logos_contract.handoff_decisions import MARGIN
+from logos_contract.handoff_decisions import FORK, MARGIN, in_force
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, Field
 
@@ -148,6 +148,15 @@ def _estimates(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     return found
 
 
+def _fork_by(ws: Workspace, hid: str, fork: Mapping[str, Any]) -> str:
+    """Who decided the fork: the researcher when their record of it stands, else who gave it its
+    purpose."""
+    held = in_force(ledger.records(ws), FORK, f"{hid}:{fork['name']}")
+    if held is not None and held.by == "researcher":
+        return "researcher"
+    return str(fork.get("purpose_by") or "agent")
+
+
 def _decisions(ws: Workspace) -> list[Decision]:
     """Every record of the plan in force, then the parts that are no record."""
     sources = {r.id: list(r.evidence_refs) for r in ledger.records(ws)}
@@ -177,9 +186,11 @@ def _decisions(ws: Workspace) -> list[Decision]:
                     kind="fork",
                     subject=hid,
                     value=fork.get("change"),
-                    by=str(fork.get("purpose_by") or "agent"),
+                    by=_fork_by(ws, hid, fork),
                     reason=str(chosen.get("reason") or fork.get("reason") or ""),
                     status="proposed",
+                    editable=True,
+                    change_by="agent_rebuilds",
                 )
             )
         control = entry.get("negative_control") or {}
@@ -193,6 +204,8 @@ def _decisions(ws: Workspace) -> list[Decision]:
                     by="agent",
                     reason=str(control.get("reason") or control.get("none_reason") or ""),
                     status="proposed",
+                    editable=True,
+                    change_by="agent_rebuilds",
                 )
             )
     return found
@@ -291,6 +304,19 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     ]
 
 
+def _levels_used(program: Mapping[str, Any]) -> list[str] | None:
+    """Every level of the exposure the analysis reads, lowest first when it reads a score per
+    step; None when the program names no more than the contrast."""
+    exposure = (program.get("exposure") or [None])[0]
+    for t in program.get("transforms") or []:
+        if t["kind"] == "scale_mean" and t["variables"] == [exposure] and t.get("scores"):
+            return [k for k, _ in sorted(t["scores"].items(), key=lambda kv: kv[1])]
+    for f in program.get("population") or []:
+        if f.get("variable") == exposure and f.get("levels"):
+            return [str(x) for x in f["levels"]]
+    return None
+
+
 def _exposure(ws: Workspace, hid: str, held: Mapping[str, Decision]) -> dict[str, Any]:
     program = mapping(ws, "programs").get(hid) or {}
     estimand = mapping(ws, "estimands").get(hid) or {}
@@ -299,7 +325,7 @@ def _exposure(ws: Workspace, hid: str, held: Mapping[str, Decision]) -> dict[str
     return {
         "variable": (estimand.get("exposure") or {}).get("variable"),
         "form": form.value if form else None,
-        "measure": contrast,
+        "measure": _levels_used(program) or contrast,
         "order": program.get("levels") or program.get("order") or contrast,
         "reference_level": program.get("reference_level"),
     }

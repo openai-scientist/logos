@@ -42,9 +42,11 @@ from logos_contract.artifacts import (
     BLIND_END_ACCEPTED_PARAM,
     PRIOR_CONFIRMATIONS_PARAM,
     REQUEST_RAISED,
+    REQUEST_SETTLED,
     InfoTier,
     KeptAnswer,
     ProjectRequest,
+    RequestSettlement,
     Signal,
     SignalKind,
     SignalRefs,
@@ -166,6 +168,7 @@ from management.research.project_record import (
     record_premises,
     record_request,
     record_stage_tests,
+    settle_request_of_stage,
 )
 from management.research.reviews import validate_gate_action
 from management.research.seal import (
@@ -1135,6 +1138,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 )
         except Exception:
             logger.exception("request of stage run %s failed", stage_run.id)
+    elif event.type == f"{stage_run.engine_key}.{REQUEST_SETTLED}":
+        try:  # the stage a request was raised to dealt with it: the open request is replaced
+            async with db.begin_nested():
+                await settle_request_of_stage(
+                    db, run, stage_run, RequestSettlement.model_validate(event.payload)
+                )
+        except Exception:
+            logger.exception("request settlement of stage run %s failed", stage_run.id)
     elif event.type == f"{stage_run.engine_key}.{ANSWER_KEPT}":
         try:  # the project record: what the researcher's answer settled, kept as it is given
             async with db.begin_nested():

@@ -1,11 +1,12 @@
-"""What the dataset and hypothesis stages knew, carried into the result package as parts a reader
-takes: the data intelligence and the scientific foundation.
+"""What the dataset and hypothesis stages know, as parts of the result package a reader takes: the
+data intelligence and the scientific foundation.
 
-Both are assembled from the records of the earlier stages that this run received (the snapshot, the
-hypothesis set, the literature base). A sentence in them is a record of the stage's code, agent or
-researcher, copied with who said it; this module writes no verdict and no reading of its own. A
-part the run did not receive is named in ``not_available`` with the reason, and the package is
-built all the same."""
+Each stage builds the whole of its part from its own records at its handoff (``*_whole``). The
+experiment then narrows the whole to the locked plan (``*_for``): the columns the plan uses, the
+evidence-map cells of the pairs it tests. A sentence in either is a record of the stage's code,
+agent or researcher, copied with who said it; this module writes no verdict and no reading of its
+own. A part the run did not receive is named in ``not_available`` with the reason, and the section
+is built all the same."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from logos_contract.handoff_decisions import (
     in_force,
 )
 
-from logos_execution.report_words import say
+from logos_engine.erp.words import say
 
 #: The decisions that say what a column is: they sit on the variable, not in the decision list.
 _COLUMN_KINDS = (COLUMN_MEANING, COLUMN_TYPE, COLUMN_UNIT, COLUMN_MEASURE, COLUMN_ROLE, COLUMN_TIME)
@@ -57,9 +58,9 @@ def _said(decision: Decision | None) -> str | None:
     return f"{decision.by}:{decision.status}" if decision is not None else None
 
 
-def _used_columns(snapshot: DatasetSnapshot, plan: AnalysisPlan) -> list[str]:
+def _used_columns(question_map: Iterable[Mapping[str, Any]], plan: AnalysisPlan) -> list[str]:
     """The columns the question map names and the locked programs read, in that order."""
-    found = [str(r["column"]) for r in snapshot.question_map if r.get("column")]
+    found = [str(r["column"]) for r in question_map if r.get("column")]
     for h in plan.hypotheses:
         found += [str(c) for key in ("exposure", "outcome") for c in h.get(key) or []]
         found += [str(c) for c in (h.get("program") or {}).get("covariates") or []]
@@ -128,10 +129,34 @@ def _measurement(origin: Mapping[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+def _all_columns(snapshot: DatasetSnapshot) -> list[str]:
+    """Every column the snapshot says something of."""
+    found = [str(r.get("column")) for r in snapshot.dictionary if r.get("column")]
+    found += [str(r["column"]) for r in snapshot.question_map if r.get("column")]
+    found += list(snapshot.timeline.columns) if snapshot.timeline else []
+    found += [d.subject for d in snapshot.decisions if d.kind in _COLUMN_KINDS]
+    return list(dict.fromkeys(found))
+
+
 def data_intelligence(
     snapshot: DatasetSnapshot, plan: AnalysisPlan, language: str = "en"
 ) -> dict[str, Any]:
     """The data intelligence of the snapshot, for the columns the study uses."""
+    return data_intelligence_for(data_intelligence_whole(snapshot, language), plan)
+
+
+def data_intelligence_for(whole: Mapping[str, Any], plan: AnalysisPlan) -> dict[str, Any]:
+    """The dataset stage's data intelligence narrowed to the columns the study uses."""
+    held = {v["column"]: v for v in whole.get("variables") or []}
+    used = _used_columns(whole.get("question_map") or [], plan)
+    return {
+        **whole,
+        "variables": [held.get(c) or {"column": c, "label": None, "said_by": {}} for c in used],
+    }
+
+
+def data_intelligence_whole(snapshot: DatasetSnapshot, language: str = "en") -> dict[str, Any]:
+    """The data intelligence of the snapshot, every column it says something of."""
     gone: dict[str, str] = {}
     if not snapshot.question_map:
         gone["question_map"] = say("know_no_question_map", language)
@@ -142,7 +167,6 @@ def data_intelligence(
     if not snapshot.ida_summary:
         gone["findings"] = say("know_no_check_summary", language)
     rows = {str(r.get("column")): r for r in snapshot.dictionary}
-    used = _used_columns(snapshot, plan)
     return {
         "snapshot_id": snapshot.id,
         "snapshot_version": snapshot.version,
@@ -151,7 +175,7 @@ def data_intelligence(
             {k: r[k] for k in _QUESTION_KEYS if r.get(k) is not None} for r in snapshot.question_map
         ],
         "measurement": _measurement(snapshot.origin),
-        "variables": [_variable(snapshot, rows.get(c, {}), c) for c in used],
+        "variables": [_variable(snapshot, rows.get(c, {}), c) for c in _all_columns(snapshot)],
         "findings": [_finding(f) for f in snapshot.findings],
         "pairs": [_pair(p) for p in snapshot.pair_fitness],
         "verdict": dict(snapshot.fitness_verdict),
@@ -407,7 +431,18 @@ def scientific_foundation(
 ) -> dict[str, Any]:
     """The foundation of the plan's hypotheses: the set's hypotheses, the evidence-map cell of each
     tested pair with its studies, the references of every card cited, the gaps chosen and what the
-    review left unstudied. A card is read from the literature base, else from the set's copy."""
+    review left unstudied."""
+    whole = scientific_foundation_whole(hypothesis_set, literature, language)
+    return scientific_foundation_for(whole, plan, language)
+
+
+def scientific_foundation_whole(
+    hypothesis_set: Mapping[str, Any] | None,
+    literature: Mapping[str, Any] | None,
+    language: str = "en",
+) -> dict[str, Any]:
+    """Everything the hypothesis stage knew of the field: every hypothesis and every cell of the
+    evidence map. A card is read from the literature base, else from the set's copy."""
     gone: dict[str, str] = {}
     if hypothesis_set is None:
         gone["hypothesis_set"] = say("know_no_hypothesis_set", language)
@@ -427,33 +462,20 @@ def scientific_foundation(
         for r in base.get("references") or []
         if isinstance(r, Mapping) and r.get("card_id") and r.get("key")
     }
-    tested = {str(h.get("id")) for h in plan.hypotheses}
     hypotheses = [
-        _hypothesis(h, tested) for h in held.get("hypotheses") or [] if isinstance(h, Mapping)
+        _hypothesis(h, set()) for h in held.get("hypotheses") or [] if isinstance(h, Mapping)
     ]
     evidence = []
-    unread: list[str] = []
     for cell in (base.get("evidence_map") or {}).get("cells") or []:
-        matched = _tested_on(cell, plan)
-        if not matched:
-            continue
         ids = [str(i) for i in cell.get("card_ids") or []]
         pair = (_key_side([str(cell.get("exposure"))]), _key_side([str(cell.get("outcome"))]))
         related = [str(i) for i in cell.get("related_card_ids") or []]
-        unread.extend(i for i in ids if i not in cards)
-        if not ids and not related:
-            gone[f"pair_studies:{cell.get('exposure')}|{cell.get('outcome')}"] = say(
-                "know_no_pair_studies",
-                language,
-                pair=f"{cell.get('exposure')} -> {cell.get('outcome')}",
-                record=_search_record(cell, language),
-            )
         evidence.append(
             {
                 "exposure": cell.get("exposure"),
                 "outcome": cell.get("outcome"),
-                "hypothesis_ids": list(matched),
-                "matched_by": matched,
+                "hypothesis_ids": [],
+                "matched_by": {},
                 "unread_card_ids": [i for i in ids if i not in cards],
                 "study_count": int(cell.get("study_count") or 0),
                 "directions": dict(cell.get("directions") or {}),
@@ -471,13 +493,11 @@ def scientific_foundation(
                     for i in related
                     if i in cards
                 ],
+                # what the experiment matches a cell to its plan by, and says when it holds nothing
+                "pairs": [dict(p) for p in cell.get("pairs") or [] if isinstance(p, Mapping)],
+                "named_cards": len(ids) + len(related),
+                "search_record": _search_record(cell, language),
             }
-        )
-    if literature is not None and plan.hypotheses and not evidence:
-        gone["pair_evidence"] = say("know_no_pair_cell", language)
-    if unread:
-        gone["cards_unread"] = say(
-            "know_cards_unread", language, ids=", ".join(dict.fromkeys(unread))
         )
     syntheses = [_cell_synthesis(s) for s in base.get("syntheses") or [] if isinstance(s, Mapping)]
     if literature is not None and not syntheses:
@@ -486,7 +506,29 @@ def scientific_foundation(
     if hypothesis_set is not None and not ideas:
         gone["research_ideas"] = say("know_no_research_ideas", language)
     gaps = [_gap(g) for g in base.get("chosen_gaps") or [] if isinstance(g, Mapping)]
-    cited = list(
+    return {
+        "hypothesis_set_id": held.get("id"),
+        "hypothesis_set_version": held.get("version"),
+        "literature_base_id": base.get("id"),
+        "literature_base_version": base.get("version"),
+        "hypotheses": hypotheses,
+        "pair_evidence": evidence,
+        "syntheses": syntheses,
+        "research_ideas": ideas,
+        "references": _references(by_card, cards, _cited(hypotheses, gaps, evidence)),
+        "gaps": gaps,
+        "not_studied": [dict(x) for x in held.get("not_studied") or [] if isinstance(x, Mapping)],
+        "not_available": gone,
+    }
+
+
+def _cited(
+    hypotheses: Iterable[Mapping[str, Any]],
+    gaps: Iterable[Mapping[str, Any]],
+    evidence: Iterable[Mapping[str, Any]],
+) -> list[str]:
+    hypotheses, evidence = list(hypotheses), list(evidence)
+    return list(
         dict.fromkeys(
             [
                 *(i for h in hypotheses for i in h["card_ids"]),
@@ -497,18 +539,53 @@ def scientific_foundation(
             ]
         )
     )
+
+
+def scientific_foundation_for(
+    whole: Mapping[str, Any], plan: AnalysisPlan, language: str = "en"
+) -> dict[str, Any]:
+    """The hypothesis stage's foundation narrowed to the plan: each hypothesis marked as tested or
+    not, the cells of the pairs the plan tests and the references of what is left."""
+    tested = {str(h.get("id")) for h in plan.hypotheses}
+    hypotheses = [
+        {**h, "tested": h["hypothesis_id"] in tested} for h in whole.get("hypotheses") or []
+    ]
+    gone = {k: v for k, v in (whole.get("not_available") or {}).items() if k != "cards_unread"}
+    evidence = []
+    unread: list[str] = []
+    for cell in whole.get("pair_evidence") or []:
+        matched = _tested_on(cell, plan)
+        if not matched:
+            continue
+        unread.extend(cell.get("unread_card_ids") or [])
+        if not cell.get("named_cards"):
+            gone[f"pair_studies:{cell.get('exposure')}|{cell.get('outcome')}"] = say(
+                "know_no_pair_studies",
+                language,
+                pair=f"{cell.get('exposure')} -> {cell.get('outcome')}",
+                record=cell.get("search_record") or say("know_no_search_record", language),
+            )
+        kept = {k: v for k, v in cell.items() if k not in ("pairs", "named_cards", "search_record")}
+        evidence.append({**kept, "hypothesis_ids": list(matched), "matched_by": matched})
+    if "literature_base" not in gone and plan.hypotheses and not evidence:
+        gone["pair_evidence"] = say("know_no_pair_cell", language)
+    if unread:
+        gone["cards_unread"] = say(
+            "know_cards_unread", language, ids=", ".join(dict.fromkeys(unread))
+        )
+    cited = _cited(hypotheses, whole.get("gaps") or [], evidence)
+    held = {i: ref for ref in whole.get("references") or [] for i in ref["card_ids"]}
+    references: dict[str, dict[str, Any]] = {}
+    for card_id in cited:
+        if (ref := held.get(card_id)) is None:
+            continue
+        entry = references.setdefault(ref["key"], {**ref, "card_ids": []})
+        entry["card_ids"].append(card_id)
     return {
-        "hypothesis_set_id": held.get("id"),
-        "hypothesis_set_version": held.get("version"),
-        "literature_base_id": base.get("id"),
-        "literature_base_version": base.get("version"),
+        **whole,
         "hypotheses": hypotheses,
         "pair_evidence": evidence,
-        "syntheses": syntheses,
-        "research_ideas": ideas,
-        "references": _references(by_card, cards, cited),
-        "gaps": gaps,
-        "not_studied": [dict(x) for x in held.get("not_studied") or [] if isinstance(x, Mapping)],
+        "references": list(references.values()),
         "not_available": gone,
     }
 

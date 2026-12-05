@@ -22,7 +22,7 @@ from logos_engine import RunContext
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, names, programs, rivals, search
+from logos_execution import branches, handoff, programs, rivals, search
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import (
     incomplete_rows_notes,
@@ -30,7 +30,7 @@ from logos_execution.data.missingness import (
     unseen_level_reasons,
 )
 from logos_execution.data.results import program_result
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.figure_sets import describe_figure_sets
 from logos_execution.report.assessment import (
@@ -255,7 +255,7 @@ def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | N
             card,
             data.primary,
             programs.seed_of(ws, slot),
-            part_rows(data.labels, names.CONFIRMATION),
+            locked_rows(data.labels, program),
         )
         if not isinstance(analysis, str):
             found[hypothesis["id"]] = _contrast(analysis)

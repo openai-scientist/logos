@@ -79,3 +79,22 @@ def test_artifact_ref_schema_alias_roundtrip():
     assert ArtifactRef(**data).model_dump(by_alias=True)["schema"] == "hypothesis.hypotheses/v1"
     with pytest.raises(ValidationError):
         ArtifactRef(**(data | {"schema": "broken"}))
+
+
+@pytest.mark.parametrize(
+    ("body", "valid"),
+    [
+        ({"action": "comment", "text": "the limits section is too short"}, True),
+        ({"action": "comment", "text": "   "}, False),  # control: no words and no findings
+        ({"action": "comment"}, False),
+        ({"action": "comment", "text": "words", "option_id": "x"}, False),
+    ],
+)
+def test_a_comment_carries_words_or_findings(body, valid):
+    from logos_contract import GateAnswer
+
+    if valid:
+        assert GateAnswer(**body, actor="user").text == body["text"]
+    else:
+        with pytest.raises(ValidationError):
+            GateAnswer(**body, actor="user")

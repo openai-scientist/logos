@@ -21,6 +21,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, timing
+from logos_experiment_design.programs import ORDERS, agent_order_scores, ordered_numbers
 from logos_experiment_design.tools import mediated
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import barred_reason, order_is_open
@@ -445,6 +446,13 @@ class ComparisonArgs(BaseModel):
     reference: str = Field(
         "", description="With two_levels: the group it is compared with, as the data names it."
     )
+    order: list[str] = Field(
+        default_factory=list,
+        description="With per_step on an ordered exposure of words whose card gives no order: its "
+        "levels from lowest to highest, every level once, as the data names them; the code "
+        "scores them 1, 2, 3 and the plan shows the order and your reason for the researcher to "
+        "edit by id at the Lock. Leave empty when the levels are numbers or the card has an order.",
+    )
     reason: str = Field(
         min_length=10,
         description="Why this form and order, read from the hypothesis: for example 'the "
@@ -462,6 +470,22 @@ def _compare(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
     contrast = PER_UNIT if per_step else [args.reference, args.compared]
     choices = dict(ws.get(state.COMPARISON) or {})
     who = ledger.decider(ws, EXPOSURE_FORM, hid)
+    exposure = (mapping(ws, "programs").get(hid) or {}).get("exposure") or [""]
+    if per_step and args.order and not ordered_numbers(ws, exposure[0]):
+        scored = agent_order_scores(ws, exposure[0], args.order)
+        assert isinstance(scored, dict)  # the STEPS rule refused any other
+        ws.put(
+            ORDERS,
+            {
+                **(ws.get(ORDERS) or {}),
+                exposure[0]: {
+                    "labels": [{"label": k, "value": v} for k, v in scored.items()],
+                    "reason": args.reason.strip(),
+                    **who,
+                },
+            },
+            Actor.code,
+        )
     ws.put(
         state.COMPARISON,
         {**choices, hid: {"contrast": contrast, "reason": args.reason.strip(), **who}},

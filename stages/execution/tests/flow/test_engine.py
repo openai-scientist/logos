@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from logos_contract.artifacts import StageStory
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, result_sha256
 from logos_contract.handoff import EvidenceBundle
@@ -414,6 +415,29 @@ async def test_results_stay_sealed_and_the_gap_is_stated_when_the_researcher_doe
         assert any("left work open" in g for g in meta.metadata["gaps"]), meta.metadata["gaps"]
 
 
+@pytest.mark.parametrize("answer", ["approve", "not_now"])
+async def test_the_story_holds_confirmation_rows_only_after_the_unseal(tmp_path, answer):
+    script = (
+        full_script()
+        if answer == "approve"
+        else [
+            turn(("request_unseal", {})),
+            turn(("finish", {"reason": "open", "note": "The researcher did not open them."})),
+        ]
+    )
+    h, _, made = await start(tmp_path, ScriptedModel(script))
+    async with h:
+        state = await drive(h, made, **({} if answer == "approve" else {"answer": answer}))
+        assert state["phase"] == "published", state
+        story = StageStory.model_validate_json(uploaded(h)["story.json"][1])
+        items = [*story.tables, *story.figures]
+        shown = {i.id for i in items if i.rows_label == "confirmation"}
+        if answer == "approve":
+            assert {"estimates", "verdicts", "second_computation"} <= shown
+        else:
+            assert not shown and not story.code
+
+
 class _DiesAfterTheUnseal(ScriptedModel):
     """Once the results are open the model's call fails, or it spends the budget."""
 
@@ -638,32 +662,55 @@ def test_a_table_with_no_exploration_rows_gives_the_tree_none(
         assert ("error" not in world.call(ctx, ws, "describe", hypothesis_id="H1")) is reads
 
 
+@pytest.mark.parametrize("typed", [None, "1, 2, 3"])
 def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_design_stage(
-    tmp_path,
+    tmp_path, typed
 ):
     """The Platform reads ``chosen_findings`` and the send-back at the top of records.json: the
-    researcher's choice reaches them as data, and a round with no choice sends nothing back."""
+    researcher's choice reaches them as data, every finding they typed included, and a round
+    with no choice sends nothing back."""
     from logos_execution import explore, tree
-    from logos_execution.tools.choose import KEY, kept_nodes
+    from logos_execution.tools.choose import KEY, TYPE, kept_nodes
     from logos_execution.workspace import put
 
-    ctx, ws = world.prepared(world.build(tmp_path))
+    ctx, ws = world.prepared(world.build(tmp_path, masked=True))
     put(ws, "row_mode", "explore")
     explore.start_tree(ctx, ws)
-    for hid in ("H1", "H2"):
+    for hid in ("H1", "H2", "H3"):
         world.call(ctx, ws, "analyze", hypothesis_id=hid)
     assert "chosen_findings" not in explore.build_records(ws)  # control: nothing chosen yet
     offered = [n["node_id"] for n in kept_nodes(ws)]
-    assert offered and tree.explore_round(ws)
-    ctx.reply = ("researcher", "proposal")
+    assert len(offered) >= 3 and tree.explore_round(ws), offered
+    ctx.reply = ("researcher", "proposal" if typed is None else TYPE)
+    ctx.said = typed or ""
     done = world.call(
         ctx, ws, "choose_findings", findings=offered[:1], reasons="It answers the plan's question."
     )
     assert done["chosen"], done
     records = explore.build_records(ws)
-    assert [f["node_id"] for f in records["chosen_findings"]] == offered[:1]
+    expected = offered[:1] if typed is None else offered[:3]
+    assert [f["node_id"] for f in records["chosen_findings"]] == expected
     assert records["next_step"]["target_stage_key"] == "experiment_design"
     assert ws.get(KEY)["chosen"]
+
+
+def test_words_typed_at_the_finding_choice_reach_the_agent_and_choose_nothing(tmp_path):
+    from logos_execution import explore, tree
+    from logos_execution.tools.choose import KEY, TYPE, kept_nodes
+    from logos_execution.workspace import put
+
+    ctx, ws = world.prepared(world.build(tmp_path, masked=True))
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    world.call(ctx, ws, "analyze", hypothesis_id="H1")
+    offered = [n["node_id"] for n in kept_nodes(ws)]
+    assert offered and tree.explore_round(ws)
+    ctx.reply, ctx.said = ("researcher", TYPE), "Look at the zero rows first."
+    heard = world.call(ctx, ws, "choose_findings", findings=offered[:1], reasons="a reason")
+    assert heard["ok"] and heard["researcher_words"] == ctx.said and heard["chosen"] == []
+    assert ws.get(KEY) is None  # nothing is recorded as a choice, so the Engineer asks again
+    assert "chosen_findings" not in explore.build_records(ws)
+    assert len(ctx.asked) == 1
 
 
 _LIVE_RISKS = (

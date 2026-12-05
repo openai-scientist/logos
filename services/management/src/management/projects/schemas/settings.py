@@ -77,6 +77,7 @@ class RunsSettings(_Section):
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
     rounds: Count = "3"
+    # the run budget is the ceiling of a run; a stage time limit is the researcher's own choice
     stage_limit: Literal["30", "60", "120", "none"] = "none"
     retry: bool = True
     pause_on_failure: bool = True

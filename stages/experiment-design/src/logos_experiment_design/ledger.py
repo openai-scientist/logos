@@ -10,7 +10,9 @@ writer refuses (``DecisionRefused``) leaves the stronger record in force; the st
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from itertools import product
 from typing import Any
@@ -29,6 +31,7 @@ from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     EXPOSURE_FORM,
     FAMILY,
+    FORK,
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
@@ -57,6 +60,7 @@ from logos_engine.decisions import (
     stands,
 )
 from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
+from logos_engine.harness.actions import answer_ref as running_answer_ref
 from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design import chosen as selected
@@ -79,6 +83,11 @@ PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN, "analysi
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
+#: The answer each objection was typed with, by record id, kept after the part is chosen again:
+#: the record the change writes later rests on it. ``{id: {"answer_ref", "words"}}``.
+OBJECTION_ANSWERS = "objection_answers"
+#: The kind of an objection to the negative control of a hypothesis (it is no record of the ledger).
+NEGATIVE_CONTROL = "negative_control"
 #: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
 #: another word for ``after``.
 TIER_OF_WORD = {"before": "before", "after": "after", "changed": "after"}
@@ -191,7 +200,8 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
     refused it and the stronger record stays in force. A record of the researcher is published at
     once (``publish``): an answer is durable the moment it is given."""
     try:
-        found = note(ws, stage=STAGE, **citing_the_running_answer(ws, fields))
+        cited = citing_the_running_answer(ws, _citing_an_objection(ws, fields))
+        found = note(ws, stage=STAGE, **cited)
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
         # the stage review lists it: a stronger record stays in force, and the reader sees why
@@ -204,6 +214,21 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
 
 #: The file the researcher's records of this stage are published as.
 DECISIONS_FILE = "decisions.json"
+#: Publishes sent from a task of the run's loop, held until they end so none is dropped midway.
+_PUBLISHING: set[asyncio.Task[Any]] = set()
+
+
+def _published(run_id: str, held: Sequence[Any]) -> Any:
+    def done(task: asyncio.Task[Any]) -> None:
+        _PUBLISHING.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "the researcher's records of run %s could not be published (kinds: %s)",
+                run_id,
+                ", ".join(sorted({r.kind for r in held})),
+            )
+
+    return done
 
 
 def publish(ws: Workspace) -> None:
@@ -234,6 +259,16 @@ def publish(ws: Workspace) -> None:
         if r.kind == COLUMN_TIME and (groups := timing.exposure_groups(ws, r.subject))
     }
     body = {"decisions": [r.model_dump(mode="json") for r in held], "orders": orders}
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None:
+        # called on the run's loop (a guard of an async tool): send it from a task of that loop
+        task = loop.create_task(ws.ctx.upload(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body))
+        _PUBLISHING.add(task)
+        task.add_done_callback(_published(ws.ctx.run_id, held))
+        return
     try:
         ws.ctx.upload_blocking(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body)
     except Exception:
@@ -327,15 +362,87 @@ def order_facts(ws: Workspace, column: str) -> list[str]:
 def object_to(ws: Workspace, text: str) -> list[str]:
     """Keep the researcher's typed words as an objection to each record of the plan they name by
     its id; the ids named."""
-    named = statements.named(records(ws), text)
+    named = {
+        rid: {"kind": r.kind, "subject": r.subject}
+        for rid, r in statements.named(records(ws), text).items()
+    }
+    named.update(_named_parts(ws, text))
     if not named:
         return []
     with ws.exclusive():
         held = dict(ws.get(OBJECTIONS) or {})
-        for rid, r in named.items():
-            held[rid] = {"kind": r.kind, "subject": r.subject, "words": text.strip()}
+        answers = dict(ws.get(OBJECTION_ANSWERS) or {})
+        for rid, part in named.items():
+            held[rid] = {**part, "words": text.strip()}
+            if ref := running_answer_ref():
+                answers[rid] = {"answer_ref": ref, "words": text.strip()}
         ws.put(OBJECTIONS, held, Actor.code)
+        ws.put(OBJECTION_ANSWERS, answers, Actor.code)
     return sorted(named)
+
+
+def _citing_an_objection(ws: Workspace, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` of a record by the researcher that names no answer while none runs, resting on
+    the answer of the objection its evidence names: the change the researcher asked for at the
+    lock question is written later, when code syncs the plan, and no answer runs then."""
+    if fields.get("by") != "researcher" or fields.get("answer_ref") or fields.get("answer"):
+        return fields
+    if running_answer_ref():
+        return fields
+    answers = ws.get(OBJECTION_ANSWERS) or {}
+    for rid in fields.get("evidence_refs") or ():
+        found = answers.get(rid)
+        if not found:
+            continue
+        ref = found["answer_ref"]
+        if ref.startswith("gate:"):
+            answer = ws.answer_of(ref)
+            return {**fields, "answer_ref": ref, **({"answer": answer} if answer else {})}
+        return {**fields, "answer_ref": ref, "said": found["words"]}
+    return fields
+
+
+def _plan_parts(ws: Workspace) -> dict[str, dict[str, str]]:
+    """The parts of the plan the review shows by an id that is no id of a record: each fork
+    (``fork:H1:<name>``) and each negative control (``negative_control:H1``), with the kind and
+    subject the tool that chooses it again writes."""
+    from logos_experiment_design import plan as plan_module  # noqa: PLC0415
+
+    found: dict[str, dict[str, str]] = {}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        for fork in plan_module.robustness_forks(ws, hid):
+            found[f"fork:{hid}:{fork['name']}"] = {"kind": FORK, "subject": f"{hid}:{fork['name']}"}
+        if (mapping(ws, "robustness").get(hid) or {}).get("negative_control"):
+            found[f"negative_control:{hid}"] = {"kind": NEGATIVE_CONTROL, "subject": hid}
+    return found
+
+
+def _id_in(rid: str, text: str) -> bool:
+    return re.search(rf"(?<![\w:#]){re.escape(rid)}(?![\w])", text) is not None
+
+
+def _named_parts(ws: Workspace, text: str) -> dict[str, dict[str, str]]:
+    found = {rid: part for rid, part in _plan_parts(ws).items() if _id_in(rid, text)}
+    # a fork whose name begins another fork's is named by the longer id when both appear
+    return {
+        rid: part
+        for rid, part in found.items()
+        if not any(other != rid and other.startswith(f"{rid} ") for other in found)
+    }
+
+
+def without_named(ws: Workspace, text: str) -> str:
+    """``text`` without the units that name a record or a part of the plan by its id: an
+    objection to it is already kept (``object_to``), so no reader of the words asks about it
+    again."""
+    ids = [*(r.id for r in records(ws) if r.status != "overruled"), *_plan_parts(ws)]
+    kept = [
+        text[lo:hi]
+        for lo, hi in statements.units(text)
+        if not any(_id_in(rid, text[lo:hi]) for rid in ids)
+    ]
+    return "\n".join(kept).strip()
 
 
 def _reason(chosen: dict[str, Any]) -> str:
@@ -864,6 +971,12 @@ def _form(program: dict[str, Any]) -> str:
 
 def _form_words(program: dict[str, Any]) -> str:
     exposure = ", ".join(program.get("exposure") or [])
+    for t in program.get("transforms") or []:
+        if t["kind"] == "scale_mean" and t["variables"] == (program.get("exposure") or [])[:1]:
+            scores = sorted((t.get("scores") or {}).items(), key=lambda kv: kv[1])
+            if scores:
+                steps = " < ".join(label for label, _ in scores)
+                return f"{exposure} enters as a number, one step per level in the order {steps}"
     if program.get("reference_level") is None:
         return f"{exposure} enters as a number"
     return f"{exposure} compared with its level {program['reference_level']}"

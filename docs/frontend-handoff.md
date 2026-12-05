@@ -1,0 +1,68 @@
+# Frontend handoff
+
+What the frontend can read from the backend and what it still does wrong. No HTTP route, status
+code or existing enum value changed. Every field below is additive.
+
+## Handoff defects fixed at the source
+
+| Where | Field | Meaning |
+|---|---|---|
+| Dataset split | `n_reserve` | Rows held in reserve. Absent when 0. Exploration, confirmation and reserve add up to the rows. |
+| Research ledger and decisions | kind `relative_time`, subject `<column>@<reference>` | The order the researcher typed: `before`, `concurrent`, `after` or `unknown`. |
+| Experiment result, protocol specification | `document_artifact_id` | The locked plan document `exp_plan.md`, listed in `artifacts` with kind `protocol`. |
+| Plan document | "(computed after the lock)" | Stands where a number is not computed yet. No raw `{{ref:...}}` mark. |
+| Design diagnosis, `power` | `label`, `label_rule` | `adequate`, `marginal` or `low`, with the rule. |
+| Design diagnosis, `null` | `label`, `label_rule` | `calibrated`, `above_level` or `below_level`, with the rule. |
+| Evidence bundle | `claim_rejections` | Claims the researcher rejected, with their words; `accepted` is false. Not counted in `claim_acceptances`. |
+| Experiment result, verdict | `claim_acceptance` | A rejection shows `accepted: false`, `by: "user"` and the researcher's words. |
+| Stated limits | `item: "unseal"` | The researcher did not open the results and typed why. |
+
+## Stage reports (new routes)
+
+All under `/projects/{project_id}/runs/{run_id}/research-package`, with the access rules of the
+research package. `stage` is `dataset`, `hypothesis`, `experiment_design` or `execution`. A stage
+appears once an accepted run of it published a story; Execution does not have to be done.
+
+| Route (GET) | Returns |
+|---|---|
+| `/stories` | `stages[]`: `stage`, `title`, `label`, `choice`, `steps[]` with the count of each kind of item. |
+| `/stories/{stage}` | The stage report: `title`, `label`, `choice`, `choice_note`, `steps[]`, `not_drawn[]`. |
+| `/stories/{stage}/steps/{step}` | One step of that report. |
+| `/stories/{stage}/figures/{file}` | A figure as SVG, PNG or the CSV of its rows. The file names are in `figures[].files`. |
+| `/stories/{stage}/tables/{file}` | A table as CSV. The file name is in `tables[].csv`. |
+| `/stories/{stage}/report` | One self-contained HTML page. |
+| `/stories/{stage}/export` | A zip: `report.html`, `figures/`, `tables/`, `code/`. Audited as a data delivery. |
+
+How to lay a report out without inferring anything:
+
+- A step holds `figures`, `tables`, `code`, `limitations`, `decisions` and `evidence`, in order.
+- A figure has `number`, `chart`, `caption`, `shows`, `matters`, `rows_label`, `unit`, `rows` and
+  `files`. `not_drawn` gives the reason when there is no drawing; `files` may still hold the CSV.
+- `chart` is one of `bar`, `distribution`, `interval`, `curve`, `scatter`, `heatmap`, `flow`,
+  `tree`, `diagram`, `table`. It is empty on stories saved earlier.
+- `choice` is `assistant` when the assistant picked the figures that carry the steps, else `none`.
+  Show `choice_note` either way.
+- `label` is set on exploratory runs. Show it on the page.
+- `rows_label` says whether the numbers come from exploration or confirmation rows. Execution
+  writes no result in a story before the results are unsealed.
+- Text is ready to read: no `{{...}}` marks, no record ids.
+- The figure, table, report and export routes answer with the file itself, not the JSON envelope.
+
+The stage story artifact (`stage.story/v1`) gained `steps`, `tables`, `code`, `evidence` and
+more figure fields, all optional. Old stories still validate.
+
+## Frontend defects, not fixed here
+
+- It never calls the research package, report or export routes.
+- It renders the experiment result only in Writing.
+- It replaces images in markdown artifacts with their alternative text.
+- It derives power labels itself; read `power.label` and `power.label_rule`.
+- It counts claim acceptances instead of showing the sentence and any rejection.
+- It shows demo copy on any run and shows raw ids.
+
+## Status
+
+| Phase | Handoff | Adopted | Verified live in the frontend |
+|---|---|---|---|
+| 1. Handoff defects | written | no | no |
+| 2. Stage reports | written | no | no |

@@ -30,6 +30,7 @@ from logos_contract.handoff_decisions import (
     FORK,
     ORIGIN_PART,
     QUESTION_COLUMN,
+    RELATIVE_TIME,
     RIVAL_JUDGEMENT,
     SEALED_KINDS,
     SENSITIVE,
@@ -42,6 +43,7 @@ from logos_contract.handoff_decisions import (
 
 from logos_engine import decisions
 from logos_engine.harness import Actor, Workspace, requests
+from logos_engine.harness.review import review_not_done
 from logos_engine.harness.stage_review import (
     AGENT_CHANGES,
     AGENT_CHANGES_SHOWN,
@@ -54,6 +56,7 @@ __all__ = [
     "SEALED_KINDS",
     "UNSEAL",
     "Entry",
+    "asked_of",
     "carry",
     "earlier_judgements",
     "entries",
@@ -82,6 +85,7 @@ _FACT_KINDS = frozenset(
         COLUMN_MEANING,
         COLUMN_MEASURE,
         COLUMN_TIME,
+        RELATIVE_TIME,
         COLUMN_TYPE,
         COLUMN_UNIT,
         EXPLORATION_SEEN,
@@ -98,14 +102,53 @@ def _digest(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).casefold().encode()).hexdigest()[:10]
 
 
-def seed(ws: Workspace, upstream: Iterable[Any], earlier: Iterable[Any] = ()) -> None:
+#: The subject prefix of an entry that is a request another stage raised to this one. It is read
+#: from the project each time a stage starts, so ``carry`` does not hand it on.
+ASKED = "project_request:"
+
+
+def asked_of(views: Any, scope: str) -> list[LedgerEntry]:
+    """The open requests other stages raised to ``scope``, from the project views, as entries of
+    the agent's asking: what was asked, by whom and why. Nothing here applies a request."""
+    return [
+        LedgerEntry(
+            id=f"{ASKED}{r.record_id}",
+            kind="open_question",
+            subject=f"{ASKED}{r.request_kind or 'other'}",
+            value={
+                "from": r.from_scope,
+                "kind": r.request_kind,
+                "reasons": r.reasons,
+                "evidence_refs": r.evidence_refs,
+            },
+            source="agent",
+            state="none",
+            by="agent",
+            at=r.recorded_at,
+            stage=r.from_scope or "",
+            request_state="open",
+        )
+        for r in (getattr(views, "requests", None) or [])
+        if r.to == scope and r.request_state in (None, "open")
+    ]
+
+
+def seed(
+    ws: Workspace,
+    upstream: Iterable[Any],
+    earlier: Iterable[Any] = (),
+    asked: Iterable[Any] = (),
+) -> None:
     """Keep the entries the upstream hand-off carried (``LedgerEntry`` or their dumps), then the
-    entries of earlier tries of this stage (``earlier``), once: a stage that already holds its
-    object (a resumed run) is not seeded again. They are context for the agent: nothing here
-    applies them. S2: an earlier entry that rests on a confirmatory result (``_sealed``) is not
-    kept, as the agent reads this object as it is stored."""
+    entries of earlier tries of this stage (``earlier``) and the requests other stages raised to
+    it (``asked``), once: a stage that already holds its object (a resumed run) is not seeded
+    again. They are context for the agent: nothing here applies them. S2: an earlier entry that
+    rests on a confirmatory result (``_sealed``) is not kept, as the agent reads this object as it
+    is stored."""
     kept = [e for e in map(LedgerEntry.model_validate, earlier) if not _sealed(ws, e)]
-    held = [LedgerEntry.model_validate(e).model_dump(mode="json") for e in [*upstream, *kept]]
+    held = [
+        LedgerEntry.model_validate(e).model_dump(mode="json") for e in [*upstream, *kept, *asked]
+    ]
     if held and ws.get(OBJECT) is None:
         ws.put(OBJECT, held, Actor.code)
 
@@ -247,6 +290,26 @@ def _open_questions(ws: Workspace) -> list[LedgerEntry]:
     return [_request_entry(r) for r in requests.held(ws)]
 
 
+def _review_not_done(ws: Workspace) -> list[LedgerEntry]:
+    """The independent review of this stage did not run to its end: a limit of its result, which
+    the next stage reads, so no review that ran nothing is taken for a review that found nothing."""
+    if not (why := review_not_done(ws)):
+        return []
+    stage = str(getattr(ws.ctx, "engine_key", "") or "")
+    return [
+        LedgerEntry(
+            id=f"review_not_done:{stage}",
+            kind="limit",
+            subject=f"review:{stage}",
+            value=f"The independent review of the {stage} stage was not done: {why}",
+            source="agent",
+            state="none",
+            by="code",
+            stage=stage,
+        )
+    ]
+
+
 def _limits(ws: Workspace, given: Sequence[Mapping[str, Any]]) -> list[LedgerEntry]:
     snapshot = ws.get("snapshot")
     held = snapshot.get("limit_records") if isinstance(snapshot, Mapping) else None
@@ -377,6 +440,7 @@ def entries(
         *_agent_changes(ws),
         *_open_questions(ws),
         *_limits(ws, limits),
+        *_review_not_done(ws),
         *case,
         *_question(ws),
     ]
@@ -412,7 +476,9 @@ def carry(
     case: Sequence[LedgerEntry] = (),
 ) -> list[dict[str, Any]]:
     """The entries the stage's hand-off publishes (``ledger``), as dumps."""
-    return [e.model_dump(mode="json") for e in entries(ws, limits, case)]
+    return [
+        e.model_dump(mode="json") for e in entries(ws, limits, case) if not e.id.startswith(ASKED)
+    ]
 
 
 def earlier_judgements(ws: Workspace) -> list[EarlierJudgement]:

@@ -155,8 +155,24 @@ def candidates(
             g["kind"] == "replication",
         )
     )
-    ranked = [{"id": f"G{n}", **g} for n, g in enumerate(found, start=1)]
-    return {"ranked": ranked, "left_out": left_out}
+    return {"ranked": _with_ids(ws, found), "left_out": left_out}
+
+
+def _gap_key(gap: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        gap.get(k, "") for k in ("exposure", "outcome", "exposure_column", "outcome_column")
+    )
+
+
+def _with_ids(ws: Workspace, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The gaps with their ids. A gap keeps the id it had when the list was last built, so the
+    choice and the sentences stored under an id stay with their cell when the map is built again
+    and the order changes; a new gap takes a number no earlier gap used."""
+    before = (ws.get(CANDIDATES) or {}).get("ranked") or []
+    kept = {_gap_key(g): g["id"] for g in before}
+    used = {int(i[1:]) for i in kept.values() if i[1:].isdigit()}
+    free = iter(n for n in range(1, len(used) + len(found) + 1) if n not in used)
+    return [{"id": kept.get(_gap_key(g)) or f"G{next(free)}", **g} for g in found]
 
 
 def _feasibility_words(gap: dict[str, Any]) -> str:

@@ -172,8 +172,16 @@ def run_trial(
             extent_of(frame),
         )
 
-        def answerer(gate: dict[str, Any], stage: str) -> tuple[dict[str, Any], str]:
+        def answerer(gate: dict[str, Any], stage: str) -> tuple[dict[str, Any] | None, str]:
             assert researcher is not None
+            if gate.get("action") == e2e.UNSEAL_ACTION:
+                # the simulated researcher of this task answers its unseal gate by its policy
+                if policy.unseal not in {o["option_id"] for o in gate.get("options") or []}:
+                    return None, "unseal left open: the task's researcher policy has no answer"
+                return (
+                    {"action": "answer", "option_id": policy.unseal},
+                    f"unseal: the simulated researcher answers {policy.unseal}",
+                )
             return researcher.answer(gate, stage), "simulated researcher"
 
     problem, intent = _trial_subject(task, truth)

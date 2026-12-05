@@ -29,10 +29,10 @@ from logos_engine import RunContext
 from logos_engine.harness import Workspace
 from logos_tables.firewall import WITHHELD, screened_call
 
-from logos_execution import branches, names, programs
+from logos_execution import branches, programs
 from logos_execution.data.results import rounded
 from logos_execution.data.subgroups import unit_column
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.workspace import DataUnavailable, held, limits_of, plan_of, put, sealed
 
 KEY = "figure_sets"
@@ -253,7 +253,6 @@ def describe_figure_sets(ctx: RunContext, ws: Workspace) -> None:
     except DataUnavailable as error:
         put(ws, KEY, {"ran": False, "gaps": [str(error)], "hypotheses": {}})
         return
-    keep = part_rows(data.labels, names.CONFIRMATION)
     found: dict[str, Any] = {}
     gaps: list[str] = []
     for slot in (s for s in programs.slots(plan) if s.kind == programs.MAIN):
@@ -269,7 +268,7 @@ def describe_figure_sets(ctx: RunContext, ws: Workspace) -> None:
                 program,
                 card,
                 data.primary,
-                keep,
+                locked_rows(data.labels, program),
                 programs.seed_of(ws, slot),
                 min_cell,
                 branches.separation_rows(plan),

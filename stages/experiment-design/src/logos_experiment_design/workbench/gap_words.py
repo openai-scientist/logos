@@ -262,6 +262,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chưa ai hỏi người nghiên cứu so nhóm nào với nhóm nào, nên phép so sánh là đề xuất của "
         "agent",
     ),
+    "prior_look_not_asked": (
+        "the researcher has not said whether they saw results before the plan",
+        "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa",
+    ),
     "robustness_not_done": (
         "code added its comparison designs to each plan (the same design with no "
         "adjustment, with every column that may adjust, and with a column of unconfirmed timing "

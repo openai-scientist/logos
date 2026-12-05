@@ -7,6 +7,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
 from .envelope import as_sent
+from .erp import ErpSection
 from .handoff_dataset import (
     Confirmation,
     DataLimit,
@@ -226,6 +227,9 @@ class DatasetSnapshot(HandoffObject):
     #: The exploratory relations handed to the hypothesis stage; left out when empty for the same
     #: reason.
     leads: list[Lead] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The sections of the experiment result package the dataset stage owns, as it published
+    #: them; left out when empty, for the same reason.
+    erp_sections: list[ErpSection] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The outcome an open case explored, when it named one; left out when none, for the same
     #: reason.
     working_outcome: WorkingOutcome | None = Field(
@@ -687,6 +691,9 @@ class HypothesisSet(HandoffObject):
     origin_readiness: list[OriginReadiness] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The section of the experiment result package the hypothesis stage owns, as it published
+    #: it. Left out when empty, so a set saved without it keeps its hash.
+    erp_sections: list[ErpSection] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The cards the set cites (``evidence_trail``, ``prior_effect_range``, ``sesoi_suggestion``
     #: and the ``card:`` refs of ``decisions``), copied from the literature base under the same
     #: ids: title, year, design, population and each effect as the card states it with its quote.
@@ -839,6 +846,9 @@ class Lock(HandoffObject):
     #: who gave it. Left out when empty, so a lock saved without it keeps the hash it had.
     teach_back: str = Field(default="", exclude_if=lambda value: not value)
     teach_back_by: str = Field(default="", exclude_if=lambda value: not value)
+    #: The sections of the experiment result package the design stage owns, as locked. Left out
+    #: when empty, so a lock saved without them keeps the hash it had.
+    erp_sections: list[ErpSection] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LaneCandidate(ContractModel):
@@ -884,6 +894,11 @@ class EvidenceBundle(HandoffObject):
     #: The final claims the researcher accepted, one per main hypothesis at most. Left out when
     #: empty, so a bundle saved without them keeps the hash it had before the field existed.
     claim_acceptances: list[ClaimAcceptance] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The final claims the researcher rejected, with their words; ``accepted`` is false in each.
+    #: Left out when empty, for the same reason.
+    claim_rejections: list[ClaimAcceptance] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
     #: A model's reading of each main result after the unseal, checked by code, in the shape of

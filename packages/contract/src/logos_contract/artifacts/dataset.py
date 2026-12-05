@@ -174,6 +174,8 @@ class Split(ContractModel):
     exploration_fraction: float = Field(ge=0, lt=1)  # 0 when the run keeps no exploration rows
     n_exploration: int = Field(ge=0)
     n_confirmation: int = Field(ge=0)
+    # the rows kept back from the search and from the confirmation; left out when none is
+    n_reserve: int = Field(0, ge=0, exclude_if=lambda value: not value)
     # sha256 of the labels of the split the run uses; before the run decides one, of
     # numpy.packbits(exploration_mask).tobytes()
     mask_sha256: str | None = None

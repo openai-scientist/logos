@@ -4,6 +4,7 @@ The labels and the fact templates are in the language of the run (``sap_words``)
 that judges the design is the agent's own reason from the plan's records."""
 
 import hashlib
+import re
 from typing import Any
 
 from logos_contract.artifacts.experiment_design import PAIR_KINDS
@@ -17,6 +18,7 @@ from logos_experiment_design.science.diagnosis import AT_SESOI
 from logos_experiment_design.timing import ceiling_words, timing_words
 
 _SIGNIFICANT_DIGITS = 4
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
 
 
 def render_hash(text: str) -> str:
@@ -735,9 +737,10 @@ def _population_limit(r: dict[str, Any]) -> str:
 
 
 def render_sap(plan: AnalysisPlan, lang: str = "en") -> str:
-    """The plan as markdown in the language ``lang`` (``vi``, else English)."""
+    """The plan as markdown in the language ``lang`` (``vi``, else English). A ``{{ref:...}}``
+    mark names a number the execution stage fills; the plan as written says so in its place."""
     with language(lang):
-        return _render_sap(plan)
+        return _REF.sub(t("computed_after_lock"), _render_sap(plan))
 
 
 def _render_sap(plan: AnalysisPlan) -> str:

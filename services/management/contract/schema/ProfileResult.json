@@ -334,6 +334,12 @@
           "title": "N Exploration",
           "type": "integer"
         },
+        "n_reserve": {
+          "default": 0,
+          "minimum": 0,
+          "title": "N Reserve",
+          "type": "integer"
+        },
         "seed": {
           "title": "Seed",
           "type": "integer"

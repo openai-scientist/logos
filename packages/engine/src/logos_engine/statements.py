@@ -218,7 +218,12 @@ staff chose, or that say nothing of how it was assigned, are no assignment item.
 - prior_look: the words say the researcher has already seen data or results of this file: an \
 earlier run or analysis on it (also one named only by an id) and what it found or showed, a \
 table, a chart or an average of its rows. Quote the words that say what was seen. \
-Words that say they have seen nothing of it are no prior_look item.
+Words that say they have seen nothing of it are no prior_look item. Words about a finding of \
+this study's own run that the run showed them on its exploration rows (a finding they chose to \
+confirm, an estimate of the exploration step) are no prior_look item: the run shows these by \
+design, before the confirmation rows are touched. Words that restate or read a result this \
+study's own run showed them after its lock (the estimate, interval or verdict of a claim they are \
+asked to accept) are no prior_look item either: the run unsealed it for them.
 - open: the words say the researcher cannot say when a column was fixed relative to the exposure \
 (unknown, I do not know, cannot say, not sure); the column is the one named. It is no order and \
 no unclear item.
@@ -636,6 +641,10 @@ def confirm(
         # no record: it is recorded with the quote, and no click confirms it; the words not
         # placed are kept whole in the ledger (``take``), not asked about
         return shown.statements, shown
+    if not (shown.statements or shown.unplaced or shown.open):
+        # only requests to the agent: nothing was read that the researcher could confirm, so no
+        # question is put whose only answer is to leave it
+        return (), shown
     for round_ in range(ROUNDS + 1):
         if not shown:
             return (), shown
