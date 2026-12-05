@@ -77,7 +77,7 @@ class RunsSettings(_Section):
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
     rounds: Count = "3"
-    stage_limit: Literal["30", "60", "120", "none"] = "120"
+    stage_limit: Literal["30", "60", "120", "none"] = "none"
     retry: bool = True
     pause_on_failure: bool = True
 
