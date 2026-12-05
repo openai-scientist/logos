@@ -167,12 +167,15 @@ def timing_item(
     """When the columns of an input group became known, with who said it: confirmed only when
     the researcher or a document confirmed every column; proposed when each column has a reading
     that no one confirmed; unknown when one has none. A column with no time of its own that the
-    researcher placed against another column (``measurement_timing``) has that placement."""
+    researcher placed against another column (``measurement_timing``) has that placement, and so
+    does a column whose own time only a proposal gives: the researcher's answer outranks it."""
     scope = str(group["group_id"])
     names = list(group.get("column_names") or [])
     claims = [((timeline or {}).get("columns") or {}).get(c) for c in names]
     placed = [
-        _placements(timeline, c) if claim is None or claim.get("value") is None else []
+        _placements(timeline, c)
+        if claim is None or claim.get("value") is None or claim.get("status") != "confirmed"
+        else []
         for c, claim in zip(names, claims, strict=True)
     ]
     if not claims or any(

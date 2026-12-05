@@ -1324,6 +1324,17 @@ def test_a_column_the_researcher_placed_against_another_has_that_time_not_an_unk
     assert (adjusters["state"], adjusters["said_by"]) == ("confirmed", "researcher")
     assert adjusters["value"] == "before hours"
     assert (exposure["state"], exposure["value"]) == ("confirmed", "after age; after tenure")
+    # a time an agent proposed gives way to the researcher's placement; one nobody placed stays
+    proposed = {"source": "model", "status": "proposed", "value": "after"}
+    with_proposal = {**timeline, "columns": {"age": proposed, "plant": proposed}}
+    held = timing_item({"group_id": "H1-adjusters", "column_names": ["age"]}, with_proposal)
+    assert (held["state"], held["said_by"], held["value"]) == (
+        "confirmed",
+        "researcher",
+        "before hours",
+    )
+    kept = timing_item({"group_id": "H1-other", "column_names": ["plant"]}, with_proposal)
+    assert (kept["state"], kept["said_by"]) == ("proposed", "agent")
     # positive control: a column nobody placed stays unknown
     none = timing_item({"group_id": "H1-other", "column_names": ["plant"]}, timeline)
     assert (none["state"], none["value"]) == ("unknown", None)
