@@ -59,6 +59,7 @@ from .review import (
     return_blocking,
     review_before,
     review_loop,
+    review_not_done,
     review_words,
     reviewed_record,
     stable_findings,
@@ -101,6 +102,20 @@ def capped_lines(lines: Sequence[str], shown: int, hidden_extra: int, language: 
     left_out = max(len(lines) - shown, 0) + hidden_extra
     kept = list(lines[:shown])
     return [*kept, f"- {_more_line(left_out, language)}"] if left_out else kept
+
+
+def challenge_block(found: Sequence[tuple[bool, str]], language: str) -> str:
+    """The challenges of the review as the question shows them: the opening line, then every
+    challenge still standing (the agent changed no record for it) whole, then the settled ones cut
+    to ``ASK_REVIEW_SHOWN``. A finding that is still open is never cut from what is shown or
+    kept."""
+    if not found:
+        return ""
+    standing = [line for settled, line in found[1:] if not settled]
+    settled = [line for settled, line in found[1:] if settled]
+    return "\n".join(
+        [found[0][1], *standing, *capped_lines(settled, ASK_REVIEW_SHOWN, 0, language)]
+    )
 
 
 def _unshown_decided(ws: Workspace, journal: Any, engine_key: str) -> list[str]:
@@ -712,15 +727,15 @@ async def _publish_findings(
     open_major = sum(1 for f in findings if f.severity is Severity.major and f.open)
     if open_major and not error:
         error = f"{open_major} major finding(s) of the review are still open at hand-off"
-    if error and not findings:
-        ctx.review_completed(round_no, False, None, error)
-        return
+    # A review that did not run to its end is published too, with its reason: no artifact at all
+    # reads as a stage nobody reviewed, and an empty one as a clean review.
     await ctx.publish_review(
         round_no,
         ("reviewed.json", f"{h.engine_key}.reviewed/v1", handoff),
         findings,
         not any(f.severity is Severity.blocking for f in findings),
         error=error,
+        incomplete=review_not_done(ws, review),
     )
 
 
@@ -839,11 +854,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     def _challenge_words(ws: Workspace, language: str) -> str:
         if h.review_records is None:
             return ""
-        from ..challenges import challenge_lines
+        from ..challenges import challenge_entries
 
-        found = challenge_lines(h.review_records(ws), h.engine_key)
-        # the opening line stays; at most ASK_REVIEW_SHOWN challenges follow it
-        return "\n".join([*found[:1], *capped_lines(found[1:], ASK_REVIEW_SHOWN, 0, language)])
+        return challenge_block(challenge_entries(h.review_records(ws), h.engine_key), language)
 
     async def before_ask(
         ctx: RunContext,
@@ -930,7 +943,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             record = reviewed_record(ws, obj_name) or {}
             words = (
                 review_words({**record, "found": rest}, dict(ws.get(REVIEWERS_FAILED) or {}))
-                if rest or not found
+                if rest or not found or ws.get(REVIEWERS_FAILED)
                 else ""
             )
         return "\n".join(w for w in (words, challenged) if w)

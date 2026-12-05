@@ -124,6 +124,16 @@ async def chat_completions(role: str, request: Request) -> Response:
         return _error(502, "provider_unreachable", "The model provider could not be reached")
 
     _observe_provider(config.base_url, config.model, upstream.status_code, started)
+    if not upstream.is_success:
+        # A provider front that cuts a call no byte answered (524 after about 125 s) is told apart
+        # from a refusal by its time and by whether the call asked for a bounded effort.
+        logger.warning(
+            "model provider answered %s after %.0f s (role=%s, reasoning_effort=%s)",
+            upstream.status_code,
+            perf_counter() - started,
+            role,
+            body.get("reasoning_effort") or "unset",
+        )
     async with app_state.session_factory() as db:
         over = await book_call(
             db, lease_id, response_usage(upstream) if upstream.is_success else None

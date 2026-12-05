@@ -54,6 +54,9 @@ class ReviewFindings(ContractModel):
     reviewer_model: str
     findings: list[Finding]
     passed: bool
+    #: Why the review did not run to its end (a reviewer gave no answer, a limit stopped it). Set,
+    #: the empty or short ``findings`` are not a clean review; left out when the review finished.
+    incomplete: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_passed(self) -> Self:
