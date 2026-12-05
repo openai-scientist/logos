@@ -922,10 +922,12 @@ def record_objection(ctx: RunContext, _args: Any, text: str) -> dict[str, Any] |
     if reason := folded.apply(ctx, ws, text):
         told["not_applied"] = reason
     left = folded.without_lines(text)
-    told[WORDS_LEFT] = left
     if left and (named := ledger.object_to(ws, left)):
         told["objected"] = named
-    if left:
+        # the units that name an id are kept as the objection; the rest is read as words
+        left = ledger.without_named(ws, left)
+    told[WORDS_LEFT] = left
+    if left or told.get("objected"):
         told["clarification"] = _clarification(ws, text)
         told["next"] = (
             "Read the researcher's exact words against the current hypotheses and record IDs. "

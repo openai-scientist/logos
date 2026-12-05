@@ -25,7 +25,12 @@ from logos_dataset.card import (
 )
 from logos_dataset.card import _COLUMNS as _VARIABLE_COLUMNS
 from logos_dataset.finding_words import Templates, with_some
-from logos_dataset.workspace import ZEROS_RAISED, ZEROS_SUSPECTED, ZEROS_UNASSESSED
+from logos_dataset.workspace import (
+    ZEROS_NOT_KNOWN,
+    ZEROS_RAISED,
+    ZEROS_SUSPECTED,
+    ZEROS_UNASSESSED,
+)
 
 _HEADINGS_VI = {
     "What to know first": "Điều cần biết trước",
@@ -758,7 +763,8 @@ def _scope_notes() -> Templates:
             "\n- Leakage check: not applicable ({r})",
             "\n- Kiểm tra rò rỉ: không áp dụng ({r})",
         ),
-        ("\n- Candidate confounder {c}: ", "\n- Yếu tố gây nhiễu tiềm năng {c}: "),
+        ("\n- Lead {c}: ", "\n- Manh mối {c}: "),
+        ("left open by the agent: ", "tác tử để ngỏ: "),
         (
             "standardised difference across the exposure {x_w}",
             "chênh lệch chuẩn hóa theo yếu tố nghiên cứu {x_w}",
@@ -783,6 +789,12 @@ def _scope_notes() -> Templates:
             "{c}: việc các số 0 của cột này là giá trị thật hay thay cho một phép đo không ai thực "
             "hiện đã được hỏi người nghiên cứu và chưa có câu trả lời; các số 0 vẫn nằm trong "
             "bảng, được đọc theo cả hai cách",
+        ),
+        (
+            ZEROS_NOT_KNOWN.replace("{column}", "{c}"),
+            "{c}: việc các số 0 của cột này là giá trị thật hay thay cho một phép đo không ai thực "
+            "hiện đã được hỏi người nghiên cứu, người nghiên cứu trả lời là chưa biết; các số 0 "
+            "vẫn nằm trong bảng, được đọc theo cả hai cách",
         ),
         (
             ZEROS_SUSPECTED.replace("{column}", "{c}"),

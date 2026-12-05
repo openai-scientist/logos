@@ -636,6 +636,10 @@ def confirm(
         # no record: it is recorded with the quote, and no click confirms it; the words not
         # placed are kept whole in the ledger (``take``), not asked about
         return shown.statements, shown
+    if not (shown.statements or shown.unplaced or shown.open):
+        # only requests to the agent: nothing was read that the researcher could confirm, so no
+        # question is put whose only answer is to leave it
+        return (), shown
     for round_ in range(ROUNDS + 1):
         if not shown:
             return (), shown

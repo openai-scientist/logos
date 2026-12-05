@@ -161,6 +161,7 @@ def _control(ctx: RunContext, args: ControlArgs) -> dict[str, Any]:
     reason = args.reason.strip()
     chosen = {"variable": args.column, "reason": reason} if args.column else {"none_reason": reason}
     _put(ws, state.CONTROL, hid, chosen)
+    ledger.settle_objection(ws, ledger.NEGATIVE_CONTROL, hid)
     choices.apply_robustness(ws, hid)
     return accepted(
         hypothesis_id=hid,
@@ -272,9 +273,19 @@ def _judge_rival(ws: Any, hid: str, words: str, value: dict[str, Any], reason: s
 
 def _record_fork(ws: Any, hid: str, name: str, value: dict[str, Any], reason: str) -> None:
     """Record the agent's fork (or its removal) in the stage's records, for the same reason."""
+    # the researcher's when they approved the call or objected to this fork by its id, with their
+    # words as the reason
+    who = ledger.decider(ws, FORK, f"{hid}:{name}")
     ledger.write(
-        ws, kind=FORK, subject=f"{hid}:{name}", value=value, by="agent", reason=reason.strip()
+        ws,
+        kind=FORK,
+        subject=f"{hid}:{name}",
+        value=value,
+        by=who["by"],
+        reason=(who["words"] or reason).strip(),
+        evidence_refs=who["refs"],
     )
+    ledger.settle_objection(ws, FORK, f"{hid}:{name}")
 
 
 def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:

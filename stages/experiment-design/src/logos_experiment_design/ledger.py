@@ -11,6 +11,7 @@ writer refuses (``DecisionRefused``) leaves the stronger record in force; the st
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from itertools import product
 from typing import Any
@@ -29,6 +30,7 @@ from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     EXPOSURE_FORM,
     FAMILY,
+    FORK,
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
@@ -78,6 +80,8 @@ PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN, "analysi
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
+#: The kind of an objection to the negative control of a hypothesis (it is no record of the ledger).
+NEGATIVE_CONTROL = "negative_control"
 #: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
 #: another word for ``after``.
 TIER_OF_WORD = {"before": "before", "after": "after", "changed": "after"}
@@ -325,15 +329,62 @@ def order_facts(ws: Workspace, column: str) -> list[str]:
 def object_to(ws: Workspace, text: str) -> list[str]:
     """Keep the researcher's typed words as an objection to each record of the plan they name by
     its id; the ids named."""
-    named = statements.named(records(ws), text)
+    named = {
+        rid: {"kind": r.kind, "subject": r.subject}
+        for rid, r in statements.named(records(ws), text).items()
+    }
+    named.update(_named_parts(ws, text))
     if not named:
         return []
     with ws.exclusive():
         held = dict(ws.get(OBJECTIONS) or {})
-        for rid, r in named.items():
-            held[rid] = {"kind": r.kind, "subject": r.subject, "words": text.strip()}
+        for rid, part in named.items():
+            held[rid] = {**part, "words": text.strip()}
         ws.put(OBJECTIONS, held, Actor.code)
     return sorted(named)
+
+
+def _plan_parts(ws: Workspace) -> dict[str, dict[str, str]]:
+    """The parts of the plan the review shows by an id that is no id of a record: each fork
+    (``fork:H1:<name>``) and each negative control (``negative_control:H1``), with the kind and
+    subject the tool that chooses it again writes."""
+    from logos_experiment_design import plan as plan_module  # noqa: PLC0415
+
+    found: dict[str, dict[str, str]] = {}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        for fork in plan_module.robustness_forks(ws, hid):
+            found[f"fork:{hid}:{fork['name']}"] = {"kind": FORK, "subject": f"{hid}:{fork['name']}"}
+        if (mapping(ws, "robustness").get(hid) or {}).get("negative_control"):
+            found[f"negative_control:{hid}"] = {"kind": NEGATIVE_CONTROL, "subject": hid}
+    return found
+
+
+def _id_in(rid: str, text: str) -> bool:
+    return re.search(rf"(?<![\w:#]){re.escape(rid)}(?![\w])", text) is not None
+
+
+def _named_parts(ws: Workspace, text: str) -> dict[str, dict[str, str]]:
+    found = {rid: part for rid, part in _plan_parts(ws).items() if _id_in(rid, text)}
+    # a fork whose name begins another fork's is named by the longer id when both appear
+    return {
+        rid: part
+        for rid, part in found.items()
+        if not any(other != rid and other.startswith(f"{rid} ") for other in found)
+    }
+
+
+def without_named(ws: Workspace, text: str) -> str:
+    """``text`` without the units that name a record or a part of the plan by its id: an
+    objection to it is already kept (``object_to``), so no reader of the words asks about it
+    again."""
+    ids = [*(r.id for r in records(ws) if r.status != "overruled"), *_plan_parts(ws)]
+    kept = [
+        text[lo:hi]
+        for lo, hi in statements.units(text)
+        if not any(_id_in(rid, text[lo:hi]) for rid in ids)
+    ]
+    return "\n".join(kept).strip()
 
 
 def _reason(chosen: dict[str, Any]) -> str:
@@ -862,6 +913,12 @@ def _form(program: dict[str, Any]) -> str:
 
 def _form_words(program: dict[str, Any]) -> str:
     exposure = ", ".join(program.get("exposure") or [])
+    for t in program.get("transforms") or []:
+        if t["kind"] == "scale_mean" and t["variables"] == (program.get("exposure") or [])[:1]:
+            scores = sorted((t.get("scores") or {}).items(), key=lambda kv: kv[1])
+            if scores:
+                steps = " < ".join(label for label, _ in scores)
+                return f"{exposure} enters as a number, one step per level in the order {steps}"
     if program.get("reference_level") is None:
         return f"{exposure} enters as a number"
     return f"{exposure} compared with its level {program['reference_level']}"

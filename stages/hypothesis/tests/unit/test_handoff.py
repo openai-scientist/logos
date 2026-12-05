@@ -661,6 +661,8 @@ def test_a_hypothesis_with_only_related_cards_can_cite_them_as_prior_support():
     support = _entry(ws).prior_support
     assert (support.facts.studies, support.facts.related_card_ids) == (0, ["card-p-1"])
     assert support.cited_card_ids == ["card-p-1"]
+    # a cell with no study has none that disagree, so it is not called contested
+    assert _entry(ws).map_label == MapLabel.no_prior
 
 
 @pytest.mark.parametrize(
@@ -709,7 +711,9 @@ def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column
     assert _unstated_conditioning(ws, left_out)  # the sentence names Age, the fields do not
     assert _unstated_conditioning(ws, stated) == ""  # positive control: the field holds it
 
-    separate = workspace({**SNAPSHOT, "dictionary": [*SNAPSHOT["dictionary"], {"column": "OrgSize"}]})
+    separate = workspace(
+        {**SNAPSHOT, "dictionary": [*SNAPSHOT["dictionary"], {"column": "OrgSize"}]}
+    )
     stratified = args(
         statement="The relationship of remote work and satisfaction varies across OrgSize.",
         variables={

@@ -775,6 +775,8 @@ def ask_floor(ctx: Any, ws: Workspace, said: str = "") -> None:
                     if answer.option_id == CODE_UNKNOWN
                     else "the answer chose neither"
                 )
+                if answer is not None and answer.option_id == CODE_UNKNOWN:
+                    _note_not_known(ws, [key])
                 # what the run does with no answer: the 0s stay and are analysed both ways
                 unknown = next(o.label for o in options if o.id == CODE_UNKNOWN)
                 ctx.assume(question, [o.label for o in options], unknown, why)
@@ -970,7 +972,17 @@ def _answered_codes(answer: Any) -> bool:
     )
 
 
+def _note_not_known(ws: Workspace, keys: list[str]) -> None:
+    """Keep the questions the researcher answered "not known", apart from the ones nobody answered:
+    both leave the values as they are, but a limit must say which of the two it is."""
+    held = recorded(ws)
+    kept = held.get("not_known", [])
+    put(ws, OBJECT, {**held, "not_known": [*kept, *(k for k in keys if k not in kept)]}, Actor.code)
+
+
 def _finish_codes(ws: Workspace, items: list[dict[str, Any]], answer: Any, now: str) -> None:
+    if answer is not None and answer.by == "researcher" and answer.option_id == CODE_UNKNOWN:
+        _note_not_known(ws, [_code_key(i) for i in items])
     if _answered_codes(answer):
         said = {(i["column"], i["value"]): answer.option_id for i in items}
         with under_answer(answer.ref("codes")):

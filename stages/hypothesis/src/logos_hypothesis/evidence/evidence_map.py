@@ -89,7 +89,7 @@ def _read_sides(
     marked unclear. A proposal alone, with no card side to meet it, changes nothing."""
     side = _card_side(cards, exposure, outcome)
     differs = proposed is not None and side is not None and proposed != side
-    return side == "down", differs
+    return side == "down" and not differs, differs
 
 
 def _testable(
@@ -707,13 +707,16 @@ def literature_summary(
     outcome: str,
     prediction: str | None,
     falling_is_good: bool = False,
+    direction_unclear: bool = False,
 ) -> dict[str, Any]:
     """The direction of each given card that reports the pair, read on the good side of the
     outcome and counted by code (vote counting by direction of effect, with no regard to
     significance). A card whose effects for the pair disagree is "unclear"; a card with only
     descriptive results relates nothing and is not counted. The share in the planned direction is
     over those cards, unclear ones included, with its Wilson interval; both are None when the
-    prediction is not one of the four. ``falling_is_good`` is the reading of the hypothesis's cell.
+    prediction is not one of the four, or when the cell's direction is unclear (the cards' good
+    side and the outcome's proposed one disagree, so no share can say which way is planned).
+    ``falling_is_good`` is the reading of the hypothesis's cell.
     Size figures are those of ``prior_effect_range`` and are not repeated here."""
     counts = {"positive": 0, "negative": 0, "null": 0, UNCLEAR: 0}
     members: list[str] = []
@@ -729,7 +732,7 @@ def literature_summary(
             continue
         members.append(card["card_id"])
         counts[direction if direction in counts else UNCLEAR] += 1
-    planned = _planned_on_good_side(prediction, falling_is_good)
+    planned = None if direction_unclear else _planned_on_good_side(prediction, falling_is_good)
     share = interval = None
     if planned and members:
         agreeing = sum(counts[d] for d in planned)

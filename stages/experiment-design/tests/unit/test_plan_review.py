@@ -2,11 +2,11 @@
 built from the object alone, and an edit by a decision's id that becomes the researcher's."""
 
 import pytest
-from logos_engine.harness import bound_workspace
+from logos_engine.harness import Actor, bound_workspace
 
 from logos_experiment_design import ledger, plan_review
 from logos_experiment_design.tools.lock import lock_question_words, lock_records, record_objection
-from logos_experiment_design.workspace import hypotheses_of
+from logos_experiment_design.workspace import hypotheses_of, mapping, put
 from tests.support import world
 
 
@@ -79,3 +79,27 @@ def test_the_text_is_written_in_the_language_of_the_object(planned, language):
     said = plan_review.text(review)
     assert (("Giả thuyết chính" in said) or ("Primary hypothesis" in said)) is True
     assert ("Cố định" in said) is (language == "vi")
+
+
+def test_a_fork_and_a_negative_control_are_edited_by_id_and_the_words_naming_one_are_not_left(
+    tmp_path,
+):
+    ctx, ws = world.filled("lock")
+    with bound_workspace(ws):
+        hid = hypotheses_of(ws)[0]["id"]
+        held = mapping(ws, "robustness")
+        entry = {**held[hid], "negative_control": {"variable": "Age", "reason": "a check"}}
+        put(ws, "robustness", {**held, hid: entry}, Actor.code)
+    before = _review(ws)
+    parts = [d for d in before["decisions"] if d["kind"] in ("fork", "negative_control")]
+    assert {d["kind"] for d in parts} == {"fork", "negative_control"}  # control: both are shown
+    assert all(d["editable"] for d in parts)
+    fork = next(d for d in parts if d["kind"] == "fork")
+    control = next(d for d in parts if d["kind"] == "negative_control")
+    words = f"Change {fork['id']} and {control['id']}. Keep the main comparison as it is."
+    with world.researcher_gate(ws, "lock"), bound_workspace(ws):
+        told = record_objection(ctx, None, words)
+    assert told["objected"] == sorted([fork["id"], control["id"]])
+    assert told["words_left"] == "Keep the main comparison as it is."
+    pending = _review(ws)
+    assert {p["id"] for p in pending["pending_edits"]} == {fork["id"], control["id"]}
