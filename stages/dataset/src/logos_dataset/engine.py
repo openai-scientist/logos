@@ -32,9 +32,10 @@ from typing import Any
 from logos_contract import PLATFORM_DATASET
 from logos_contract.actions import Presence
 from logos_engine import EngineSpec
-from logos_engine.context import RunContext
+from logos_engine.context import Answer, AskOption, RunContext
 from logos_engine.framing import RULE
 from logos_engine.harness import (
+    Actor,
     Budgets,
     ContractItem,
     ContractOutcome,
@@ -46,7 +47,8 @@ from logos_engine.harness import (
     to_engine_spec,
 )
 from logos_engine.harness.derive import Derive
-from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.permissions import owed_request, policy_for
+from logos_engine.harness.questions import Ask, Question
 
 from logos_dataset import (
     card_lines,
@@ -84,7 +86,7 @@ from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end
 from logos_dataset.tools.provenance import _decide as decide_provenance
 from logos_dataset.tools.public import PUBLIC_IMPORT_EVENT, PUBLIC_SEARCH_EVENT, SHOWN
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import AGENT_VIEWS, limits_of, stated_limits
+from logos_dataset.workspace import AGENT_VIEWS, anomalies_of, limits_of, put, stated_limits
 
 #: The workspace object the review before a not_fit verdict's acceptance is keyed on: the card
 #: the snapshot the reviewer reads is built from.
@@ -538,6 +540,113 @@ CALLS = (
 BUDGETS = Budgets(call_s=90)
 
 
+def _build_profile_summary_ask(ws: Workspace) -> Ask | None:
+    """Milestone summary gate in ``light`` mode after profiling, split, dictionary, and initial screening."""
+    ctx = getattr(ws, "ctx", None)
+    request = getattr(ctx, "request", None) if ctx is not None else None
+    if request is None or not owed_request(request):
+        return None
+    if ws.get("profile_summary_ack") is not None:
+        return None
+    card = ws.get("data_card")
+    dictionary = ws.get("dictionary")
+    if not isinstance(card, dict) or not isinstance(dictionary, list) or not dictionary:
+        return None
+    if ws.get("profile") is None or ws.get("split") is None:
+        return None
+    if ws.get("findings") is None and ws.get("anomalies") is None:
+        return None
+
+    source = card.get("source") if isinstance(card.get("source"), dict) else {}
+    filename = source.get("filename") if isinstance(source.get("filename"), str) else "Dataset table"
+    n_rows = card.get("n_rows")
+    n_cols = card.get("n_columns") or len(dictionary)
+    split_obj = ws.get("split") if isinstance(ws.get("split"), dict) else {}
+    card_split = card.get("split") if isinstance(card.get("split"), dict) else {}
+    parts = split_obj.get("parts") if isinstance(split_obj.get("parts"), dict) else {}
+    exp = parts.get("exploration", card_split.get("n_exploration"))
+    conf = parts.get("confirmation", card_split.get("n_confirmation"))
+    res = parts.get("reserve", card_split.get("n_reserve"))
+    variables = card.get("variables") if isinstance(card.get("variables"), list) else []
+    missing_cols = sum(
+        1
+        for v in variables
+        if isinstance(v, dict)
+        and isinstance(v.get("summary"), dict)
+        and isinstance(v["summary"].get("n_missing"), (int, float))
+        and v["summary"]["n_missing"] > 0
+    )
+    n_alerts = len(anomalies_of(ws)) + len(ws.get("findings") or [])
+
+    bullets: list[str] = []
+    if isinstance(n_rows, int):
+        bullets.append(f"- Source: {filename} ({n_rows:,} rows, {n_cols} columns)")
+    else:
+        bullets.append(f"- Source: {filename} ({n_cols} columns)")
+    if all(isinstance(v, int) for v in (exp, conf, res)):
+        bullets.append(f"- Row split: {exp:,} exploration, {conf:,} confirmation, {res:,} reserve")
+    bullets.append(
+        f"- Column dictionary: {len(dictionary)} columns profiled; "
+        f"{missing_cols} {'column has' if missing_cols == 1 else 'columns have'} missing values"
+    )
+    bullets.append(
+        f"- Initial screening: {n_alerts} early quality {'alert' if n_alerts == 1 else 'alerts'} flagged"
+        if n_alerts > 0
+        else "- Initial screening: no early quality alerts flagged"
+    )
+    text = (
+        "Review the dataset profile, row split, and initial screening summary before resolving checks "
+        "and mapping your research question to columns.\n\n" + "\n".join(bullets)
+    )
+    return Ask(
+        header="Data summary",
+        text=text,
+        options=(
+            AskOption(
+                id="continue",
+                label="Continue to repairs & roles",
+                description="Keep this dataset summary and continue resolving quality checks and column roles.",
+            ),
+            AskOption(
+                id="flag_note",
+                label="Add a data note first",
+                description="Record a caveat or instruction on the data card before the agent continues.",
+            ),
+        ),
+        recommended="continue",
+        why="Confirming the profiled rows, split, and early findings keeps later steps aligned with your data.",
+        as_written=True,
+        action="dataset.review_profile",
+    )
+
+
+def _record_profile_summary_answer(ws: Workspace, answer: Answer) -> None:
+    put(
+        ws,
+        "profile_summary_ack",
+        {"option": answer.option_id, "by": answer.by},
+        Actor.user,
+    )
+    note = (answer.text or "").strip()
+    if note:
+        card_lines.record(
+            card_lines.Call(
+                ws=ws,
+                request="profile_summary",
+                kind=card_lines.NOTE,
+                text=note[: card_lines.MAX_TEXT],
+            )
+        )
+
+
+_PROFILE_SUMMARY_QUESTION = Question(
+    key="dataset_profile_summary",
+    build=_build_profile_summary_ask,
+    on_answer=_record_profile_summary_answer,
+    feeds=("profile_summary_ack",),
+)
+
+
 def harness_spec() -> HarnessSpec:
     return HarnessSpec(
         engine_key=ENGINE_KEY,
@@ -546,6 +655,7 @@ def harness_spec() -> HarnessSpec:
         outcomes=OUTCOMES,
         prelude=PRELUDE_UNITS,
         tools=_tools(),
+        questions=(_PROFILE_SUMMARY_QUESTION,),
         derives=[DESCRIPTION, mapping.SCREENING],
         look_needs=(*_DESCRIPTION, *_SCREENING),
         settle=mapping.settle,
