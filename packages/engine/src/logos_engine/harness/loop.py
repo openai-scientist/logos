@@ -201,9 +201,23 @@ _EARLIER_RULE = (
     "cannot_repair."
 )
 
+_HANDED = 1_500  # characters of one earlier task's finish note in the hand-over of a task
+_HANDOVER = (
+    "Hand-over from the earlier tasks of this stage. Their agents ended; what they wrote is in "
+    "the workspace. Take their notes and the count of the stage below as what is done, and read "
+    "an object only for what your own work needs from it. Repeat a call of theirs only when a "
+    "row or the count says its result is missing or the record it rests on changed.\n"
+)
+
 _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", default=None)
 #: Who makes the tool call now: the agent, except in a call the loop makes by code.
 _caller: ContextVar[Actor] = ContextVar("harness_caller", default=Actor.agent)
+
+
+def calling_actor() -> Actor:
+    """Who makes the tool call now: the agent, or code when the loop makes the call itself. For a
+    ``precheck`` that refuses only what the agent asks."""
+    return _caller.get()
 
 
 def current_workspace() -> Workspace:
@@ -1935,6 +1949,9 @@ async def _repairs_once(
                         else None
                     ),
                 )
+                if spec.background is not None:
+                    # work left running beside the agent ends before the contract is checked
+                    await spec.background(ctx, ws, False)
                 spent = max(0, ctx.budget.used - pending["used_before"])
                 called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
                 # the state takes the end of the task as one change, after the contract is checked
@@ -1950,6 +1967,10 @@ async def _repairs_once(
                     spent_so_far = state.spent.get(key, 0) + spent
                     limit = _outcome_allowance(ctx, allowance, len(members), outcome)
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
+            except BaseException:
+                if spec.background is not None:
+                    await spec.background(ctx, ws, True)
+                raise
             finally:
                 repair_limit.reset(limit_token)
                 current_unit.reset(unit_token)
@@ -2207,6 +2228,7 @@ def _start(
             _setting(ctx, "continue_on_no_progress", True),
         )
     task += _sent_back(ctx)
+    task += _handover(spec, ws, state.notes, key)
     task += _budget_note(ctx, spec, scope, status)
     return {
         ("outcome" if outcome else "item"): key,
@@ -2243,6 +2265,36 @@ def _budget_note(
     if owed:
         note += " The stage still owes, after this task: " + "; ".join(owed) + "."
     return note
+
+
+def _handover(
+    spec: "HarnessSpec", ws: Workspace, notes: Mapping[str, Sequence[AttemptNote]], key: str
+) -> str:
+    """What a task of ``key`` is told of the work before it: the count of the stage by code and
+    the last note of each earlier task of another item or outcome (the tools it called, and the
+    words it finished with). Only a stage that counts itself (``stage_digest``) hands over; nothing
+    while no other task has ended and the count is empty."""
+    if spec.stage_digest is None:
+        return ""
+    try:
+        digest = spec.stage_digest(ws).strip()
+    except Exception:  # noqa: BLE001 - a count that cannot be built leaves the notes alone
+        digest = ""
+    earlier = [
+        f"- task {name} (attempt {last.attempt}): called {', '.join(last.tools) or 'no tool'}; "
+        f"it ended with {last.state_after}"
+        + (f"; its note: {last.note[:_HANDED]}" if last.note else "")
+        for name, listed in notes.items()
+        if name != key and listed and (last := listed[-1])
+    ]
+    if not earlier and not digest:
+        return ""
+    return (
+        "\n\n"
+        + _HANDOVER
+        + ("\n".join(earlier) + "\n" if earlier else "")
+        + (f"Where the stage stands (counted by code now):\n{digest}\n" if digest else "")
+    )
 
 
 def _outcome_turns(spec: "HarnessSpec", ctx: RunContext, red: int) -> int | None:
@@ -2764,6 +2816,8 @@ def _accepted(
     (``goal``) an item without a boundary may stay red: it becomes a stated limit."""
 
     def check(_: Repaired, __: Any) -> list[str]:
+        if spec.unfinished is not None and (running := spec.unfinished(ws)):
+            return [running]
         if any(e.outcome is Outcome.queued for e in pipeline.entries()[entries_before:]):
             return []
         given = {k for k, _ in gave_up}

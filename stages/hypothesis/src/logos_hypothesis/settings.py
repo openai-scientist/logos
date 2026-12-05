@@ -104,7 +104,9 @@ class HypothesisSettings(BaseModel):
     reading_attempts: int = Field(2, ge=1)
     reading_deadline_sec: float = Field(100, gt=0)
     #: Screening calls (a batch with its second and third screener) that run at the same time.
-    screening_concurrency: int = Field(4, ge=1)
+    #: Appraisal batches use the same width. A first round of 400 records is the longest stretch
+    #: after the search, so the width matches the cards' (``card_concurrency``).
+    screening_concurrency: int = Field(8, ge=1)
     #: While screening batches are out, the stage reports how far it is at least this often, in
     #: seconds: one batch runs two or three screeners in a row and can take minutes.
     progress_seconds: float = Field(30, gt=0)

@@ -7,6 +7,7 @@ failed check of the sentences is retried once, then kept as a finding."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -522,11 +523,12 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         )
         with under_answer(given[-1].ref("gaps") if theirs else ""):
             ledger.record_gaps(ws, chosen)
-    for gap in ranked:
-        explained = {a["gap_id"] for a in ws.get(gaps.ANATOMY) or []}
-        if gap["id"] in chosen["ids"] and gap["id"] not in explained:
-            record = await _explain(ctx, ws, gap)
-            ws.put(gaps.ANATOMY, [*(ws.get(gaps.ANATOMY) or []), record], Actor.agent)
+    # the explanations of the chosen gaps do not depend on one another: one model call each, side
+    # by side, stored in the order of the ranking
+    explained = {a["gap_id"] for a in ws.get(gaps.ANATOMY) or []}
+    todo = [g for g in ranked if g["id"] in chosen["ids"] and g["id"] not in explained]
+    for record in await asyncio.gather(*(_explain(ctx, ws, gap) for gap in todo)):
+        ws.put(gaps.ANATOMY, [*(ws.get(gaps.ANATOMY) or []), record], Actor.agent)
     return {"ids": chosen["ids"], "confirmed": chosen["confirmed"]}
 
 

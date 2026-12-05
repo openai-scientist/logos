@@ -68,7 +68,7 @@ from logos_hypothesis.ask_again import ASK_AGAIN, ask_again_tools
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.covariate_roles import CONFIRM_ROLES
 from logos_hypothesis.covariate_roles import tools as covariate_role_tools
-from logos_hypothesis.evidence import brief
+from logos_hypothesis.evidence import background, brief
 from logos_hypothesis.evidence.appraisal import APPRAISE_PROGRESS, check_appraisal
 from logos_hypothesis.evidence.cards import CARD_PROGRESS, check_cards
 from logos_hypothesis.evidence.evidence_map import (
@@ -150,6 +150,7 @@ from logos_hypothesis.question_pin import PIN_QUESTION, question_tools
 from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
 from logos_hypothesis.review_lines import review_lines
 from logos_hypothesis.settings import HypothesisSettings
+from logos_hypothesis.stage_digest import stage_digest
 from logos_hypothesis.story import build_story
 from logos_hypothesis.student_claim import (
     ATTACH_EVIDENCE,
@@ -192,7 +193,12 @@ HYPOTHESIS_SET_FILE, HYPOTHESIS_SET = "hypothesis_set.json", f"{ENGINE_KEY}.set/
 
 SYSTEM_PROMPT = """\
 You turn the researcher's question and the evidence into hypotheses worth testing. You drive the
-work yourself with your tools. Start with the locked protocol and one review_round. Use its
+work yourself with your tools. Start with the locked protocol and one review_round. A round
+holds you while the slowest source answers. When you have drafting to do meanwhile (hypotheses
+from the question and the dataset, rivals, dispositions), start it with start_review_round
+instead, draft, then call await_review_round: its result names the hypotheses the new cards bear
+on, drafted ones included, and you judge those again before select_set (which waits while a round
+runs or its result is unread). Use review_round when nothing else waits for it. Use its
 synthesis and the table's evidence to propose provisional hypotheses in the review task, even
 while the map, brief and gap choice are open. When the first round only screened records, draft
 from the question and available dataset grounds and use the retained records to plan which
@@ -200,7 +206,11 @@ predictions or mechanisms to investigate. Cite only cards you actually hold. A l
 revise a draft or introduce a different hypothesis. Give each round a scientific purpose and
 use extract or deep with a reason for each selected record. The synthesis gives changes per cell
 and per hypothesis. Read cards and records in full with read_object and keys when the decision
-depends on their wording. If an item is unclear, contract_status gives its current checks.
+depends on their wording. Each turn is a model round: name every object you need in one
+read_object call (names), and every card or record of one object in one call (keys), and read an
+object only for what your next step needs. A task that opens with a hand-over follows agents that
+already read and wrote; start from their notes and the count, not from the first object again.
+If an item is unclear, contract_status gives its current checks.
 When no tool of yours can repair an item, call cannot_repair with the reason; the researcher
 sees it. A thin
 cell can suggest a synonym, a mechanism, or an indirect relation worth searching. You may carry
@@ -668,6 +678,7 @@ ACTIONS = {
         refutation.TEST_IMPLICATION,
         WRITE_RIVALS,
         candidates.RECORD_DISPOSITIONS,
+        background.AWAIT_ACTION,
     )
 }
 
@@ -688,6 +699,7 @@ def _stage_gaps(ws: Workspace) -> list[str]:
         *adjustment_evidence.gaps(ws),
         *rival_findings(ws),
         *covariate_roles.unconfirmed_gaps(ws),
+        *background.gaps(ws),
         *candidates.readiness_gaps(ws, (handed_over(ws) or {}).get("ids")),
     ]
 
@@ -721,26 +733,29 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
             ask_claim,
             _prelude_protocol,
         ],
-        tools=[
-            *protocol_tools(),
-            *review_tools(literature, _stopping),
-            *chase_tools(literature, REVIEW_ROUND),
-            *map_tools(),
-            *brief.brief_tools(),
-            *synthesis_tools(),
-            *idea_tools(),
-            *question_tools(),
-            *student_tools(),
-            *entry.tools(),
-            *gap_tools(),
-            *ask_again_tools(),
-            *covariate_role_tools(),
-            *add_rival_tools(),
-            *inquiry.tools(),
-            *hypothesis_tools(literature),
-            *refutation.tools(),
-            *candidates.tools(),
-        ],
+        tools=background.guarded(
+            [
+                *protocol_tools(),
+                *review_tools(literature, _stopping),
+                *background.tools(literature, _stopping),
+                *chase_tools(literature, REVIEW_ROUND),
+                *map_tools(),
+                *brief.brief_tools(),
+                *synthesis_tools(),
+                *idea_tools(),
+                *question_tools(),
+                *student_tools(),
+                *entry.tools(),
+                *gap_tools(),
+                *ask_again_tools(),
+                *covariate_role_tools(),
+                *add_rival_tools(),
+                *inquiry.tools(),
+                *hypothesis_tools(literature),
+                *refutation.tools(),
+                *candidates.tools(),
+            ]
+        ),
         actions=ACTIONS,
         checkpoints=CHECKPOINTS,
         stage_review=True,
@@ -756,6 +771,9 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         gaps=_stage_gaps,
         before_item=_before_item,
         before_handoff=_before_handoff,
+        stage_digest=stage_digest,
+        unfinished=background.unfinished,
+        background=background.settle,
         guards=[
             *GUARDS,
             frozen_after_selection,

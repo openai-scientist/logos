@@ -135,13 +135,17 @@ class MultiSourceSearch:
         year_min: int = 0,
         published_before: date | None = None,
         sources: Mapping[str, Collection[str]] | None = None,
+        on_source: Callable[[str, Mapping[str, list[Paper]]], None] | None = None,
     ) -> SearchReport:
-        """``published_before`` (inclusive) keeps papers dated on or before it; it defaults to the
-        value the search was built with. ``sources`` names the sources to ask for each query, and
-        a source it does not name for a query is not asked and not reported; None asks them all.
-        The sources run side by side, and a source sends up to its documented number of requests
-        at once (``concurrency``), each source keeping its own spacing and breaker. The answers
-        are put together in query order, so the result is the same as asking one after another.
+        """``on_source`` is told, as each source finishes its queries, the source and its papers
+        for each query it was asked, so work that needs only those papers can start before the
+        slowest source ends; it changes nothing in the report. ``published_before`` (inclusive)
+        keeps papers dated on or before it; it defaults to the value the search was built with.
+        ``sources`` names the sources to ask for each query, and a source it does not name for a
+        query is not asked and not reported; None asks them all. The sources run side by side,
+        and a source sends up to its documented number of requests at once (``concurrency``),
+        each source keeping its own spacing and breaker. The answers are put together in query
+        order, so the result is the same as asking one after another.
         A source that is not asked (``skipped``) is stated once, not once for each string."""
         before = published_before or self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
@@ -182,6 +186,18 @@ class MultiSourceSearch:
                         answers[(query, provider.name)] = []
 
             await asyncio.gather(*(one(q) for q in named))
+            if on_source is not None:
+                try:
+                    on_source(
+                        provider.name,
+                        {
+                            q: answers[(q, provider.name)]
+                            for q in named
+                            if (q, provider.name) in answers
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - early work never breaks the search
+                    logger.warning("on_source failed for %s", provider.name, exc_info=True)
 
         await asyncio.gather(*(ask(p) for p in self._providers))
         collected: list[Paper] = []
