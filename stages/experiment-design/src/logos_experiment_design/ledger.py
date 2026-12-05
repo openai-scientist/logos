@@ -913,6 +913,12 @@ def _form(program: dict[str, Any]) -> str:
 
 def _form_words(program: dict[str, Any]) -> str:
     exposure = ", ".join(program.get("exposure") or [])
+    for t in program.get("transforms") or []:
+        if t["kind"] == "scale_mean" and t["variables"] == (program.get("exposure") or [])[:1]:
+            scores = sorted((t.get("scores") or {}).items(), key=lambda kv: kv[1])
+            if scores:
+                steps = " < ".join(label for label, _ in scores)
+                return f"{exposure} enters as a number, one step per level in the order {steps}"
     if program.get("reference_level") is None:
         return f"{exposure} enters as a number"
     return f"{exposure} compared with its level {program['reference_level']}"

@@ -304,6 +304,19 @@ def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     ]
 
 
+def _levels_used(program: Mapping[str, Any]) -> list[str] | None:
+    """Every level of the exposure the analysis reads, lowest first when it reads a score per
+    step; None when the program names no more than the contrast."""
+    exposure = (program.get("exposure") or [None])[0]
+    for t in program.get("transforms") or []:
+        if t["kind"] == "scale_mean" and t["variables"] == [exposure] and t.get("scores"):
+            return [k for k, _ in sorted(t["scores"].items(), key=lambda kv: kv[1])]
+    for f in program.get("population") or []:
+        if f.get("variable") == exposure and f.get("levels"):
+            return [str(x) for x in f["levels"]]
+    return None
+
+
 def _exposure(ws: Workspace, hid: str, held: Mapping[str, Decision]) -> dict[str, Any]:
     program = mapping(ws, "programs").get(hid) or {}
     estimand = mapping(ws, "estimands").get(hid) or {}
@@ -312,7 +325,7 @@ def _exposure(ws: Workspace, hid: str, held: Mapping[str, Decision]) -> dict[str
     return {
         "variable": (estimand.get("exposure") or {}).get("variable"),
         "form": form.value if form else None,
-        "measure": contrast,
+        "measure": _levels_used(program) or contrast,
         "order": program.get("levels") or program.get("order") or contrast,
         "reference_level": program.get("reference_level"),
     }
