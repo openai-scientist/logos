@@ -60,6 +60,7 @@ from logos_engine.decisions import (
     stands,
 )
 from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
+from logos_engine.harness.actions import answer_ref as running_answer_ref
 from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design import chosen as selected
@@ -81,6 +82,9 @@ PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN, "analysi
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
+#: The answer each objection was typed with, by record id, kept after the part is chosen again:
+#: the record the change writes later rests on it. ``{id: {"answer_ref", "words"}}``.
+OBJECTION_ANSWERS = "objection_answers"
 #: The kind of an objection to the negative control of a hypothesis (it is no record of the ledger).
 NEGATIVE_CONTROL = "negative_control"
 #: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
@@ -195,7 +199,8 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
     refused it and the stronger record stays in force. A record of the researcher is published at
     once (``publish``): an answer is durable the moment it is given."""
     try:
-        found = note(ws, stage=STAGE, **citing_the_running_answer(ws, fields))
+        cited = citing_the_running_answer(ws, _citing_an_objection(ws, fields))
+        found = note(ws, stage=STAGE, **cited)
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
         # the stage review lists it: a stronger record stays in force, and the reader sees why
@@ -364,10 +369,35 @@ def object_to(ws: Workspace, text: str) -> list[str]:
         return []
     with ws.exclusive():
         held = dict(ws.get(OBJECTIONS) or {})
+        answers = dict(ws.get(OBJECTION_ANSWERS) or {})
         for rid, part in named.items():
             held[rid] = {**part, "words": text.strip()}
+            if ref := running_answer_ref():
+                answers[rid] = {"answer_ref": ref, "words": text.strip()}
         ws.put(OBJECTIONS, held, Actor.code)
+        ws.put(OBJECTION_ANSWERS, answers, Actor.code)
     return sorted(named)
+
+
+def _citing_an_objection(ws: Workspace, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` of a record by the researcher that names no answer while none runs, resting on
+    the answer of the objection its evidence names: the change the researcher asked for at the
+    lock question is written later, when code syncs the plan, and no answer runs then."""
+    if fields.get("by") != "researcher" or fields.get("answer_ref") or fields.get("answer"):
+        return fields
+    if running_answer_ref():
+        return fields
+    answers = ws.get(OBJECTION_ANSWERS) or {}
+    for rid in fields.get("evidence_refs") or ():
+        found = answers.get(rid)
+        if not found:
+            continue
+        ref = found["answer_ref"]
+        if ref.startswith("gate:"):
+            answer = ws.answer_of(ref)
+            return {**fields, "answer_ref": ref, **({"answer": answer} if answer else {})}
+        return {**fields, "answer_ref": ref, "said": found["words"]}
+    return fields
 
 
 def _plan_parts(ws: Workspace) -> dict[str, dict[str, str]]:

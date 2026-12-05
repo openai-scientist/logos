@@ -1,6 +1,8 @@
 """The plan review the Lock gate carries: one object with every hypothesis and decision, its text
 built from the object alone, and an edit by a decision's id that becomes the researcher's."""
 
+import contextlib
+
 import pytest
 from logos_engine.harness import Actor, bound_workspace
 
@@ -42,7 +44,12 @@ def test_the_review_carries_every_hypothesis_and_decision_and_its_text_cuts_none
     assert data["plan_review_text"] == plan_review.text(data["plan_review"])
 
 
-def test_an_edit_by_id_is_kept_pending_then_recorded_as_the_researchers(tmp_path):
+@pytest.mark.parametrize("applied_at_the_gate", [True, False])
+def test_an_edit_by_id_is_kept_pending_then_recorded_as_the_researchers(
+    tmp_path, applied_at_the_gate
+):
+    """The agent applies the edit at the gate or later, on its own turn: either way the record
+    rests on the words the researcher typed at the lock question."""
     ctx, ws = world.filled("lock")
     before = _review(ws)
     chosen = next(d for d in before["decisions"] if d["kind"] == "adjustment_set" and d["editable"])
@@ -54,7 +61,8 @@ def test_an_edit_by_id_is_kept_pending_then_recorded_as_the_researchers(tmp_path
     pending = _review(ws)
     assert [p["id"] for p in pending["pending_edits"]] == [chosen["id"]]
     kept = held[:-1]
-    with world.researcher_gate(ws, "lock"):
+    scope = world.researcher_gate(ws, "lock") if applied_at_the_gate else contextlib.nullcontext()
+    with scope:
         world.call(
             ctx,
             ws,
