@@ -29,6 +29,7 @@ from logos_experiment_design.workspace import (
     chosen_of,
     hypotheses_of,
     mapping,
+    put,
     row_mode_of,
     timeline_of,
 )
@@ -197,7 +198,7 @@ def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
             sync_all(ws)
         plan = reviewed(ws)
         if ws.get(OBJECT) != plan:
-            ws.put(OBJECT, plan, Actor.code)
+            put(ws, OBJECT, plan, Actor.code)
     return None
 
 

@@ -335,13 +335,13 @@ async def _admit(
             )
             if found_file is None:
                 raise APIError(404, "NOT_FOUND", "Documentation file was not found")
-            if found_file.kind not in ("pdf", "text"):
+            if found_file.kind not in ("pdf", "text", "docx"):
                 raise APIError(
                     422,
                     "DOCUMENTATION_NOT_PDF",
-                    f"{found_file.original_filename} is not a PDF, .txt or .md file, and a table "
-                    "may hold data rows. Send a codebook table inside the .zip of the dataset "
-                    "instead.",
+                    f"{found_file.original_filename} is not a supported documentation file "
+                    "(PDF, Word .docx, or UTF-8 text), and a table may hold data rows. Send a "
+                    "codebook table inside the .zip of the dataset instead.",
                 )
             documentation_files.append(found_file)
     return _Admission(

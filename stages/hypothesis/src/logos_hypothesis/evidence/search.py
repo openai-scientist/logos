@@ -18,6 +18,7 @@ from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import live_events
 from logos_hypothesis.evidence.models import (
     Concept,
     ExclusionReason,
@@ -649,6 +650,7 @@ def _run_search(
                 ),
             )
 
+        qids = live_events.emit_search_plan(ctx, protocol, asked, sources, round_number)
         searching()
         limited = failed_sources(log, rate_limited=True)
         again = max(
@@ -674,6 +676,7 @@ def _run_search(
         if round_number == 1:
             report = await _seeded(ctx, ws, literature(ctx), report, searching)
         entries, added = _store_round(ctx, ws, report, round_number)
+        live_events.emit_search_results(ctx, ws, qids, report, entries, added, round_number)
         cost = source_cost(protocol, ws.get("search_log") or [])
         return {
             "round": round_number,

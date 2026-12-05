@@ -60,6 +60,7 @@ from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
 from logos_engine.harness.actions import answer_text, answered_by
 
 from logos_experiment_design import chosen as selected
+from logos_experiment_design import live_events
 from logos_experiment_design.workspace import (
     dataset_timeline,
     dated_before,
@@ -226,6 +227,7 @@ def publish(ws: Workspace) -> None:
     ]
     if not held:
         return
+    live_events.after_put(ws, OBJECT)
     orders = {
         r.subject: groups
         for r in held

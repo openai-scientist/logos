@@ -44,6 +44,8 @@ from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import live_events
+
 from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
@@ -623,6 +625,7 @@ async def _screen(
     ws.put("screening_kappa_target", target, Actor.code)
     ws.put("screening_dual_limit", limit, Actor.code)
     ws.put("screening_screeners", 1 if single else 2, Actor.code)
+    live_events.emit_screen_criteria(ctx, protocol, len(todo))
     # A small review has every record screened twice; a large one every fifth, picked by position,
     # so the share is exact and no hash decides it. A brief has one screener.
     checked = (
@@ -665,6 +668,7 @@ async def _screen(
         ws.put("screening", stored, Actor.agent)
         ws.put("kappa", kappa, Actor.agent)
         ws.put("prisma", _flow(ws), Actor.agent)
+        live_events.emit_screen_batch(ctx, batch, decisions, title_ids)
 
     def ended(reason: str) -> dict[str, Any]:
         return {

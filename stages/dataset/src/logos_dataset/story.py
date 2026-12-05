@@ -83,12 +83,23 @@ def build_story(ws: Workspace) -> StageStory:
     # -- labels and where each was confirmed
     rows = dictionary_of(ws)
     unconfirmed = 0
+    label_provenance = []
     for i, row in enumerate(rows):
         if not row.get("meaning"):
             continue
-        mark = (row.get("source_marks") or {}).get("meaning") or "code"
+        source = (row.get("source_marks") or {}).get("meaning")
+        mark = source or "code"
         b.fact(f"label_source.d{i}", mark, f"dictionary:{row['column']}")
         unconfirmed += mark not in CONFIRMING
+        label_provenance.append(
+            {"column": row["column"], "source": source, "confirmed": source in CONFIRMING}
+        )
+    if label_provenance:
+        b.figure(
+            "label_provenance",
+            {"columns": label_provenance},
+            "Recorded sources and confirmation status of column meanings",
+        )
     if unconfirmed:
         count = b.fact("labels.unconfirmed", unconfirmed, "dictionary", unit="columns")
         b.limitation(

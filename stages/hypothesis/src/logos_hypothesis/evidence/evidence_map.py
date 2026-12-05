@@ -16,6 +16,7 @@ from logos_engine import Tool
 from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, current_workspace
 from pydantic import BaseModel, Field
 
+from logos_hypothesis import live_events
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
 from logos_hypothesis.evidence.protocol import names_cell
 from logos_hypothesis.settings import HypothesisSettings
@@ -938,6 +939,7 @@ def _build_map_tool(ctx: Any, args: BuildMapArgs) -> dict[str, Any]:
     if isinstance(evidence_map, str):
         return {"error": evidence_map}
     ws.put("evidence_map", evidence_map.model_dump(mode="json"), Actor.agent)
+    live_events.emit_evidence_map(ctx, ws, evidence_map)
     return {
         "cells": [
             {

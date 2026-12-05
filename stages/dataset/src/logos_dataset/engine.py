@@ -82,7 +82,7 @@ from logos_dataset.tools.cleaning import ANSWER_WORD, CONFIRM_RULE
 from logos_dataset.tools.dictionary import DescribeArgs, _describe_columns
 from logos_dataset.tools.fitness import ACCEPT_FITNESS, accepted_at_the_end, end_of_stage_lines
 from logos_dataset.tools.provenance import _decide as decide_provenance
-from logos_dataset.tools.public import SHOWN
+from logos_dataset.tools.public import PUBLIC_IMPORT_EVENT, PUBLIC_SEARCH_EVENT, SHOWN
 from logos_dataset.words import leave_open_words
 from logos_dataset.workspace import AGENT_VIEWS, limits_of, stated_limits
 
@@ -573,7 +573,7 @@ def harness_spec() -> HarnessSpec:
         handoff=(names.DATA_CARD_FILE, names.DATA_CARD),
         build_handoff=handoff.build_final_card,
         input_schemas=[PLATFORM_DATASET],
-        activity_types=[progress.PROGRESS],
+        activity_types=[progress.PROGRESS, progress.SCAN, PUBLIC_SEARCH_EVENT, PUBLIC_IMPORT_EVENT],
         settings_model=DatasetSettings,
         # a rule or a word that cuts or fills a value of the data is the researcher's to confirm
         researcher_decisions=frozenset({CONFIRM_RULE.name, ANSWER_WORD.name}),

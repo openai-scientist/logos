@@ -23,7 +23,7 @@ from logos_engine.harness import Actor, Workspace
 from logos_tables.quality import names_small, suppress_counts, suppress_together
 from logos_tables.screening.model import NOT_ROWS
 
-from logos_dataset import ledger
+from logos_dataset import ledger, live_events
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.settings import DatasetSettings
 
@@ -65,6 +65,7 @@ def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent, **give
         old = ws.get(name)
         ws.put(name, to_jsonable(value), actor, **given)
         ledger.after_put(ws, name, old, ws.get(name), actor)
+    live_events.after_put(ws, name)
 
 
 def limits_of(ws: Workspace) -> DatasetSettings:
