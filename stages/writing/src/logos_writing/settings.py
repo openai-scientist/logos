@@ -35,7 +35,7 @@ class WritingSettings(BaseModel):
     #: 0 sets no limit. Past it every check still runs, and what a check finds is recorded, but
     #: no answer goes back to a model to be repaired and no round is done again: the run ends
     #: on the best it has, saying what is left.
-    writing_budget_minutes: int = Field(default=90, ge=0)
+    writing_budget_minutes: int = Field(default=0, ge=0)
     #: Tokens one structured call may use, its repairs included.
     call_max_tokens: int = Field(default=200_000, gt=0)
     #: How many independent model calls of one step run at once (the plans of the sections, the

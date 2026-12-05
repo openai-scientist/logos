@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 import logos_writing.clock as clock
 import logos_writing.steps.common as common
-from logos_writing.settings import WritingSettings
 from logos_writing.steps.common import minutes_worked, out_of_time, time_gap
 
 
@@ -19,11 +18,6 @@ def _ctx(limit: int, run: str, waited: float = 0.0):
         settings=SimpleNamespace(writing_budget_minutes=limit),
         gate_wait_s=waited,
     )
-
-
-def test_the_stage_has_ninety_minutes_unless_its_settings_say_otherwise():
-    assert WritingSettings().writing_budget_minutes == 90
-    assert WritingSettings(writing_budget_minutes=0).writing_budget_minutes == 0
 
 
 def test_the_clock_starts_at_the_first_step_and_leaves_out_the_waits_at_gates(monkeypatch):
