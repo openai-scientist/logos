@@ -325,6 +325,15 @@ class HarnessSpec:
     #: starts cold does not read the workspace again to learn what was done. Empty or ``None``:
     #: the task carries only the notes of the earlier tasks.
     stage_digest: Callable[[Workspace], str] | None = None
+    #: Why an agent task may not finish yet, from the workspace: work a tool left running beside
+    #: the agent, or a result of it the agent has not read. The finish is refused with this text
+    #: while it is not empty. ``None``: nothing runs beside the agent.
+    unfinished: Callable[[Workspace], str] | None = None
+    #: Waits for the work ``unfinished`` speaks of when an agent task ends, however it ended and
+    #: before the contract is checked, so no object changes under a check; with ``cancel`` true
+    #: (the task was interrupted) it stops that work instead, which a rerun continues from the
+    #: stored state. ``None``: nothing runs beside the agent.
+    background: Callable[[RunContext, Workspace, bool], Awaitable[None]] | None = None
     #: What the stage knows that a question put to the researcher does not hold: its plan and its
     #: hypotheses, as a JSON-able mapping. When the researcher asks about something the question
     #: does not name, the answer to them reads it.

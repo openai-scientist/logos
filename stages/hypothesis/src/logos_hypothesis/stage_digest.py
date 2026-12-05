@@ -10,6 +10,8 @@ from typing import Any
 
 from logos_engine.harness import Workspace
 
+from logos_hypothesis.evidence import background
+
 #: Characters of a hypothesis statement shown in its line; the object holds the whole.
 _STATEMENT = 160
 
@@ -101,5 +103,6 @@ def stage_digest(ws: Workspace) -> str:
         _gaps_line(ws),
         *_hypothesis_lines(ws),
         _set_line(ws),
+        background.stage_line(ws),
     ]
     return "\n".join(line for line in lines if line)

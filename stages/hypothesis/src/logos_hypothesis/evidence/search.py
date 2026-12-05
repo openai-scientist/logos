@@ -4,6 +4,7 @@ records found, and the PRISMA flow counted from them."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -603,7 +604,12 @@ async def _seeded(
 
 def _run_search(
     literature: Callable[[RunContext], LiteraturePort],
+    early: Callable[[RunContext, Workspace, int], Any] | None = None,
 ) -> Callable[[RunContext, RunSearchArgs], Awaitable[dict[str, Any]]]:
+    """``early`` makes, for a round, an object with ``add(source, answers)`` and ``finish()`` that
+    works on the papers of each source as it answers, while the others are still asked; it never
+    changes what the round stores (see ``prescreen``)."""
+
     async def run(ctx: RunContext, args: RunSearchArgs) -> dict[str, Any]:
         ws = current_workspace()
         protocol = ws.get("protocol")
@@ -664,13 +670,26 @@ def _run_search(
             # a source that limited the rate is asked again after a wait that doubles each time
             wait = ctx.settings.source_retry_wait_seconds * 2 ** (again - 1)
             await beating(ctx, asyncio.sleep(wait), searching)
-        search = literature(ctx).search(
+        port = literature(ctx)
+        early_work = early(ctx, ws, round_number) if early is not None else None
+        # a port that cannot say when a source answers is searched as before
+        if early_work is not None and "on_source" not in inspect.signature(port.search).parameters:
+            early_work = None
+        search = port.search(
             list(asked),
             limit=ctx.settings.literature_max_results_per_query,
             year_min=protocol["year_min"],
             sources=asked,
+            **({"on_source": early_work.add} if early_work is not None else {}),
         )
-        report = await beating(ctx, search, searching)
+        try:
+            report = await beating(ctx, search, searching)
+        except BaseException:
+            if early_work is not None:
+                early_work.cancel()
+            raise
+        if early_work is not None:
+            await early_work.finish()
         if round_number == 1:
             report = await _seeded(ctx, ws, literature(ctx), report, searching)
         entries, added = _store_round(ctx, ws, report, round_number)

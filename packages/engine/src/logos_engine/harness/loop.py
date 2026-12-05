@@ -214,6 +214,12 @@ _workspace: ContextVar[Workspace | None] = ContextVar("harness_workspace", defau
 _caller: ContextVar[Actor] = ContextVar("harness_caller", default=Actor.agent)
 
 
+def calling_actor() -> Actor:
+    """Who makes the tool call now: the agent, or code when the loop makes the call itself. For a
+    ``precheck`` that refuses only what the agent asks."""
+    return _caller.get()
+
+
 def current_workspace() -> Workspace:
     """The workspace of the run whose agent is calling a tool. Tools take only ``(ctx, args)``, so
     this is how a tool reaches the objects of the run."""
@@ -1943,6 +1949,9 @@ async def _repairs_once(
                         else None
                     ),
                 )
+                if spec.background is not None:
+                    # work left running beside the agent ends before the contract is checked
+                    await spec.background(ctx, ws, False)
                 spent = max(0, ctx.budget.used - pending["used_before"])
                 called = {c.tool for c in result.trace.calls} - {*BUILTIN_TOOLS, "finish"}
                 # the state takes the end of the task as one change, after the contract is checked
@@ -1958,6 +1967,10 @@ async def _repairs_once(
                     spent_so_far = state.spent.get(key, 0) + spent
                     limit = _outcome_allowance(ctx, allowance, len(members), outcome)
                 status = await settled_refresh(ctx, spec, ws, status, state.limited)
+            except BaseException:
+                if spec.background is not None:
+                    await spec.background(ctx, ws, True)
+                raise
             finally:
                 repair_limit.reset(limit_token)
                 current_unit.reset(unit_token)
@@ -2803,6 +2816,8 @@ def _accepted(
     (``goal``) an item without a boundary may stay red: it becomes a stated limit."""
 
     def check(_: Repaired, __: Any) -> list[str]:
+        if spec.unfinished is not None and (running := spec.unfinished(ws)):
+            return [running]
         if any(e.outcome is Outcome.queued for e in pipeline.entries()[entries_before:]):
             return []
         given = {k for k, _ in gave_up}
