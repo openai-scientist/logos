@@ -42,7 +42,13 @@ CASE = {
     "problem": {"text": "How does remote work relate to job satisfaction and pay of developers?"},
     "domains": ["software engineering"],
 }
-POLICY = {"presets": {"hypothesis": "autopilot"}, "presence": "present"}
+# autopilot no longer asks for the hypothesis set (it is content judgment); these runs assert the
+# selection and its approval, so the researcher asks for it explicitly
+POLICY = {
+    "presets": {"hypothesis": "autopilot"},
+    "presence": "present",
+    "overrides": {"hypothesis.select_set": "must_ask"},
+}
 # The search strings code composes from the concepts of PROTOCOL; the third round comes from a
 # term added to the exposure.
 ROUND_1 = "Remote work Job satisfaction"
