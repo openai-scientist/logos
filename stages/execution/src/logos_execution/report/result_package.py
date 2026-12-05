@@ -87,7 +87,7 @@ from logos_execution.report.figure_rows import (
     set_figures,
     tree_figures,
 )
-from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
+from logos_execution.report.flags import NEXT_STEP_FLAGS, words_of
 from logos_execution.report.judge import (
     ADJUSTMENT_FLIPS,
     FORK_REPORTED_ONLY,
@@ -2087,6 +2087,9 @@ def result_package(
         for a in [*bundle.claim_rejections, *bundle.claim_acceptances]
     }
     by_id = {h["id"]: h for h in plan.hypotheses}
+    crossing: dict[str, list[str]] = {}
+    for crossed, sentence in _forks_crossing_zero(plan, comparisons, lang):
+        crossing.setdefault(crossed, []).append(sentence)
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
@@ -2158,6 +2161,15 @@ def result_package(
                 finding=finding,
             )
         verdicts.append(entry)
+        for sentence in crossing.get(hid, []):
+            flags.append(
+                {
+                    "flag_id": f"{hid}-fork_crosses_zero",
+                    "affected_ids": [f"{hid}-analysis"],
+                    "severity": "warning",
+                    "rationale": sentence,
+                }
+            )
         for flag in v.get("flags") or []:
             flags.append(
                 {
@@ -2637,10 +2649,6 @@ def _gates(
     violated = [c for c in independence if c["status"] == "violated"]
     unchecked = [c for c in independence if c["status"] == "not_checked"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
-    weak = [
-        f for f in flags if any(f["flag_id"].endswith(x) for x in (*ROBUSTNESS_FLAGS, *_FORK_FLAGS))
-    ]
-    crossing = _forks_crossing_zero(plan, results["comparisons"], lang)
     deviations = package["protocol"]["deviations"]
     replicator = bundle.replicator_report
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
@@ -2721,18 +2729,20 @@ def _gates(
         ),
         gate(
             5,
-            not major if deviations else None,
+            not major if deviations else (True if not bundle.deviation_log else None),
             [d["deviation_id"] for d in deviations],
-            say("gate_5_pass", lang, count=len(deviations)),
-            say("gate_5_fail", lang) if deviations else say("gate_5_none", lang),
+            say("gate_5_pass", lang, count=len(deviations))
+            if deviations
+            else say("gate_5_clean", lang),
+            say("gate_5_fail", lang) if deviations else say("gate_5_unread", lang),
         ),
         _gate(_GATES[5][0], say("gate_QG06", lang), "not_applicable", [], say("gate_6", lang)),
         gate(
             7,
-            False if weak or crossing else (True if forks else None),
+            True if forks else None,
             forks,
             say("gate_7_pass", lang),
-            "; ".join([*(f["rationale"] for f in weak), *crossing]) or say("gate_7_none", lang),
+            say("gate_7_none", lang),
         ),
         gate(
             8,
@@ -2761,18 +2771,14 @@ def _gates(
     ]
 
 
-#: Flags a comparison fork raises when it moves the answer; the gate counts them as weak.
-_FORK_FLAGS = ("adjustment_dependent", ADJUSTMENT_FLIPS)
-
-
 def _forks_crossing_zero(
     plan: AnalysisPlan, comparisons: Sequence[Mapping[str, Any]], lang: str = "en"
-) -> list[str]:
+) -> list[tuple[str, str]]:
     """The robustness forks whose interval holds zero while the interval of the main result of the
-    same hypothesis does not, as a sentence each. ``no_adjustment`` is left out: it shows the
-    confounding the planned set removes and never bears on the claim. A fork that moves the answer
-    against the margin is the flag ``adjustment_flips``."""
-    found: list[str] = []
+    same hypothesis does not, as the hypothesis id and a sentence each. ``no_adjustment`` is left
+    out: it shows the confounding the planned set removes and never bears on the claim. A fork that
+    moves the answer against the margin is the flag ``adjustment_flips``."""
+    found: list[tuple[str, str]] = []
     main = {
         c["analysis_id"]: c
         for c in comparisons
@@ -2788,12 +2794,15 @@ def _forks_crossing_zero(
             continue
         if not base["ci_low"] <= 0 <= base["ci_high"] and c["ci_low"] <= 0 <= c["ci_high"]:
             found.append(
-                say(
-                    "fork_crosses_zero",
-                    lang,
-                    label=c["label"],
-                    low=f"{c['ci_low']:.3g}",
-                    high=f"{c['ci_high']:.3g}",
+                (
+                    hid,
+                    say(
+                        "fork_crosses_zero",
+                        lang,
+                        label=c["label"],
+                        low=f"{c['ci_low']:.3g}",
+                        high=f"{c['ci_high']:.3g}",
+                    ),
                 )
             )
     return found

@@ -448,6 +448,7 @@ def judge(plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]) -> list[
             ruled_out_below=below(hid, SHORT),
             unreadable=(
                 metric_mismatch(estimate, hypotheses[hid]["decision_rule"])
+                or untrusted_model(result_of(hid))
                 if (estimate := (result_of(hid) or {}).get("estimate")) is not None
                 else None
             ),
@@ -637,6 +638,32 @@ def fork_purposes(plan: AnalysisPlan, hid: str) -> list[tuple[Mapping[str, Any],
         (f, fork_purpose(f, main.get("covariates") or []))
         for f in (plan.robustness.get(hid) or {}).get("forks") or []
     ]
+
+
+def forks_crossing_zero(
+    plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """The sentences of the forks of a hypothesis whose interval holds zero while the interval of
+    its main result does not (a fork sealed ``reported_only`` is left out: it shows what the
+    planned set removes and never bears on the claim)."""
+    main = _hypotheses(plan)[hid]["program"]["experiment_id"]
+    base = (results.get(main) or {}).get("estimate") or {}
+    if base.get("ci_low") is None or base.get("ci_high") is None:
+        return []
+    if base["ci_low"] <= 0 <= base["ci_high"]:
+        return []
+    found: list[str] = []
+    for fork, purpose in fork_purposes(plan, hid):
+        own = (results.get(fork["program"]["experiment_id"]) or {}).get("estimate") or {}
+        low, high = own.get("ci_low"), own.get("ci_high")
+        if purpose == FORK_REPORTED_ONLY or low is None or high is None:
+            continue
+        if low <= 0 <= high:
+            found.append(
+                f"the fork {fork['name']} has an interval [{low:.3g}, {high:.3g}] that holds "
+                "zero, which the main interval does not"
+            )
+    return found
 
 
 def _is_comparison(plan: AnalysisPlan, result: Mapping[str, Any]) -> bool:
@@ -1018,6 +1045,31 @@ def bad_diagnostics(result: Mapping[str, Any] | None) -> list[str]:
         for d in (result or {}).get("diagnostics") or []
         if d.get("bad") and d.get("check") not in REPORTED_ONLY
     ]
+
+
+#: Bad checks that warn and leave the estimate valid: high collinearity widens the interval, which
+#: already carries its cost. The flag ``bad_diagnostic`` names them; they change no verdict.
+WARNING_ONLY = frozenset({"vif_above_10"})
+
+
+def untrusted_checks(result: Mapping[str, Any] | None) -> list[str]:
+    """The bad checks of a result that make its model untrustworthy: those of ``bad_diagnostics``
+    that are not ``WARNING_ONLY``."""
+    return [c for c in bad_diagnostics(result) if c not in WARNING_ONLY]
+
+
+def untrusted_model(result: Mapping[str, Any] | None) -> str | None:
+    """Why the decision rule cannot be read on a result whose model a diagnostic shows cannot be
+    trusted, naming each check; None when no diagnostic is bad beyond what the estimate allows for
+    and what only warns (``untrusted_checks``). The verdict is then ``inconclusive``, never a
+    reading of the number."""
+    checks = untrusted_checks(result)
+    if not checks:
+        return None
+    return (
+        f"the diagnostic {', '.join(checks)} of the model is bad and the estimate does not allow "
+        "for it, so the rule is not read on this number"
+    )
 
 
 #: The confidence of the binomial interval that the permutation p must lie outside of.
