@@ -65,6 +65,7 @@ from logos_execution.report.judge import (
     adjustment_comparisons,
     adjustment_flip_note,
     adjustment_move_note,
+    bad_diagnostics,
     depends_on_adjustment,
     flags,
     fork_verdict,
@@ -489,6 +490,7 @@ def judge_results(
         result = results.get(verdict["experiment_id"]) or {}
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
+        checks = ", ".join(bad_diagnostics(result))
         weaknesses = (
             [
                 *_weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks),
@@ -532,6 +534,11 @@ def judge_results(
                 )
                 if verdict.get(key)
             }
+            | (
+                {"bad_diagnostic": f"a model diagnostic is bad: {checks}"}
+                if "bad_diagnostic" in (verdict.get("flags") or [])
+                else {}
+            )
             or None,
             weaknesses=weaknesses,
             claim_codes=limiting_codes(

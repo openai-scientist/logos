@@ -256,9 +256,15 @@ def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(d
             ),
         )
 
-    assert "holds zero" in gate_of(moved(-1.0, 6.0), "QG07").rationale
-    assert gate_of(moved(-1.0, 6.0), "QG07").status == "failed"
-    assert "holds zero" not in gate_of(moved(4.5, 5.5), "QG07").rationale
+    crossed = moved(-1.0, 6.0)
+    warned = {f.flag_id.removesuffix("-fork_crosses_zero") for f in crossed.results.flags}
+    warned = {h for h in warned if h in {v.hypothesis_id for v in crossed.results.verdicts}}
+    assert warned
+    # the warning sits on its hypothesis; the claim is lowered by the assessment (see
+    # test_claim_assessment), and no package gate fails
+    assert gate_of(crossed, "QG07").status == "passed"
+    clear = moved(4.5, 5.5)
+    assert not [f for f in clear.results.flags if f.flag_id.endswith("-fork_crosses_zero")]
     confirmatory = {h["id"] for h in plan.hypotheses if h.get("label") == "confirmatory"}
     for second, failed in (
         ({"status": "differs", "reason": "x"}, True),
@@ -270,6 +276,38 @@ def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(d
         ]
         held = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
         assert ("second computation" in gate_of(held, "QG08").rationale) is failed
+
+
+def test_an_empty_deviation_record_passes_and_a_finding_about_one_result_fails_no_gate(done):
+    _, ws = done
+    _, _, _, bundle, _ = parts(ws)
+    assert not bundle.deviation_log
+    assert gate_of(built(ws), "QG05").status == "passed"
+    unread = bundle.model_copy(update={"deviation_log": [{"kind": "next_step"}]})
+    assert gate_of(built(ws, bundle=unread), "QG05").status == "pending"
+
+    def flagged(flag: str) -> ExperimentResultPackage:
+        verdicts = [
+            {**v, "flags": [*(v.get("flags") or []), flag]}
+            if v.get("experiment_id") == "H1-main"
+            else v
+            for v in bundle.verdicts
+        ]
+        return built(ws, bundle=bundle.model_copy(update={"verdicts": verdicts}))
+
+    for warning in (
+        "adjustment_dependent",
+        "not_robust",
+        "bad_diagnostic",
+        "negative_control_associated",
+        "adjustment_flips",
+    ):
+        shown = flagged(warning)
+        assert f"H1-{warning}" in [f.flag_id for f in shown.results.flags]
+        assert gate_of(shown, "QG07").status == "passed"
+    # the gate says whether a robustness fork was computed; with none it stays pending
+    bare = bundle.model_copy(update={"robustness": []})
+    assert gate_of(built(ws, bundle=bare), "QG07").status == "pending"
 
 
 @pytest.mark.parametrize("method", ["cluster_cr1", None])

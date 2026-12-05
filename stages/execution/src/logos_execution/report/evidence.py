@@ -9,7 +9,7 @@ from logos_analysis.evidence_state import evidence_state
 from logos_analysis.finding import computation_state
 from logos_analysis.verdict import unsealed_before
 
-from logos_execution.report.judge import bad_diagnostics
+from logos_execution.report.judge import untrusted_checks
 
 
 def evidence_of(
@@ -23,7 +23,7 @@ def evidence_of(
         status=(verdict or {}).get("execution_status"),
         verdict=(verdict or {}).get("verdict"),
         computation=computation_state(result),
-        bad_diagnostics=bad_diagnostics(result),
+        bad_diagnostics=untrusted_checks(result),
         power=(verdict or {}).get("realised_power"),
         unsealed=unsealed_before(verdict),
         experiment_id=(verdict or {}).get("experiment_id") or experiment_id,

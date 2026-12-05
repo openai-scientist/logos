@@ -424,14 +424,21 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "đã khai báo {count} sai lệch, không sai lệch nào làm mất một kết quả",
     ),
     "gate_5_fail": ("a deviation left a result out", "một sai lệch đã làm mất một kết quả"),
-    "gate_5_none": ("no deviation record was kept", "không giữ bản ghi sai lệch nào"),
+    "gate_5_clean": (
+        "the deviation record is empty: nothing departed from the plan",
+        "bản ghi sai lệch trống: không có gì lệch khỏi kế hoạch",
+    ),
+    "gate_5_unread": (
+        "the deviation record holds entries that could not be read as deviations",
+        "bản ghi sai lệch có mục không đọc được thành sai lệch",
+    ),
     "gate_6": (
         "the study estimates associations in one table and compares no models",
         "nghiên cứu ước lượng các mối liên hệ trong một bảng và không so sánh mô hình nào",
     ),
     "gate_7_pass": (
-        "a robustness fork was computed and no fork moved the answer",
-        "một nhánh độ vững đã được tính và không nhánh nào làm đổi câu trả lời",
+        "a robustness fork was computed; what each fork shows is stated on its hypothesis",
+        "một nhánh độ vững đã được tính; điều mỗi nhánh cho thấy được nêu ở giả thuyết của nó",
     ),
     "gate_7_none": ("no robustness fork gave an estimate", "không nhánh độ vững nào cho ước lượng"),
     "gate_8_pass": (

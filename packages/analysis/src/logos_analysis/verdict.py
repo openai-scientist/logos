@@ -404,6 +404,7 @@ def judge_claim(
     diagram: bool = True,
     all_rows: bool = False,
     weak: str | None = None,
+    lowered: Sequence[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -437,8 +438,12 @@ def judge_claim(
     (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
     verdict keeps its own value. ``weak`` is ``weak_confirmation``'s reason (the researcher looked
     at the data before the lock, or the confirmation power is under ``POWER_FLOOR``): a
-    ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``). The
-    statistical verdict is never changed.
+    ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``).
+    ``lowered`` holds the ``(code, reason)`` of each warning on this hypothesis that lowers its
+    claim (a robustness fork that the sensitivity evidence does not carry, a negative control
+    associated with the exposure, a comparison set that places the effect elsewhere): a
+    ``supported`` verdict is then also the claim ``exploratory`` with those codes first, unless a
+    weak confirmation already says so. The statistical verdict is never changed.
 
     Before row 4, the lead: every locked answer whose set is given is held against the orders
     the records state (``misfits``). When a computed comparison contradicts fewer of them than
@@ -652,10 +657,19 @@ def judge_claim(
                 f"exploratory: consistent with the hypothesis, not confirmed; {weak[:1].lower()}"
                 f"{weak[1:]}" + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
+        elif lowered:
+            value = EXPLORATORY
+            first = list(dict.fromkeys(code for code, _ in lowered))
+            codes[:] = [*first, *(c for c in codes if c not in first)]
+            parts[0] = (
+                "exploratory: consistent with the hypothesis, not confirmed; "
+                + "; ".join(why for _, why in lowered)
+                + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
+            )
         if not margin:
             codes.append(NO_MARGIN)
             parts.append(SIZE_NOT_ASSESSED)
-            if not (all_rows or weak) and (words := place_words(estimate, None)):
+            if not (all_rows or weak or lowered) and (words := place_words(estimate, None)):
                 parts.append(words)
     elif verdict == "trivial":
         codes = ["trivial"]
