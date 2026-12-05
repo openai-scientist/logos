@@ -1,8 +1,8 @@
-"""choose_findings: at the end of the exploration round the Engineer proposes 0 to 2 findings of
+"""choose_findings: at the end of the exploration round the Engineer proposes the findings of
 the research tree to confirm on the sealed rows, with its reasons, and the researcher approves the
 proposal or changes it. The tool puts one short question with the proposal as its first option and
 records the researcher's reply in light mode and the Engineer's choice in auto. A
-choice of 1 or 2 findings is the stage's request to go back to the design stage with them
+choice of one or more findings is the stage's request to go back to the design stage with them
 (``chosen_findings``: node id, hypothesis id, line and the method the node ran, as the contract's
 ``ChosenFinding``); the
 design stage locks them with the researcher and the next round tests them on rows no try has
@@ -40,8 +40,8 @@ from logos_execution.workspace import hypothesis_of, mapping, now, plan_of, put
 
 KEY = "finding_choice"
 TOOL = "choose_findings"
-#: The most findings one round confirms, and the most the question lists.
-MAX_CHOSEN, MAX_LISTED = 2, 6
+#: The most findings the question lists; the proposed ones are listed first.
+MAX_LISTED = 6
 NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
 #: The most characters of the Engineer's reasons on the card; the rest is in the background.
@@ -468,8 +468,7 @@ def _put(
 class ChooseArgs(BaseModel):
     findings: list[str] = Field(
         default_factory=list,
-        max_length=MAX_CHOSEN,
-        description="The node ids of the 0 to 2 kept findings you propose to confirm on the "
+        description="The node ids of the kept findings you propose to confirm on the "
         "sealed rows; empty when no finding is worth confirming.",
     )
     reasons: str = Field(
@@ -576,13 +575,13 @@ def _choose(
     else:
         picked = parse_numbers(answer.text, len(nodes)) or []
         why = "the researcher chose these findings to confirm"
-    if not picked or len(picked) > MAX_CHOSEN:
+    if not picked:
         _put(
             ws,
             nodes,
             [],
             "researcher",
-            "no valid choice of 1 or 2 findings was typed",
+            "no valid choice of findings was typed",
             proposal,
             answer,
         )
@@ -610,7 +609,7 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
 
     return Tool(
         TOOL,
-        "At the end of the exploration round, propose 0 to 2 findings of the research "
+        "At the end of the exploration round, propose the findings of the research "
         "tree to confirm on the sealed rows, with your reasons; the researcher approves "
         "the proposal or changes it in light mode. In auto the Engineer's choice is recorded "
         "with its reason, and a confirmation still needs their lock. Read the tree "
@@ -619,8 +618,8 @@ def choose_findings_tool(ws: Workspace) -> Tool[Any]:
         "prediction, and design and timing evidence for comparisons of effects. Show the "
         "p adjusted over the tests tried. Do not propose a finding for the size of its effect or "
         "the smallness of its p: the search tried many directions, and the winner of many "
-        "tries is optimistic. 0 chosen ends the run with the exploration package; 1 or 2 "
-        "send the run back to the design stage to lock and confirm them. An estimate near "
+        "tries is optimistic. none chosen ends the run with the exploration package; one or "
+        "more send the run back to the design stage to lock and confirm them. An estimate near "
         "zero, or one that moves with a choice of adjustment, still answers part of the "
         "question: propose none only when confirming would tell the researcher nothing "
         "about it, and then say in reasons what they did learn and in next_step what would "

@@ -1215,8 +1215,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     # the gate that chooses the findings to confirm
     "choose_decision": (
-        "Choose 0-2 findings to confirm on the sealed rows.",
-        "Chọn 0-2 phát hiện để xác nhận trên các dòng được niêm phong.",
+        "Choose the findings to confirm on the sealed rows, or none.",
+        "Chọn các phát hiện để xác nhận trên các dòng được niêm phong, hoặc không chọn.",
     ),
     "choose_risks": (
         "A reader of the exploration flagged, as a reading and not a computed result: {risks}.",
@@ -1293,8 +1293,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "quả đã tính): {risk}",
     ),
     "choose_retry": (
-        "No valid number was typed: type 1 or 2 numbers from the list.",
-        "Chưa có số hợp lệ: hãy gõ 1 hoặc 2 số trong danh sách.",
+        "No valid number was typed: type the numbers from the list.",
+        "Chưa có số hợp lệ: hãy gõ các số trong danh sách.",
     ),
     "choose_why": (
         "Only you decide which finding is worth testing on rows no try has touched.",
@@ -1322,8 +1322,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Giai đoạn thiết kế sẽ khóa chúng cùng bạn rồi kiểm tra trên các dòng được niêm phong.",
     ),
     "choose_type_label": (
-        "Choose by number: type 1 or 2 numbers",
-        "Chọn theo số: gõ 1 hoặc 2 số",
+        "Choose by number: type the numbers",
+        "Chọn theo số: gõ các số",
     ),
     "choose_type_does": (
         "Type the numbers in the answer box, for example 2 or 1,3; those findings go to the "

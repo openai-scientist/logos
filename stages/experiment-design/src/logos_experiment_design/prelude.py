@@ -25,7 +25,6 @@ from logos_experiment_design.workspace import (
     CONFIRM,
     EXPLORE,
     LIMIT_FIELDS,
-    MAX_CHOSEN,
     ROUND,
     chosen_findings,
     findings_of,
@@ -149,9 +148,9 @@ def _round(
     ctx: RunContext, ws: Workspace, hypotheses: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Fix the round of the stage and, in the second round, keep only the hypotheses of the
-    findings the researcher chose (at most two). With no chosen finding this is the first
-    experiment brief: the plan reads the exploration rows only and nothing is confirmed."""
-    chosen = chosen_findings(ctx.request)[:MAX_CHOSEN]
+    findings the researcher chose. With no chosen finding this is the first experiment brief:
+    the plan reads the exploration rows only and nothing is confirmed."""
+    chosen = chosen_findings(ctx.request)
     ids = {str(c.get("hypothesis_id")) for c in chosen}
     kept = [h for h in hypotheses if h["id"] in ids]
     if chosen and not kept:

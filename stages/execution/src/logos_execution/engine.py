@@ -23,7 +23,7 @@ keeps the work and a rerun continues it.
 
 A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
 The Engineer analyses on the exploration rows (``analyze``, ``explore.py``, ``tree.py``) and ends
-with ``choose_findings``: it proposes 0 to 2 findings to confirm with its reasons, and the
+with ``choose_findings``: it proposes the findings to confirm, or none, with its reasons, and the
 researcher approves or changes the proposal.
 """
 
@@ -154,9 +154,9 @@ Justify the adjustment using timing, overlap and the explanations each variable 
 Held-out error measures prediction. A variable influenced by exposure or outcome may improve that
 score and still bias the estimate. When timing cannot be established, say which conclusions it
 limits and what observation would distinguish them. End with choose_findings once, opening with
-the most informative result and its supporting nodes, then your proposal of 0 to 2 findings and your
-reasons. Their reply takes precedence when they answer. In auto your choice is recorded as yours.
-The researcher decides whether to lock it. Before you choose, look at what the
+the most informative result and its supporting nodes, then the findings you propose to confirm,
+or none, and your reasons. Their reply takes precedence when they answer. In auto your choice is
+recorded as yours. The researcher decides whether to lock it. Before you choose, look at what the
 choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
 which records come from a source or the researcher and which are only proposed), such as when a
 column was recorded that moves the estimate, put that question with ask_researcher first and weigh

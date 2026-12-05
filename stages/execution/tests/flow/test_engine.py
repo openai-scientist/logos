@@ -638,30 +638,34 @@ def test_a_table_with_no_exploration_rows_gives_the_tree_none(
         assert ("error" not in world.call(ctx, ws, "describe", hypothesis_id="H1")) is reads
 
 
+@pytest.mark.parametrize("typed", [None, "1, 2, 3"])
 def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_design_stage(
-    tmp_path,
+    tmp_path, typed
 ):
     """The Platform reads ``chosen_findings`` and the send-back at the top of records.json: the
-    researcher's choice reaches them as data, and a round with no choice sends nothing back."""
+    researcher's choice reaches them as data, every finding they typed included, and a round
+    with no choice sends nothing back."""
     from logos_execution import explore, tree
-    from logos_execution.tools.choose import KEY, kept_nodes
+    from logos_execution.tools.choose import KEY, TYPE, kept_nodes
     from logos_execution.workspace import put
 
-    ctx, ws = world.prepared(world.build(tmp_path))
+    ctx, ws = world.prepared(world.build(tmp_path, masked=True))
     put(ws, "row_mode", "explore")
     explore.start_tree(ctx, ws)
-    for hid in ("H1", "H2"):
+    for hid in ("H1", "H2", "H3"):
         world.call(ctx, ws, "analyze", hypothesis_id=hid)
     assert "chosen_findings" not in explore.build_records(ws)  # control: nothing chosen yet
     offered = [n["node_id"] for n in kept_nodes(ws)]
-    assert offered and tree.explore_round(ws)
-    ctx.reply = ("researcher", "proposal")
+    assert len(offered) >= 3 and tree.explore_round(ws), offered
+    ctx.reply = ("researcher", "proposal" if typed is None else TYPE)
+    ctx.said = typed or ""
     done = world.call(
         ctx, ws, "choose_findings", findings=offered[:1], reasons="It answers the plan's question."
     )
     assert done["chosen"], done
     records = explore.build_records(ws)
-    assert [f["node_id"] for f in records["chosen_findings"]] == offered[:1]
+    expected = offered[:1] if typed is None else offered[:3]
+    assert [f["node_id"] for f in records["chosen_findings"]] == expected
     assert records["next_step"]["target_stage_key"] == "experiment_design"
     assert ws.get(KEY)["chosen"]
 

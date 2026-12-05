@@ -247,8 +247,6 @@ def split_of(ws: Workspace) -> dict[str, Any]:
 #: the way the stage has always worked.
 ROUND = "round"
 EXPLORE, CONFIRM = "explore", "confirm"
-#: The most findings one confirmation plan carries.
-MAX_CHOSEN = 2
 
 
 def chosen_findings(request: Any) -> list[dict[str, Any]]:
