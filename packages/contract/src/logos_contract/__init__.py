@@ -82,6 +82,7 @@ from .events import (
     RunUsage,
     TokenUsage,
 )
+from .erp import ErpSection, ErpSectionRef
 from .handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,
@@ -238,6 +239,8 @@ from .service import (
 from .tree import RESEARCH_TREE, ChosenFinding, ChosenMethod, ResearchTree, TreeNode
 
 __all__ = [
+    "ErpSection",
+    "ErpSectionRef",
     "RESEARCH_TREE",
     "ChosenFinding",
     "ChosenMethod",
