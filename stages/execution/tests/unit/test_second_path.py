@@ -38,11 +38,13 @@ def run_world(folder, monkeypatch=None, bend=None):
     return world.prepared(world.build(folder))
 
 
-@pytest.mark.parametrize("require_site", [False, True])
+@pytest.mark.parametrize(
+    ("require_site", "rows"), [(False, "confirmation"), (True, "confirmation"), (False, "all")]
+)
 def test_linear_and_mean_difference_mains_agree_with_their_second_computation(
-    tmp_path, require_site
+    tmp_path, require_site, rows
 ):
-    fixture = world.build(tmp_path, h1_complete_on_site=require_site)
+    fixture = world.build(tmp_path, h1_complete_on_site=require_site, rows=rows)
     ctx, ws = world.prepared(fixture)
     for entry_id in ("H1-main", "H2-main"):
         found = posted(ctx, entry_id)["second_path"]
@@ -51,7 +53,7 @@ def test_linear_and_mean_difference_mains_agree_with_their_second_computation(
         assert ws.get("envelope")[entry_id]["second_path"] == EQUAL
 
     # A known site controls eligibility of the main fit. It contributes no model coefficient.
-    frame = fixture.frame.iloc[part_rows(fixture.labels, "confirmation")]
+    frame = fixture.frame.iloc[part_rows(fixture.labels, rows)]
     if require_site:
         assert frame["site"].isna().any()
         frame = frame[frame["site"].notna()]

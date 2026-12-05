@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from logos_engine import AskOption, Tool, observe, statements
+from logos_engine.ask_text import with_background
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_engine.harness.tool_rules import ToolRule, describe, violations
@@ -219,14 +220,14 @@ def _claim_words(ws: Workspace, hid: str) -> str:
 
 
 def _question(ws: Workspace, args: AcceptArgs) -> str:
-    """What the researcher reads: what they decide, the claim in words from the plan and code, what
-    the agent asks them to weigh, and what accepting records."""
+    """What the researcher reads: what they decide, the claim in words from the plan and code, and
+    what the agent asks them to weigh. What accepting records is the approving option's own words
+    and stays in the background with the risk."""
     frame = CHECKPOINTS[ACCEPT_CLAIM].in_language(ws.ctx.language)
     explained, _ = fill_marks(ws, args.explanation.strip())
     words = _claim_words(ws, args.hypothesis_id)
-    return "\n\n".join(
-        part for part in (frame.decides, explained, words, frame.if_approved, frame.risk) if part
-    )
+    shown = "\n\n".join(part for part in (frame.decides, words, explained) if part)
+    return with_background(shown, "\n".join(filter(None, (frame.if_approved, frame.risk))))
 
 
 def _precheck(ws: Workspace, args: AcceptArgs) -> str | None:
@@ -257,6 +258,8 @@ def _ask(ctx: RunContext, ws: Workspace, args: AcceptArgs) -> Any:
         action=ACCEPT_CLAIM,
         yours=frame.yours,
         counted=False,  # code asks, not the agent: it spends none of the agent's questions
+        # the researcher accepts what they read: the claim and its numbers are never cut
+        preserve_prompt=True,
     )
 
 

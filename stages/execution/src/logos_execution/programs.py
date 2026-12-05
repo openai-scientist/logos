@@ -30,7 +30,7 @@ from logos_execution.data.results import (
     program_result,
     same_rows_body,
 )
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.second_path import second_path
 from logos_execution.workspace import (
     DataUnavailable,
@@ -263,7 +263,7 @@ def sensitivity(
             program,
             card,
             found.primary,
-            part_rows(found.labels, names.CONFIRMATION),
+            locked_rows(found.labels, program),
             seed_of(ws, slot),
             share_at=limits.missing_data_sensitivity_at,
             imputations=limits.sensitivity_imputations,
@@ -301,7 +301,7 @@ def freedman_lane(
             program,
             card,
             found.primary,
-            part_rows(found.labels, names.CONFIRMATION),
+            locked_rows(found.labels, program),
             seed_of(ws, slot),
             limits_of(ws).freedman_lane_k,
         )
@@ -336,7 +336,7 @@ def data_doubt(
             program,
             card,
             found.primary,
-            part_rows(found.labels, names.CONFIRMATION),
+            locked_rows(found.labels, program),
             seed_of(ws, slot),
             limits_of(ws),
             branches.separation_rows(plan_of(ws)),
@@ -384,7 +384,7 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         program,
         card,
         found.primary,
-        part_rows(found.labels, names.CONFIRMATION),
+        locked_rows(found.labels, program),
         seed_of(ws, slot),
         limits_of(ws).permutation_k,
         kind=slot.kind,
@@ -403,7 +403,7 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
                 program,
                 card,
                 found.primary,
-                part_rows(found.labels, names.CONFIRMATION),
+                locked_rows(found.labels, program),
                 seed_of(ws, slot),
                 result,
                 branches.separation_rows(plan_of(ws)),
@@ -472,7 +472,7 @@ def compute_amended(
         merged,
         card,
         found.primary,
-        part_rows(found.labels, names.CONFIRMATION),
+        locked_rows(found.labels, program),
         seed_of(ws, slot),
         limits_of(ws).permutation_k,
         kind=MAIN,

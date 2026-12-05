@@ -297,6 +297,7 @@ def build(
     h1_covariates: tuple[str, ...] = ("age",),
     h1_complete_on_site: bool = False,
     h1_fork_site: str | None = None,
+    rows: str = "confirmation",
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -306,7 +307,8 @@ def build(
     comparison that adds ``severity``, whose order nobody stated; H4, ``hours`` on ``r`` adjusted
     for ``need``, whose order an agent stated, and a comparison that takes it out; H5, ``dose``
     on ``m`` on rows no row matches, so it computes no estimate. With ``h1_complete_on_site``,
-    every seventh row lacks the site and H1 requires a known site to include a row."""
+    every seventh row lacks the site and H1 requires a known site to include a row. ``rows`` is the
+    part the programs of H1 and H2 read (``all`` when the plan chose every row)."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra, masked=masked)
     if h1_complete_on_site:
@@ -364,7 +366,7 @@ def build(
             covariates=list(h1_covariates),
             complete_on=["site"] if h1_complete_on_site else [],
             hypothesis_ids=["H1"],
-            rows="confirmation",
+            rows=rows,
         ),
         "H2": make_program(
             "H2-main",
@@ -372,7 +374,7 @@ def build(
             family="mean_difference",
             outcome=["z"],
             role="secondary",
-            rows="confirmation",
+            rows=rows,
         ),
     }
     forks = {
@@ -381,7 +383,7 @@ def build(
             hypothesis_ids=["H1"],
             family="mean_difference",
             role="exploratory",
-            rows="confirmation",
+            rows=rows,
         ),
         "H2": make_program(
             "H2-fork-1",
@@ -389,7 +391,7 @@ def build(
             family="rank_difference",
             outcome=["z"],
             role="exploratory",
-            rows="confirmation",
+            rows=rows,
         ),
     }
     if h1_fork_site is not None:

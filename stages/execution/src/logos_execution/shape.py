@@ -15,10 +15,10 @@ from logos_analysis.shape import exposure_shape
 from logos_engine import RunContext
 from logos_engine.harness import Workspace
 
-from logos_execution import branches, names, programs
+from logos_execution import branches, programs
 from logos_execution.data.results import rounded
 from logos_execution.data.subgroups import unit_column
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.workspace import DataUnavailable, held, plan_of, put
 
 KEY = "exposure_shape"
@@ -39,7 +39,6 @@ def describe_shape(ctx: RunContext, ws: Workspace) -> None:
     except DataUnavailable as error:
         put(ws, KEY, {"ran": False, "gaps": [str(error)], "hypotheses": {}})
         return
-    keep = part_rows(data.labels, names.CONFIRMATION)
     found: dict[str, Any] = {}
     gaps: list[str] = []
     for slot in (s for s in programs.slots(plan) if s.kind == programs.MAIN):
@@ -55,7 +54,7 @@ def describe_shape(ctx: RunContext, ws: Workspace) -> None:
             card,
             data.primary,
             programs.seed_of(ws, slot),
-            keep,
+            locked_rows(data.labels, program),
             unit_column(data.primary),
             branches.separation_rows(plan),
         )
