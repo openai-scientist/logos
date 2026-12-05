@@ -328,11 +328,12 @@ Hard rules (checked by code):
   word the gap from the cards' sentences, what they found and what they leave open that a
   hypothesis of this study tests, citing those cards. The question still needs its gap.
 - When the task gives research_gaps (a list that is not empty), they are the gaps the
-  hypothesis stage found in the prior studies before the study was run, each with the sources of its cards: the study was designed
-  to narrow them. Word the gap from them: choose the ones the question answers, name them in
-  "from_gaps", keep what they call unknown in the study's own terms (never more, never wider),
-  and cite only the sources they give. Add no gap they do not hold, and leave out of the gap any
-  part no hypothesis of this study tests: a reader holds the paper to what its gap promises.
+  hypothesis stage found in the prior studies before the study was run, each with the sources
+  of its cards: the study was designed to narrow them. Word the gap from them: choose the ones
+  the question answers, name them in "from_gaps", keep what they call unknown in the study's
+  own terms (never more, never wider), and cite only the sources they give. Add no gap they do
+  not hold, and leave out of the gap any part no hypothesis of this study tests: a reader holds
+  the paper to what its gap promises.
   Say what prior studies found in words: a {{mark}} prints a value of this study's ledger only,
   and the authors and years of a source come from its citation, never typed in the statement.
 - When literature_cards is false, the run has read no prior study: add no gap, and word
