@@ -56,3 +56,23 @@ def test_a_small_count_is_withheld_and_a_large_one_is_shown(tmp_path):
     mapped(ctx, ws)
     held = {f.key: f.value for f in story.build_story(ws).facts}
     assert held[f"rows.part.{name}"] is None and held["rows.read"] is not None
+
+
+def test_story_publishes_column_label_provenance_without_label_values(tmp_path):
+    ctx, ws = prepared(tmp_path)
+    mapped(ctx, ws)
+    rows = copy.deepcopy(ws.get("dictionary"))
+    sources = {"RemoteWork": "codebook", "JobSat": None}
+    for row in rows:
+        if row["column"] in sources:
+            row["source_marks"]["meaning"] = sources[row["column"]]
+    put(ws, "dictionary", rows)
+
+    figure = next(f for f in story.build_story(ws).figures if f.kind == "label_provenance")
+    published = {row["column"]: row for row in figure.data["columns"]}
+    assert published["RemoteWork"] == {
+        "column": "RemoteWork",
+        "source": "codebook",
+        "confirmed": True,
+    }
+    assert published["JobSat"] == {"column": "JobSat", "source": None, "confirmed": False}

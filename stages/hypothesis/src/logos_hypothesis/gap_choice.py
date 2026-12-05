@@ -25,7 +25,7 @@ from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.questions import owed
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import earlier, gaps, hypotheses, ledger, snapshot_view, time_order
+from logos_hypothesis import earlier, gaps, hypotheses, ledger, live_events, snapshot_view, time_order
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -492,6 +492,7 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     ws = current_workspace()
     found = gaps.candidates(ws, _student_cell(ws), _student_columns(ws))
     ws.put(gaps.CANDIDATES, found, Actor.code)
+    live_events.emit_gaps(ctx, ws, found)
     ranked = found["ranked"]
     chosen = ws.get(gaps.SELECTED)
     on_map = {(c["exposure"], c["outcome"]) for c in found["ranked"]}

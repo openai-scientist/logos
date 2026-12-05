@@ -661,6 +661,13 @@ async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_
     assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
     assert asked >= 1  # the researcher approved it
     assert [body["licence_confirmed"] for body in h.platform.imports] == [confirmed]
+    assert [event.payload for event in h.platform.of_type("dataset.public_search")] == [
+        {"search_id": "S1", "outcome": "started"},
+        {"search_id": "S1", "outcome": "completed", "candidate_count": 1},
+    ]
+    assert [event.payload for event in h.platform.of_type("dataset.public_import")] == [
+        {"candidate_id": "C1", "search_id": "S1", "outcome": "completed"},
+    ]
 
 
 # -- a dataset on the researcher's machine --------------------------------------------------------

@@ -26,6 +26,7 @@ from logos_contract.handoff_decisions import (
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, CheckResult, Workspace, prose_numbers
 
+from logos_experiment_design import live_events
 from logos_experiment_design.settings import ExperimentDesignSettings
 
 #: The workspace object that holds the researcher's reply to the timing question.
@@ -75,6 +76,7 @@ LIMIT_FIELDS = (
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent, **given: Any) -> None:
     """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
     ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
+    live_events.after_put(ws, name)
 
 
 def digest(value: Any) -> str:

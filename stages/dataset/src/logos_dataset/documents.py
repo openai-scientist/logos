@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ DOCUMENTS = "documents"
 OPENED = "documents_opened"
 #: Between two pages of a document's stored text; a quote stands on one page.
 PAGE_BREAK = "\f"
-_PROSE = (".txt", ".md", ".pdf")
+_PROSE = (".txt", ".md", ".pdf", ".docx", ".rst", ".tex", ".json", ".yaml", ".yml")
 _SAME = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-"})
 #: A number as a bound is written: a sign only where a dash cannot be a range ("18-99"), commas only
 #: as thousands ("1,000", not the list "1,2,3"), and not the end of a name ("Q18").
@@ -80,6 +81,20 @@ class Member:
     as_text: bool = False
 
 
+def _docx_text(data: bytes) -> str:
+    """Extract paragraph text from a .docx archive using standard library XML parsing."""
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        xml_bytes = archive.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    paragraphs: list[str] = []
+    for para in root.findall(".//w:p", ns):
+        runs = [node.text for node in para.findall(".//w:t", ns) if node.text]
+        if runs:
+            paragraphs.append("".join(runs))
+    return "\n".join(paragraphs)
+
+
 def text_of(filename: str, data: bytes, as_text: bool = False, max_pages: int | None = None) -> str:
     """The text of a documentation file, the pages of a PDF apart, the first ``max_pages`` of them
     when a limit is given. A file it cannot parse raises. With ``as_text`` the bytes are text
@@ -91,6 +106,8 @@ def text_of(filename: str, data: bytes, as_text: bool = False, max_pages: int | 
         pages = PdfReader(BytesIO(data)).pages
         kept = pages if max_pages is None else pages[:max_pages]
         return PAGE_BREAK.join(page.extract_text() or "" for page in kept)
+    if ext == ".docx":
+        return _docx_text(data)
     if ext == ".xlsx":
         sheets = pd.read_excel(BytesIO(data), sheet_name=None, header=None, dtype=str)
         return "\n".join(

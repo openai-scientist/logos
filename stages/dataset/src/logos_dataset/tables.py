@@ -161,14 +161,25 @@ def answered(
             split=run_split(ws) if source_id == PRIMARY else None,
             split_mask_sha256=split_mask_sha256,
         )
-        with progress.reporting(ctx, asked[0].op):
-            if source["location"] == "local":
-                answers = local.table(ctx, request)
-            else:
-                # the answers a model may see pass the firewall of the runner; one that breaks a
-                # rule is withheld
-                kept = kept_words(recipe.steps) if recipe is not None else None
-                answers = answer_screened(read_table(ctx, source_id, kept), request)
+        operation = asked[0].op
+        scanning = source_id == PRIMARY and operation in progress.SCAN_TASKS
+        if scanning:
+            progress.scan(ctx, operation, "running")
+        try:
+            with progress.reporting(ctx, operation):
+                if source["location"] == "local":
+                    answers = local.table(ctx, request)
+                else:
+                    # the answers a model may see pass the firewall of the runner; one that breaks a
+                    # rule is withheld
+                    kept = kept_words(recipe.steps) if recipe is not None else None
+                    answers = answer_screened(read_table(ctx, source_id, kept), request)
+        finally:
+            if scanning:
+                result = answers[0].get(operation) if answers else None
+                progress.scan(
+                    ctx, operation, "completed" if result is not None else "unavailable", result
+                )
     found = iter(answers)
     return [{"error": REFUSED_BEFORE_UNSEAL} if no else next(found) for no in refused]
 

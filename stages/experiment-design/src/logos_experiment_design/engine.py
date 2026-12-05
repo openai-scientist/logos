@@ -33,7 +33,7 @@ from logos_contract import PLATFORM_DATASET
 from logos_engine import EngineSpec
 from logos_engine.harness import Budgets, HarnessSpec, no_fix, to_engine_spec
 
-from logos_experiment_design import handoff, names, story  # noqa: F401
+from logos_experiment_design import handoff, live_events, names, story  # noqa: F401
 from logos_experiment_design.checkpoints import CHECKPOINTS
 from logos_experiment_design.guards import GUARDS
 from logos_experiment_design.items import CONTRACT, OUTCOMES, locked
@@ -101,7 +101,7 @@ def harness_spec() -> HarnessSpec:
         ask_context=_ask_context,
         views_only=True,
         budgets=BUDGETS,
-        activity_types=[build.PROGRESS],
+        activity_types=[build.PROGRESS, live_events.LIVE_VIEW],
         version=_version(),
         contract=CONTRACT,
         outcomes=OUTCOMES,

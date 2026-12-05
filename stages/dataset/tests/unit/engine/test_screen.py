@@ -10,7 +10,7 @@ from logos_contract import JobResult
 from logos_tables.firewall import WITHHELD
 from logos_tables.relations import UNKNOWN_COLUMN
 
-from logos_dataset import derived, screen, tables
+from logos_dataset import derived, progress, screen, tables
 from logos_dataset.workspace import findings_of, put
 from tests.support import asks, prepared
 
@@ -54,12 +54,30 @@ def test_knowing_the_outcome_takes_its_values_out_of_the_checks_between_columns(
     tmp_path, monkeypatch
 ):
     frame = _table()
-    ctx, ws = _prepared(tmp_path, frame)
+    ctx, ws = _prepared(tmp_path, frame, fresh=True)
+    scans = [payload for kind, payload, _ in ctx.emitted if kind == progress.SCAN]
+    assert [event for event in scans if event["task"] == "profile"] == [
+        {"task": "profile", "state": "running", "actor": "code"},
+        {"task": "profile", "state": "completed", "actor": "code", "columns": list("xyzw")},
+    ]
     assert any(c[0] == "z" and "y" in c for c in _missing_models(ws))  # it read y as a measurement
     assert any(a["id"] == "missing:z:by:y" for a in ws.get("anomalies"))
     _with_question(ws)
     _serving(monkeypatch, frame)
+    before = len(ctx.emitted)
     screen.refresh(ctx, ws)
+    start, settled = [payload for kind, payload, _ in ctx.emitted[before:] if kind == progress.SCAN]
+    assert start == {"task": "screening", "state": "running", "actor": "code"}
+    assert settled == {
+        "task": "screening",
+        "state": "completed",
+        "actor": "code",
+        "findings": [
+            {"check_id": finding["check_id"], "columns": finding["columns"]}
+            for finding in findings_of(ws)
+            if finding["id"].startswith(screen.PREFIX)
+        ],
+    }
     assert not [c for c in _missing_models(ws) if "y" in c[1:]]
     assert any(c[0] == "w" and "x" in c for c in _missing_models(ws))
     assert not any(a["id"] == "missing:z:by:y" for a in ws.get("anomalies"))

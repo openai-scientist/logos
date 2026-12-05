@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any, Literal
 
 from logos_engine import RunContext
 from logos_engine.narrate import add, narrate
@@ -18,6 +19,8 @@ from logos_engine.narrate import add, narrate
 from logos_dataset.names import ENGINE_KEY
 
 PROGRESS = f"{ENGINE_KEY}.progress"
+SCAN = f"{ENGINE_KEY}.scan"
+SCAN_TASKS = {"quality": "profile", "screening": "screening"}
 READING = "reading"  # the task of reading a file and describing its columns
 DESCRIBING = "describing"  # the task of a model writing what the columns mean
 _RUNNING = "running"
@@ -73,6 +76,25 @@ def _say(ctx: RunContext, task: str, state: str, started: float) -> None:
         seconds=seconds,
     )
     ctx.emit(PROGRESS, {"task": task, "state": state, "seconds": seconds}, summary, check=False)
+
+
+def scan(
+    ctx: RunContext,
+    operation: str,
+    state: Literal["running", "completed", "unavailable"],
+    result: dict[str, Any] | None = None,
+) -> None:
+    """Report a primary-table scan, without sending cell values or statistics."""
+    task = SCAN_TASKS[operation]
+    payload: dict[str, Any] = {"task": task, "state": state, "actor": "code"}
+    if result is not None and operation == "quality":
+        payload["columns"] = list(result["columns"])
+    elif result is not None:
+        payload["findings"] = [
+            {"check_id": finding["check_id"], "columns": list(finding["columns"])}
+            for finding in result["findings"]
+        ]
+    ctx.emit(SCAN, payload, check=False)
 
 
 @contextmanager
