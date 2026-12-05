@@ -324,8 +324,11 @@ Hard rules (checked by code):
   asks about and the main point resolves (16.4). What a deferred hypothesis would have tested, or
   why it was deferred, is never a gap: the study resolves nothing of it, and the Methods state it
   with why it waited.
-- When the task gives research_gaps, they are the gaps the hypothesis stage found in the prior
-  studies before the study was run, each with the sources of its cards: the study was designed
+- When literature_cards is true and research_gaps is empty, the hypothesis stage named no gap:
+  word the gap from the cards' sentences, what they found and what they leave open that a
+  hypothesis of this study tests, citing those cards. The question still needs its gap.
+- When the task gives research_gaps (a list that is not empty), they are the gaps the
+  hypothesis stage found in the prior studies before the study was run, each with the sources of its cards: the study was designed
   to narrow them. Word the gap from them: choose the ones the question answers, name them in
   "from_gaps", keep what they call unknown in the study's own terms (never more, never wider),
   and cite only the sources they give. Add no gap they do not hold, and leave out of the gap any
