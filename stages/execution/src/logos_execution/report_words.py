@@ -665,6 +665,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Mở niêm phong kết quả xác nhận của bản khóa {lock} bây giờ? {n} kết quả được mở cùng "
         "lúc. Không thể hoàn tác: đã xem kết quả thì không thể quay lại như chưa xem.\n{opened}",
     ),
+    "unseal_ask_exploratory": (
+        "Open the sealed results of lock {lock} now? The plan was locked as exploratory, so none "
+        "of them is a confirmatory result. {n} results are released at once. This cannot be "
+        "undone: once you have seen them, you cannot go back to not having seen them.\n{opened}",
+        "Mở niêm phong kết quả của bản khóa {lock} bây giờ? Kế hoạch được khóa là khám phá, nên "
+        "không kết quả nào là kết quả xác nhận. {n} kết quả được mở cùng lúc. Không thể hoàn tác: "
+        "đã xem kết quả thì không thể quay lại như chưa xem.\n{opened}",
+    ),
     "unseal_line": ("- {hid}: {kind}", "- {hid}: {kind}"),
     "unseal_line_fork": ("- {hid}: fork {entry}", "- {hid}: nhánh {entry}"),
     "unseal_line_search": ("- search result {entry}", "- kết quả tìm kiếm {entry}"),
