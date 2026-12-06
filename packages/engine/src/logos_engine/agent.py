@@ -1574,10 +1574,18 @@ class _Agent[T: BaseModel]:
                     else {}
                 ),
             },
+            # a stage words what each of its tools did ("agent.tool.<tool>"); a tool it does not
+            # word reads as the plain sentence of any finished action
             narrate(
                 self.host,
-                "agent.tool" if ok else "agent.tool.failed",
-                f"{self.name}: {call.name}" + ("" if ok else " (failed)"),
+                f"agent.tool.{call.name}",
+                narrate(self.host, "agent.tool", f"{self.name}: {call.name}"),
+            )
+            if ok
+            else narrate(
+                self.host,
+                "agent.tool.failed",
+                f"{self.name}: {call.name} (failed)",
                 cause=cause_of(self.host, cause or "undetermined"),
             ),
         )

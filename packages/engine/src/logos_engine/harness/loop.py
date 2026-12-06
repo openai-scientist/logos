@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -446,6 +447,41 @@ def _changes(
     return [row for row in after if earlier.get(row["key"]) != seen(row)]
 
 
+def _show_changes(
+    ctx: RunContext,
+    contract: Sequence[ContractItem],
+    saved: Mapping[str, ItemStatus],
+    changed: Sequence[Mapping[str, str]],
+) -> None:
+    """Send ``<engine_key>.item`` for each item a call changed, as the call leaves it: a task of
+    many calls otherwise shows the states its items had when it began until the loop judges them
+    again at its end. The saved status is not touched; the loop's own judgement follows as before.
+    An item that waits for the researcher, or whose check reads a derived object that may still be
+    computing, waits for that judgement."""
+    derived = {item.key for item in contract if item.needs}
+    shown = _last_shown(ctx)
+    for row in changed:
+        key = row["key"]
+        held = saved.get(key)
+        if key in derived or (held is not None and held.state is ItemState.needs_you):
+            continue
+        seen = (row["state"], row["reason"], row.get("empty", ""))
+        if shown.get(key) == seen:
+            continue
+        shown[key] = seen
+        ctx.emit(
+            f"{ctx.engine_key}.item",
+            {
+                "key": key,
+                "state": row["state"],
+                "reason": row["reason"],
+                "spent_tokens": held.spent_tokens if held is not None else 0,
+                **({"empty": row["empty"]} if row.get("empty") else {}),
+            },
+            summary=narrate(ctx, f"item.{row['state']}", f"{key}: {row['state']}", key=key),
+        )
+
+
 def _picked(
     pipeline: ActionPipeline, owner: object, since: int, offered: Sequence[AskOption]
 ) -> str:
@@ -466,6 +502,7 @@ def _wrapped(
     contract: Sequence[ContractItem] = (),
     *,
     statements: Callable[[Workspace], Any] | None = None,
+    saved: Callable[[], Mapping[str, ItemStatus]] | None = None,
 ) -> Tool[Any]:
     """The tool with its call routed through ``pipeline.submit``: a queued or refused call
     returns the outcome to the agent instead of the tool's result. A call that does not defer
@@ -477,7 +514,9 @@ def _wrapped(
     the refusal the agent reads.
 
     With the run's ``push_progress`` setting, the answer of a call that ran carries the contract
-    items it changed (``contract``), so the agent need not ask for the contract status."""
+    items it changed (``contract``), so the agent need not ask for the contract status. With
+    ``saved`` (the loop's item status), those items also reach the studio as the call leaves them
+    (``_show_changes``)."""
 
     async def run(ctx: Any, args: Any) -> Any:
         if settle is not None and not ht.defers:
@@ -501,7 +540,8 @@ def _wrapped(
         if ht.precheck is not None and (refused := ht.precheck(args)):
             return {"error": refused}
         push = bool(contract) and bool(_setting(ctx, "push_progress", True))
-        before = peek(contract, current_workspace()) if push else []
+        watch = bool(contract) and (push or saved is not None)
+        before = peek(contract, current_workspace()) if watch else []
         box: list[Any] = []
         now = [args]  # the call's arguments; an option the researcher picks may change them
 
@@ -583,8 +623,11 @@ def _wrapped(
                         {"argument": name, "given": given, "used": used}
                         for name, given, used in fixed
                     ]
-                if push and (changed := _changes(before, peek(contract, current_workspace()))):
+                changed = _changes(before, peek(contract, current_workspace())) if watch else []
+                if push and changed:
                     extra["contract"] = changed
+                if saved is not None and changed:
+                    _show_changes(ctx, contract, saved(), changed)
                 if stale:
                     extra["stale"] = stale
                 answer = {**answer, **extra} if extra else answer
@@ -1246,13 +1289,33 @@ def _scope(
     ]
 
 
+#: Per run, the state, reason and emptiness of each item as the studio last saw it: an item a call
+#: already showed (``_show_changes``) is not sent again when the loop judges it the same.
+_ITEMS_SHOWN: "weakref.WeakKeyDictionary[Any, dict[str, tuple[str, str, str]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _last_shown(ctx: Any) -> dict[str, tuple[str, str, str]]:
+    try:
+        return _ITEMS_SHOWN.setdefault(ctx, {})
+    except TypeError:  # a context that cannot be weakly referenced keeps no record
+        return {}
+
+
 def _emit_change(ctx: RunContext, before: ItemStatus | None, after: ItemStatus) -> None:
+    seen = (after.state.value, after.reason, after.empty or "")
+    shown = _last_shown(ctx)
     if before is not None and (before.state, before.reason, before.empty) == (
         after.state,
         after.reason,
         after.empty,
     ):
+        shown[after.key] = seen
         return
+    if shown.get(after.key) == seen:
+        return
+    shown[after.key] = seen
     ctx.emit(
         f"{ctx.engine_key}.item",
         {
@@ -1718,6 +1781,7 @@ async def _repairs_once(
                     ws,
                     spec.contract,
                     statements=spec.statements,
+                    saved=lambda: state.status,
                 )
                 for ht in offered(spec, ws)
             ]
