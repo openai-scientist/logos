@@ -99,7 +99,24 @@ def own_roles(ws: Workspace, kinds: tuple[str, ...] = ROLE_KINDS, **given: Any) 
         Actor.user,
         **given,
     )
+    _own_marks(ws, {r["column"]: r["kind"] for r in rows if mine(r) and r.get("column")}, given)
     return marked
+
+
+def _own_marks(ws: Workspace, kinds: dict[str, str], given: dict[str, Any]) -> None:
+    """The role the map gives each of these columns (column to the kind of its row) is the
+    researcher's in the dictionary too, so the record of the column's role names who decided it,
+    as the map does. A column whose role is not that of its row keeps its mark."""
+    rows = dictionary_of(ws)
+    theirs = [
+        {**r, "source_marks": {**r["source_marks"], "role": "researcher"}}
+        if r.get("role") == kinds.get(r["column"])
+        and (r.get("source_marks") or {}).get("role") != "researcher"
+        else r
+        for r in rows
+    ]
+    if theirs != rows:
+        put(ws, "dictionary", theirs, Actor.user, **given)
 
 
 #: What this question settles. The outcome is settled by the approval of ``define_outcome``, which
