@@ -17,7 +17,7 @@ from logos_engine.harness import Workspace
 from logos_experiment_design import ledger
 from logos_experiment_design.workbench import choices, context, facts
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workspace import exploring, mapping
+from logos_experiment_design.workspace import chosen_of, exploring, mapping
 
 #: The most gap lines a task shows; the object "workbench_gaps" holds them all.
 _SHOWN = 12
@@ -111,6 +111,15 @@ def open_lines(ws: Workspace) -> list[str]:
     the design, which the plan states as a limit."""
     lines = [f"- can still be put right: {text}" for _, text in sorted(still_open(ws).items())]
     gaps = [f"- {workbench.gap_line(g)}" for g in workbench.gaps_of(ws)]
+    if chosen_of(ws):
+        # the chosen findings set the designs: a gap whose repair is a new design would be a fork
+        # made after the exploration estimates, so it stays a limit the plan states
+        if gaps:
+            lines.append(
+                f"- {len(gaps)} gaps of the design, which the plan states as limits (the object "
+                "'workbench_gaps' lists them); none is a design to add in this round"
+            )
+        return lines
     lines += gaps[:_SHOWN]
     if len(gaps) > _SHOWN:
         lines.append(f"- and {len(gaps) - _SHOWN} more gaps in the object 'workbench_gaps'")
@@ -150,10 +159,32 @@ saying what you decided and why. If your tools cannot finish, call cannot_repair
 then finish."""
 
 
+CONFIRM_TASK = """\
+This is the confirmation round. The researcher chose findings from the directions tried on the \
+exploration rows, and the plan holds each one as its confirmatory test, with the method its node \
+ran. That choice sets the designs: do not redesign a test or add a direction, because a design \
+made after seeing the exploration estimates is a forking path. The work is short. Settle what \
+can still be put right below, each with the tool its line names. A hypothesis with no smallest \
+effect that matters gets one from set_margin, proposed from the scale of the outcome, the \
+convention of the field or the literature, never from an estimate; the researcher reads and \
+changes it at the lock. Then call lock_plan with two or three plain sentences: which tests run \
+on the sealed confirmation rows, and the strongest limit of each. Reading the objects again does \
+not move the plan: once nothing below can be put right, call lock_plan. The researcher locks, \
+and lock_plan only asks them. If your tools cannot finish, call cannot_repair with the reason, \
+then finish."""
+
+
 def lock_task(ws: Workspace) -> str:
-    """The task of the lock: what to judge, then what is open now."""
+    """The task of the lock: what to judge, then what is open now. The confirmation round's
+    designs are set by the findings the researcher chose, so its task is to check and lock them,
+    not the judge-and-improve list of a design still being built."""
     lines = open_lines(ws)
-    task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
+    if exploring(ws):
+        task = EXPLORE_TASK
+    elif chosen_of(ws):
+        task = CONFIRM_TASK
+    else:
+        task = DESIGN_TASK if ws.get("design_outcome_task") else TASK
     open_now = "\n".join(lines) if lines else "- nothing"
     return (
         carried.block(mapping(ws, "snapshot"), ws.ctx.language)

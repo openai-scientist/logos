@@ -253,7 +253,7 @@ def _rival_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None
                 "rival_adjusted" if inside else "rival_not_adjusted",
                 hid=hid,
                 statement=rival["statement"],
-                kind=rival["kind"],
+                kind=str(rival["kind"]).replace("_", " "),
                 columns=", ".join(inside or columns),
             ),
         )
@@ -415,7 +415,9 @@ def _summary_words(ws: Workspace, hid: str, option: dict[str, Any], outcome: str
     if option["family"] not in state.NEEDS_EVENT or event is None:
         return families.measure_words(option["effect_measure"])
     words = f"the log odds ratio that {outcome} is {event}"
-    others = [x for x in (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or [] if x != event]
+    others = against_of(ws, hid) or [
+        x for x in (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or [] if x != event
+    ]
     if len(others) > 1:
         return f"{words}, against all its other labels together ({', '.join(others)})"
     return f"{words}, against {others[0]}" if others else words
@@ -449,6 +451,12 @@ def _protocol(h: dict[str, Any], contrast: Any, covs: list[str]) -> dict[str, st
     }
 
 
+def against_of(ws: Workspace, hid: str) -> list[str]:
+    """The labels the event of ``hid`` is compared with when the hypothesis compares it with some
+    of the other labels only; empty: all the others together."""
+    return list((ws.get(state.AGAINST) or {}).get(hid) or [])
+
+
 def against_rest_column(outcome: str, event: str) -> str:
     """The name of the column a binarize transform writes: the named label of ``outcome`` as "1",
     every other label as "0"."""
@@ -465,10 +473,12 @@ def _choice(
     per_step: dict[str, Any] | None = None,
     words: bool = False,
     rest: bool = False,
+    against: list[str] | None = None,
 ) -> dict[str, Any]:
     """The choice of the program; ``per_step`` reads an ordered exposure as a number, ``words``
     says the outcome's levels are labels, not numbers, and ``rest`` that the outcome has more than
-    two labels, so a family of an event reads the named one against all the others."""
+    two labels, so a family of an event reads the named one against all the others, or against
+    the labels ``against`` names, leaving the rows of any other label out."""
     family = option["family"]
     choice: dict[str, Any] = {
         "family": family,
@@ -477,7 +487,13 @@ def _choice(
     if family in state.NEEDS_EVENT and event is not None and rest:
         into = against_rest_column(outcome, event)
         choice["transforms"] = [
-            {"kind": "binarize", "variables": [outcome], "levels": [event], "into": into}
+            {
+                "kind": "binarize",
+                "variables": [outcome],
+                "levels": [event],
+                "into": into,
+                **({"against": list(against)} if against else {}),
+            }
         ]
         choice["outcome"] = into
         choice["event_level"] = "1"
@@ -524,9 +540,22 @@ def _program(
         # would need a recode, which the researcher decides
         words = bool(word_labels(ws, outcome))
         rest = wb_families.against_rest(ws, hid)
-        made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words, rest)
+        made = _choice(
+            option,
+            exposure,
+            outcome,
+            contrast,
+            covs,
+            event,
+            per_step,
+            words,
+            rest,
+            against_of(ws, hid),
+        )
         if (made_from := derived.choice_of(ws, hid)) is not None:
             made["transforms"] = [derived.transform_of(made_from), *made.get("transforms", [])]
+            if (floor := derived.floor_filter(made_from)) is not None:
+                made["population"] = [*made.get("population", []), floor]
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made

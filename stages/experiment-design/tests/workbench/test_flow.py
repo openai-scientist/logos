@@ -51,7 +51,9 @@ class WorkbenchModel(ScriptedModel):
         if "Pick one family" in json.dumps(messages):
             self.family_calls += 1
             self._ids += 1
-            call = ToolCall(f"pick-{self._ids}", "submit_families", json.dumps({"families": PICK}))
+            why = {hid: f"{f} estimates the contrast {hid} asks about" for hid, f in PICK.items()}
+            pick = {"families": PICK, "reasons": why}
+            call = ToolCall(f"pick-{self._ids}", "submit_families", json.dumps(pick))
             return Reply(tool_calls=(call,), usage=Usage(10, 5))
         last = messages[-1]
         if self.again and last["role"] == "tool" and REMINDER in last["content"]:

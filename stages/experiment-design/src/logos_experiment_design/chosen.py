@@ -55,6 +55,9 @@ _WORDS = {
         "from": " from {formula}",
         "returns_nothing": " The quantity it returns could not be read from the code.",
         "exploration": " To keep it exploratory, write 'exploration {aid}: <reason>'.",
+        "keep_hypothesis": "- When none of these tests the claim of {hid} as you mean it, keep "
+        "{hid} exploratory in this round: write 'exploration {hid}: <reason>'. It still runs, and "
+        "its result confirms nothing.",
         "quantity": "{aid} returns {expression}.",
         "plan_too": "- The verdict of {hid} reads the plan's own analysis, computed twice: "
         "{family}, adjusting for {covs}. It is not the own code of a finding below, so its "
@@ -80,6 +83,9 @@ _WORDS = {
         "from": " từ {formula}",
         "returns_nothing": " Không đọc được đại lượng mà mã trả về từ chính mã.",
         "exploration": " Để giữ ở mức thăm dò, ghi 'exploration {aid}: <lý do>'.",
+        "keep_hypothesis": "- Nếu không phép thử nào ở trên kiểm định nhận định của {hid} đúng ý "
+        "bạn, hãy giữ {hid} ở mức thăm dò trong vòng này: ghi 'exploration {hid}: <lý do>'. Nó "
+        "vẫn chạy, và kết quả không xác nhận điều gì.",
         "quantity": "{aid} trả về {expression}.",
         "plan_too": "- Kết luận của {hid} dựa trên phân tích của kế hoạch, được tính hai lần: "
         "{family}, hiệu chỉnh cho {covs}. Đó không phải mã tự viết của một phát hiện bên dưới, "
@@ -268,6 +274,8 @@ def lock_lines(ws: Workspace, hid: str, program: dict[str, Any]) -> list[str]:
                 fields=", ".join(a["differs"]),
             )
         )
+    if any(a["approach"] == CODE or a["differs"] for a in found):
+        lines.append(w["keep_hypothesis"].format(hid=hid))
     return lines
 
 

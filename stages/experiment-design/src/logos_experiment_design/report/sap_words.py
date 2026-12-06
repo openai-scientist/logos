@@ -130,16 +130,21 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Câu hỏi của bạn, đúng như bạn viết: {v}",
     ),
     "e_population": ("- Population: {v}", "- Quần thể: {v}"),
+    "e_population_described": (
+        "- Population as the hypothesis describes it: {v}",
+        "- Quần thể theo lời giả thuyết: {v}",
+    ),
     "e_exposure": (
         "- Exposure: {v}, contrast {contrast}",
         "- Yếu tố nghiên cứu: {v}, so sánh {contrast}",
     ),
     "e_outcome": ("- Outcome: {v}, transform {transform}", "- Kết quả: {v}, biến đổi {transform}"),
     "e_intercurrent": (
-        "- Intercurrent events: {strategy}. {note}",
-        "- Sự kiện xen giữa: {strategy}. {note}",
+        "- Intercurrent events: {strategy}: {note}",
+        "- Sự kiện xen giữa: {strategy}: {note}",
     ),
     "e_measure": ("- Effect measure: {v}", "- Thước đo tác động: {v}"),
+    "transform_against": (" against {levels}", " so với {levels}"),
     "e_summary": ("- Summary measure: {v}", "- Thước đo tóm tắt: {v}"),
     "interpretation_none": ("No interpretation table.", "Không có bảng diễn giải."),
     "computed_after_lock": ("(computed after the lock)", "(được tính sau khi khóa)"),
@@ -200,6 +205,8 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "xét theo chiều hướng và không đọc được so với một ngưỡng thực tế.",
     ),
     "d_direction": ("- Direction: {v}", "- Chiều: {v}"),
+    "d_negative": ("negative (below 0)", "âm (dưới 0)"),
+    "d_positive": ("positive (above 0)", "dương (trên 0)"),
     "d_metric": ("- Metric: {v}", "- Thước đo: {v}"),
     "d_sesoi": ("- SESOI: {v} ({source})", "- SESOI: {v} ({source})"),
     "d_unit": ("- SESOI unit: {v}", "- Đơn vị SESOI: {v}"),
@@ -277,10 +284,15 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "r_no_forks": ("No forks.", "Không có nhánh."),
     "r_control": ("- Negative control: {v}. {reason}", "- Đối chứng âm: {v}. {reason}"),
     "r_no_control": ("- Negative control: none. {reason}", "- Đối chứng âm: không có. {reason}"),
+    "r_no_control_bare": ("- Negative control: none.", "- Đối chứng âm: không có."),
     "r_sensitivity": ("- Sensitivity analysis: {v}", "- Phân tích độ nhạy: {v}"),
     "r_missing": (
         "- Missing data: {strategy}. {note} Anomalies: {anomalies}",
         "- Dữ liệu thiếu: {strategy}. {note} Bất thường: {anomalies}",
+    ),
+    "r_missing_bare": (
+        "- Missing data: complete cases; no anomaly is planned for.",
+        "- Dữ liệu thiếu: dùng các dòng đầy đủ; không có bất thường nào cần xử lý.",
     ),
     "r_missing_sensitivity": (
         "- Missing-data sensitivity analysis: the main analysis uses the complete cases; when the "
@@ -433,8 +445,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "pins_none": ("- none", "- không có"),
     "reasoned": (
-        "- Decision {kind}: {shown}. Decided by {by} ({status}). Reason: {reason}",
-        "- Quyết định {kind}: {shown}. Do {by} quyết định ({status}). Lý do: {reason}",
+        "- Decision on the {kind}: {shown}. Decided by {by} ({status}). Reason: {reason}",
+        "- Quyết định về {kind}: {shown}. Do {by} quyết định ({status}). Lý do: {reason}",
+    ),
+    "reasoned_bare": (
+        "- Decision on the {kind}: {shown}. Decided by {by} ({status}); no reason recorded.",
+        "- Quyết định về {kind}: {shown}. Do {by} quyết định ({status}); không ghi lý do.",
     ),
     # hypothesis block
     "hy_claim": ("- Claim type: {v}", "- Loại nhận định: {v}"),
@@ -484,6 +500,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Giới hạn: ảnh chụp dữ liệu đòi hỏi với kết quả {column}: {what}. Bộ lọc theo kết quả "
         "chọn dòng theo chính kết quả, nên kế hoạch không áp bộ lọc cho nó.",
     ),
+    "hy_outcome_req_compared": (
+        "- Limitation: the snapshot requires for the outcome {column}: {what}. The plan sets no "
+        "filter on the outcome: it reads the event against the labels the hypothesis compares, "
+        "and the rows of any other label are left out of that comparison (below).",
+        "- Giới hạn: ảnh chụp dữ liệu đòi hỏi với kết quả {column}: {what}. Kế hoạch không lọc "
+        "theo kết quả: nó so nhãn sự kiện với các nhãn giả thuyết so sánh, và dòng của nhãn khác "
+        "nằm ngoài phép so sánh đó (bên dưới).",
+    ),
     "hy_floor": (
         "- Limitation: a share of {share} of the values of the outcome {column} sit at the {end} "
         "of its scale, so a change past that end cannot show and the effect may be understated.",
@@ -495,10 +519,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Giới hạn: bước dữ liệu thấy trong kết quả {column}: {text}",
     ),
     "hy_sensitivity": (
-        "- Sensitivity request {id} ({kind}) on {column}: {reason}. Execution runs the analysis "
-        "both ways and reports both.",
-        "- Yêu cầu độ nhạy {id} ({kind}) trên {column}: {reason}. Bước thực thi chạy phân tích "
-        "theo cả hai cách và báo cả hai.",
+        "- Sensitivity check ({kind}) on {column}: {reason}. Execution runs the analysis both "
+        "ways and reports both.",
+        "- Kiểm tra độ nhạy ({kind}) trên {column}: {reason}. Bước thực thi chạy phân tích theo "
+        "cả hai cách và báo cả hai.",
     ),
     "hy_speaks_for": ("- Speaks for: {v}", "- Nói thay cho: {v}"),
     "hy_pop_unconfirmed": (
@@ -526,3 +550,72 @@ def t(key: str, **fields: object) -> str:
     """The text of ``key`` in the bound language with its ``fields``."""
     english, vietnamese = TEMPLATES[key]
     return (vietnamese if _LANGUAGE.get() == "vi" else english).format(**fields)
+
+
+#: The ids the plan's records hold, in the words a researcher reads: id -> (English, Vietnamese).
+#: An id with no entry reads with its underscores as spaces.
+PLAIN: dict[str, tuple[str, str]] = {
+    # decisions and who made them
+    "adjustment_set": ("adjustment set", "tập biến điều chỉnh"),
+    "family": ("analysis method", "phương pháp phân tích"),
+    "exposure_form": ("form of the exposure", "dạng của yếu tố nghiên cứu"),
+    "researcher": ("the researcher", "nhà nghiên cứu"),
+    "agent": ("the agent", "agent"),
+    "code": ("code", "code"),
+    "confirmed": ("confirmed", "đã xác nhận"),
+    "proposed": ("proposed, not confirmed", "đề xuất, chưa xác nhận"),
+    # what a hypothesis is
+    "association": ("association", "liên hệ"),
+    "causal": ("causal", "nhân quả"),
+    "descriptive": ("descriptive", "mô tả"),
+    "primary": ("primary", "chính"),
+    "secondary": ("secondary", "phụ"),
+    "confirmatory": ("confirmatory", "khẳng định"),
+    "exploratory": ("exploratory", "thăm dò"),
+    # methods and measures
+    "log_odds_ratio": ("log odds ratio", "log tỉ số chênh"),
+    "linear_regression": ("linear regression", "hồi quy tuyến tính"),
+    "logistic_regression": ("logistic regression", "hồi quy logistic"),
+    "multinomial_regression": ("multinomial regression", "hồi quy đa thức"),
+    "ordinal_regression": ("ordinal regression", "hồi quy thứ bậc"),
+    "not_converged": ("the model does not converge", "mô hình không hội tụ"),
+    "separation": ("a level separates the outcome", "một mức tách hẳn kết quả"),
+    "expected_cell_below_5": ("an expected cell count is below 5", "một ô kỳ vọng dưới 5"),
+    "no_event_recorded": ("none recorded", "không ghi nhận"),
+    "holm": ("Holm", "Holm"),
+    # rows and split
+    "three_way": (
+        "three parts (exploration, confirmation, reserve)",
+        "ba phần (khám phá, xác nhận, dự phòng)",
+    ),
+    "two_way": ("two parts (exploration, confirmation)", "hai phần (khám phá, xác nhận)"),
+    "confirmation": ("the confirmation rows", "các dòng xác nhận"),
+    "exploration": ("the exploration rows", "các dòng khám phá"),
+    "all": ("every row", "mọi dòng"),
+    # verdicts and what follows them
+    "supported": ("supported", "được ủng hộ"),
+    "trivial": ("too small to matter", "quá nhỏ để có ý nghĩa"),
+    "contradicted": ("contradicted", "bị phản bác"),
+    "equivalent": ("equivalent to no effect", "tương đương không có tác động"),
+    "size_ruled_out": ("predicted size ruled out", "cỡ dự đoán bị loại trừ"),
+    "inconclusive": ("inconclusive", "chưa kết luận được"),
+    "not_computed": ("not computed", "không tính được"),
+    "write_paper": ("report it in the paper", "đưa vào bài viết"),
+    "collect_more_data": ("collect more data", "thu thêm dữ liệu"),
+    "revise_plan": ("revise the plan", "sửa kế hoạch"),
+    # robustness
+    "robustness_check": ("robustness check", "kiểm tra độ vững"),
+    "reported_only": ("reported only, never the verdict", "chỉ báo cáo, không quyết định kết luận"),
+    "trim_exposure": ("extreme exposure values trimmed", "cắt giá trị phơi nhiễm cực trị"),
+    "no_adjustment": ("no adjustment", "không điều chỉnh"),
+    "wide_adjustment": ("every column that may adjust", "mọi cột có thể điều chỉnh"),
+}
+
+
+def plain(value: object) -> str:
+    """An id of the plan's records in the words a researcher reads, in the run's language."""
+    text = str(value)
+    if text in PLAIN:
+        english, vietnamese = PLAIN[text]
+        return vietnamese if _LANGUAGE.get() == "vi" else english
+    return text.replace("_", " ")

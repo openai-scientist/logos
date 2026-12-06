@@ -207,6 +207,27 @@ def test_a_chosen_code_finding_has_its_own_record_and_can_stay_exploratory(tmp_p
         }
 
 
+def test_the_researcher_keeps_a_chosen_hypothesis_exploratory_and_the_plan_labels_it_so(tmp_path):
+    """A confirmation round labels the test of a chosen finding confirmatory; the researcher's
+    'exploration H1: <reason>' at the lock keeps H1 in the plan with an exploratory label (S4,
+    S6), and an agent's words never do."""
+    ctx, ws = world.world(tmp_path, chosen=("H1", "H2", "H3"))
+    world.fill(ctx, ws)
+
+    def labels():
+        with bound_workspace(ws):
+            return {h["id"]: h["label"] for h in assemble(ws).hypotheses}
+
+    before = labels()
+    assert before["H1"] == "confirmatory"  # positive control: the chosen finding is confirmatory
+    world.lock(ctx, ws, said="exploration H1: the test does not ask what I meant", by="agent")
+    assert labels() == before
+    world.lock(ctx, ws, said="exploration H1: the test does not ask what I meant")
+    assert labels() == {**before, "H1": "exploratory"}
+    assert world.lock(ctx, ws).get("ok")
+    assert labels()["H1"] == "exploratory"
+
+
 def test_the_lock_question_shows_what_the_own_code_of_a_chosen_finding_returns(tmp_path):
     from logos_experiment_design import chosen
 

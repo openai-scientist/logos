@@ -29,7 +29,9 @@ NOT_COMPARED = "teach_back_not_compared"
 
 SYSTEM = """You compare one sentence a researcher typed about their study with the plan the study \
 is locked with. The plan lists, for each hypothesis, its exposure, its outcome and the columns it \
-adjusts for. Name a difference only where the sentence states a different exposure, a different \
+adjusts for, and where given the outcome level the test models (outcome_event): a sentence that \
+names that level, or that level against the outcome's other labels, names the plan's outcome. \
+Name a difference only where the sentence states a different exposure, a different \
 outcome or a different set of adjusted columns than every hypothesis of the plan holds (an empty \
 list of adjusted columns is no adjustment, and a sentence that speaks of the plan's adjustment \
 without naming columns states no different set): the part, \
@@ -50,15 +52,21 @@ class _Compared(BaseModel):
 
 def _plan_of(ws: Workspace) -> list[dict[str, Any]]:
     programs = mapping(ws, "programs")
-    return [
-        {
+    out = []
+    for h in hypotheses_of(ws):
+        program = programs.get(h["id"]) or {}
+        row = {
             "id": h["id"],
             "exposure": h.get("exposure") or [],
             "outcome": h.get("outcome") or [],
-            "adjusts_for": (programs.get(h["id"]) or {}).get("covariates") or [],
+            "adjusts_for": program.get("covariates") or [],
         }
-        for h in hypotheses_of(ws)
-    ]
+        # the level of the outcome the test models, so a sentence that names it ("Dropout") is
+        # read as the plan's outcome and not as another one than the column ("Target")
+        if program.get("event_level") is not None:
+            row["outcome_event"] = program["event_level"]
+        out.append(row)
+    return out
 
 
 def differences(ctx: Any, ws: Workspace, said: str) -> list[str] | None:

@@ -95,6 +95,23 @@ def test_a_three_label_outcome_reads_the_named_label_against_the_others(tmp_path
     assert "higher outcome level" not in summary
 
 
+def test_a_label_named_against_leaves_the_rows_of_the_third_label_out(tmp_path):
+    def against_bachelor(menus, events):
+        pick = _pick_logistic(menus, events)
+        return pick.model_copy(update={"against": {"H2": ["Bachelor"]}})
+
+    whole = (_built(tmp_path / "rest", _pick_logistic).get("first_answers") or {})["H2"]
+    ws = _built(tmp_path / "against", against_bachelor)
+    program = ws.get("programs")["H2"]
+    binarize = next(t for t in program["transforms"] if t["kind"] == "binarize")
+    assert binarize["levels"] == ["Master"] and binarize["against"] == ["Bachelor"]
+    first = (ws.get("first_answers") or {})["H2"]
+    # positive control: read against both other labels, the Secondary rows count too
+    assert first["estimate"] is not None and 0 < first["n_used"] < whole["n_used"]
+    summary = ws.get("estimands")["H2"]["summary_measure"]
+    assert summary == f"the log odds ratio that {OUTCOME} is Master, against Bachelor"
+
+
 def test_with_no_answer_no_label_of_several_is_guessed(tmp_path):
     ws = _built(tmp_path, lambda _menus, _events: None)
     program = (ws.get("programs") or {}).get("H2")
@@ -152,3 +169,60 @@ def test_the_margin_reads_the_share_of_the_named_label_in_the_column_it_comes_fr
         lines = margin._points_lines(ws, "H2", *found)
     assert found is not None and found[0] == "Master" and 0 < found[1] < 1
     assert f"{OUTCOME} = Master" in lines[0]
+
+
+def test_a_margin_in_points_is_converted_once_however_often_the_design_is_built(tmp_path):
+    from logos_experiment_design import ledger
+    from logos_experiment_design.tools import margin
+    from logos_experiment_design.workbench import build
+    from logos_experiment_design.workspace import hypothesis_of, mapping
+
+    ctx, ws = _world(tmp_path, _pick_logistic)
+    out = world.call(
+        ctx,
+        ws,
+        "set_margin",
+        proposals=[
+            {
+                "hypothesis_id": "H2",
+                "source": "own",
+                "value": 2.6,
+                "unit": "percentage points",
+                "reason": "x" * 25,
+            }
+        ],
+    )
+    assert out["results"][0]["decided_by"] == "agent"
+    with bound_workspace(ws):
+        share = margin.event_share(ctx, ws, "H2")
+        assert share is not None
+        expected = float(f"{margin.points_to_log_odds(share[1], 2.6):.4g}")
+        # positive control: the first build reads the points as a log odds ratio
+        assert mapping(ws, "decision_rules")["H2"]["sesoi"] == expected
+        for _ in range(3):
+            build.rebuild(ctx, ws, hypothesis_of(ws, "H2"))
+            ledger.sync_all(ws)
+        assert mapping(ws, "decision_rules")["H2"]["sesoi"] == expected
+        assert ledger.margin_in_force(ws, "H2").value == 2.6
+
+
+def test_an_own_margin_in_log_odds_is_read_as_log_odds_not_as_points(tmp_path):
+    from logos_experiment_design.tools import margin
+    from logos_experiment_design.workspace import mapping
+
+    ctx, ws = _world(tmp_path, _pick_logistic)
+    own = {"hypothesis_id": "H2", "source": "own", "value": 0.1175, "reason": "x" * 25}
+    # with no unit the value is refused: read as points it is a margin far below the one meant
+    out = world.call(ctx, ws, "set_margin", proposals=[own])
+    assert "error" in out["results"][0]
+    with bound_workspace(ws):
+        assert mapping(ws, "decision_rules")["H2"]["sesoi"] is None
+    out = world.call(ctx, ws, "set_margin", proposals=[{**own, "unit": "log odds ratio"}])
+    assert out["results"][0]["decided_by"] == "agent"
+    with bound_workspace(ws):
+        share = margin.event_share(ctx, ws, "H2")
+        assert share is not None
+        # the stated size goes to points at two digits and back, so it returns near 0.1175
+        sesoi = mapping(ws, "decision_rules")["H2"]["sesoi"]
+        assert abs(sesoi - 0.1175) < 0.006, sesoi
+        assert sesoi > 10 * margin.points_to_log_odds(share[1], 0.1175)

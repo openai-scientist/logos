@@ -464,14 +464,28 @@ def _changed_by_exposure(ws: Workspace, h: dict[str, Any]) -> frozenset[str]:
 
 def _estimand(ws: Workspace, hid: str, said: dict[str, Any] | None) -> dict[str, Any]:
     """The estimand of ``hid``. When code states what the result speaks for, its population is
-    those words; the words the hypothesis gave are kept beside them as ``population_described``,
-    since they explain and are not the source."""
+    the rows the program reads, in code's words (every row when it filters none), so the estimand
+    never names rows the program does not read; the words the hypothesis gave are kept beside them
+    as ``population_described``, since they explain and are not the source."""
     estimand = dict(mapping(ws, "estimands").get(hid) or {})
-    if said is None or not estimand or not (said["asked"] or said["rows"]):
+    if said is None or not estimand:
         return estimand
     described = estimand.get("population")
     population = said["rows_words"][0].upper() + said["rows_words"][1:]
     return {**estimand, "population": population, "population_described": described}
+
+
+def _protocol(ws: Workspace, hid: str, said: dict[str, Any] | None) -> dict[str, Any]:
+    """The protocol of ``hid``; who it is about is the rows the program reads, as the estimand
+    states them, when code states what the result speaks for."""
+    protocol = dict(mapping(ws, "protocols").get(hid) or {})
+    if said is None:
+        return protocol
+    rows = said["rows_words"][0].upper() + said["rows_words"][1:]
+    for key in ("population", "eligibility"):
+        if key in protocol:
+            protocol[key] = rows
+    return protocol
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
@@ -528,7 +542,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         # what the result speaks for, stated by code from the program; left out when the question
         # names no population and the program keeps every row, so those plans keep their hash
         **({"speaks_for": said} if said else {}),
-        "protocol": mapping(ws, "protocols").get(hid) or {},
+        "protocol": _protocol(ws, hid, said),
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),

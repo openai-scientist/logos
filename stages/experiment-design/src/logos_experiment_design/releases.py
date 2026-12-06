@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_analysis.twin import release_kind
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.jobs import TableOp
@@ -190,7 +191,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         "columns": [
             {
                 "name": name,
-                "kind": "numeric" if known[name].get("type") == "numeric" else "categorical",
+                "kind": release_kind(known[name]),
                 "levels": [],
                 "missing": list(known[name].get("missing_values") or []),
             }
@@ -235,7 +236,7 @@ def unit_icc_args(ws: Workspace, name: str, unit: str) -> dict[str, Any]:
     args = {
         "column": {
             "name": name,
-            "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+            "kind": release_kind(row),
             "levels": [],
             "missing": list(row.get("missing_values") or []),
         },

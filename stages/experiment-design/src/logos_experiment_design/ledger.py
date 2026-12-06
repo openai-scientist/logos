@@ -1242,12 +1242,13 @@ def _margin(ws: Workspace, hid: str) -> None:
         return
     if researcher_answer(records(ws), MARGIN, hid) is not None:
         return  # the researcher's own record is the margin; the rule is read from it
-    value = rule.get("sesoi")
-    source = str(rule.get("sesoi_source") or "")
-    if value is None:
-        _part(ws, MARGIN, hid, None, "code", source)
-    else:
-        _part(ws, MARGIN, hid, value, "agent", source)
+    if margin_in_force(ws, hid) is not None:
+        # the agent's proposal is the margin, in the units of its question; the rule holds it as
+        # the test reads it (a log odds ratio for a share in points), so writing the rule's number
+        # back would convert it again at the next build
+        return
+    if rule.get("sesoi") is None:
+        _part(ws, MARGIN, hid, None, "code", str(rule.get("sesoi_source") or ""))
 
 
 def sync_all(ws: Workspace) -> None:

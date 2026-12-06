@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_analysis.twin import release_kind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
@@ -65,7 +66,7 @@ def _column(ws: Workspace, name: str) -> dict[str, Any]:
     row = variables_of(ws)[name]
     return {
         "name": name,
-        "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+        "kind": release_kind(row),
         "levels": [],
         "missing": list(row.get("missing_values") or []),
     }
@@ -328,20 +329,28 @@ def _unanswered(
 
 
 def not_before_problems(ws: Workspace, hid: str) -> list[str]:
-    """One line per column the dictionary says is not measured before the exposure of ``hid`` and
-    that is related to the exposure: the estimate is confounded by it if the dictionary is wrong.
-    The default, the labels and the verdicts do not change."""
+    """One line for the columns the dictionary says are not measured before the exposure of
+    ``hid`` and that are related to the exposure: the estimate is confounded by one if the
+    dictionary is wrong. The default, the labels and the verdicts do not change."""
     exposure = record_of(ws, hid).get("exposure") or "the exposure"
     program = mapping(ws, "programs").get(hid) or {}
     dag = mapping(ws, "dags").get(hid) or {}
     adjusted = {*(program.get("covariates") or []), *(dag.get("adjustment_set") or [])}
     # a column the researcher placed before the exposure is adjusted for now: no note says it is not
     names = [n for n in record_of(ws, hid).get("not_before") or [] if n not in adjusted]
+    if not names:
+        return []
+    if len(names) == 1:
+        return [
+            f"{hid}: the timeline does not confirm that {names[0]} came before {exposure}, and "
+            f"{names[0]} is related to {exposure}, so the plan does not adjust for it unless the "
+            "researcher places it. If it did come first, the estimate is confounded by it."
+        ]
     return [
-        f"{hid}: the timeline does not confirm that {name} came before {exposure}, and {name} "
-        f"is related to {exposure}, so the plan does not adjust for it unless the researcher "
-        f"places it. If it did come first, the estimate is confounded by it."
-        for name in names
+        f"{hid}: the timeline does not confirm that these {len(names)} columns came before "
+        f"{exposure}, and each is related to {exposure}: {', '.join(names)}. The plan does not "
+        "adjust for them unless the researcher places them; if one did come first, the estimate "
+        "is confounded by it."
     ]
 
 

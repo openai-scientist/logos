@@ -18,12 +18,13 @@ from typing import Any
 from logos_contract import Inputs, PriorUnseal, SplitKind
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_contract.handoff_decisions import (
+    CHOSEN_EXPLORATION_ONLY,
     PRIOR_LOOK,
     PRIOR_LOOK_SUBJECT,
     in_force,
     settled_order,
 )
-from logos_engine.decisions import of_workspace
+from logos_engine.decisions import of_workspace, researcher_answer
 from logos_engine.harness import Actor, CheckResult, Workspace, prose_numbers
 
 from logos_experiment_design import live_events
@@ -402,6 +403,22 @@ def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]
     return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
 
 
+def whole_hypothesis(ws: Workspace, hid: str) -> str:
+    """The value of the researcher's record that keeps the whole hypothesis ``hid`` exploratory,
+    beside the code digests the same record kind holds for the own code of a chosen finding. It
+    names the claim, so a record carried into a later run never reaches another claim that holds
+    the same id there."""
+    return f"hypothesis:{(hypothesis_of(ws, hid) or {}).get('claim_key') or hid}"
+
+
+def kept_exploratory(ws: Workspace, hid: str) -> bool:
+    """Whether the researcher typed 'exploration <hid>: <reason>' at the lock: the hypothesis stays
+    in the plan and runs, but its test is labelled exploratory, whatever a chosen finding of it or
+    the diagnosis would allow. Only the researcher's record counts (S4)."""
+    found = researcher_answer(of_workspace(ws), CHOSEN_EXPLORATION_ONLY, hid)
+    return found is not None and found.value == whole_hypothesis(ws, hid)
+
+
 def intent_ceiling(ws: Workspace, hid: str) -> str | None:
     """What the student said the analysis of ``hid`` is for, when that is less than a test
     (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
@@ -409,6 +426,8 @@ def intent_ceiling(ws: Workspace, hid: str) -> str | None:
     A confirmation round that tests a finding the researcher chose for ``hid`` sets none either:
     its rows are untouched and the plan is locked first; the answer stays a limit
     (``chosen.intent_limit``)."""
+    if kept_exploratory(ws, hid):
+        return "exploratory"
     if not exploring(ws) and any(c.get("hypothesis_id") == hid for c in chosen_of(ws)):
         return None
     intent = (hypothesis_of(ws, hid) or {}).get("intent")

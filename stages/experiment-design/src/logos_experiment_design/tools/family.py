@@ -60,6 +60,26 @@ class FamilyArgs(BaseModel):
         description="Why this family fits this outcome, exposure and question, in the run "
         "language, as the researcher reads it in the plan.",
     )
+    against: list[str] | None = Field(
+        None,
+        description="Only for a family of an event on an outcome of more than two labels: the "
+        "labels the event is compared with when the hypothesis compares it with some of them only "
+        "('A rather than B' compares A with B); rows of any other label are left out of the "
+        "comparison and the plan says so. An empty list compares it with all the other labels "
+        "together; left out, the current comparison stays.",
+    )
+
+
+def _against_problem(ws: Any, hid: str, against: list[str]) -> str | None:
+    """Why ``against`` cannot be the comparison of the event of ``hid``, or None."""
+    labels = (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or []
+    event = (ws.get(state.EVENTS) or {}).get(hid)
+    others = [x for x in labels if x != event]
+    if event is None or len(labels) <= 2:
+        return f"{hid}: the outcome has no event read against several labels; leave against out"
+    if not set(against) <= set(others):
+        return f"{hid}: against names other outcome labels than the event: {', '.join(others)}"
+    return None
 
 
 def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
@@ -67,6 +87,8 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     if found := violations(FAMILY_RULES, call_of(ws, args)):
         return observation(found)
     hid = args.hypothesis_id
+    if args.against is not None and (why := _against_problem(ws, hid, args.against)):
+        return refuse(why)
     menu = (ws.get(state.MENU) or {}).get(hid) or []
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
@@ -84,6 +106,14 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
         Actor.code,
     )
     ledger.settle_objection(ws, FAMILY, hid)
+    if args.against is not None:
+        held_against = {k: v for k, v in (ws.get(state.AGAINST) or {}).items() if k != hid}
+        others = set((ws.get(state.EVENT_OPTIONS) or {}).get(hid) or []) - {
+            (ws.get(state.EVENTS) or {}).get(hid)
+        }
+        if args.against and set(args.against) < others:
+            held_against[hid] = list(dict.fromkeys(args.against))
+        ws.put(state.AGAINST, held_against, Actor.code)
     build.clear(ws, hid)
     build.build_hypothesis(ctx, ws, hypothesis, args.family, kept)
     answer = (ws.get(state.FIRST_ANSWERS) or {}).get(hid)

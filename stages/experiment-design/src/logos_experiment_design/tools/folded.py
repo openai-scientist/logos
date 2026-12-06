@@ -28,6 +28,7 @@ from logos_experiment_design.workspace import (
     put,
     timeline_of,
     variables_of,
+    whole_hypothesis,
 )
 
 #: Set when a light run decided a question for the agent: only then does the lock list the parts.
@@ -234,6 +235,28 @@ def _prose_prior_look(ws: Workspace, text: str) -> None:
         _echo(ws, PRIOR_LOOK_ECHO)
 
 
+def _keep_exploratory(ws: Workspace, hid: str, reason: str, typed: str) -> str | None:
+    """The researcher keeps the whole hypothesis ``hid`` exploratory in this round: it stays in
+    the plan and runs on the confirmation rows, and its label is exploratory, so no verdict of it
+    is read as a confirmation. The label is settled now, with the reason they typed."""
+    from logos_experiment_design.plan import current_diagnosis  # noqa: PLC0415
+    from logos_experiment_design.tools.diagnosis import settle_label  # noqa: PLC0415
+
+    if not ledger.write(
+        ws,
+        kind=CHOSEN_EXPLORATION_ONLY,
+        subject=hid,
+        value=whole_hypothesis(ws, hid),
+        by="researcher",
+        reason=reason,
+        **_theirs(typed),
+    ):
+        return f"could not record the exploration choice for {hid}"
+    settle_label(ws, hid, current_diagnosis(ws, hid) or {})
+    _echo(ws, f"{hid}: kept exploratory at your request ({reason}); it runs, and confirms nothing")
+    return None
+
+
 def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | None:
     ids = {h["id"] for h in hypotheses_of(ws)}
     if (floor := _FLOOR.match(line)) is not None:
@@ -244,6 +267,8 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
         return _prior_look(ws, looked.group(1).lower(), typed or line)
     if (exploration := _EXPLORATION.match(line)) is not None:
         aid, reason = exploration.groups()
+        if aid in ids:
+            return _keep_exploratory(ws, aid, reason, typed or line)
         record = next(
             (r for r in ledger.plan_records(ws) if r["kind"] == "analysis" and r["subject"] == aid),
             None,
@@ -267,7 +292,7 @@ def _one(ctx: RunContext, ws: Workspace, line: str, typed: str = "") -> str | No
     if keyed is None:
         return (
             "is not 'margin H1: <number>', 'forecast H1: <number>', 'assignment: by_measured', "
-            "'prior_look: yes|no|unknown' or 'exploration <analysis id>: <reason>'"
+            "'prior_look: yes|no|unknown' or 'exploration <analysis id or hypothesis id>: <reason>'"
         )
     key, hid, value = keyed.group(1).lower(), keyed.group(2), keyed.group(3)
     if hid not in ids:

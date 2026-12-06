@@ -5,7 +5,7 @@ researcher who wants to type one before it."""
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Literal
 
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import carried_from
@@ -67,6 +67,9 @@ OTHERWISE = (
 
 
 POINTS = "percentage points"
+#: The other unit an agent may state its own margin in when the question reads the share of an
+#: event: the scale the plan's ``sesoi_range`` lists, which code turns into points.
+LOG_ODDS_UNIT = "log odds ratio"
 
 
 def event_share(ctx: RunContext | None, ws: Any, hid: str) -> tuple[str, float] | None:
@@ -88,12 +91,25 @@ def event_share(ctx: RunContext | None, ws: Any, hid: str) -> tuple[str, float] 
         return None
     levels = (releases.shown_levels(ws, outcome) or {}).get("levels") or []
     counts = {str(x["label"]): int(x["count"]) for x in levels}
-    total = sum(counts.values())
     labels = named if named is not None else [str(event)]
+    if compared := _against(program):
+        # the event is read against some labels only: its share is among the rows compared
+        counts = {k: v for k, v in counts.items() if k in {*labels, *compared}}
+    total = sum(counts.values())
     hit = sum(counts.get(label, 0) for label in labels)
     if total <= 0 or not 0 < hit < total:
         return None
     return " or ".join(labels), hit / total
+
+
+def _against(program: dict[str, Any]) -> list[str]:
+    """The labels the event of ``program`` is read against when a binarize transform names them;
+    empty when it is read against all the others."""
+    outcome = program["outcome"][0]
+    for t in program.get("transforms") or []:
+        if t.get("kind") == "binarize" and t.get("into") == outcome:
+            return [str(label) for label in t.get("against") or []]
+    return []
 
 
 def event_source(program: dict[str, Any]) -> tuple[str, list[str] | None]:
@@ -476,7 +492,15 @@ class Proposal(BaseModel):
         f"{CONVENTION}), or '{OWN}' with a value in the units of the question.",
     )
     value: float | None = Field(
-        None, description=f"With '{OWN}': the size, in the units the question names. Else empty."
+        None, description=f"With '{OWN}': the size, in the unit given below. Else empty."
+    )
+    unit: Literal["percentage points", "log odds ratio"] | None = Field(
+        None,
+        description=f"With '{OWN}' on a hypothesis whose outcome is the share of an event (a "
+        f"logistic test): the unit of value, '{POINTS}' of that share or '{LOG_ODDS_UNIT}', the "
+        "scale 'decision_rules' sesoi_range lists; code converts a log odds ratio to points. A "
+        "value from another hypothesis's range is per unit of that hypothesis's exposure. Empty "
+        "for any other test, which reads the value in the units of its effect measure.",
     )
     reason: str = Field(
         min_length=20,
@@ -524,6 +548,19 @@ def _propose(ctx: RunContext, ws: Any, p: Proposal) -> dict[str, Any]:
     offered = choices(ctx, ws, hid, event)
     if p.source == OWN:
         typed, words = p.value, "the agent's own value"
+        if event is None and p.unit is not None:
+            return {
+                "error": f"{hid}: this test reads the value in the units of its effect measure; "
+                "leave unit empty"
+            }
+        if event is not None and p.unit is None:
+            # a log odds ratio from sesoi_range read as points makes a margin far smaller than meant
+            return {
+                "error": f"{hid}: the question reads the share of {event[0]}; say whether the "
+                f"value is in '{POINTS}' of that share or a '{LOG_ODDS_UNIT}'"
+            }
+        if event is not None and p.unit == LOG_ODDS_UNIT and typed is not None:
+            typed = _points_of_log_odds(event[1], typed) if typed > 0 else None
     elif p.source in offered:
         typed, words = offered[p.source]
     else:
@@ -553,6 +590,7 @@ def _propose(ctx: RunContext, ws: Any, p: Proposal) -> dict[str, Any]:
     return {
         "hypothesis_id": hid,
         "set": f"{typed:g}{unit}",
+        **({"test_reads": f"{read_as['sesoi']:g} {LOG_ODDS_UNIT}"} if event is not None else {}),
         "decided_by": "agent",
         "power": _powers(ws, hid, {p.source: (typed, words)}, event).get(p.source, "").lstrip("; "),
     }

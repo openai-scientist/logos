@@ -38,6 +38,18 @@ CALL = CallSpec(
 class Pick(BaseModel):
     families: dict[str, str]
     events: dict[str, str] = {}
+    #: For an outcome of more than two labels, the labels the event is compared with when the
+    #: hypothesis compares it with some of them only; left out, all the others together.
+    against: dict[str, list[str]] = {}
+    #: Why each family fits its hypothesis, one plain sentence each: the plan states it as the
+    #: reason of the agent's choice.
+    reasons: dict[str, str] = {}
+
+
+#: The key of the reasons the model gave with its pick, by hypothesis.
+REASONS = "family_reasons"
+#: The shortest reason that says something.
+_SHORTEST_REASON = 20
 
 
 def against_rest(ws: Workspace, hid: str) -> bool:
@@ -158,8 +170,30 @@ def _schema(menus: dict[str, list[dict[str, Any]]], events: dict[str, list[str]]
                 "required": list(events),
                 "additionalProperties": False,
             },
+            "against": {
+                "type": "object",
+                "properties": {
+                    hid: {
+                        "type": "array",
+                        "items": {"type": "string", "enum": labels},
+                        "minItems": 1,
+                        "uniqueItems": True,
+                    }
+                    for hid, labels in events.items()
+                    if len(labels) > 2
+                },
+                "additionalProperties": False,
+            },
+            "reasons": {
+                "type": "object",
+                "properties": {
+                    hid: {"type": "string", "minLength": _SHORTEST_REASON} for hid in menus
+                },
+                "required": list(menus),
+                "additionalProperties": False,
+            },
         },
-        "required": ["families", "events"],
+        "required": ["families", "events", "reasons"],
         "additionalProperties": False,
     }
 
@@ -173,7 +207,9 @@ def _task(
         f"(computed_once: {COMPUTED_ONCE_MEANS}). Prefer a covered family that answers the "
         "question. Use the quantity in the question to choose: a correlation measures a crude "
         "association, while a change per unit or a comparison that separates rival explanations "
-        "needs a family that estimates that contrast and can adjust for the relevant columns.",
+        "needs a family that estimates that contrast and can adjust for the relevant columns. "
+        "In 'reasons', say for each hypothesis in one plain sentence why its family fits the "
+        "question; the researcher reads it in the plan.",
         "",
     ]
     for h in hypotheses_of(ws):
@@ -192,7 +228,9 @@ def _task(
             lines.append(
                 f"  the outcome has {len(events[h['id']])} labels, {labels}: name in 'events' the "
                 "one the hypothesis speaks of; a family of an event compares it with all the other "
-                "labels together"
+                "labels together, unless you name in 'against' the labels the hypothesis compares "
+                "it with (read the statement: 'A rather than B' compares A with B only). Rows of a "
+                "label in neither are then left out of the comparison, and the plan says so"
             )
         elif h["id"] in events:
             labels = " or ".join(repr(label) for label in events[h["id"]])
@@ -247,6 +285,20 @@ def _validate(menus: dict[str, list[dict[str, Any]]], events: dict[str, list[str
             for hid, labels in events.items()
             if pick.events.get(hid) not in labels
         ]
+        problems += [
+            f"{hid}: 'against' names labels of the outcome other than the event "
+            f"({', '.join(x for x in events.get(hid, []) if x != pick.events.get(hid))})"
+            for hid, named in pick.against.items()
+            if hid not in events
+            or not named
+            or pick.events.get(hid) in named
+            or not set(named) <= set(events[hid])
+        ]
+        problems += [
+            f"{hid}: give in 'reasons' one plain sentence of why this family fits the question"
+            for hid in menus
+            if len((pick.reasons.get(hid) or "").strip()) < _SHORTEST_REASON
+        ]
         return (None if problems else pick), problems
 
     return check
@@ -285,12 +337,25 @@ def choose(ctx: Any, ws: Workspace, system: str) -> dict[str, str]:
     )
     output = result.output if result is not None else None
     picked = output.families if output is not None else None
+    reasons = {k: v.strip() for k, v in (output.reasons if output is not None else {}).items()}
+    ws.put(REASONS, reasons, Actor.code)
     named: dict[str, str] = {}
     for hid, labels in events.items():
         said = output.events.get(hid) if output is not None else None
         if (chosen_event := event_choice(ws, hid, labels, said)) is not None:
             named[hid] = chosen_event
     ws.put(state.EVENTS, named, Actor.code)
+    # the labels each event is compared with; all the others together when they are all named
+    said_against = output.against if output is not None else {}
+    ws.put(
+        state.AGAINST,
+        {
+            hid: list(labels)
+            for hid, labels in said_against.items()
+            if hid in named and set(labels) < set(events[hid]) - {named[hid]}
+        },
+        Actor.code,
+    )
     chosen = {}
     for hid, options in open_ids.items():
         if hid in events and hid not in named:

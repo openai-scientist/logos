@@ -18,7 +18,12 @@ _VIEWS = {
     "inputs": "read-inputs",
     "snapshot": "read-inputs",
     "hypotheses": "read-inputs",
+    "round": "read-inputs",
+    "split": "read-inputs",
+    "partition": "read-inputs",
     "estimands": "define-estimands",
+    "first_answers": "build-plan",
+    "tried_designs": "build-plan",
     "programs": "build-plan",
     "decision_rules": "build-plan",
     "diagnosis": "validate-design",
@@ -30,7 +35,12 @@ _SUMMARIES = {
     "inputs": "Read the accepted input references",
     "snapshot": "Read the accepted dataset snapshot",
     "hypotheses": "Verified the accepted hypotheses against the snapshot",
+    "round": "Fixed the round of this design",
+    "split": "Read how the rows are split",
+    "partition": "Read the state of the confirmation rows",
     "estimands": "Updated the quantities the plan will estimate",
+    "first_answers": "Ran the plan on the exploration rows",
+    "tried_designs": "Tried another design on the exploration rows",
     "programs": "Updated the statistical test specifications",
     "decision_rules": "Updated the statistical decision rules",
     "diagnosis": "Recorded synthetic rehearsal metrics",
@@ -55,17 +65,46 @@ def _inputs(ws: Workspace) -> dict[str, Any]:
                 _pick(row, "id", "statement", "exposure", "outcome")
                 for row in ws.get("hypotheses") or []
             ],
-            "sources": [_pick(row, "name", "filename", "description") for row in snapshot.get("sources") or []],
+            "sources": [
+                _pick(row, "name", "filename", "description")
+                for row in snapshot.get("sources") or []
+            ],
             "dictionary": [
                 _pick(row, "column", "name", "meaning", "description")
                 for row in snapshot.get("dictionary") or []
             ],
+            # the round: explore (a direction on the exploration rows) or confirm (the findings
+            # the researcher chose, each with the line Execution wrote for it)
+            "round": _pick(ws.get("round"), "row_mode", "chosen", "tried") or None,
+            "rows": _rows(ws),
         }
+    }
+
+
+def _rows(ws: Workspace) -> dict[str, Any] | None:
+    """How the rows are split, part by part with its planned share and its row count, and the
+    state of the confirmation rows in a confirmation round: counts only, never a value."""
+    from logos_experiment_design.workspace import part_rows, split_kind, split_of
+
+    fractions = split_of(ws).get("fractions") or {}
+    if not fractions:
+        return None
+    partition = ws.get("partition") or {}
+    return {
+        "kind": split_kind(ws),
+        "parts": [
+            {"name": name, "share": share, "rows": part_rows(ws, name)}
+            for name, share in fractions.items()
+        ],
+        "confirmation": partition.get("confirmation"),
     }
 
 
 def _plan(ws: Workspace) -> dict[str, Any]:
     from logos_experiment_design import programs
+    from logos_experiment_design.plan import margin_unit
+    from logos_experiment_design.tools import margin
+    from logos_experiment_design.workbench.state import FIRST_ANSWERS, TRIED
 
     estimands = ws.get("estimands") or {}
     rules = ws.get("decision_rules") or {}
@@ -79,12 +118,40 @@ def _plan(ws: Workspace) -> dict[str, Any]:
         if program := programs.current(ws, hid):
             row["program"] = _pick(
                 program.model_dump(mode="json"),
-                "experiment_id", "hypothesis_ids", "type", "exposure", "outcome", "family",
-                "method", "role", "rows", "covariates", "reference_level", "alpha", "sesoi", "plan_section",
+                "experiment_id",
+                "hypothesis_ids",
+                "type",
+                "exposure",
+                "outcome",
+                "family",
+                "method",
+                "role",
+                "rows",
+                "covariates",
+                "reference_level",
+                "alpha",
+                "sesoi",
+                "plan_section",
             )
             experiments.append(row["program"])
         if rule := rules.get(hid):
             row["decision_rule"] = _pick(rule, "label", "direction", "alpha", "sesoi", "sesoi_unit")
+            if unit := margin_unit(ws, hid):
+                row["decision_rule"]["sesoi_unit"] = unit
+        # the first answer on the exploration rows: a hint the plan was read against, not the test
+        if first := (ws.get(FIRST_ANSWERS) or {}).get(hid):
+            row["exploration"] = _pick(first, "estimate", "ci_low", "ci_high", "n_used", "metric")
+        # the designs tried beside it on the same rows: how far the direction rests on the choices
+        if tried := (ws.get(TRIED) or {}).get(hid):
+            row["tried"] = [
+                _pick(t, "by", "covariates", "estimate", "ci_low", "ci_high", "n_used")
+                for t in tried
+            ]
+        if said := margin.read(ws, hid):
+            row["margin"] = {
+                "by": said.get("by"),
+                "stated": _pick(said.get("stated"), "value", "unit", "event") or None,
+            }
         hypotheses.append(row)
     return {"plan": {"hypotheses": hypotheses}, "index": {"experiments": experiments}}
 
@@ -97,16 +164,32 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
         if entry := current_diagnosis(ws, hid):
             hypotheses[hid] = {
                 **_pick(entry, "light"),
-                "golden": {"estimate": _pick((entry.get("golden") or {}).get("estimate"), "value", "n_used")},
+                "golden": {
+                    "estimate": _pick(
+                        (entry.get("golden") or {}).get("estimate"), "value", "n_used"
+                    )
+                },
                 "power": _pick(entry.get("power"), "value", "n"),
             }
-    return {"diagnosis": {"hypotheses": hypotheses}}
+    from logos_experiment_design.workspace import limits_of
+
+    return {"diagnosis": {"hypotheses": hypotheses, "needed_power": limits_of(ws).min_power}}
 
 
 def _lock_handoff(ws: Workspace) -> dict[str, Any]:
     lock = _pick(
-        ws.get("lock"), "id", "version", "spec_hash", "program_hash", "golden_outputs_hash",
-        "snapshot_version", "split_digest", "locked_by", "locked_at", "teach_back", "teach_back_by",
+        ws.get("lock"),
+        "id",
+        "version",
+        "spec_hash",
+        "program_hash",
+        "golden_outputs_hash",
+        "snapshot_version",
+        "split_digest",
+        "locked_by",
+        "locked_at",
+        "teach_back",
+        "teach_back_by",
     )
     story = StoryBuilder("experiment_design", ws).build().model_dump(mode="json")
     return {
@@ -148,8 +231,14 @@ def after_put(ws: Workspace, name: str) -> None:
             seen = _SEEN.setdefault(ws, {})
             if seen.get(view) == digest:
                 return
-            summary = "Reopened the plan lock" if name == "lock" and patch["lock"] is None else _SUMMARIES[name]
-            ws.ctx.emit(LIVE_VIEW, {"view": view, "key": name, "patch": patch}, summary=summary, check=False)
+            summary = (
+                "Reopened the plan lock"
+                if name == "lock" and patch["lock"] is None
+                else _SUMMARIES[name]
+            )
+            ws.ctx.emit(
+                LIVE_VIEW, {"view": view, "key": name, "patch": patch}, summary=summary, check=False
+            )
             seen[view] = digest
     except Exception:  # noqa: BLE001 - live telemetry must never break the stage
         return

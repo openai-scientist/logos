@@ -18,7 +18,13 @@ from logos_analysis.registry.regression import constant_covariates
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import StepError, Tool
 from logos_engine.context import RunContext
-from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
+from logos_engine.harness import (
+    Actor,
+    HarnessTool,
+    Workspace,
+    calling_actor,
+    current_workspace,
+)
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
@@ -159,11 +165,14 @@ class DiagnosisArgs(BaseModel):
 
 def twin_size(ws: Workspace, complete: int) -> int:
     """The rows of the twin: the size of the confirmation part. With a split the release holds
-    only the other parts, so the complete rows of the release are scaled by the confirmation
-    fraction over the fractions of the released parts. Without a split the release holds every
-    row."""
+    only the other parts, so the complete rows of the release are scaled by the rows the split
+    drew into the confirmation part over the rows it drew into the released parts (the planned
+    fractions when it recorded no counts). Without a split the release holds every row."""
     scale = 1.0
     parts = releases.released_parts(ws)
+    drawn = (split_of(ws).get("parts") or {}) if parts else {}
+    if parts and drawn.get("confirmation") and all(drawn.get(p) for p in parts):
+        return max(1, round(complete * drawn["confirmation"] / sum(drawn[p] for p in parts)))
     fractions = split_of(ws).get("fractions") or {}
     released = sum(fractions[p] for p in parts)
     if parts and released > 0:
@@ -587,6 +596,29 @@ def _run(ctx: RunContext, args: DiagnosisArgs) -> dict[str, Any]:
     return result
 
 
+def _nothing_to_run(args: DiagnosisArgs) -> str | None:
+    """When the diagnosis of every hypothesis the call names already matches its program, SESOI,
+    direction and level, a run computes nothing: say so, with the stored results, before the
+    researcher is asked to approve it. None when something would be computed."""
+    if calling_actor() is not Actor.agent:
+        return None  # a call code makes reads the stored results itself
+    ws = current_workspace()
+    ids = args.hypothesis_ids or [h["id"] for h in hypotheses_of(ws)]
+    if any(unknown_hypothesis(ws, hid) for hid in ids):
+        return None  # the call itself says what is wrong
+    rules = mapping(ws, "decision_rules")
+    powered = [hid for hid in ids if (rules.get(hid) or {}).get("sesoi") is not None]
+    entries = {hid: current_diagnosis(ws, hid) for hid in powered}
+    if not entries or any(e is None or e.get("light") for e in entries.values()):
+        return None
+    stored = {hid: _summary(e, label_for(ws, hid, e)) for hid, e in entries.items() if e}
+    return (
+        f"nothing to run: the diagnosis of {', '.join(stored)} already matches the program, "
+        "SESOI, direction and level of the plan, so a run would compute nothing; change the "
+        f"program or the decision rule to get a new one. The stored results: {stored}"
+    )
+
+
 def diagnosis_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -605,5 +637,8 @@ def diagnosis_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             RUN_DIAGNOSIS.name,
+            # a run that would compute nothing is answered from the stored diagnosis, so the
+            # researcher is not asked to approve it again
+            precheck=_nothing_to_run,
         )
     ]

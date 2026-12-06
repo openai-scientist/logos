@@ -224,4 +224,9 @@ METHODOLOGIST = object_guard(
     max_chars=MAX_CHARS,
     records=readable,
     addresses=records,
+    # The provider's front cuts a call that answers nothing for about two minutes; an unbounded
+    # effort on a long plan ran past it on every turn and the review never finished. A bounded
+    # effort keeps each turn inside that limit, and a transient failure gets one retry.
+    call_options={"reasoning_effort": "medium", "max_attempts": 2, "deadline_sec": 300},
+    outage_as_gap=True,
 )

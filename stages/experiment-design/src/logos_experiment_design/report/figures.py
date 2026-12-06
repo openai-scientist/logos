@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from logos_experiment_design.report.sap_words import plain
+
 FLOW_STANDARD = "STROBE statement, item 13 (von Elm et al., Lancet 2007)"
 INTERVAL_STANDARD = "Krzywinski and Altman, Error bars, Nature Methods 2013"
 DAG_STANDARD = (
@@ -25,6 +27,17 @@ def _question(hypothesis: dict[str, Any]) -> str:
     estimand = hypothesis.get("estimand") or {}
     outcome = (estimand.get("outcome") or {}).get("variable", "the outcome")
     contrast = _contrast_words(estimand.get("exposure") or {})
+    if summary := str(estimand.get("summary_measure") or "").strip():
+        # the quantity the program estimates, as the estimand states it (a log odds ratio of an
+        # event is not a difference in the outcome)
+        return f"What is {summary}, for {contrast}, with its interval?"
+    measure = str(estimand.get("effect_measure") or "").strip()
+    if measure and measure != "mean_difference":
+        # the scale the program estimates on, named as the plan's records name it
+        return (
+            f"What is the estimated {plain(measure)} of {outcome} for {contrast}, "
+            "with its interval?"
+        )
     return f"What is the estimated difference in {outcome} for {contrast}, with its interval?"
 
 
