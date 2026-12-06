@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     # engine the whole answer: bytes keep flowing while a model thinks, so a proxy in front of
     # the provider that cuts a silent connection (Cloudflare after 100 s) does not cut the call.
     model_gateway_stream_upstream: bool = True
+    # A reasoning model that thinks past the limit of the proxy in front of the provider sends no
+    # byte, and the proxy cuts the call (524 or 504). The gateway then asks once more at this
+    # effort, so the call ends inside the limit instead of failing every retry the same way.
+    # None: no second ask; the cut is passed on.
+    model_gateway_effort_after_cut: Literal["minimal", "low", "medium"] | None = "low"
     # How long a reasoning model thinks per call. Engines send it to reasoning models only; a
     # model profile's own ``extra.reasoning_effort`` wins. None: the provider's default applies.
     model_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None

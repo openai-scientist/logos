@@ -62,6 +62,21 @@ def _observe_provider(base_url: str, model: str, status: int, started: float) ->
     )
 
 
+#: What a proxy in front of the provider answers when it cuts a call that sent no byte in time.
+CUT_STATUSES = frozenset({504, 524})
+#: The efforts at or below each bounded effort: a call that already asked for one is not asked
+#: again.
+_AT_MOST = {
+    "minimal": {"minimal"},
+    "low": {"minimal", "low"},
+    "medium": {"minimal", "low", "medium"},
+}
+
+
+class _RunStopped(Exception):
+    """The run paused or stopped while its call was with the provider."""
+
+
 @router.post("/{role}/chat/completions")
 async def chat_completions(role: str, request: Request) -> Response:
     app_state = request.app.state
@@ -93,28 +108,53 @@ async def chat_completions(role: str, request: Request) -> Response:
     url = config.base_url.rstrip("/") + "/chat/completions"
     client = provider_client(app_state, app_state.settings)
     started = perf_counter()
-    try:
+
+    async def ask(sent: dict) -> httpx.Response:
         call = asyncio.ensure_future(
             post_to_provider(
                 client,
                 url,
-                body,
+                sent,
                 {"Authorization": f"Bearer {key}"},
                 stream=app_state.settings.model_gateway_stream_upstream,
             )
         )
         track_call(app_state, tracked, call)
         try:
-            upstream = await call
+            return await call
         except asyncio.CancelledError:
             if not call.cancelled():
                 raise  # the request itself was cancelled
+            raise _RunStopped from None  # the run paused or stopped: its calls were cancelled
+        finally:
+            untrack_call(app_state, tracked, call)
+
+    try:
+        try:
+            upstream = await ask(body)
+            effort = app_state.settings.model_gateway_effort_after_cut
+            if (
+                upstream.status_code in CUT_STATUSES
+                and effort
+                and body.get("reasoning_effort") not in _AT_MOST[effort]
+            ):
+                # the proxy cut a call that sent no byte while the model thought: ask once more
+                # at a bounded effort, so the call ends inside the proxy's limit
+                logger.warning(
+                    "model provider cut the call (%s after %.0f s, role=%s); asking again at "
+                    "reasoning_effort=%s",
+                    upstream.status_code,
+                    perf_counter() - started,
+                    role,
+                    effort,
+                )
+                body = {**body, "reasoning_effort": effort}
+                upstream = await ask(body)
+        except _RunStopped:
             async with app_state.session_factory() as db:
                 await book_call(db, lease_id, None)
                 await db.commit()
             return _error(409, "run_not_active", "The run was paused or stopped during the call")
-        finally:
-            untrack_call(app_state, tracked, call)
     except httpx.TimeoutException:
         _observe_provider(config.base_url, config.model, 504, started)
         return _error(504, "provider_timeout", "The model provider did not answer in time")

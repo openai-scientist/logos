@@ -1947,6 +1947,11 @@ async def begin_after_charter(db, app_state, run, waiting=None) -> None:
     await start_stage(db, app_state, run, config, inputs=inputs, pending_row=waiting)
 
 
+def _stage_words(stage_key: str | None) -> str:
+    """A stage key as the researcher reads it in a sentence: experiment design, not the key."""
+    return (stage_key or "").replace("_", " ")
+
+
 @dataclass(frozen=True)
 class MissingInput:
     """What the next stage lacks: the schemas, and the sentence that tells the user what to do."""
@@ -2097,11 +2102,11 @@ async def _next_stage_inputs(
         if chosen:
             return [], MissingInput(
                 (PLATFORM_EXPERIMENT_RESULT,),
-                f"The {stage_run.stage_key} stage explored and selected "
-                f"{len(chosen)} finding(s) to confirm; the {next_config.stage_key} stage starts "
-                f"from the result of the round that tests them. Send this stage back to "
-                f"{design}: it locks them with you, then the next round tests them on the "
-                "sealed rows.",
+                f"The {_stage_words(stage_run.stage_key)} stage explored and selected "
+                f"{len(chosen)} finding(s) to confirm; the {_stage_words(next_config.stage_key)} "
+                "stage starts from the result of the round that tests them. Send this stage back "
+                f"to {_stage_words(design)}: it locks them with you, then the next round tests "
+                "them on the sealed rows.",
                 None,
                 design,
             )
@@ -2249,10 +2254,10 @@ async def _unhanded_result(
         # the round that tests them after the design stage locks them
         return MissingInput(
             (PLATFORM_EXPERIMENT_RESULT,),
-            f"The {stage_run.stage_key} stage explored and selected "
+            f"The {_stage_words(stage_run.stage_key)} stage explored and selected "
             f"{len(chosen)} finding(s) to confirm; the result package comes from the round that "
-            f"tests them. Send this stage back to {design}: it locks them with you, then the "
-            "next round tests them on the sealed rows.",
+            f"tests them. Send this stage back to {_stage_words(design)}: it locks them with you, "
+            "then the next round tests them on the sealed rows.",
             None,
             design,
         )
