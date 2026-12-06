@@ -497,7 +497,8 @@ def emit_card_extracted(
         "method": _val(card.design),
         "data": "; ".join(data_parts),
         "metrics": ", ".join(metrics),
-        "findings": "; ".join(findings_parts),
+        # two effects read the same way from the same words are one finding
+        "findings": "; ".join(dict.fromkeys(findings_parts)),
         "limitations": limitations,
         "quotes": quotes,
         "read_for_kind": kind,
