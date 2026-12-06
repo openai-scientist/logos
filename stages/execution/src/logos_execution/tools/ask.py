@@ -122,12 +122,16 @@ def ask_researcher_tool(ws: Workspace) -> Tool[Any]:
                 )
             ]
         options = own if len(own) == 3 else [*own, unknown]
+        # the agent asks because it cannot decide, so no answer is shown as recommended and the
+        # researcher's pick does not lean on its guess; without an answer the fact stays open
+        kept_open = DONT_KNOW if any(o.id == DONT_KNOW for o in options) else options[0].id
         try:
             answer = ctx.ask(
                 show_marks(args.question.strip()),
                 options,
-                options[0].id,
+                kept_open,
                 args.why_researcher.strip(),
+                sealed=True,
                 header=args.header.strip(),
                 as_written=True,
                 action="execution.ask_researcher",
