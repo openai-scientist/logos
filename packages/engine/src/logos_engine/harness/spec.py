@@ -295,6 +295,10 @@ class HarnessSpec:
     #: stage's agent answers each challenge before the question that commits the records: before
     #: a reviewed action is asked, and after the review of the stage's end.
     review_records: Callable[[Workspace], Sequence[Any]] | None = None
+    #: Set, says by its anchor whether a finding names a record the hand-off leaves out (a
+    #: candidate the researcher did not pick): such a finding is published closed, as it no
+    #: longer bears on what the next stage receives; it stays in the review for the trail.
+    left_out: Callable[[Workspace], Callable[[str], bool]] | None = None
     #: Whether the agent that answers the challenges has the stage's tools that ask no researcher,
     #: to change a record before it answers; off, it can only keep a record (or restate the
     #: parts of a role).
@@ -728,10 +732,12 @@ async def _publish_findings(
     review = state.review
     if review is None:
         return
+    answered = _changed_by_answer(h, ws)
+    left_out = h.left_out(ws) if h.left_out is not None else (lambda anchor: False)
     findings = wire_findings(
         review,
         can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled,
-        changed=_changed_by_answer(h, ws),
+        changed=lambda anchor, evidence: answered(anchor, evidence) or left_out(anchor),
     )
     error = review.get("stopped")
     if ws.get(REVIEWERS_FAILED) and not error:

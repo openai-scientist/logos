@@ -5,13 +5,14 @@ holds the same statements, so it has no review of its own."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from logos_engine.harness import Workspace, object_guard
 
 from logos_hypothesis import ledger
 from logos_hypothesis.handoff import cards_with_support
-from logos_hypothesis.hypotheses import hypotheses_view
+from logos_hypothesis.hypotheses import handed_over, hypotheses_view
 
 OBJECT = "hypotheses"
 #: The most characters of the object the reviewer is shown.
@@ -72,6 +73,25 @@ def reviewed(ws: Workspace) -> dict[str, Any] | None:
         "evidence_cards": cards,
         "review_facts": facts(ws, candidates),
     }
+
+
+def left_out(ws: Workspace) -> Callable[[str], bool]:
+    """Whether a finding's anchor (``hypotheses.candidates.<i>...``, the order of ``reviewed``)
+    names a candidate outside the set the stage hands over. Nothing is left out while no set is
+    held."""
+    ids = set((handed_over(ws) or {}).get("ids") or [])
+    candidates = ws.get(OBJECT) or []
+
+    def out(anchor: str) -> bool:
+        obj, _, rest = anchor.partition(".")
+        field, _, index = rest.partition(".")
+        position = index.partition(".")[0]
+        if not ids or obj != OBJECT or field != "candidates" or not position.isdigit():
+            return False
+        i = int(position)
+        return i < len(candidates) and candidates[i].get("id") not in ids
+
+    return out
 
 
 def facts(ws: Workspace, candidates: list[dict[str, Any]]) -> dict[str, Any]:

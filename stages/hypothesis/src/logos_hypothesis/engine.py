@@ -147,7 +147,7 @@ from logos_hypothesis.inquiry import WRITE_RIVALS, rival_findings
 from logos_hypothesis.kit import INVALID_PARAMS, Kit, read_job
 from logos_hypothesis.question_pin import OBJECT as PINNED_QUESTION
 from logos_hypothesis.question_pin import PIN_QUESTION, question_tools
-from logos_hypothesis.review import OBJECT, SKEPTIC, reviewed
+from logos_hypothesis.review import OBJECT, SKEPTIC, left_out, reviewed
 from logos_hypothesis.review_lines import review_lines
 from logos_hypothesis.settings import HypothesisSettings
 from logos_hypothesis.stage_digest import stage_digest
@@ -823,6 +823,8 @@ def build_harness(kit: Kit | None = None) -> HarnessSpec:
         # each confirmed finding is a challenge on the record it names; the agent answers it
         # before the selection question
         review_records=ledger.held,
+        # a finding on a candidate the researcher did not pick is published closed
+        left_out=left_out,
         fix=agent_fix(SYSTEM_PROMPT, reviewed, turns=None, close_requests=True),
         # a note of several parts is one request each; a request is closed before the stage
         # finishes, or by code as not done when the revision runs out of budget

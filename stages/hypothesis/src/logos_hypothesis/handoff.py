@@ -145,9 +145,11 @@ def _label(protocol: Protocol | None, key: str) -> str:
 
 
 def _estimand_text(estimand: dict[str, str]) -> str:
+    # the agent often ends a part with its own period; one sentence end each, not two
+    part = {k: str(v).strip().rstrip(".").rstrip() for k, v in estimand.items()}
     return (
-        f"Population: {estimand['population']}. Contrast: {estimand['exposure_contrast']}. "
-        f"Outcome: {estimand['outcome']}. Summary measure: {estimand['summary_measure']}."
+        f"Population: {part['population']}. Contrast: {part['exposure_contrast']}. "
+        f"Outcome: {part['outcome']}. Summary measure: {part['summary_measure']}."
     )
 
 
