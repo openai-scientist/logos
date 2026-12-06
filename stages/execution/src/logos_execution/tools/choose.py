@@ -46,7 +46,10 @@ NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
 #: The most characters of the Engineer's reasons on the card; the rest is in the background.
 _CARD_REASONS = 170
-_REASONS_MAX = 400
+#: How long the reasons should be, in words, as the field asks; the schema's cap is far above it,
+#: because a provider that honours the cap cuts the text where it falls, mid-sentence.
+_REASONS_WORDS = 70
+_REASONS_MAX = 1_500
 
 
 #: The object the exploration reviewer reads and the most characters of it.
@@ -472,18 +475,19 @@ class ChooseArgs(BaseModel):
     reasons: str = Field(
         min_length=1,
         max_length=_REASONS_MAX,
-        description="In the run language and in plain words. Open with what the exploration "
-        "found about the researcher's question, then how far that holds (what each finding "
-        "rests on, what the tree tried against it and what it could not tell), then why these "
-        "findings or none. A number appears only as a {{ref:...}} mark; the researcher reads "
-        "each finding's computed numbers beside it.",
+        description=f"In the run language and in plain words, at most {_REASONS_WORDS} words "
+        "in whole sentences. Open with what the exploration found about the researcher's "
+        "question, then how far that holds (what each finding rests on, what the tree tried "
+        "against it and what it could not tell), then why these findings or none. A number "
+        "appears only as a {{ref:...}} mark; the researcher reads each finding's computed "
+        "numbers beside it.",
     )
     next_step: str = Field(
         default="",
         max_length=_REASONS_MAX,
         description="What is still missing to answer the question and how the researcher can "
         "get it (a fact only they know, a column to record, data to collect, an analysis to "
-        "run). Same language and number rule as reasons.",
+        "run). Same language, length and number rule as reasons.",
     )
 
 
