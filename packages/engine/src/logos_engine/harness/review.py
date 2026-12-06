@@ -76,6 +76,35 @@ def _field_of(anchor: str) -> str:
     return anchor.partition(".")[2] or anchor
 
 
+def emit_findings(ctx: RunContext, round_no: int, findings: Sequence[HarnessFinding]) -> None:
+    """One ``<engine>.review.finding`` event for each finding of a round that its reviewer did not
+    reject, so the researcher reads what the review found while it runs and at the next question,
+    not only when the stage hands off. ``subject`` is the record the finding bears on (``H2`` of
+    ``direction:H2#1``), empty when it names none."""
+    for f in findings:
+        if f.verification is Verification.rejected:
+            continue
+        subject = (f.record_id or "").partition(":")[2].partition("#")[0]
+        ctx.emit(
+            f"{ctx.engine_key}.review.finding",
+            {
+                "round": round_no,
+                "anchor": f.anchor,
+                "field": _field_of(f.anchor),
+                "subject": subject,
+                "record_id": f.record_id,
+                "severity": f.severity.value,
+                "category": f.category,
+                "verification": f.verification.value if f.verification else None,
+                "issue": f.failure_scenario or f.evidence,
+                "evidence": f.evidence,
+                "suggestion": f.fix or None,
+            },
+            summary=f"{f.severity.value.capitalize()} · {f.category}: "
+            f"{(f.failure_scenario or f.evidence)[:200]}",
+        )
+
+
 def _touches(anchor: str, changed: set[str]) -> bool:
     name = _field_of(anchor)
     return name in changed or name.split(".")[0] in changed
@@ -287,6 +316,7 @@ async def _rounds(
         blocking = list(pending)
         ms = round((time.monotonic() - round_started) * 1000)
         incomplete = bool(ws.get(REVIEWERS_FAILED))
+        emit_findings(ctx, round_no, found)
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -611,6 +641,7 @@ async def review_before(
         blocking = sum(1 for f in confirmed if _is_blocking(f))
         ms = round((time.monotonic() - round_started) * 1000)
         incomplete = bool(ws.get(REVIEWERS_FAILED))
+        emit_findings(ctx, round_no, new)
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
