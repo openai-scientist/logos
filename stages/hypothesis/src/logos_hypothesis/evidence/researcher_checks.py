@@ -255,6 +255,9 @@ async def screening_check(ctx: RunContext, ws: Workspace, new_ids: list[str]) ->
 
 # -- the findings -----------------------------------------------------------------------------
 
+#: What a descriptive result says in place of a direction.
+DESCRIPTIVE_SAID = "a level reported, no relation"
+
 
 def _finding(effect: Any) -> str:
     exposure = (effect.exposure_text or effect.exposure).replace("_", " ")
@@ -264,7 +267,10 @@ def _finding(effect: Any) -> str:
         if effect.value is not None
         else ""
     )
-    return f"{exposure} → {outcome}: {effect.direction}{value}"
+    # a descriptive result is a level in one group: it relates nothing, so it has no direction to
+    # check, and the evidence map counts none for it
+    said = DESCRIPTIVE_SAID if effect.kind == "descriptive" else effect.direction
+    return f"{exposure} → {outcome}: {said}{value}"
 
 
 def findings_rows(ws: Workspace, card_ids: list[str]) -> list[dict[str, Any]]:

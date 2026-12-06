@@ -453,7 +453,12 @@ def emit_card_extracted(
             if e.value is not None
             else ""
         )
-        findings_parts.append(f"{exp_t} → {out_t}: {e.direction}{val_t}")
+        said = (
+            "a level reported, no relation"
+            if getattr(e, "kind", "") == "descriptive"
+            else e.direction
+        )
+        findings_parts.append(f"{exp_t} → {out_t}: {said}{val_t}")
         if getattr(e, "quote", None):
             finding_quotes.append(str(e.quote).strip())
 
