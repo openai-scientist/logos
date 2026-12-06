@@ -12,8 +12,12 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[3] / "deploy" / ".env"
-#: Keys for the literature sources, read from the same file when present.
-INTEGRATION_VARS = {"openalex": "OPENALEX_API_KEY", "semantic_scholar": "SEMANTIC_SCHOLAR_API_KEY"}
+#: Keys for the literature sources, read from the same file when present. The first name that
+#: has a value wins: the ``LOGOS_``-prefixed name, then the bare name.
+INTEGRATION_VARS = {
+    "openalex": ("LOGOS_OPENALEX_API_KEY", "OPENALEX_API_KEY"),
+    "semantic_scholar": ("LOGOS_SEMANTIC_SCHOLAR_API_KEY", "SEMANTIC_SCHOLAR_API_KEY"),
+}
 _QUOTES = "\"'"
 
 
@@ -42,6 +46,12 @@ class ModelEnv:
     model: str
     base_url: str
     api_key: str = field(repr=False)
+    #: How long the model reasons per call; empty sends none and the provider's default applies.
+    reasoning_effort: str = ""
+
+    def extra(self) -> dict[str, Any]:
+        """The profile's ``extra``: the reasoning effort the env file names, else nothing."""
+        return {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
 
     def as_request(self) -> dict[str, Any]:
         """The model entry of a run-create request."""
@@ -74,7 +84,17 @@ def _model(values: dict[str, str], role: str) -> ModelEnv:
         model=values[prefix + "MODEL"],
         base_url=values[prefix + "BASE_URL"],
         api_key=values[prefix + "API_KEY"],
+        reasoning_effort=values.get(prefix + "REASONING_EFFORT", ""),
     )
+
+
+def _integrations(values: dict[str, str]) -> dict[str, str]:
+    found = {}
+    for name, names in INTEGRATION_VARS.items():
+        value = next((values[v] for v in names if values.get(v)), "")
+        if value:
+            found[name] = value
+    return found
 
 
 def load_run_env(path: Path = DEFAULT_ENV_FILE) -> RunEnv:
@@ -86,5 +106,5 @@ def load_run_env(path: Path = DEFAULT_ENV_FILE) -> RunEnv:
     return RunEnv(
         stage=_model(values, "STAGE"),
         review=_model(values, "REVIEW"),
-        integrations={n: values[v] for n, v in INTEGRATION_VARS.items() if values.get(v)},
+        integrations=_integrations(values),
     )

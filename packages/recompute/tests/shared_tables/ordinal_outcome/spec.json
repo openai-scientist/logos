@@ -1,0 +1,16 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "rating"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [
+      "edu"
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 80
+}

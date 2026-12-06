@@ -1,0 +1,67 @@
+# A runner next to the data, with its sandbox service. Read deploy/runner/README.md first.
+#
+# The runner never holds the docker socket: it sends each bundle to sandboxd, which alone holds
+# the socket and starts one sandbox container per bundle. sandboxd sits only on an internal
+# network, publishes no port and reaches nothing outside it.
+#
+# Required: DOCKER_USERNAME, IMAGE_TAG (a commit SHA the deploy workflow pushed), RUNNER_PLATFORM_URL,
+# RUNNER_TOKEN, SANDBOX_KEY (a long random string), RUNNER_DATA_DIR (the host folder of the data
+# files), DOCKER_GID (the group of /var/run/docker.sock on the host).
+# Start: docker compose -f deploy/runner/docker-compose.runner.yml up -d
+
+x-hardened: &hardened
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:size=64m
+  restart: unless-stopped
+
+services:
+  runner:
+    <<: *hardened
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-runner:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      RUNNER_PLATFORM_URL: ${RUNNER_PLATFORM_URL:?Set RUNNER_PLATFORM_URL}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:?Set RUNNER_TOKEN}
+      RUNNER_HOME: /runner-home
+      RUNNER_SANDBOX_URL: http://sandboxd:8080
+      RUNNER_SANDBOX_KEY: ${SANDBOX_KEY:?Set SANDBOX_KEY}
+    volumes:
+      - runner-home:/runner-home
+      # Register files by their path in here: logos-runner add /data/<file> --name <name>
+      - ${RUNNER_DATA_DIR:?Set RUNNER_DATA_DIR}:/data:ro
+    networks:
+      - sandbox
+      - egress
+    depends_on:
+      - sandboxd
+
+  sandboxd:
+    <<: *hardened
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-sandboxd:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      SANDBOXD_KEY: ${SANDBOX_KEY:?Set SANDBOX_KEY}
+      # Fixed here, never by a request. SANDBOXD_RUNTIME=runsc needs gVisor on the host.
+      SANDBOXD_IMAGE: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-sandbox:${IMAGE_TAG:?Set IMAGE_TAG}
+      SANDBOXD_RUNTIME: ${SANDBOXD_RUNTIME:-}
+      # The frame is read in memory: this must hold the largest table a bundle is given.
+      SANDBOXD_MEMORY: ${SANDBOXD_MEMORY:-1g}
+    group_add:
+      - ${DOCKER_GID:?Set DOCKER_GID}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - sandbox
+
+networks:
+  # No route out: sandboxd and the runner reach each other, nothing else.
+  sandbox:
+    internal: true
+  # The runner's way to the Platform.
+  egress: {}
+
+volumes:
+  runner-home: {}

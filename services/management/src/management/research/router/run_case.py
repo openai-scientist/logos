@@ -58,7 +58,7 @@ async def amend_case(
     body: AmendmentIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)

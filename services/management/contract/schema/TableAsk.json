@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "TableCall": {
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Args",
+          "type": "object"
+        },
+        "op": {
+          "enum": [
+            "quality",
+            "keys",
+            "hash",
+            "missingness",
+            "text_variants",
+            "checks",
+            "order_candidates",
+            "recipe",
+            "complete",
+            "leakage",
+            "overlap",
+            "relations",
+            "covariate_screen",
+            "collinearity",
+            "unit_icc",
+            "dominance",
+            "screening",
+            "cross_rules",
+            "exposure_scan",
+            "lead_scan",
+            "marginals",
+            "balance",
+            "positivity",
+            "sparsity",
+            "missing_by",
+            "reliability",
+            "estimate",
+            "partial_association",
+            "leverage",
+            "residuals",
+            "influence",
+            "spread",
+            "form"
+          ],
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "TableCall",
+      "type": "object"
+    },
+    "TableRecipe": {
+      "description": "Cleaning steps applied to the table, in order, before the calls; ``checks`` are the data\nchecks a step cites.",
+      "properties": {
+        "checks": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "title": "TableRecipe",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:TableAsk",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Calls over one table, computed where the table is; one answer per call, in order.",
+  "properties": {
+    "blind_outcomes": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Blind Outcomes",
+      "type": "array"
+    },
+    "calls": {
+      "items": {
+        "$ref": "#/$defs/TableCall"
+      },
+      "minItems": 1,
+      "title": "Calls",
+      "type": "array"
+    },
+    "exposure": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exposure"
+    },
+    "filename": {
+      "title": "Filename",
+      "type": "string"
+    },
+    "max_unpacked_bytes": {
+      "default": 1500000000,
+      "minimum": 1,
+      "title": "Max Unpacked Bytes",
+      "type": "integer"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Outcome"
+    },
+    "recipe": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableRecipe"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "scramble_exposure": {
+      "default": false,
+      "title": "Scramble Exposure",
+      "type": "boolean"
+    },
+    "scramble_seed": {
+      "default": 0,
+      "title": "Scramble Seed",
+      "type": "integer"
+    },
+    "scramble_within": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Scramble Within",
+      "type": "array"
+    },
+    "split": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split"
+    },
+    "split_mask_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split Mask Sha256"
+    },
+    "unsealed": {
+      "default": false,
+      "title": "Unsealed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "filename",
+    "calls"
+  ],
+  "title": "TableAsk",
+  "type": "object"
+}

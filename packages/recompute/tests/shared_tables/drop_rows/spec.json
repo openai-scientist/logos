@@ -1,0 +1,26 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "g3"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [
+      "g1"
+    ],
+    "drop_rows": [
+      {
+        "variable": "g3",
+        "value": 0,
+        "when_above": [
+          "g1"
+        ],
+        "source": "answer"
+      }
+    ],
+    "reference_level": "a"
+  },
+  "n_used": 50
+}

@@ -69,9 +69,7 @@ class ProjectItem(BaseModel):
     tags: list[str]
     status: ProjectStatus = Field(description="Research progress, or `archived` (read-only).")
     owner_user_id: str
-    my_role: ProjectRole | None = Field(
-        description="Your role in this project; null when you see it as Platform Admin only."
-    )
+    my_role: ProjectRole = Field(description="Your role in this project.")
     created_at: datetime
     updated_at: datetime
 

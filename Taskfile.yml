@@ -1,18 +1,25 @@
 version: '3'
 
-# Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
 vars:
-  # Test workers, the same default as scripts/lanes.py; each management worker holds up to 1GB.
-  N: '{{.N | default 2}}'
-  PROJECTS: management logos-oversight logos-hypothesis logos-experiment-design logos-dataset logos-contract logos-engine logos-eval
+  # Test workers, the same default as scripts/lanes.py; four management workers peak at about 2.5GB.
+  N: '{{.N | default 4}}'
+  # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
   DIR_logos-experiment-design: stages/experiment-design
   DIR_logos-dataset: stages/dataset
+  DIR_logos-writing: stages/writing
   DIR_logos-contract: packages/contract
   DIR_logos-engine: packages/engine
   DIR_logos-eval: eval
+  DIR_logos-tables: packages/tables
+  DIR_logos-runner: services/runner
+  DIR_logos-execution: stages/execution
+  DIR_logos-discovery: packages/discovery
+  DIR_logos-analysis: packages/analysis
+  DIR_logos-connectors: packages/connectors
+  DIR_logos-recompute: packages/recompute
 
 includes:
   platform:
@@ -21,6 +28,7 @@ includes:
 
 tasks:
   default:
+    desc: List the tasks
     cmds:
       - task --list
 
@@ -31,29 +39,22 @@ tasks:
       - cd services/management && uv run lint-imports
 
   ruff:
-    desc: Ruff on every project (each file uses its project's ruff config), and the code-text check
+    desc: Ruff on every project (each file uses its project's ruff config), the code-text check and the check of word lists in the writing code
     cmds:
       - uv run ruff check services stages packages eval scripts
       - python scripts/check_text.py
+      - python scripts/check_writing_words.py
 
   test:
-    desc: "Fast lane of one project (not slow, db or live): task test P=<project> (extra pytest args after --)"
+    desc: "Quick tests of one project (not slow, second_loop, db, live or bench): task test P=<project> (extra pytest args after --)"
     requires:
       vars: [P]
     dir: '{{index . (print "DIR_" .P)}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
-
-  test:all:
-    desc: "Every test of one project, slow and db ones too, never live (db tests skip without their server): task test:all P=<project>"
-    requires:
-      vars: [P]
-    dir: '{{index . (print "DIR_" .P)}}'
-    cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not live" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live and not bench" {{.CLI_ARGS}}
 
   # Test tiers of the whole workspace, picked from what changed by the import graph
-  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 2.
+  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 4.
   test:light:
     desc: "Tests that import what you changed, uncommitted work (seconds; every edit)"
     cmds:
@@ -87,7 +88,7 @@ tasks:
       - uv run python scripts/lanes.py doctor
 
   verify:fast:
-    desc: "lint-imports + ruff + tests of the project you changed: task verify:fast P=<project>"
+    desc: "Import rules, ruff and the quick tests of one project: task verify:fast P=<project>"
     requires:
       vars: [P]
     cmds:
@@ -102,21 +103,44 @@ tasks:
       - uv run lint-imports
       - uv run --package logos-contract pytest -q -n {{.N}} -p no:cacheprovider packages/contract/tests
       - cd services/management && uv run --package management pytest -q -p no:cacheprovider tests/unit/research/contracts
-      - |
-        failed=""
-        for d in stages/experiment-design stages/hypothesis stages/dataset services/oversight; do
-          p=logos-$(basename $d)
-          if [ -d "$d/tests/contract" ]; then
-            (cd "$d" && uv run --package "$p" pytest -q -n {{.N}} -p no:cacheprovider tests/contract) || failed="$failed $p"
-          else
-            echo "skip $p: $d/tests/contract does not exist"
-          fi
-        done
-        if [ -n "$failed" ]; then echo "FAILED contract tests:$failed"; exit 1; fi
+      - cd stages/experiment-design && uv run --package logos-experiment-design pytest -q -n {{.N}} -p no:cacheprovider tests/contract
+      - cd services/oversight && uv run --package logos-oversight pytest -q -n {{.N}} -p no:cacheprovider tests/contract
 
-  verify:full:
-    desc: Import rules, ruff and every test of every project (slow; run it in the background)
+  bench:recovery:
+    desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
-      - task: lint-imports
-      - task: ruff
-      - task: test:critical
+      - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
+
+  bench:suite:
+    desc: "Suite: the core eval measure. The tasks (generated worlds with a planted value, the Pima table, integrity tasks) run on two branches, the probe (no harness) and the Platform, and are graded by deterministic graders on the saved outcome; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: run --branch probe|platform --out DIR --models m1,m2 --trials N --tasks a,b; no quota: reference --out DIR --controls (reference solutions and graders' controls), rescore --out DIR, transcripts, erp; report in DIR/report.md and DIR/results.jsonl"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.suite {{.CLI_ARGS}}
+
+  bench:review:
+    desc: "Review bench: the hypothesis stage's own screening, with the real models, on SYNERGY's labelled systematic reviews (downloaded into .cache/bench/review); scores recall, precision, work saved and the agreement of repeated screenings; SPENDS MODEL QUOTA, run only when asked, in no test tier. Args after --: --reviews N, --pool K, --depth brief|systematic, --repeat R, --seed S, --keys A,B, --out DIR; report in DIR/report.md (default .cache/bench/review/report)"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.review_bench run {{.CLI_ARGS}}
+
+  bench:latency:
+    desc: "Time and memory of the dataset stage's table computations over a grid of sizes, no model; run it alone, with no test suite at the same time, at most 2 workers; report in .cache/bench/latency/latency.json; prints the groups over their target"
+    env:
+      # as in the production Compose file: the screening runs its checks in several threads
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.latency --out .cache/bench/latency {{.CLI_ARGS}}
+
+  restore:drill:
+    desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
+    cmds:
+      - bash deploy/backup/drill/drill.sh
+
+  sandbox:image:
+    desc: "Build the sandbox image that runs own-code analyses (the stack's up --build skips it): task sandbox:image"
+    cmds:
+      - docker build -f services/runner/sandbox/Dockerfile -t logos-sandbox:dev -t logos-sandbox:latest .
+
+  e2e:run:
+    desc: "Drive one real run through the Platform API to the end of execution and write a proof (spends model quota): task e2e:run -- --file data.csv --out runs/e2e"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.e2e {{.CLI_ARGS}}

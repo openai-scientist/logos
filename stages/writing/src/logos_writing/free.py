@@ -1,0 +1,2103 @@
+"""A section written free inside its plan (spec 15, section 5 item 6).
+
+The plan of the stage stays: what each section says (the statements of its paragraphs, their
+obligations, the studies they cite), and the researcher's review of it. What is the writer's:
+how the section is divided into paragraphs, how many sentences say a thing, which statements a
+sentence joins, and the words. The Writing Bank is used at every level, each in the pass it
+belongs to: the moves and the rules of the paper, the section and the paragraph to the draft;
+the rules of the sentence and the word to the reader's edit.
+
+While it writes, the writer is held to the stage's checks of the text (``edits.paper_faults``,
+on the whole paper as it stands), to what a plan otherwise keeps (``paper.free_shape_problems``,
+``paper.free_cite_problems``), to the truth of each sentence (marks, numbers, verdicts, sources,
+strength) and to the researcher's notes; a fault goes back to the writer, never to a fixer of
+one sentence. Then each sentence is judged by the verifier's two passes, and only a sentence
+refused at two looks counts as refused (one look refuses about a fifth of true sentences; two
+looks, measured, about one in twelve, while every planted false sentence is still caught).
+Refused sentences go back to the writer with why, twice at most: the second time to write the
+paragraph without what they add. A sentence still refused gives way to the researcher's
+approved words of the statements only it carried, or goes when it carried none; one that alone
+carries a statement with no approved words stays, reported, for the researcher to rule on. A
+sentence that passed and did not change is never judged again. Each paragraph is then edited for
+its reader; an edit is kept only where no sentence of it is refused and the checks find nothing
+the paragraph did not have.
+
+A paragraph written free is never rewritten alone by a later step: what a later step finds in
+it is given to ``revise_paragraph``, held to the same checks and judged the same way.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from logos_engine import RunContext
+from pydantic import BaseModel, Field
+
+from logos_writing import style, verify
+from logos_writing.bank.guidance import LEVEL_ORDER
+from logos_writing.edits import Faults
+from logos_writing.evidence import flag_readings
+from logos_writing.package.overlap import copied, overlaps
+from logos_writing.package.supplement import PRIOR_TITLE, SUMMARY_TITLE
+from logos_writing.paper import (
+    READ_AS_FOUND,
+    DraftParagraph,
+    Frame,
+    Paper,
+    ParagraphContract,
+    Sentence,
+    WrittenSection,
+    abstract_id_problems,
+    abstract_opening_problems,
+    abstract_verdict_problems,
+    citing_problems,
+    defined_before,
+    free_id,
+    free_paragraph,
+    printable,
+    reading_little,
+    recap_problems,
+    said_on_condition,
+    said_once_problems,
+    source_spans,
+    statement_id_problems,
+)
+from logos_writing.reader_edit import (
+    EditedParagraph,
+    edited_paragraph,
+    editor_task,
+    form_problems,
+    system_for,
+)
+from logos_writing.render import narrated
+from logos_writing.sources import short_authors
+from logos_writing.steps.common import (
+    NOTE_RULE,
+    ask,
+    brief,
+    case_of,
+    glossary,
+    ledger_lines,
+    side_by_side,
+    statements_brief,
+)
+from logos_writing.tokens import (
+    CITE,
+    TOKEN,
+    cite_keys,
+    mend_marks,
+    render,
+    render_value,
+    token_keys,
+)
+
+#: The checks of a sentence that let it stand.
+OK = ("entailed", "speculative")
+#: What a sentence that is not judged again holds: passed, or put in the researcher's words.
+SETTLED = (*OK, "template", "ruled")
+#: A citation typed by hand in brackets, author and year ("(Realinho et al., 2022)"): a study is
+#: cited by its mark, which prints this itself.
+TYPED_CITE = re.compile(r"\((?:[A-Z][^()\d]{1,60}?),?\s+(?:19|20)\d{2}[a-z]?(?:;[^()]*)?\)")
+#: The levels of a bank rule each pass follows, from the bank's own order of levels: the
+#: paragraph and above to the draft, below it to the reader's edit.
+EDIT_LEVELS = LEVEL_ORDER[: LEVEL_ORDER.index("paragraph")]
+DRAFT_LEVELS = LEVEL_ORDER[LEVEL_ORDER.index("paragraph") :]
+#: How many times what a writing still breaks goes back with the writing, to be mended.
+MEND_ROUNDS = 2
+#: A verifier batch, as the stage's own.
+BATCH = 12
+#: The faults of a writing told to the writer at once, at most.
+TOLD = 30
+#: How what is left open names a sentence refused at two looks that no words could replace.
+REFUSED = "refused at two looks, kept for the researcher to rule on"
+
+WRITER = """You write one section of a research article (its heading is in `section`), for a reader
+of the field who has read the sections before it and will read this one once.
+
+You are given the study (`study`), the sections before this one as the reader has them
+(`before`), the statements this section must say (`statements`), the values you may print
+(`ledger`), what each study you may cite states (`sources`), the paper's terms (`terms`), and the
+writing guide for this section: its moves in order, each with the steps it draws on and what
+each step is for (`moves`), and the guide's rules of the paper, the section and the paragraph
+(`rules`: follow each "rule", and each "suggestion" where it serves the reader).
+
+The paragraphs, their sentences and the words are yours. Write the section the way a careful
+author of the field would: each paragraph makes one point and says it early; each sentence follows
+from the one before; nothing is said twice; nothing is there only because a list asked for it.
+A paragraph's opening says its point from a statement the paragraph carries or from what
+`sources` state: an opening that only announces a topic, with nothing of what you were given
+behind it, is removed by the reader who checks, and the paragraph is left without its point.
+The moves give the order of the argument: each paragraph does one or more steps and names them
+in `steps`; a step the statements give nothing for is left out, and the order changes only where
+the argument needs it. A statement is what must be said, not how: say it in your own words, where
+it serves the argument, joined with others where they make one point. The sentences and the
+words are edited after you, so write for the argument first.
+
+How an author of this field writes it for this venue:
+- A result that was measured is stated plainly; a hedge belongs to an inference, and is said
+  once.
+- Where the study holds (which institution, which records, which splits) is said once in the
+  section, where the reader first needs it; later sentences rely on it and do not say it again.
+- The main point gets the room: a statement that only adds detail is said in a clause. Every
+  statement of `statements` is said: `left_out` stays empty.
+- What another section states in full (each hypothesis in Methods, each value in Results) is
+  said here in the words of the field, never as a list of labels.
+- What the study found is told once in the section: the hypotheses of one outcome are said
+  together in one sentence, and a statement that draws the conclusion from those outcomes is
+  carried by that sentence or adds only what it has not said.
+- A paragraph develops one point in several sentences; a sentence that would stand alone
+  belongs to the paragraph whose point it serves.
+- A share reads as a percentage in a sentence ("{{key|pct}}"), never as a fraction of one.
+- `key_terms` are written always as given, never as a variant; an abbreviation that is not in
+  `defined_before` is written out where the section first uses it.
+- `researcher_notes` are the researcher's own instructions for this section: each one holds in
+  every sentence, and a reader checks them one by one.
+
+What you may not change (checked by code and then by a reader who holds every sentence to the
+record):
+- Every statement of `statements` is said by some sentence, which lists its id in `statements`.
+- A number of this study is printed by its mark from `ledger` ("{{A1}}", "{{A1.ci}}"), never
+  typed. A mark prints its own value, and a count mark its noun too.
+- A hypothesis's verdict is printed by its mark ("{{H1.verdict}}"), in a sentence, in words a
+  reader of the section alone can follow.
+- A claim is no stronger than its statement: keep each hedge ("suggest", "may") and each scope
+  ("at this institution", "in these splits"), and add no cause the statement does not state.
+- A study is cited with "[@key]" only in a sentence that says what a statement resting on that
+  study says, or what the study's own sentences in `sources` state. Say of a study only what
+  those sentences state. `comparison_bounds`, when given, says for a study how far its result
+  can be set beside this study's: a comparison with that study says it, once. A study is said to
+  use this study's data set only where `comparison_bounds` or a statement says so.
+- A result is printed with its value once in the section, and only a value this section may
+  print (code tells you which); a result another section reports is named in words here, by
+  what it compares or checks. A study is cited by its mark only: type no "(Author, year)".
+- `after`, when given, is the section that follows this one: what it says is not said again
+  here. What `before` already says (the gap, the question, the design) is not said again either:
+  refer back to it in a few words and say only what this section adds.
+- `readings` are what the record reads into a measurement it made: what was measured is a
+  result, what it is read as was observed by nothing. A sentence says a reading as possible
+  ("so some … may …"), or says what the data cannot tell, never as found.
+- `supplementary_tables` are the tables the paper's supplement prints, each by its name and what
+  it holds: where the section says what one of them holds, it points the reader to it by its
+  name, as given ("(Supplementary Table S8)").
+- `arguments`, when given, are the locked argument of each claim the section carries (Toulmin):
+  its grounds, the warrant that says why they support it, the qualifier the claim is said with,
+  and the rebuttals that limit it. A paragraph that argues a claim says why it holds from its
+  warrant, keeps its qualifier, and weighs the rebuttals it meets in words, never arguing them
+  away; none of them is a new fact. A warrant is reasoning to make concrete, never a sentence to
+  copy: say it through this study (what the comparison held the same, such as the splits, inputs
+  and tuning; what the measure is to the decision), never in its general words.
+- `checks`, when given, are what the record holds beside the findings: each
+  check of a planned comparison (the same comparison made another way: over a coarser unit,
+  with its interval corrected or widened, on the runs as first made, without some cases, on
+  groups held out) and the spread of a result across groups. The Discussion weighs them as a
+  researcher does: which agree with the finding and what each rules out or leaves open, said by
+  what the check changed and what it found (above the smallest gain of interest, the same
+  verdict, a larger gain), never by its id and never only where it is reported; a spread across
+  groups is said with its extremes, and what may lie behind it only as possible. Each is weighed
+  by a sentence that lists it in `statements`; checks that bear on the finding the same way share
+  one sentence, and a sentence need not print every value.
+- No fact, result, reason or limit that is not in what you were given.
+"""
+
+ANSWER = """
+
+This time `written` is the section as you wrote it, and `not_following` names the sentences of it
+that a reader who holds every sentence to the record found, twice, do not follow from what you
+were given, each with why. Write the section again. A sentence named there says only what its
+statements and the sources' own sentences state, in words that follow from them, or is left out;
+a statement it carried is still said by some sentence of its paragraph. Where a sentence is left
+out or changed, its paragraph still makes its point early and each sentence follows from the one
+before. A paragraph none of whose sentences is named stays word for word as it is. Everything
+above still holds."""
+
+FINAL = """
+
+This time `written` is the section as you last wrote it, and `not_following` names the sentences
+the reader who checks still refuses, each with why. Write the paragraphs they are in without
+what those sentences add: say there only what the statements and the sources state in so many
+words; a statement such a sentence carried is still said there, plainly and no wider than its
+own `approved_text` (or its `text` where it has none) states it, each study cited by its mark.
+Each such paragraph still reads as one paragraph. Every other
+paragraph stays word for word as it is. Everything above still holds."""
+
+MEND = """
+
+`written` is the section as you last wrote it, and `refused` what code found in it. Give the
+section again with those faults mended and nothing else changed: the same paragraphs, steps and
+sentences, each sentence `refused` names said so that the fault is gone."""
+
+ABSTRACT = """You write the abstract of a finished research article, from its finished text
+(`body`), for a reader who may read nothing else.
+
+You are given what is not known (`gap`), what the study set out to do (`objective`), whom the
+results are of (`population`: who was studied and whom the analysis left out), the limits
+of which the abstract states the main one (`limits`), the values you may print (`ledger`), the
+word range (`abstract_words`), the paper's key terms (`key_terms`), and the writing guide for an
+abstract: its moves in order with their steps (`moves`) and its rules (`rules`: follow each
+"rule", and each "suggestion" where it serves the reader).
+
+One paragraph, one sentence an item, in the order of the moves: the problem the study serves
+and what is not known; what the study did, on what data and whom (the population as analysed,
+with whom it left out) and how; the main result in plain words
+with its value and interval; what remained unclear; the main limitation; what the result lets
+the reader do within its scope. It is no table of hypotheses: say what was found, in the words
+of the field.
+
+What you may not change (checked by code and then by a reader who holds every sentence to the
+record):
+- Nothing that is not in the body. A number of this study is printed by its mark from `ledger`,
+  never typed. Every hypothesis the study tested has its result here, whatever it is: said
+  as what was found, with the estimate and the interval of its comparison by their marks (a
+  difference whose interval includes zero is no clear difference, never no difference); the
+  word of its verdict ("{{H1.verdict}}") only where the sentence needs it. What the study
+  deferred is said as what remains untested, in a clause.
+- No study code (a hypothesis's label, a model's label, an analysis id): write out what each is.
+- No claim stronger than the body's: keep its hedges and its scope. No citation, no figure or
+  table name.
+- A share reads as a percentage in a sentence ("{{key|pct}}"), never as a fraction of one.
+- A verdict is said of what the study compared, in the words of the field; no sentence speaks of
+  a hypothesis the body does not state.
+"""
+
+ANSWER_ABSTRACT = """
+
+This time `written` is the abstract as you wrote it, and `not_following` names the sentences of
+it that a reader who holds every sentence to the record found do not follow from the body, each
+with why. Write the abstract again. A sentence named there says only what the body says, in
+words that follow from it, or is left out when the abstract still states every verdict; the
+others stay as they are unless a change next to them requires it. Everything above still
+holds."""
+
+STITCH = """
+
+This time `written` is the abstract as you last wrote it, and `not_following` names the sentences
+the reader who checks still refuses. Write the abstract again without what those sentences say,
+so that it reads whole from its first sentence: it opens on the problem, in the words of `gap`
+and `objective`, and no sentence points back to one that is gone. Everything above still
+holds."""
+
+NOTES_READER = """You check one section of a research article against the instructions its
+researcher gave for it (`notes`). Read each note, then the section (`sentences`). In
+`not_followed`, name each sentence that goes against a note: it says what the note forbids, or
+says as a fact what the note asks to be said as assumed or as the study's own choice. A sentence
+the notes do not bear on is not named. Leave the list empty when every note holds."""
+
+
+class Said(BaseModel):
+    text: str = Field(min_length=1, description="One sentence of the section")
+    statements: list[str] = Field(
+        default_factory=list, description="Ids of the statements this sentence says; [] for none"
+    )
+
+
+class Para(BaseModel):
+    steps: list[str] = Field(
+        min_length=1, description="Ids of the steps of `moves` this paragraph does"
+    )
+    sentences: list[Said] = Field(min_length=1)
+
+
+class LeftOut(BaseModel):
+    statement: str
+    why: str = Field(min_length=1)
+
+
+class FreeSection(BaseModel):
+    paragraphs: list[Para] = Field(min_length=1)
+    left_out: list[LeftOut] = Field(default_factory=list)
+
+
+class AbstractOut(BaseModel):
+    sentences: list[str] = Field(min_length=3, description="The abstract, one sentence an item")
+
+
+class NoteRead(BaseModel):
+    note: str = Field(description="The note, as given")
+    sentence: str = Field(description="The sentence that goes against it, as written")
+    why: str = Field(min_length=1)
+
+
+class NotesRead(BaseModel):
+    not_followed: list[NoteRead] = Field(default_factory=list)
+
+
+# ---------- the sentence as the reader has it ----------
+ADJACENT_CITES = re.compile(r"\[@([^\]]+)\](?:\s*\[@([^\]]+)\])+")
+
+
+def tidy(text: str) -> str:
+    """A sentence as it enters the paper: citation marks set side by side are one bracket, each
+    study in it once ("[@a] [@b] [@a]" is "[@a; @b]")."""
+
+    def one(m: re.Match[str]) -> str:
+        keys = [k.strip().lstrip("@") for part in CITE.findall(m[0]) for k in part.split(";")]
+        return "[" + "; ".join(f"@{k}" for k in dict.fromkeys(keys)) + "]"
+
+    text = ADJACENT_CITES.sub(one, " ".join(text.split()))
+    return CITE.sub(
+        lambda m: (
+            "["
+            + "; ".join(
+                f"@{k}" for k in dict.fromkeys(x.strip().lstrip("@") for x in m[1].split(";"))
+            )
+            + "]"
+        ),
+        text,
+    )
+
+
+def mend_answer(o: Any, frame: Frame) -> None:
+    """The writer's answer (an abstract, or a section written free or from its plan) with its
+    marks mended where code can (``tokens.mend_marks``), in place: the answer the check accepts
+    is the one kept, so the paper has the mended text."""
+    if isinstance(o, AbstractOut):
+        o.sentences = [mend_marks(t, frame.ledger, frame.labels) for t in o.sentences]
+        return
+    for p in o.paragraphs:
+        for s in p.sentences:
+            s.text = mend_marks(s.text, frame.ledger, frame.labels)
+
+
+def reads(text: str, frame: Frame) -> str:
+    """A sentence as the paper prints it: a study the sentence names by author and year is not
+    cited again in its bracket, as in the paper."""
+    by_key = {s.key: s for s in frame.sources}
+
+    def cite(keys: list[str]) -> str:
+        named = [
+            f"{short_authors(by_key[k])}, {by_key[k].year or 'n.d.'}" if k in by_key else k
+            for k in keys
+        ]
+        return "(" + "; ".join(named) + ")"
+
+    once, _ = narrated(text, by_key)
+    # A mark the ledger does not hold stays as written: the writer's checks report it, and a
+    # sentence not yet checked is read here too (v144: “{{A4.course_min}}” stopped the run).
+    labels = {k: k for k in frame.labels} | {
+        m[1]: m[0] for m in TOKEN.finditer(once) if m[1] not in frame.ledger
+    }
+    return render(once, frame.ledger, labels, cite)
+
+
+def tidied(paragraphs: list[DraftParagraph]) -> list[DraftParagraph]:
+    return [
+        p.model_copy(
+            update={"sentences": [s.model_copy(update={"text": tidy(s.text)}) for s in p.sentences]}
+        )
+        for p in paragraphs
+    ]
+
+
+# ---------- what a sentence and a section are held to ----------
+def allowed_of(statements: list[str], frame: Frame) -> str | None:
+    """The strongest claim a sentence that carries these statements may make; None when it
+    carries no finding, conclusion or implication."""
+    claims = [
+        frame.statements[x]
+        for x in statements
+        if x in frame.statements
+        and frame.statements[x].type in ("finding", "conclusion", "implication")
+    ]
+    if not claims:
+        return None
+    return min(
+        (frame.strength.get(c.statement_id, "none") for c in claims),
+        key=style.ORDER.__getitem__,
+    )
+
+
+def typed_cite(where: str, text: str) -> list[str]:
+    typed = TYPED_CITE.search(CITE.sub(" ", TOKEN.sub(" ", text)))
+    if not typed:
+        return []
+    return [
+        f"{where}: “{typed[0]}” is a citation typed by hand: a study is cited by its mark [@key] "
+        "only, which prints the authors and the year"
+    ]
+
+
+def sentence_truth(where: str, text: str, statements: list[str], frame: Frame) -> list[str]:
+    """What the stage holds any sentence to that is about what it says: its marks, its numbers
+    and how they read, its verdicts, its sources, the strength of its claim. Nothing of the
+    paragraph's shape, the sentence's role or the words chosen."""
+    unknown = [x for x in statements if x not in frame.statements]
+    found = [f"{where}: {unknown} are not statements of the paper"] if unknown else []
+    mine = [frame.statements[x] for x in statements if x in frame.statements]
+    # Whether a clause says a flag's reading as found is the reader's to judge (``free_read``).
+    found += [
+        p for p in frame.text_problems(where, text, statements=statements) if READ_AS_FOUND not in p
+    ]
+    found += [f"{where}: {p}" for p in statement_id_problems(text, frame.statements)]
+    allowed = allowed_of(statements, frame)
+    found += [
+        f"{where}: {x}"
+        for x in style.hard_problems(
+            text,
+            allowed=allowed or "none",
+            causes=frame.causes,
+            significant=frame.significant,
+            inconclusive=any(c.status == "inconclusive" for c in mine),
+            claim=allowed is not None,
+        )
+    ]
+    rests = {k for x in mine for k in x.sources}
+    beside = [k for k in cite_keys(text) if rests and k not in rests]
+    if beside:
+        found.append(
+            f"{where}: cites {beside} beside statements that rest on {sorted(rests)}: a study is "
+            "cited where a statement resting on it is said"
+        )
+    by_key = {x.key: x for x in frame.sources}
+    for key in cite_keys(text):
+        source = by_key.get(key)
+        family = source.authors[0].split(",")[0].strip() if source and source.authors else ""
+        # The authors named and then cited in the bracket right after print twice.
+        if family and re.search(
+            rf"\b{re.escape(family)}\b(?:\s+et\s+al\.|\s+and\s+\S+)?,?\s*\[@[^\]]*{re.escape(key)}",
+            text,
+        ):
+            found.append(
+                f"{where}: {family} is named and then cited in the bracket right after, which "
+                f"prints the name twice: write “{family} … (year)” with the year after the "
+                "name, or cite the study in the bracket only"
+            )
+    return found + typed_cite(where, text)
+
+
+def paragraph_truth(p: DraftParagraph, frame: Frame) -> list[str]:
+    """Each sentence of a paragraph held to its truth, a condition said once in the paragraph."""
+    return [
+        x
+        for n, s in enumerate(p.sentences, start=1)
+        for x in said_on_condition(
+            sentence_truth(f"{p.paragraph_id}.s{n}", s.text, s.statements, frame), p, n
+        )
+    ]
+
+
+def section_text_problems(
+    section_id: str,
+    sentences: list[tuple[str, str, list[str]]],
+    wanted: list[str],
+    obligations: list[str],
+    frame: Frame,
+) -> list[str]:
+    """The stage's own rules of what a section says, held against (where, text, statements): a
+    result is printed only where the paper reports or recalls it; a sentence that cites prints
+    none of this study's values. The frame: what breaks one is a fault of the section."""
+    allowed = section_printable(section_id, wanted, obligations, frame)
+    out: list[str] = []
+    for where, text, _ in sentences:
+        out += recap_problems(where, section_id, [k for k, _ in token_keys(text)], allowed, frame)
+        out += [f"{where}: {x}" for x in citing_problems(text, frame)]
+    return list(dict.fromkeys(out))
+
+
+def section_style_problems(
+    section_id: str, sentences: list[tuple[str, str, list[str]]], frame: Frame
+) -> list[str]:
+    """How a section says it, by the guide's rules of the paragraph: a result printed once, an
+    implication drawn and a gap said once, no sentence carrying only what the one before it
+    carried, a pointer back to what the sentence before names. The writer is told each while it
+    has tries; none is a fault of the section, so none brings in another writing or a rebuild
+    (v144: two of these rules asked for opposite things, and the free Discussion, the better
+    writing, was scored as breaking ten hard rules)."""
+    out = said_once_problems(
+        section_id, [(w, Sentence(text=t, statements=st)) for w, t, st in sentences], frame
+    )
+    out += implication_once_problems(sentences, frame)
+    out += restated_problems(sentences, set())
+    out += pointed_back_problems(sentences)
+    return list(dict.fromkeys(out))
+
+
+def section_printable(
+    section_id: str, wanted: list[str], obligations: list[str], frame: Frame
+) -> set[str] | None:
+    """The values a section may print: its statements' and, in the Discussion, those of the
+    record's checks it weighs (``checks_of``)."""
+    allowed = printable(section_id, wanted, obligations, frame, reading_little(frame))
+    if allowed is not None and section_id == "discussion":
+        allowed |= {
+            re.sub(r"\.(ci|lo|hi)$", "", k)
+            for x in checks_of(frame, wanted)
+            for k in frame.statements[x].keys
+        }
+    return allowed
+
+
+#: A sentence that opens by pointing back with a distal demonstrative and a noun ("That ceiling
+#: was …").
+POINTED_BACK = re.compile(r"^\s*(?:That|Those)\s+([a-z][a-z-]+)\b")
+
+
+def pointed_back_problems(sentences: list[tuple[str, str, list[str]]]) -> list[str]:
+    """“That X” at the start of a sentence points back to an X the sentence before names; with no
+    X there it points at nothing (v142 Results: “That ceiling was 0.514” after a sentence on the
+    base rate)."""
+    out = []
+    before = ""
+    for where, text, _ in sentences:
+        m = POINTED_BACK.match(style.plain(text))
+        if m:
+            noun = m[1].lower()
+            stem = noun[:-1] if noun.endswith("s") and len(noun) > 3 else noun
+            if not re.search(rf"\b{re.escape(stem)}", style.plain(before).lower()):
+                out.append(
+                    f"{where}: “{m[0].strip()}” points back to a {noun} the sentence before does "
+                    "not name: name what it is"
+                )
+        before = text
+    return out
+
+
+def said_again_problems(
+    section_id: str,
+    mine: list[tuple[str, str]],
+    others: list[tuple[str, str, bool]],
+    weighing: set[str] = frozenset(),
+) -> list[str]:
+    """A sentence that says again, nearly in its words, what another sentence of the section or of
+    a section already written said (``craft.near_repeats``: the paper's guide cuts what is said
+    twice and merges two sentences that share one idea). v142pf9: the Related work gave the
+    dataset, the earlier studies' gains and the gap again in the Introduction's words. A
+    sentence code wrote elsewhere is left out of the pairs: the Methods quote the plan's question
+    by design. The Conclusion sums the paper up, so only its own sentences are held against each
+    other. ``weighing``: this section's sentences that print a result to weigh it, as the
+    Discussion weighs a check by what it found; one may recall the Results' sentence that reported
+    it (v144: the course spread, printed by its values as the Discussion must, was refused as said
+    again). ``mine``: (where, text); ``others``: (where, text, written by code)."""
+    from logos_writing import craft
+
+    if section_id in verify.SUMMING_UP:
+        others = []
+    seq = [(w, t, False) for w, t, code in others if not code]
+    ids = {w for w, _ in mine}
+    out = []
+    for i in craft.near_repeats([*seq, *((w, t, False) for w, t in mine)]):
+        twin = re.search(r"what (\S+) said", i.why)
+        if i.sentence_id not in ids:
+            continue
+        if i.sentence_id in weighing and twin and twin[1].startswith("results-"):
+            continue
+        out.append(f"{i.sentence_id}: {i.why}")
+    return out
+
+
+def restated_problems(sentences: list[tuple[str, str, list[str]]], origins: set[str]) -> list[str]:
+    """A sentence that carries only statements an earlier sentence of its paragraph carried, and
+    prints no value and cites no study of its own, says that point again: two sentences that share
+    one idea are merged (v142pf9: the Discussion's last paragraph gave its implication three
+    times, the Introduction's fourth its scope twice). ``origins``: the sentences code wrote."""
+    out = []
+    seen: dict[str, set[str]] = {}
+    first: dict[str, str] = {}
+    for where, text, statements in sentences:
+        pid = where.rsplit(".s", 1)[0]
+        had = seen.setdefault(pid, set())
+        mine = set(statements)
+        if (
+            mine
+            and mine <= had
+            and where not in origins
+            and not list(token_keys(text))
+            and not cite_keys(text)
+        ):
+            out.append(
+                f"{where}: it carries only {sorted(mine)}, which {first[sorted(mine)[0]]} already "
+                "says in this paragraph, and adds no value or study: join it to that sentence, or "
+                "say what it adds with the statement that holds it"
+            )
+        for x in mine:
+            first.setdefault(x, where)
+        had |= mine
+    return out
+
+
+def implication_once_problems(
+    sentences: list[tuple[str, str, list[str]]], frame: Frame
+) -> list[str]:
+    """An implication is drawn once in a section, in the paragraph that ends on it: drawn again
+    in another paragraph it says the same point twice (v142, written again: the tutoring team's
+    use said in the Discussion's first paragraph and again in its last)."""
+    first: dict[str, str] = {}
+    out = []
+    for where, _, statements in sentences:
+        pid = where.rsplit(".s", 1)[0]
+        for x in statements:
+            kind = getattr(frame.statements.get(x), "type", "")
+            if kind not in ("implication", "gap"):
+                continue
+            at = first.setdefault(x, where)
+            if at == where:
+                continue
+            if kind == "gap":
+                # A gap said by a second sentence, in its paragraph or another, says the same
+                # point again (v142pf5 Related work: what the studies leave open, four times).
+                out.append(
+                    f"{where}: it says {x} again, said already at {at}; say a gap once in the "
+                    "section, in one sentence, and let this one say what it adds or leave it out"
+                )
+            elif at.rsplit(".s", 1)[0] != pid:
+                out.append(
+                    f"{where}: it draws {x} again, drawn already at {at}; draw an implication "
+                    "once in the section, where its paragraph ends on it, and let this one say "
+                    "what it adds or leave it out"
+                )
+    return out
+
+
+def as_paragraphs(section_id: str, out: FreeSection) -> list[DraftParagraph]:
+    """The writer's paragraphs under ids no plan's paragraph has."""
+    return [
+        DraftParagraph(
+            paragraph_id=free_id(section_id, n),
+            sentences=[Sentence(text=tidy(x.text), statements=x.statements) for x in p.sentences],
+        )
+        for n, p in enumerate(out.paragraphs, start=1)
+    ]
+
+
+def draft_problems(
+    out: FreeSection,
+    wanted: list[str],
+    steps: set[str],
+    frame: Frame,
+    section_id: str,
+    obligations: list[str],
+) -> list[str]:
+    """What a free writing of a section breaks of the truth of its sentences and of what the
+    section must say, as the writer is told it."""
+    problems: list[str] = []
+    said: set[str] = set()
+    paragraphs = as_paragraphs(section_id, out)
+    for p, (para, mine) in enumerate(zip(out.paragraphs, paragraphs, strict=True), start=1):
+        stray = [x for x in para.steps if x not in steps]
+        if stray and steps:
+            problems.append(f"paragraph {p}: {stray} are not steps of `moves`")
+        said |= {x for s in para.sentences for x in s.statements}
+        problems += paragraph_truth(mine, frame)
+    missing = [x for x in wanted if x not in said]
+    if missing:
+        problems.append(f"no sentence says {missing}: say each where it serves the argument")
+    if out.left_out:
+        problems.append(
+            "`left_out` stays empty here: every statement of `statements` is said by a sentence"
+        )
+    problems += section_text_problems(
+        section_id,
+        [
+            (f"{p.paragraph_id}.s{n}", s.text, s.statements)
+            for p in paragraphs
+            for n, s in enumerate(p.sentences, start=1)
+        ],
+        wanted,
+        obligations,
+        frame,
+    )
+    return list(dict.fromkeys(problems))
+
+
+# ---------- the bank's guidance, by the pass that uses it ----------
+def guide_of(ctx: RunContext, section_id: str, moves: list[str]) -> dict[str, Any]:
+    """The bank's guidance for one section, by the pass that uses it: the moves with their steps,
+    the rules a draft follows (paper, section, paragraph) and the rules an edit follows
+    (sentence, word), each rule once, with how it is used. A draft rule the run's settings put on
+    trial (``bank_trial_rules``) is given as a rule, in the sections the trial names too."""
+    from logos_writing.bank.guidance import paper_rules, section_guidance
+    from logos_writing.steps.bank_writing import _bank
+    from logos_writing.steps.reader import reader_rules
+
+    got = _bank(ctx)
+    if got is None:
+        return {"moves": [], "draft": [], "edit": [], "steps": {}, "tried": []}
+    bank, held = got
+    paper = paper_rules(bank, held.journal_id, held.blueprint)
+    guide = section_guidance(
+        bank, held.journal_id, held.blueprint, section_id, moves, {}, paper=[r["id"] for r in paper]
+    )
+    pool: dict[str, dict[str, Any]] = {}
+    for r in [
+        *paper,
+        *guide["section_rules"],
+        *(r for m in guide["moves"] for s in m["steps"] for r in s["rules"]),
+        *reader_rules(ctx),
+    ]:
+        pool.setdefault(r["id"], r)
+    trial: dict[str, list[str]] = dict(getattr(ctx.settings, "bank_trial_rules", {}) or {})
+    by_id = {r["id"]: r for r in bank.entries("rules")} if trial else {}
+    tried = []
+    for rid, also in trial.items():
+        if rid in pool:
+            pool[rid] = {**pool[rid], "use": "rule"}
+            tried.append(rid)
+        elif section_id in also and rid in by_id:
+            full = by_id[rid]
+            pool[rid] = {
+                "id": rid,
+                "level": full["level"],
+                "use": "rule",
+                "statement": full["statement"],
+                **({"example": full["example"]} if full.get("example") else {}),
+            }
+            tried.append(rid)
+
+    def of(levels: tuple[str, ...], example: bool) -> list[dict[str, Any]]:
+        keys = ("level", "use", "statement", *(("example",) if example else ()))
+        return [
+            {k: r[k] for k in keys if k in r}
+            for r in pool.values()
+            if r.get("level") in levels and r.get("use")
+        ]
+
+    return {
+        "moves": [
+            {
+                "move": m["move"],
+                "steps": [
+                    {"step": s["step"], "name": s["name"], "purpose": s["purpose"]}
+                    for s in m["steps"]
+                ],
+            }
+            for m in guide["moves"]
+        ],
+        "draft": of(DRAFT_LEVELS, False),
+        "edit": of(EDIT_LEVELS, True),
+        "steps": {s["step"]: s["name"] for m in guide["moves"] for s in m["steps"]},
+        "tried": tried,
+    }
+
+
+# ---------- the verifier, at two looks ----------
+class Judge:
+    """The verifier's two passes on the sentences it is given, a second look at each one
+    refused, and no look at all at a sentence it has already judged in the same words. It reads
+    them against the record (``record``: the sections code writes), as the paper's verifier
+    does."""
+
+    def __init__(self, ctx: RunContext, frame: Frame, record: list[WrittenSection]):
+        self.ctx, self.frame = ctx, frame
+        self.record = list(record)
+        case = brief(frame.evidence, case_of(ctx))["case"]
+        self.shared = verify.record(
+            Paper(title="", abstract="", keywords=[], sections=self.record), frame, case
+        )
+        self.seen: dict[str, dict[str, Any]] = {}
+        self.calls = 0
+        self.asked = 0
+
+    def _look(self, items: list, tag: str) -> dict[str, dict[str, Any]]:
+        chunks = [items[n : n + BATCH] for n in range(0, len(items), BATCH)]
+        role = self.ctx.settings.verify_model_role
+
+        def job(k: int, chunk: list):
+            def run():
+                try:
+                    return verify._ask_batch(
+                        self.ctx, ask, chunk, self.shared, f"{tag}-{k + 1}", role
+                    ), None
+                except Exception as exc:  # noqa: BLE001 - an unanswered sentence is refused
+                    return None, exc
+
+            return run
+
+        out: dict[str, dict[str, Any]] = {}
+        answers = side_by_side(self.ctx, [job(k, c) for k, c in enumerate(chunks)])
+        for chunk, (got, exc) in zip(chunks, answers, strict=True):
+            for i in chunk:
+                if got is None:
+                    out[i.sid] = {
+                        "check": "pending",
+                        "why": [f"the verifier could not run: {exc}"[:200]],
+                    }
+                    continue
+                follows, claims = got
+                try:
+                    verify.judge(i, follows.get(i.sid), claims.get(i.sid), self.shared, self.frame)
+                    out[i.sid] = {"check": i.check, "why": list(i.why)}
+                except Exception as exc:  # noqa: BLE001 - a broken check holds the sentence
+                    out[i.sid] = {
+                        "check": "pending",
+                        "why": [f"a check failed on it: {exc!r}"[:200]],
+                    }
+        return out
+
+    def _judge(self, items: list) -> dict[str, dict[str, Any]]:
+        new = list({i.text: i for i in items if i.text not in self.seen}.values())
+        if new:
+            self.ctx.checkpoint()
+            self.calls += 1
+            self.asked += len(new)
+            first = self._look(new, f"free-judge-{self.calls}-1")
+            again = [i for i in new if first[i.sid]["check"] not in OK]
+            second = self._look(again, f"free-judge-{self.calls}-2") if again else {}
+            for i in new:
+                one, two = first[i.sid], second.get(i.sid)
+                passed = one if one["check"] in OK else two if two and two["check"] in OK else None
+                self.seen[i.text] = {
+                    "check": passed["check"] if passed else "refused",
+                    "why": [] if passed else (two or one)["why"],
+                    "looks": 2 if two else 1,
+                    "first": one["check"],
+                }
+        return {i.sid: self.seen[i.text] for i in items}
+
+    def known(self, paragraphs: list[DraftParagraph]) -> None:
+        """Sentences that passed or stand in the researcher's words are not judged again."""
+        for p in paragraphs:
+            for s in p.sentences:
+                if s.check in SETTLED:
+                    self.seen.setdefault(
+                        s.text, {"check": s.check, "why": [], "looks": 0, "first": s.check}
+                    )
+
+    def section(self, section: WrittenSection) -> dict[str, dict[str, Any]]:
+        paper = Paper(title="", abstract="", keywords=[], sections=[*self.record, section])
+        return self._judge(
+            [i for i in verify._items(paper, self.frame) if i.section == section.section_id]
+        )
+
+    def abstract(self, text: str) -> dict[str, dict[str, Any]]:
+        paper = Paper(title="", abstract=text, keywords=[], sections=self.record)
+        self._judge([i for i in verify._items(paper, self.frame) if i.sid.startswith("abstract")])
+        return {t: self.seen[t] for t in style.split_sentences(text) if t in self.seen}
+
+    def checked(self, paragraphs: list[DraftParagraph]) -> list[DraftParagraph]:
+        """The paragraphs with each sentence's check as judged."""
+        return [
+            p.model_copy(
+                update={
+                    "sentences": [
+                        s.model_copy(
+                            update={"check": self.seen.get(s.text, {}).get("check", s.check)}
+                        )
+                        for s in p.sentences
+                    ]
+                }
+            )
+            for p in paragraphs
+        ]
+
+
+def refused_of(result: dict[str, dict]) -> dict[str, dict]:
+    return {sid: r for sid, r in result.items() if r["check"] not in OK}
+
+
+# ---------- the checks of the text, on the paper as it stands ----------
+class Guard:
+    """The stage's checks of the text (``faults``: ``edits.paper_faults`` of the run), asked what
+    a section or an abstract adds to the faults of the paper around it. What a section must say
+    is missing from an empty section too, so a fault that names the section is its own."""
+
+    def __init__(self, faults: Faults):
+        self.faults = faults
+
+    @staticmethod
+    def with_section(paper: Paper, section_id: str, paragraphs: list[DraftParagraph]) -> Paper:
+        return paper.model_copy(
+            update={
+                "sections": [
+                    s.model_copy(update={"paragraphs": paragraphs})
+                    if s.section_id == section_id
+                    else s
+                    for s in paper.sections
+                ]
+            }
+        )
+
+    def section(self, paper: Paper, section_id: str, paragraphs: list[DraftParagraph]) -> list[str]:
+        base = self.faults(self.with_section(paper, section_id, []))
+        now = self.faults(self.with_section(paper, section_id, paragraphs))
+        own = re.compile(rf"^(?:paragraph )?{re.escape(section_id)}[:\-]")
+        return sorted((now - base) | Counter({f: n for f, n in now.items() if own.match(f)}))
+
+    def abstract(self, paper: Paper, text: str) -> list[str]:
+        base = self.faults(paper.model_copy(update={"abstract": ""}))
+        now = self.faults(paper.model_copy(update={"abstract": text})) - base
+        return sorted(f for f in now if READ_AS_FOUND not in f)
+
+
+def checks_of(frame: Frame, wanted: list[str]) -> list[str]:
+    """The record's notes the Discussion weighs beside its findings, several in a sentence: each
+    check of a confirmatory analysis the section's findings rest on (the same comparison made
+    another way: ``A1-course``, ``A1-split``, an added analysis whose estimand is "A1 …") and
+    the spread of an exploratory analysis over groups of another unit than those analyses'
+    (by course). An outside review of v143: the Discussion repeated H1, H2 and H4 and weighed
+    none of the checks the record holds."""
+    return list(checked_of(frame, wanted))
+
+
+def checked_of(frame: Frame, wanted: list[str]) -> dict[str, str]:
+    """``checks_of`` with, for each note, the confirmatory analysis it checks ("" for a spread
+    over groups): the checks of one analysis are weighed together."""
+    from logos_writing.argument import rested_on
+
+    pkg = frame.evidence.pkg
+    spec = pkg.protocol.specification
+    rests: set[str] = set()
+    for x in wanted:
+        rested, _ = rested_on(frame.statements, [x])
+        rests |= {re.sub(r"\.(ci|lo|hi)$", "", k) for k in rested}
+    main = {a.analysis_id for a in spec.analyses if a.analysis_class == "confirmatory"} & rests
+    if not main:
+        return {}
+    units = {a.unit_of_analysis for a in spec.analyses if a.analysis_id in main}
+    by_id = {a.analysis_id: a for a in pkg.analyses()}
+    of_descriptive = {d.descriptive_id: d.analysis_id for d in pkg.results.descriptives}
+
+    def target(key: str) -> str | None:
+        base = key.split(".")[0]
+        if base in main:
+            return None
+        for m in main:
+            if base.startswith(f"{m}-"):
+                return m
+        a = by_id.get(base)
+        head = (a.estimand or "").split(" ", 1)[0] if a is not None else ""
+        if head in main:
+            return head
+        group = by_id.get(of_descriptive.get(base) or "")
+        if (
+            group is not None
+            and group.analysis_class == "exploratory"
+            and group.unit_of_analysis not in units
+        ):
+            return ""
+        return None
+
+    out: dict[str, str] = {}
+    for sid, st in frame.statements.items():
+        if sid in wanted or st.type != "note" or not st.keys:
+            continue
+        hit = next((t for k in st.keys if (t := target(k)) is not None), None)
+        if hit is not None:
+            out[sid] = hit
+    return out
+
+
+#: How many sentences the checks of one analysis may take: they are weighed together.
+CHECK_SENTENCES = 2
+
+
+def checks_together_problems(
+    paragraphs: list[DraftParagraph], checked: dict[str, str]
+) -> list[str]:
+    """The checks of one planned analysis said a sentence each read as a list (v142pf7
+    Discussion: six short sentences, one per check): they are weighed together, in one or two
+    sentences that say how far the finding held under them."""
+    by_target: dict[str, list[str]] = {}
+    for p in paragraphs:
+        for n, s in enumerate(p.sentences, start=1):
+            for t in dict.fromkeys(checked[x] for x in s.statements if checked.get(x)):
+                by_target.setdefault(t, []).append(f"{p.paragraph_id}.s{n}")
+    return [
+        f"{', '.join(where)} weigh the checks of {t} a sentence each: weigh them together in "
+        f"at most {CHECK_SENTENCES} sentences, saying how far the finding held under them"
+        for t, where in by_target.items()
+        if len(where) > CHECK_SENTENCES
+    ]
+
+
+def spread_said_problems(
+    paragraphs: list[DraftParagraph], checked: dict[str, str], frame: Frame
+) -> list[str]:
+    """A spread over groups is said by its extremes: a sentence that carries it and prints none
+    of its values only lists it (v142pf8 Discussion: the courses' recall, 0.000 to 0.666, folded
+    into a sentence on other checks)."""
+    out = []
+    for p in paragraphs:
+        for n, s in enumerate(p.sentences, start=1):
+            printed = {k for k, _ in token_keys(s.text)}
+            for x in s.statements:
+                if checked.get(x) == "" and not printed & set(frame.statements[x].keys):
+                    out.append(
+                        f"{p.paragraph_id}.s{n} carries {x} but prints none of its values: say "
+                        "the spread by its extremes, by their marks"
+                    )
+    return out
+
+
+def arguments_of(ctx: RunContext, wanted: list[str]) -> list[dict[str, Any]]:
+    """The locked argument of each claim among ``wanted``, from the frozen graph's cards: what
+    the reasoning built, for the writer to argue rather than rebuild (an outside review of
+    v142: the Discussion reported its claims and caveats, not why the claims hold)."""
+    from logos_writing.steps.common import FROZEN
+
+    if not ctx.exists("evaluate", FROZEN):
+        return []
+    cards = ctx.read_json("evaluate", FROZEN).get("cards") or []
+    return [
+        {
+            "claim": c["claim_id"],
+            "grounds": c.get("data") or [],
+            **({"warrant": c["warrant"]} if c.get("warrant") else {}),
+            "qualifier": c.get("main_qualifier") or c.get("qualifier") or "",
+            **({"rebuttals": c["rebuttals"]} if c.get("rebuttals") else {}),
+        }
+        for c in cards
+        if c.get("claim_id") in wanted
+    ]
+
+
+#: Words in a row a sentence may share with a warrant before it reads as the warrant copied.
+WARRANT_RUN = 5
+
+
+def warrant_copy_problems(
+    paragraphs: list[DraftParagraph], arguments: list[dict[str, Any]]
+) -> list[str]:
+    """A sentence that says a claim's warrant in the warrant's own general words (v143: “We
+    assume that an evaluated result addressing the decision's outcome and setting can inform …”,
+    the Toulmin card's words): the warrant is the reasoning, said through this study."""
+
+    def runs(text: str) -> set[tuple[str, ...]]:
+        words = re.findall(r"[a-z0-9]+", style.plain(text).lower())
+        return {tuple(words[i : i + WARRANT_RUN]) for i in range(len(words) - WARRANT_RUN + 1)}
+
+    warrants = [(a["claim"], runs(a["warrant"])) for a in arguments if a.get("warrant")]
+    out = []
+    for p in paragraphs:
+        for n, s in enumerate(p.sentences, start=1):
+            mine = runs(s.text)
+            for claim, theirs in warrants:
+                if mine & theirs:
+                    out.append(
+                        f"{p.paragraph_id}.s{n} says the warrant of {claim} in its general words "
+                        f"(“{' '.join(sorted(mine & theirs)[0])}”): say why the grounds support "
+                        "the claim through this study (what the comparison held the same, what "
+                        "the measure is to the decision), not the warrant's general rule"
+                    )
+                    break
+    return out
+
+
+def comparison_table_problems(
+    text: str, statements: list[str], frame: Frame, tables: list[dict[str, str]]
+) -> list[str]:
+    """A section that sets this study beside prior studies points the reader to the
+    supplementary table that does so (``tables``: the supplement's, as ``supplement_tables``
+    gives them), which the paper otherwise never names."""
+    compares = any(
+        frame.statements[x].type == "comparison" for x in statements if x in frame.statements
+    )
+    prior = [t for t in tables if t["holds"] in (SUMMARY_TITLE, PRIOR_TITLE)]
+    if not compares or not prior or any(t["name"] in text for t in prior):
+        return []
+    return [
+        f"the section sets this study beside prior studies: point the reader to {prior[0]['name']} "
+        f"({prior[0]['holds'].lower()}) where it does, as “({prior[0]['name']})”"
+    ]
+
+
+def rounds_task(given: dict[str, Any], kind: str, this_round: str, **asked: Any) -> dict[str, Any]:
+    """The task of a round after the first: what the first was given, unchanged and first, then
+    what this round adds and how to use it (``this_round``). The writer's system prompt stays the
+    one of the first call, so the provider reuses the whole repeated beginning."""
+    return {**given, **asked, "kind": kind, "this_round": this_round.strip()}
+
+
+def mended(ctx: RunContext, name: str, system: str, out: Any, left: list[str], check) -> tuple:
+    """What a writing still breaks after its tries goes back with the writing itself, to be
+    mended where it is named (at most ``MEND_ROUNDS`` times)."""
+    for n in range(1, MEND_ROUNDS + 1):
+        if not left:
+            break
+        again, again_left = ask(
+            ctx,
+            f"{name}-mend-{n}",
+            role="stage",
+            system=system + MEND,
+            task={"kind": "mend", "written": out.model_dump(mode="json"), "refused": left},
+            schema=type(out),
+            check=check,
+        )
+        if len(again_left) <= len(left):
+            out, left = again, again_left
+    return out, left
+
+
+def against_notes(
+    ctx: RunContext, name: str, notes: list[str], listing: dict[str, str], frame: Frame
+) -> dict[str, dict]:
+    """The sentences (by id) a reader finds go against the researcher's notes, as refusals."""
+    if not notes or not listing:
+        return {}
+    read, _ = ask(
+        ctx,
+        name,
+        role="review",
+        system=NOTES_READER,
+        task={
+            "kind": "notes_read",
+            "notes": notes,
+            "sentences": [reads(t, frame) for t in listing.values()],
+        },
+        schema=NotesRead,
+        check=lambda r, final: [],
+    )
+    by_text = {reads(t, frame): sid for sid, t in listing.items()}
+    return {
+        by_text[x.sentence]: {
+            "check": "refused",
+            "why": [f"against the researcher's note “{x.note}”: {x.why}"],
+        }
+        for x in read.not_followed
+        if x.sentence in by_text
+    }
+
+
+@dataclass
+class Written:
+    """A section written free: its paragraphs, what is left open, and what was done."""
+
+    section: WrittenSection
+    left: list[str]
+    report: dict[str, Any] = field(default_factory=dict)
+
+
+def asked_marks(finding: str, frame: Frame) -> list[str]:
+    """The marks of the values a finding gives by number ("state the gain with its estimate,
+    +0.115, 95% interval [0.097, 0.134]"): the revision may print them, as code renders them
+    (v144: the Introduction's preview kept no number, its mark refused as not in the facts)."""
+    out = []
+    for key, entry in frame.ledger.items():
+        if entry.kind not in ("estimate", "interval", "share", "number"):
+            continue
+        shown = render_value(entry, None).lstrip("+−-").strip("[]")
+        if len(shown) >= 4 and shown in finding:
+            out.append(f"{{{{{key}}}}}")
+    return out
+
+
+def allowed_by(problem: str, allow: frozenset[str]) -> bool:
+    """A refusal of an edit that what it answers asks for itself: a name or a mark it asks to be
+    added (… is not in the facts) or replaced (… is missing). A citation bracket made of keys the
+    paragraph cites (``@key`` in ``allow``) may lose keys or be split: a finding that a citation
+    is given to the wrong source is answered by citing it where it belongs (v144: 3 of the
+    researcher's 7 findings were refused for a bracket not kept whole), and the judge reads the
+    sentence it then supports."""
+    bracket = re.match(r"(\[@[^\]]*\]) (?:is missing|is not in the facts)", problem)
+    if bracket and (keys := cite_keys(bracket[1])) and all(f"@{k}" in allow for k in keys):
+        return True
+    return any(
+        problem.startswith(
+            (f"“{name}” is not in the facts", f"{name} is not in the facts", f"{name} is missing")
+        )
+        for name in allow
+    )
+
+
+def edited(
+    ctx: RunContext,
+    frame: Frame,
+    heading: str,
+    paragraphs: list[DraftParagraph],
+    rules: list[dict[str, Any]],
+    name: str,
+    allow: frozenset[str] = frozenset(),
+) -> tuple[list[DraftParagraph], list[str]]:
+    """Each paragraph said again for its reader under ``rules``; an edit is kept when the
+    paragraph carries what it carried and every sentence is still true to the record. A sentence
+    code wrote is fixed. ``allow``: names and marks the edit may write though the paragraph did
+    not hold them (what a finding it answers asks to be added). Returns the paragraphs and what
+    became of each."""
+    from logos_writing.steps.reader import _marks
+
+    terms = glossary(frame.evidence.pkg)["terms"]
+    section = "\n\n".join(" ".join(reads(s.text, frame) for s in p.sentences) for p in paragraphs)
+
+    def one(p: DraftParagraph) -> tuple[DraftParagraph, str]:
+        fixed = {n for n, x in enumerate(p.sentences, start=1) if x.origin == "code"}
+
+        def check(out: EditedParagraph, final: bool) -> list[str]:
+            problems = [x for x in form_problems(p, fixed, out) if not allowed_by(x, allow)]
+            return problems or paragraph_truth(edited_paragraph(p, out), frame)
+
+        out, left = ask(
+            ctx,
+            f"{name}-{p.paragraph_id}",
+            role="stage",
+            system=system_for(heading),
+            task=editor_task(heading, p, fixed, section, "", _marks(p, frame), rules, terms),
+            schema=EditedParagraph,
+            check=check,
+        )
+        if left:
+            return p, f"kept as written: {left[0][:200]}"
+        new = tidied([edited_paragraph(p, out)])[0]
+        same = [s.text for s in new.sentences] == [s.text for s in p.sentences]
+        return (p if same else new), "unchanged" if same else "edited"
+
+    done = side_by_side(ctx, [lambda p=p: one(p) for p in paragraphs])
+    return [p for p, _ in done], [why for _, why in done]
+
+
+# ---------- a section ----------
+def write_section(
+    ctx: RunContext,
+    frame: Frame,
+    section_id: str,
+    heading: str,
+    contracts: list[ParagraphContract],
+    paper: Paper,
+    judge: Judge,
+    guard: Guard,
+    notes: list[str] = (),
+) -> Written:
+    """The section written free from its plan's statements, held to the stage's checks while it
+    is written, judged at two looks, answered by its writer, and edited for its reader.
+    ``paper``: the paper as it stands, with this section at its place (its paragraphs are not
+    read); ``notes``: the researcher's and the editor's notes for it."""
+    notes = [n for n in notes if n]
+    wanted = list(
+        dict.fromkeys(x for c in contracts for x in c.statements if x in frame.statements)
+    )
+    wanted = with_same_data(frame, wanted)
+    obligations = list(dict.fromkeys(o for c in contracts for o in c.obligations))
+    moves = list(dict.fromkeys(m for c in contracts for m in c.moves))
+    guide = guide_of(ctx, section_id, moves)
+    terms = glossary(frame.evidence.pkg)["terms"]
+    cited = {k for x in wanted for k in frame.statements[x].sources} | {
+        k for c in contracts for k in c.cites
+    }
+    spans: dict[str, list[str]] = {}
+    for x in source_spans(frame.sources):
+        if x["source"] in cited:
+            spans.setdefault(x["source"], []).append(x["text"])
+    order = [s.section_id for s in paper.sections]
+    here = order.index(section_id)
+    bounds = {k: frame.bounds_of([k]) for k in sorted(cited)}
+    allowed = section_printable(section_id, wanted, obligations, frame)
+    weighs = checks_of(frame, wanted) if section_id == "discussion" else []
+    # What the sections already written say, as the paper prints it.
+    written_elsewhere = [
+        (f"{p.paragraph_id}.s{n}", reads(s.text, frame), frame.trusted(s))
+        for sec in paper.sections
+        if sec.section_id != section_id
+        for p in sec.paragraphs
+        for n, s in enumerate(p.sentences, start=1)
+    ]
+    after = (
+        [s for s in paper.sections[here + 1 : here + 2] if s.paragraphs]
+        if section_id == "discussion"
+        else []
+    )
+    # The supplement is printed at signoff, which reads what this module writes.
+    from .steps.signoff import supplement_tables
+
+    tables = supplement_tables(ctx, frame)
+    # What every section is given the same way comes first, and the section's own after it: the
+    # provider reuses a prompt's longest repeated beginning, so the sections and the rounds of one
+    # section share theirs (``rounds_task``).
+    given = {
+        "study": brief(frame.evidence, case_of(ctx)),
+        "ledger": ledger_lines(frame.evidence),
+        "readings": [
+            {"measured": seen, "read_as": read}
+            for seen, read in flag_readings(frame.evidence.pkg).values()
+        ],
+        "supplementary_tables": tables,
+        "key_terms": frame.key_terms,
+        "terms": terms,
+        "section": {"heading": heading},
+        "before": [
+            {"heading": s.heading, "text": "\n\n".join(reads(p.text, frame) for p in s.paragraphs)}
+            for s in paper.sections[:here]
+            if s.paragraphs
+        ],
+        "statements": statements_brief({x: frame.statements[x] for x in wanted}),
+        **(
+            {"checks": statements_brief({x: frame.statements[x] for x in weighs})} if weighs else {}
+        ),
+        "sources": [
+            {
+                "key": s.key,
+                "authors": short_authors(s),
+                "year": s.year,
+                "title": s.title,
+                "states": spans.get(s.key, []),
+            }
+            for s in frame.sources
+            if s.key in cited
+        ],
+        **(
+            {"comparison_bounds": {k: v for k, v in bounds.items() if v}}
+            if any(bounds.values())
+            else {}
+        ),
+        **({"arguments": argued} if (argued := arguments_of(ctx, wanted)) else {}),
+        "defined_before": sorted(defined_before(section_id, frame)),
+        "moves": guide["moves"],
+        "rules": guide["draft"],
+        **({"values_this_section_may_print": sorted(allowed)} if allowed is not None else {}),
+        **(
+            {
+                "after": [
+                    {
+                        "heading": x.heading,
+                        "text": "\n\n".join(reads(q.text, frame) for q in x.paragraphs),
+                    }
+                    for x in after
+                ]
+            }
+            if after
+            else {}
+        ),
+        **({"researcher_notes": notes} if notes else {}),
+    }
+    held: dict[str, Any] = {"written": None, "suggested": False}
+
+    def placed(paragraphs: list[DraftParagraph]) -> WrittenSection:
+        return WrittenSection(section_id=section_id, heading=heading, paragraphs=paragraphs)
+
+    def found_by_guard(paragraphs: list[DraftParagraph]) -> list[str]:
+        return guard.section(paper, section_id, paragraphs)
+
+    def problems(o: FreeSection, final: bool) -> list[str]:
+        """The frame's faults, and, while the writer has tries, the guide's suggestions: on the
+        last try only the frame's faults stay, so a suggestion never counts against the
+        writing. What code can mend in the marks is mended first, in the answer kept. The
+        suggestions go back once in the section: after that an answer is sent back only for the
+        frame's faults, so suggestions alone never spend more than one try."""
+        mend_answer(o, frame)
+        found = frame_problems(o)
+        if final or held["suggested"]:
+            return found
+        suggested = [x for x in style_problems(o) if x not in found]
+        held["suggested"] = bool(suggested)
+        return list(dict.fromkeys(found + suggested))
+
+    def frame_problems(o: FreeSection) -> list[str]:
+        found = draft_problems(o, wanted, set(guide["steps"]), frame, section_id, obligations)
+        paragraphs = as_paragraphs(section_id, o)
+        if held["written"] is not None and len(paragraphs) > len(held["written"]):
+            # An answer to refused sentences does not divide the section further.
+            found.append(
+                f"the section had {len(held['written'])} paragraphs and now has {len(paragraphs)}: "
+                "an answer does not divide a paragraph"
+            )
+        # A source's words copied (eight or more in a row): the desk sends the paper back for
+        # it (v144: twelve words of a source in the Introduction), so the writer is told now.
+        found += copied(
+            overlaps(
+                Paper(title="", abstract="", keywords=[], sections=[placed(paragraphs)]),
+                list(frame.sources) + list(frame.candidates),
+                frame.terms,
+            )
+        )
+        return list(dict.fromkeys(found + found_by_guard(paragraphs)[:TOLD]))
+
+    def style_problems(o: FreeSection) -> list[str]:
+        paragraphs = as_paragraphs(section_id, o)
+        found = section_style_problems(
+            section_id,
+            [
+                (f"{p.paragraph_id}.s{n}", s.text, s.statements)
+                for p in paragraphs
+                for n, s in enumerate(p.sentences, start=1)
+            ],
+            frame,
+        )
+        text = " ".join(x.text for p in paragraphs for x in p.sentences)
+        found += comparison_table_problems(text, wanted, frame, tables)
+        found += warrant_copy_problems(paragraphs, argued)
+        found += said_again_problems(
+            section_id,
+            [
+                (f"{p.paragraph_id}.s{n}", reads(s.text, frame))
+                for p in paragraphs
+                for n, s in enumerate(p.sentences, start=1)
+            ],
+            written_elsewhere,
+            {
+                f"{p.paragraph_id}.s{n}"
+                for p in paragraphs
+                for n, s in enumerate(p.sentences, start=1)
+                if any(k in frame.ledger for k, _ in token_keys(s.text))
+            },
+        )
+        said = {x for p in paragraphs for s in p.sentences for x in s.statements}
+        checked = checked_of(frame, wanted) if weighs else {}
+        found += checks_together_problems(paragraphs, checked)
+        found += spread_said_problems(paragraphs, checked, frame)
+        unweighed = [x for x in weighs if x not in said]
+        if unweighed:
+            # v142pf5: given as optional, the checks were left out but one.
+            found.append(
+                f"no sentence weighs {unweighed} of `checks`: weigh each, several in one "
+                "sentence where they bear on the finding the same way"
+            )
+        return list(dict.fromkeys(found))
+
+    system = WRITER + (NOTE_RULE if notes else "")
+    out, left = ask(
+        ctx,
+        f"free-{section_id}",
+        role="stage",
+        system=system,
+        task={**given, "kind": "free_section"},
+        schema=FreeSection,
+        check=problems,
+    )
+    out, left = mended(ctx, f"free-{section_id}", system, out, left, problems)
+
+    def all_refused(paragraphs: list[DraftParagraph]) -> tuple[dict, dict, int]:
+        result = judge.section(placed(paragraphs))
+        listing = {
+            f"{p.paragraph_id}.s{n}": s.text
+            for p in paragraphs
+            for n, s in enumerate(p.sentences, start=1)
+        }
+        noted = against_notes(ctx, f"free-{section_id}-notes", notes, listing, frame)
+        return {**refused_of(result), **noted}, result, len(noted)
+
+    paragraphs = as_paragraphs(section_id, out)
+    first_draft = [[reads(s.text, frame) for s in p.sentences] for p in paragraphs]
+    refused, result, noted = all_refused(paragraphs)
+    rounds = [
+        {
+            "round": "draft",
+            "sentences": len(result),
+            "refused at one look": sum(r["first"] not in OK for r in result.values()),
+            "refused at both": len(refused) - noted,
+            "against a note": noted,
+            "faults left": len(left),
+        }
+    ]
+    for name, more in (("answer", ANSWER), ("final", FINAL)):
+        if not refused:
+            break
+        by_sid = {
+            f"{p.paragraph_id}.s{n}": s
+            for p in paragraphs
+            for n, s in enumerate(p.sentences, start=1)
+        }
+        held["written"] = paragraphs
+        again, left_again = ask(
+            ctx,
+            f"free-{section_id}-{name}",
+            role="stage",
+            system=system,
+            task=rounds_task(
+                given,
+                name,
+                more,
+                written=out.model_dump(mode="json"),
+                not_following=[
+                    {
+                        "paragraph": sid.rsplit(".s", 1)[0],
+                        "sentence": by_sid[sid].text,
+                        "why": r["why"],
+                    }
+                    for sid, r in refused.items()
+                    if sid in by_sid
+                ],
+            ),
+            schema=FreeSection,
+            check=problems,
+        )
+        again, left_again = mended(
+            ctx, f"free-{section_id}-{name}", system, again, left_again, problems
+        )
+        if len(left_again) <= len(left):
+            out, left = again, left_again
+        paragraphs = as_paragraphs(section_id, out)
+        refused, result, noted = all_refused(paragraphs)
+        rounds.append(
+            {
+                "round": name,
+                "sentences": len(result),
+                "refused at both": len(refused) - noted,
+                "against a note": noted,
+                "faults left": len(left),
+            }
+        )
+    # A sentence still refused gives way to the approved words of the statements only it carried
+    # (true by the researcher's lock), or goes when it carried none; never where the checks then
+    # find a fault the section did not have. One that alone carries a statement with no approved
+    # words stays as written and is reported, for the researcher to rule on.
+    replaced, taken_out, kept_refused = [], [], []
+    if refused:
+        base = Counter(found_by_guard(paragraphs))
+        for sid, r in refused.items():
+            pid, n = sid.rsplit(".s", 1)
+            p = next((x for x in paragraphs if x.paragraph_id == pid), None)
+            s = p.sentences[int(n) - 1] if p is not None and int(n) <= len(p.sentences) else None
+            if s is None:
+                continue
+            others = {x for t in p.sentences if t is not s for x in t.statements}
+            only = [x for x in s.statements if x in frame.statements and x not in others]
+            entry = {"paragraph": pid, "sentence": reads(s.text, frame), "why": r["why"]}
+            if any(not frame.statements[x].approved_text for x in only):
+                kept_refused.append(entry)
+                continue
+            put = [
+                Sentence(
+                    text=frame.statements[x].approved_text,
+                    role=s.role,
+                    statements=[x],
+                    check="template",
+                )
+                for x in only
+            ]
+            new_sentences = [y for t in p.sentences for y in (put if t is s else [t])]
+            if not new_sentences:
+                kept_refused.append(entry)
+                continue
+            candidate = [
+                x.model_copy(update={"sentences": new_sentences}) if x.paragraph_id == pid else x
+                for x in paragraphs
+            ]
+            if Counter(found_by_guard(candidate)) - base:
+                kept_refused.append(entry)
+                continue
+            paragraphs = candidate
+            (replaced if put else taken_out).append(entry)
+            for t in put:
+                judge.seen[t.text] = {
+                    "check": "template",
+                    "why": [],
+                    "looks": 0,
+                    "first": "template",
+                }
+    checked = paragraphs
+    # The reader: each paragraph edited as the checks left it; an edit with a refused sentence,
+    # or one the checks find a fault in, is not kept.
+    new, became = edited(ctx, frame, heading, checked, guide["edit"], f"free-edit-{section_id}")
+    result = judge.section(placed(new))
+    final = list(new)
+    for n, (p, was) in enumerate(zip(new, checked, strict=True)):
+        if [x.text for x in p.sentences] == [x.text for x in was.sentences]:
+            continue
+        bad = [
+            r
+            for sid, r in result.items()
+            if sid.rsplit(".s", 1)[0] == p.paragraph_id and r["check"] not in OK
+        ]
+        if bad:
+            final[n] = was
+            became[n] = f"edit not kept, a sentence was refused: {str(bad[0]['why'])[:200]}"
+    base = Counter(found_by_guard(checked))
+    for n, (p, was) in enumerate(zip(list(final), checked, strict=True)):
+        if p is was:
+            continue
+        trial = [p if i == n else (final[i] if i < n else checked[i]) for i in range(len(checked))]
+        worse = Counter(found_by_guard(trial)) - base
+        if worse:
+            final[n] = was
+            became[n] = f"edit not kept, the checks found: {next(iter(worse))[:200]}"
+    final = judge.checked(final)
+    # What the writer's rounds still leave is mended where it is: each paragraph the checks
+    # name is said again on what they find, as a later step's finding is, and a version that
+    # adds a fault or a refused sentence is not taken. The free writing stays the paper's, and
+    # the planned one is written beside it only for a fault still there (v144: the Discussion
+    # built again three times, 19 minutes each, for faults its writer had been told of).
+    if left:
+        final, left = mended_in_place(
+            ctx, frame, paper, section_id, final, out, problems, judge, placed
+        )
+    left = [
+        *left,
+        *(f"{REFUSED}: “{x['sentence']}”: " + "; ".join(x["why"])[:300] for x in kept_refused),
+    ]
+    return Written(
+        section=placed(final),
+        left=list(dict.fromkeys(left)),
+        report={
+            "rounds": rounds,
+            "first_draft": first_draft,
+            "replaced_by_approved_words": replaced,
+            "taken_out": taken_out,
+            "kept_though_refused": kept_refused,
+            "edit": became,
+            "rules_on_trial": guide.get("tried", []),
+            "judged": {"sentences": judge.asked, "rounds": judge.calls},
+        },
+    )
+
+
+def mended_in_place(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    section_id: str,
+    paragraphs: list[DraftParagraph],
+    out: FreeSection,
+    problems: Callable[[FreeSection, bool], list[str]],
+    judge: Judge,
+    placed: Callable[[list[DraftParagraph]], WrittenSection],
+) -> tuple[list[DraftParagraph], list[str]]:
+    """The section's paragraphs with each one the checks name said again on what they find
+    (``revise_paragraph``), and what the checks still find. A fault names its paragraph by id,
+    as the checks write it; one naming none stays as it is."""
+    steps = {
+        p.paragraph_id: para.steps
+        for p, para in zip(as_paragraphs(section_id, out), out.paragraphs, strict=True)
+    }
+    first = next(iter(steps.values()))
+
+    def faults(ps: list[DraftParagraph]) -> list[str]:
+        return problems(
+            FreeSection(
+                paragraphs=[
+                    Para(
+                        steps=steps.get(p.paragraph_id) or first,
+                        sentences=[Said(text=x.text, statements=x.statements) for x in p.sentences],
+                    )
+                    for p in ps
+                ]
+            ),
+            True,
+        )
+
+    found = faults(paragraphs)
+    paragraphs = list(paragraphs)
+    for n, para in enumerate(list(paragraphs)):
+        mine = re.compile(rf"(?<![\w-]){re.escape(para.paragraph_id)}(?![0-9])")
+        named = [f for f in found if mine.search(f)]
+        if not named:
+            continue
+        here = paper.model_copy(
+            update={
+                "sections": [
+                    placed(paragraphs) if x.section_id == section_id else x for x in paper.sections
+                ]
+            }
+        )
+
+        def held(new: DraftParagraph, n: int = n, before: list[str] = found) -> str | None:
+            worse = [
+                f for f in faults([*paragraphs[:n], new, *paragraphs[n + 1 :]]) if f not in before
+            ]
+            return worse[0] if worse else None
+
+        paragraphs[n], _ = revise_paragraph(
+            ctx,
+            frame,
+            here,
+            para,
+            named,
+            f"free-{section_id}-fix-{para.paragraph_id}",
+            guard=held,
+            judge=judge,
+        )
+        found = faults(paragraphs)
+    return paragraphs, found
+
+
+def with_same_data(frame: Frame, wanted: list[str]) -> list[str]:
+    """``wanted`` with, after each comparison with a study on this study's own dataset, the
+    record's statement that their agreement is not independent evidence: code knows the shared
+    dataset from the synthesis plan, so the caveat never rests on the debate raising it (an
+    outside review of v144: said in v142's paper, lost in v144's)."""
+    from logos_writing.argument import Statement
+
+    same = set(verify.same_data_keys(frame))
+    by_key = {s.key: s for s in frame.sources}
+    out: list[str] = []
+    for x in wanted:
+        out.append(x)
+        st = frame.statements.get(x)
+        if st is None or st.type != "comparison":
+            continue
+        for key in st.sources:
+            if key not in same:
+                continue
+            sid = f"ACK-{key}.same-data"
+            if sid not in frame.statements:
+                who = short_authors(by_key[key]) if key in by_key else key
+                text = (
+                    f"{who} analysed the same dataset as this study; {verify.SAME_DATA[0].lower()}"
+                    f"{verify.SAME_DATA[1:]}"
+                )
+                frame.statements[sid] = Statement(
+                    statement_id=sid,
+                    type="acknowledgment",
+                    status="established",
+                    text=text,
+                    sources=[key],
+                    links_from=[x],
+                    approved_text=text,
+                    approved_by="record",
+                )
+            if sid not in out and sid not in wanted:
+                out.append(sid)
+    return out
+
+
+# ---------- a paragraph a later step finds a fault in ----------
+def revise_paragraph(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    para: DraftParagraph,
+    problems: list[str],
+    name: str,
+    guard: Callable[[DraftParagraph], str | None] | None = None,
+    judge: Judge | None = None,
+    rulings: dict[str, str] | None = None,
+) -> tuple[DraftParagraph, list[str]]:
+    """A paragraph written free, said again on what a later step found in it (``problems``: a
+    reader's finding, a reviewer's issue, a fault of the paper's checks), as its own editor:
+    the findings first, then the bank's rules of the sentence and the word. The revision is
+    kept when every sentence is true to the record, no sentence that changed is refused at two
+    looks (save one the researcher ruled on, in those words: ``rulings``) and ``guard`` finds
+    nothing it would not take. A revision that is not taken is written once more, told why
+    (v143: 7 of the researcher's 11 findings were dropped at the first refusal); what fails
+    again leaves the paragraph as it was, and why is returned."""
+    new, why = _revised_once(ctx, frame, paper, para, problems, name, guard, judge, rulings)
+    if not why:
+        return new, why
+    told = [
+        *problems,
+        f"Your last revision of this paragraph was not taken: {why[0]}. Revise it again so that "
+        "it answers the findings above and keeps that rule.",
+    ]
+    again, still = _revised_once(
+        ctx, frame, paper, para, told, f"{name}-again", guard, judge, rulings
+    )
+    return (again, still) if not still else (para, still)
+
+
+def _revised_once(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    para: DraftParagraph,
+    problems: list[str],
+    name: str,
+    guard: Callable[[DraftParagraph], str | None] | None,
+    judge: Judge | None,
+    rulings: dict[str, str] | None,
+) -> tuple[DraftParagraph, list[str]]:
+    """One revision of ``revise_paragraph``: the paragraph revised, or as it was and why not."""
+    from logos_writing.steps.common import record_sections
+
+    section_id = para.paragraph_id.rpartition("-")[0]
+    sec = paper.section(section_id)
+    heading = sec.heading if sec is not None else section_id
+    if judge is None:
+        record = record_sections(ctx, frame.evidence, frame.sources, frame.profile)
+        judge = Judge(ctx, frame, list(record.values()))
+    judge.known([para])
+    guide = guide_of(ctx, section_id, [])
+    finding = " ".join(problems)
+    rules = [
+        *({"level": "paragraph", "use": "rule", "statement": p} for p in problems),
+        *guide["edit"],
+    ]
+    allow = frozenset(
+        [
+            *re.findall(r"Supplementary Table (S\d+)", finding),
+            *re.findall(r"\{\{[^}]+\}\}", finding),
+            *re.findall(r"\b[A-Z][A-Za-z]*-[A-Z][A-Za-z]*\b|\b[A-Z]{2,}\b", finding),
+            *(f"@{k}" for x in para.sentences for k in cite_keys(x.text)),
+            *asked_marks(finding, frame),
+        ]
+    )
+    (new,), (became,) = edited(ctx, frame, heading, [para], rules, name, allow)
+    if [x.text for x in new.sentences] == [x.text for x in para.sentences]:
+        return para, [f"{para.paragraph_id}: not revised: {became}"]
+    others = [p for p in (sec.paragraphs if sec else []) if p.paragraph_id != para.paragraph_id]
+    trial = WrittenSection(
+        section_id=section_id,
+        heading=heading,
+        paragraphs=[
+            new if p.paragraph_id == para.paragraph_id else p
+            for p in (sec.paragraphs if sec else [new])
+        ],
+    )
+    judge.known(others)
+    result = judge.section(trial)
+    mine = {sid: r for sid, r in result.items() if sid.rsplit(".s", 1)[0] == para.paragraph_id}
+    by_sid = {f"{para.paragraph_id}.s{n}": s for n, s in enumerate(new.sentences, start=1)}
+    ruled = {
+        sid
+        for sid, r in mine.items()
+        if r["check"] not in OK and rulings and reads(by_sid[sid].text, frame) in rulings
+    }
+    bad = [r for sid, r in mine.items() if r["check"] not in OK and sid not in ruled]
+    if bad:
+        return para, [
+            f"{para.paragraph_id}: the revision was not kept, a sentence was refused: "
+            + "; ".join(bad[0]["why"])[:300]
+        ]
+    new = judge.checked([new])[0]
+    new = new.model_copy(
+        update={
+            "sentences": [
+                s.model_copy(update={"check": "ruled"})
+                if f"{para.paragraph_id}.s{n}" in ruled
+                else s
+                for n, s in enumerate(new.sentences, start=1)
+            ]
+        }
+    )
+    why = guard(new) if guard is not None else None
+    if why:
+        return para, [f"{para.paragraph_id}: the revision was not kept: {why}"]
+    return new, []
+
+
+# ---------- the abstract ----------
+def abstract_size_problems(text: str, frame: Frame) -> list[str]:
+    """An abstract says how many units the results are of: the record's count of what was
+    analysed, printed by its mark (an outside review of v144: its abstract dropped the 3,630
+    records and whom the analysis left out, which v142's had)."""
+    analysed = [k for k in frame.ledger if k.endswith(".analysed")]
+    if not analysed or any(k in analysed for k, _ in token_keys(text)):
+        return []
+    return [
+        f"abstract: it does not say how many were analysed: print {{{{{analysed[0]}}}}} with "
+        "whom the analysis left out (`population`)"
+    ]
+
+
+def abstract_problems(sentences: list[str], frame: Frame) -> list[str]:
+    """What the stage holds an abstract to that is about what it says: every sentence true to
+    the record, no study code, every verdict stated, an opening that stands alone, its length."""
+    text = " ".join(sentences)
+    message = frame.story.message if frame.story else None
+    problems = [
+        x
+        for n, t in enumerate(sentences, start=1)
+        for x in sentence_truth(f"sentence {n}", t, [message] if message else [], frame)
+    ]
+    problems += abstract_size_problems(text, frame)
+    problems += abstract_id_problems(text, frame)
+    problems += abstract_verdict_problems(text, frame)
+    problems += abstract_opening_problems(text, frame)
+    low, high = frame.profile.abstract_words
+    n = style.words(text)
+    if not low <= n <= high:
+        problems.append(f"abstract: {n} words; write {low}-{high}")
+    return problems
+
+
+def write_abstract(
+    ctx: RunContext,
+    frame: Frame,
+    paper: Paper,
+    judge: Judge,
+    guard: Guard,
+    limits: list[str],
+    notes: list[str] = (),
+) -> tuple[str, list[str], dict[str, Any]]:
+    """The abstract written from the finished body, by the bank's moves of an abstract: held to
+    the abstract's checks and to the paper's while it is written, judged at two looks, answered
+    by its writer, then edited for its reader. Returns the abstract, what is left open, and what
+    was done."""
+    from logos_writing.steps.bank_writing import abstract_moves_brief, front_brief
+    from logos_writing.steps.reader import _marks, reader_rules
+
+    notes = [n for n in notes if n]
+    condition = frame.story.condition if frame.story else None
+    gap = frame.statements.get(condition) if condition else None
+    front = front_brief(ctx) or {}
+    given = {
+        "body": [
+            {"heading": s.heading, "text": "\n\n".join(reads(p.text, frame) for p in s.paragraphs)}
+            for s in paper.sections
+        ],
+        "gap": (gap.approved_text or gap.text) if gap else "",
+        "objective": next(
+            (x.approved_text or x.text for x in frame.statements.values() if x.type == "objective"),
+            frame.evidence.pkg.protocol.specification.objective,
+        ),
+        "limits": {
+            x: frame.statements[x].approved_text or frame.statements[x].text for x in limits
+        },
+        # Who the results are of, as the record states it: the population and whom the analysis
+        # left out (v142's abstract said "3,630 records" without the students left out).
+        "population": "; ".join(
+            x.strip().rstrip(".")
+            for x in (
+                frame.evidence.pkg.protocol.specification.population,
+                frame.evidence.pkg.protocol.specification.exclusion_rule,
+            )
+            if x and x.strip()
+        ),
+        "abstract_words": list(frame.profile.abstract_words),
+        "key_terms": frame.key_terms,
+        "ledger": ledger_lines(frame.evidence),
+        "moves": abstract_moves_brief(ctx) or [],
+        "rules": [
+            {k: r[k] for k in ("level", "use", "statement") if k in r}
+            for r in front.get("abstract", [])
+        ],
+        **({"researcher_notes": notes} if notes else {}),
+    }
+
+    def split(o: AbstractOut) -> list[str]:
+        return style.split_sentences(" ".join(tidy(t) for t in o.sentences))
+
+    def problems(o: AbstractOut, final: bool) -> list[str]:
+        mend_answer(o, frame)
+        sentences = split(o)
+        return list(
+            dict.fromkeys(
+                abstract_problems(sentences, frame) + guard.abstract(paper, " ".join(sentences))
+            )
+        )
+
+    system = ABSTRACT + (NOTE_RULE if notes else "")
+    out, left = ask(
+        ctx,
+        "free-abstract",
+        role="stage",
+        system=system,
+        task={**given, "kind": "free_abstract"},
+        schema=AbstractOut,
+        check=problems,
+    )
+    out, left = mended(ctx, "free-abstract", system, out, left, problems)
+
+    def all_refused(sentences: list[str]) -> tuple[dict, dict]:
+        result = judge.abstract(" ".join(sentences))
+        listing = {t: t for t in sentences}
+        noted = against_notes(ctx, "free-abstract-notes", notes, listing, frame)
+        return {**{t: r for t, r in result.items() if r["check"] not in OK}, **noted}, result
+
+    first_draft = [reads(t, frame) for t in split(out)]
+    refused, result = all_refused(split(out))
+    rounds = [
+        {
+            "round": "draft",
+            "sentences": len(result),
+            "refused": len(refused),
+            "faults left": len(left),
+        }
+    ]
+    for name, more in (("answer", ANSWER_ABSTRACT), ("stitch", STITCH)):
+        if not refused:
+            break
+        again, left_again = ask(
+            ctx,
+            f"free-abstract-{name}",
+            role="stage",
+            system=system,
+            task=rounds_task(
+                given,
+                name,
+                more,
+                written=out.model_dump(mode="json"),
+                not_following=[{"sentence": t, "why": r["why"]} for t, r in refused.items()],
+            ),
+            schema=AbstractOut,
+            check=problems,
+        )
+        again, left_again = mended(
+            ctx, f"free-abstract-{name}", system, again, left_again, problems
+        )
+        if len(left_again) <= len(left):
+            out, left = again, left_again
+        refused, result = all_refused(split(out))
+        rounds.append(
+            {
+                "round": name,
+                "sentences": len(result),
+                "refused": len(refused),
+                "faults left": len(left),
+            }
+        )
+    sentences = split(out)
+    drafted = DraftParagraph(
+        paragraph_id="abstract-1", sentences=[Sentence(text=t) for t in sentences]
+    )
+    rules = [
+        {k: r[k] for k in ("level", "use", "statement", "example") if k in r}
+        for r in reader_rules(ctx)
+        if r.get("level") in EDIT_LEVELS
+    ]
+
+    def edit_check(e: EditedParagraph, final: bool) -> list[str]:
+        found = form_problems(drafted, set(), e)
+        if found:
+            return found
+        new = [x.text for x in edited_paragraph(drafted, e).sentences]
+        return list(
+            dict.fromkeys(abstract_problems(new, frame) + guard.abstract(paper, " ".join(new)))
+        )
+
+    e, kept = ask(
+        ctx,
+        "free-edit-abstract",
+        role="stage",
+        system=system_for("Abstract"),
+        task=editor_task(
+            "Abstract",
+            drafted,
+            set(),
+            " ".join(reads(x.text, frame) for x in drafted.sentences),
+            "",
+            _marks(drafted, frame),
+            rules,
+            glossary(frame.evidence.pkg)["terms"],
+        ),
+        schema=EditedParagraph,
+        check=edit_check,
+    )
+    became = "kept as written: " + kept[0][:200] if kept else "edited"
+    final = sentences
+    if not kept:
+        new = style.split_sentences(
+            " ".join(tidy(x.text) for x in edited_paragraph(drafted, e).sentences)
+        )
+        bad, _ = all_refused(new)
+        newly = {t: r for t, r in bad.items() if t not in refused}
+        if newly:
+            why = str(next(iter(newly.values()))["why"])[:200]
+            became = f"edit not kept, a sentence was refused: {why}"
+        else:
+            final = new
+    text = " ".join(final)
+    still = [t for t in final if judge.seen.get(t, {}).get("check") not in OK]
+    left = [
+        *left,
+        *(f"abstract: {REFUSED}: “{reads(t, frame)}”" for t in still),
+    ]
+    return (
+        text,
+        list(dict.fromkeys(left)),
+        {
+            "rounds": rounds,
+            "first_draft": first_draft,
+            "edit": became,
+            "kept_though_refused": [reads(t, frame) for t in still],
+        },
+    )
+
+
+def with_rulings(paper: Paper, rulings: dict[str, str], frame: Frame) -> Paper:
+    """The paper with each sentence of a section written free that the checker refused, and the
+    researcher ruled on in those very words (``rulings``: the printed sentence and why it
+    stands), recorded as ruled: it stands, and is listed as not passed."""
+    if not rulings:
+        return paper
+
+    def ruled(p: DraftParagraph) -> DraftParagraph:
+        if not free_paragraph(p.paragraph_id):
+            return p
+        return p.model_copy(
+            update={
+                "sentences": [
+                    s.model_copy(update={"check": "ruled"})
+                    if s.check not in OK and reads(s.text, frame) in rulings
+                    else s
+                    for s in p.sentences
+                ]
+            }
+        )
+
+    return paper.model_copy(
+        update={
+            "sections": [
+                s.model_copy(update={"paragraphs": [ruled(p) for p in s.paragraphs]})
+                for s in paper.sections
+            ]
+        }
+    )

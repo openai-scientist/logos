@@ -1,0 +1,121 @@
+{
+  "$id": "urn:research-contract:hypothesis.screen.flow",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "The PRISMA 2020 counts of the screening so far and how well the two screeners agree, sent\neach time screenings are stored. Every count comes from the stored records.",
+  "properties": {
+    "checked_by_researcher": {
+      "default": 0,
+      "title": "Checked By Researcher",
+      "type": "integer"
+    },
+    "disagreements": {
+      "default": 0,
+      "title": "Disagreements",
+      "type": "integer"
+    },
+    "dual_screened": {
+      "default": 0,
+      "title": "Dual Screened",
+      "type": "integer"
+    },
+    "duplicates_removed": {
+      "default": 0,
+      "title": "Duplicates Removed",
+      "type": "integer"
+    },
+    "excluded": {
+      "default": 0,
+      "title": "Excluded",
+      "type": "integer"
+    },
+    "excluded_by_reason": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "default": {},
+      "title": "Excluded By Reason",
+      "type": "object"
+    },
+    "excluded_by_researcher": {
+      "default": 0,
+      "title": "Excluded By Researcher",
+      "type": "integer"
+    },
+    "identified": {
+      "default": 0,
+      "title": "Identified",
+      "type": "integer"
+    },
+    "included": {
+      "default": 0,
+      "title": "Included",
+      "type": "integer"
+    },
+    "included_by_researcher": {
+      "default": 0,
+      "title": "Included By Researcher",
+      "type": "integer"
+    },
+    "kappa": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Kappa"
+    },
+    "kappa_target": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Kappa Target"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "not_screened": {
+      "default": 0,
+      "title": "Not Screened",
+      "type": "integer"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "screened": {
+      "default": 0,
+      "title": "Screened",
+      "type": "integer"
+    },
+    "screeners": {
+      "default": 1,
+      "title": "Screeners",
+      "type": "integer"
+    },
+    "title_only": {
+      "default": 0,
+      "title": "Title Only",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "key",
+    "scope"
+  ],
+  "title": "ScreenFlow",
+  "type": "object"
+}

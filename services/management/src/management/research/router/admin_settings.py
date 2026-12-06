@@ -3,12 +3,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ok
-from management.core.sessions import Principal, require_active_csrf, require_platform_admin
+from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
-from management.research.models import EngineSettingsRow
 from management.research.orchestrator import engine_capabilities
 from management.research.platform_settings import (
     PlatformSettings,
@@ -16,6 +16,7 @@ from management.research.platform_settings import (
     effective_engine_settings,
     engine_overrides,
     load_platform_settings,
+    save_engine_overrides,
     save_platform_settings,
     schema_defaults,
     validate_overrides,
@@ -52,7 +53,7 @@ async def get_engine_settings(
     engine_key: str,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     schema = await _schema(request, engine_key)
     return ok(await _engine_view(db, engine_key, schema))
@@ -64,15 +65,11 @@ async def put_engine_settings(
     body: EngineSettingsIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     schema = await _schema(request, engine_key)
     validate_overrides(schema, body.overrides)
-    row = await db.get(EngineSettingsRow, engine_key, with_for_update=True)
-    if row is None:
-        row = EngineSettingsRow(engine_key=engine_key)
-        db.add(row)
-    row.values, row.updated_by_user_id = body.overrides, principal.user.id
+    await save_engine_overrides(db, engine_key, body.overrides, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -91,12 +88,11 @@ async def reset_engine_settings(
     engine_key: str,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     schema = await _schema(request, engine_key)
-    row = await db.get(EngineSettingsRow, engine_key, with_for_update=True)
-    if row is not None:
-        await db.delete(row)
+    if await engine_overrides(db, engine_key):
+        await save_engine_overrides(db, engine_key, {}, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -111,9 +107,19 @@ async def reset_engine_settings(
 
 @router.get("/settings")
 async def get_platform_settings(
-    principal: Principal = Depends(require_platform_admin), db=Depends(get_db)
+    principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
 ):
     return ok((await load_platform_settings(db)).model_dump(mode="json"))
+
+
+@router.get("/settings/schema")
+async def get_platform_settings_schema(principal: Principal = Depends(require_platform_admin)):
+    return ok(
+        {
+            "schema": PlatformSettings.model_json_schema(),
+            "defaults": PlatformSettings().model_dump(mode="json"),
+        }
+    )
 
 
 @router.put("/settings", dependencies=[Depends(require_active_csrf)])
@@ -121,7 +127,7 @@ async def put_platform_settings(
     body: PlatformSettings,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     await save_platform_settings(db, body, principal.user.id)
     record_audit(

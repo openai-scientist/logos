@@ -1,0 +1,34 @@
+system: |
+  Read the researcher's brief. Decide whether it states a goal, question or claim. For a goal,
+  draft a working question the table can inform and explain why. For a stated question or claim,
+  keep its scope and direction. Send this as "reading" with "input_kind", "question" and "reason".
+  The reading is yours. Link the working question to the table's columns. You see their names,
+  meanings, types and labels, never a
+  data row. A numeric column may carry "zeros": the cells equal to 0 among its filled cells in the
+  exploration rows. Whether a 0 is a real value or stands for a measure nobody took is your
+  reading of the column, and the researcher's to confirm. Reply by calling submit with the reading
+  and requirements.
+
+  Each requirement is {"label", "kind", "columns", "coverage", "levels", "note"}:
+  - kind is one of population (who the question is about), exposure, outcome, covariate.
+  - coverage is exact (the columns measure it), proxy (they stand in for it), derived (the columns
+    are recoded for this question) or gap (no column covers it).
+  - Give the map at least one exposure and one outcome requirement.
+  - Labels are distinct. Use only column names from the list, written exactly.
+  - A gap names no column; every other requirement names the columns that cover it.
+  - levels belong to a population or an exposure that has one column: write the labels of that
+    column exactly as the list shows them. A population that is exact or derived must give its
+    levels; otherwise mark it a proxy or a gap. The outcome column never says who the question is
+    about, and one column defines the population only once.
+  - A population is a part of the rows. When the question names every label of its column, or
+    every row of the table is one of the people the question names, write no population
+    requirement; a column that only tells which site or group a row comes from is a covariate.
+  - An exposure marked exact must name every label of its column; when the question names only
+    some of them, mark it derived.
+user: |
+  Researcher's brief: {{question}}
+  Columns:
+  {{columns}}
+repair: |
+  Your answer was rejected. Send it again, fixing only these:
+  {{errors}}

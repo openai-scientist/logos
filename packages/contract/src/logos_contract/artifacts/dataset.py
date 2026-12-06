@@ -16,24 +16,33 @@ from typing import Literal
 from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel
+from logos_contract.disclosure import DEFAULT_MIN_CELL
+from logos_contract.handoff_dataset import WorkingOutcome
 
 DATASET_DATA_CARD = "dataset.data_card/v1"
-DATASET_BRIEF = "dataset.brief/v1"
+DATASET_BRIEF = "dataset.brief/v2"
+
+# what a local runner may reveal of a file: "strict" rounds counts and hides extremes
+Disclosure = Literal["standard", "strict"]
 
 __all__ = [
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
+    "NUMERIC_MEASURES",
     "AccessRecord",
     "AttributeSource",
+    "Chosen",
     "DataCard",
     "DataSource",
+    "Disclosure",
     "Decision",
     "DatasetBrief",
     "Measure",
-    "Objective",
     "Question",
+    "SensitiveMark",
     "Split",
     "Summary",
+    "SurveyDesign",
     "ValueLabel",
     "Variable",
 ]
@@ -41,8 +50,10 @@ __all__ = [
 #: Where an attribute comes from: the data file itself (for example SPSS metadata), a codebook the
 #: researcher supplied, a rule in code, a model, or the researcher at a gate.
 AttributeSource = Literal["file", "codebook", "code", "llm", "researcher"]
-#: SPSS measurement level.
-Measure = Literal["nominal", "ordinal", "scale"]
+#: SPSS measurement level, and ``count`` for a whole number of events.
+Measure = Literal["nominal", "ordinal", "scale", "count"]
+#: The measures a program reads as numbers: a count is a number, not a set of groups.
+NUMERIC_MEASURES: tuple[Measure, ...] = ("scale", "count")
 
 
 class _Open(ContractModel):
@@ -54,16 +65,28 @@ class ValueLabel(ContractModel):
 
     value: str  # as stored: "1", "Remote", "Less than 1 year"
     label: str | None = None
-    count: int | None = Field(default=None, ge=0)  # None when below the card's min_cell
+    # None when withheld: below the card's min_cell, or the count that would give a small one back
+    count: int | None = Field(default=None, ge=0)
     missing: bool = False  # a user-missing code (SPSS "Missing" column), e.g. "NA", "-99"
 
 
 class Summary(ContractModel):
     """Univariate statistics over all rows. Code computes them; a model never writes a number."""
 
-    n_valid: int = Field(ge=0)
-    n_missing: int = Field(ge=0)  # system-missing (empty) plus user-missing codes
+    # None on a published card when the count, or the count it is the complement of, is between
+    # 1 and the card's min_cell minus 1
+    n_valid: int | None = Field(ge=0)
+    n_missing: int | None = Field(ge=0)  # system-missing (empty) plus user-missing codes
     n_distinct: int | None = Field(default=None, ge=0)
+    # Cells equal to 0 in a numeric column, None for another column or when withheld as small
+    # (the count, or the rows left of ``n_zero_of``). Whether a 0 is a value or stands for a
+    # measure nobody took is a reading, not a count. On a published card it is counted over the
+    # exploration rows of the run's split, and ``n_zero_of`` is the filled cells of those rows.
+    n_zero: int | None = Field(default=None, ge=0)
+    n_zero_of: int | None = Field(default=None, ge=0)
+    # Where the statistics of a numeric column were read: "exploration rows" once the run's rows
+    # are split, otherwise they are None. The file's own statistics hold the confirmation rows.
+    statistics_scope: str | None = None
     mean: float | None = None
     sd: float | None = None
     min: float | None = None
@@ -122,6 +145,11 @@ class DataSource(ContractModel):
     codebook: str | None = None  # file name of the codebook that labelled variables
     license: str | None = None
     citation: str | None = None
+    # A dataset read through a connection: its kind, when it was read (UTC, ISO 8601) and what
+    # was read. The text of a query is never here.
+    connection_kind: str | None = None
+    fetched_at: str | None = None
+    selection: Literal["table", "query", "timeseries"] | None = None
 
 
 class AccessRecord(ContractModel):
@@ -134,13 +162,23 @@ class AccessRecord(ContractModel):
 
 
 class Split(ContractModel):
-    """Rows split once, before anyone looks at relations between variables."""
+    """Rows split once, before anyone looks at relations between variables. A split by unit draws
+    once per unit of ``unit_column``, so no unit has rows in two parts."""
 
-    method: Literal["random_rows"] = "random_rows"
+    method: Literal["random_rows", "by_unit"] = "random_rows"
+    unit_column: str | None = None  # the column of the units; set when the method is by_unit
+    # the rule that drew rows of a copy together: "identity" (exact duplicates only); a split that
+    # names none was drawn with "pattern" (a shared pattern of covariates) and is rebuilt that way
+    copy_rule: Literal["identity", "pattern"] | None = None
     seed: int
-    exploration_fraction: float = Field(gt=0, lt=1)
+    exploration_fraction: float = Field(ge=0, lt=1)  # 0 when the run keeps no exploration rows
     n_exploration: int = Field(ge=0)
     n_confirmation: int = Field(ge=0)
+    # the rows kept back from the search and from the confirmation; left out when none is
+    n_reserve: int = Field(0, ge=0, exclude_if=lambda value: not value)
+    # sha256 of the labels of the split the run uses; before the run decides one, of
+    # numpy.packbits(exploration_mask).tobytes()
+    mask_sha256: str | None = None
 
 
 class Decision(ContractModel):
@@ -154,6 +192,25 @@ class Decision(ContractModel):
     by: Literal["researcher", "agent"]
 
 
+class SurveyDesign(ContractModel):
+    """The sampling design of a survey, named by card variables. A cluster is a primary sampling
+    unit nested inside its stratum."""
+
+    weight: str | None = None
+    cluster: str | None = None
+    strata: str | None = None
+
+
+class SensitiveMark(ContractModel):
+    """A column that may hold a sensitive attribute of a person. Code marks it from the column's
+    name and values; ``confirmed`` is True once the researcher said yes. A column the researcher
+    said no to has no mark."""
+
+    column: str = Field(min_length=1)
+    kind: Literal["sex_gender", "ethnicity_race", "income", "health", "religion"]
+    confirmed: bool = False
+
+
 class DataCard(_Open):
     dataset_id: str = Field(default="D1", min_length=1)
     title: str = Field(min_length=1)
@@ -162,7 +219,9 @@ class DataCard(_Open):
     unit_source: AttributeSource | None = None
     n_rows: int = Field(ge=0)
     n_columns: int = Field(ge=1)
-    min_cell: int = Field(default=5, ge=1)  # categories with fewer rows show no count
+    min_cell: int = Field(
+        default=DEFAULT_MIN_CELL, ge=1
+    )  # categories with fewer rows show no count
     source: DataSource
     variables: list[Variable] = Field(min_length=1)
     access: list[AccessRecord] = Field(default_factory=list)
@@ -170,6 +229,9 @@ class DataCard(_Open):
     caveats: list[str] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)  # what the engine could not settle
     decisions: list[Decision] = Field(default_factory=list)  # questions asked during describe
+    design: SurveyDesign | None = None  # None: a simple random sample is assumed
+    disclosure: Disclosure | None = None  # None for a file the Platform holds
+    sensitive: list[SensitiveMark] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _names_are_unique(self) -> "DataCard":
@@ -178,6 +240,12 @@ class DataCard(_Open):
             raise ValueError("variable names must be unique")
         if self.n_columns != len(self.variables):
             raise ValueError("n_columns must equal the number of variables")
+        if self.design is not None:
+            named = [self.design.weight, self.design.cluster, self.design.strata]
+            if any(n is not None and n not in names for n in named):
+                raise ValueError("the survey design must name variables of the card")
+        if any(m.column not in names for m in self.sensitive):
+            raise ValueError("a sensitive mark must name a variable of the card")
         return self
 
     def variable(self, name: str) -> Variable | None:
@@ -200,8 +268,12 @@ class DataCard(_Open):
         if "constant" in v.flags:
             found.append(f"{name} is constant")
         if "high_missing" in v.flags:
-            total = v.summary.n_valid + v.summary.n_missing
-            found.append(f"{name} is missing in {v.summary.n_missing} of {total} rows")
+            valid, missing = v.summary.n_valid, v.summary.n_missing
+            found.append(
+                f"{name} is missing in {missing} of {valid + missing} rows"
+                if valid is not None and missing is not None
+                else f"{name} is missing in most of its rows"
+            )
         return found
 
 
@@ -210,49 +282,46 @@ class Question(_Open):
 
     id: str = Field(min_length=1)  # "Q1", "Q2", ...
     text: str = Field(min_length=1)
-    family: Literal["difference", "association", "prediction"]
-    outcome: list[str] = Field(min_length=1)  # variable names
-    predictors: list[str] = Field(min_length=1)
-    covariates: list[str] = Field(default_factory=list)
+    variables: list[str] = Field(min_length=1)  # names in the data card
     rationale: str | None = None
     n_complete: int | None = Field(default=None, ge=0)  # code: rows valid on every variable
     source: Literal["llm", "researcher"] = "llm"
 
-    @property
-    def variables(self) -> list[str]:
-        return list(dict.fromkeys([*self.outcome, *self.predictors, *self.covariates]))
 
+class Chosen(ContractModel):
+    """The question the researcher settled on."""
 
-class Objective(ContractModel):
+    question_id: str = Field(min_length=1)
     text: str = Field(min_length=12)
-    # researcher: typed by the researcher; proposed: a question the engine proposed;
-    # researcher_refined: the researcher's objective tied to one proposed question.
-    source: Literal["researcher", "proposed", "researcher_refined"]
-    question_id: str | None = None
-    # Concepts of the objective that no variable measures.
-    unmeasured: list[str] = Field(default_factory=list)
+    # proposed: a question the engine proposed; researcher_refined: the researcher's wording of one.
+    source: Literal["proposed", "researcher_refined"]
 
 
 class DatasetBrief(_Open):
-    """What the next stages start from: the objective, tied to variables of the data card."""
+    """What the next stages start from: the questions the data can answer, in card variables."""
 
     dataset_id: str = Field(default="D1", min_length=1)
     data_card_sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")  # body of the data card artifact
-    objective: Objective
     questions: list[Question] = Field(default_factory=list)
+    chosen: Chosen | None = None
     domains: list[str] = Field(default_factory=list)
+    #: The outcome an open case explored while its question was still open, if it named one.
+    working_outcome: WorkingOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _chosen_question_exists(self) -> "DatasetBrief":
         ids = [q.id for q in self.questions]
         if len(set(ids)) != len(ids):
             raise ValueError("question ids must be unique")
-        chosen = self.objective.question_id
-        if chosen is not None and chosen not in ids:
-            raise ValueError(f"objective names unknown question {chosen}")
+        if self.chosen is not None and self.chosen.question_id not in ids:
+            raise ValueError(f"chosen names unknown question {self.chosen.question_id}")
         return self
 
     @property
     def question(self) -> Question | None:
-        """The question the objective is tied to, if any."""
-        return next((q for q in self.questions if q.id == self.objective.question_id), None)
+        """The chosen question, if any."""
+        if self.chosen is None:
+            return None
+        return next((q for q in self.questions if q.id == self.chosen.question_id), None)

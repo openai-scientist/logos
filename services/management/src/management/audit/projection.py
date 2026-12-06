@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.models import AuditEvent
+from management.audit.secrets import find_secret, mask_secrets
 from management.identity.models import User
 
 # A details key is dropped when any of its ``_``/``-`` separated segments is one of these.
@@ -90,6 +91,8 @@ def _clean(value: object, depth: int) -> object:
     if isinstance(value, str):
         if _SECRET_VALUE.match(value):
             return MASK
+        if find_secret(value):
+            value = mask_secrets(value)
         return value[:MAX_STRING_LENGTH]
     return value
 
@@ -100,7 +103,7 @@ def sanitize_details(details: dict | None) -> dict:
 
 
 async def audit_items(db: AsyncSession, rows: Sequence[AuditEvent]) -> list[AuditItem]:
-    """Project rows with actor display names; ``details`` are returned unchanged."""
+    """Project rows with actor display names; ``details`` are sanitized: no secret leaves."""
     actor_ids = {row.actor_user_id for row in rows if row.actor_user_id}
     names: dict = {}
     if actor_ids:
@@ -118,7 +121,7 @@ async def audit_items(db: AsyncSession, rows: Sequence[AuditEvent]) -> list[Audi
             resource_id=row.resource_id,
             project_id=str(row.project_id) if row.project_id else None,
             request_id=row.request_id,
-            details=row.details,
+            details=sanitize_details(row.details),
             created_at=row.created_at,
         )
         for row in rows

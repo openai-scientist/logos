@@ -29,6 +29,13 @@ class Project(Base):
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    # The creator's tenant; the project and everything in it never leave it.
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     domain: Mapped[str | None] = mapped_column(String(160))
@@ -125,7 +132,8 @@ NOTICE_KINDS = (
     "'run_awaiting_review', 'run_finished', 'added_to_project', "
     "'run_commented', 'project_invited', 'invite_accepted', 'invite_declined', "
     "'member_role_changed', 'removed_from_project', 'integration_failed', "
-    "'budget_warning', 'budget_exceeded'"
+    "'budget_warning', 'budget_exceeded', 'approval_requested', 'release_shared', "
+    "'dataset_pending_approval', 'dataset_approved', 'dataset_rejected'"
 )
 
 
@@ -136,6 +144,8 @@ class Notification(Base):
     __table_args__ = (
         CheckConstraint(f"kind IN ({NOTICE_KINDS})", name="ck_notifications_kind"),
         Index("ix_notifications_recipient", "recipient_user_id", "read_at", "created_at"),
+        Index("ix_notifications_project", "project_id"),
+        Index("ix_notifications_run", "run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -156,6 +166,11 @@ class Notification(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Dataset notices name the dataset; a decision may carry the manager's note.
+    dataset_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="CASCADE")
+    )
+    note: Mapped[str | None] = mapped_column(Text)
 
 
 class NotificationEmail(Base):
@@ -202,7 +217,9 @@ class ProjectFile(Base):
 
     __tablename__ = "project_files"
     __table_args__ = (
-        CheckConstraint("kind IN ('pdf', 'csv', 'excel')", name="ck_project_files_kind"),
+        CheckConstraint(
+            "kind IN ('pdf', 'docx', 'csv', 'excel', 'text')", name="ck_project_files_kind"
+        ),
         Index("ix_project_files_project_created", "project_id", "created_at"),
     )
 
@@ -220,28 +237,6 @@ class ProjectFile(Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
-
-
-class ProjectSetting(Base):
-    """Project settings, one JSON object per settings section. No row means all defaults."""
-
-    __tablename__ = "project_settings"
-
-    project_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
-    )
-    # Raised on every save; a client sends the version it read to detect a concurrent edit.
-    version: Mapped[int] = mapped_column(nullable=False, default=0)
-    sections: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    updated_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
-    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
@@ -295,3 +290,17 @@ class NotificationPreference(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class LegalHold(Base):
+    """While one is not released, nothing of its project is deleted."""
+
+    __tablename__ = "legal_holds"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    # No foreign key: a released hold stays as evidence after its project is deleted.
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    placed_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    release_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))

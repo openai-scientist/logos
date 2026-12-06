@@ -1,0 +1,13 @@
+{
+  "analysis_id": "E1",
+  "confirmatory": true,
+  "deviations": [],
+  "flags": [],
+  "grade": "B",
+  "hypothesis_ids": [
+    "H1"
+  ],
+  "record_id": "e1/E1",
+  "role": "primary",
+  "verdict": "supported"
+}

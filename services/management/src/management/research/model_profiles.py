@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.infra.secret_box import SecretBox, SecretBoxError
-from management.research.models import IntegrationSecret, ModelProfile
+from management.research.models import CredentialVersion, IntegrationSecret, ModelProfile
 
 
 def require_secret_box(box):
@@ -21,16 +21,34 @@ def _open(box: SecretBox | None, ciphertext: str, code: str, message: str) -> di
         raise APIError(409, code, message) from None
 
 
-def _config(row, box) -> ModelConfig:
+async def credential(db, role: str) -> CredentialVersion | None:
+    """The newest key version of a model role, or None when no key was ever saved."""
+    return await db.scalar(
+        select(CredentialVersion)
+        .where(CredentialVersion.role == role)
+        .order_by(CredentialVersion.version.desc())
+        .limit(1)
+    )
+
+
+def _config(row, box, version: CredentialVersion | None) -> ModelConfig:
+    """Fails closed: a revoked key gives no run a key from anywhere else."""
+    if version is not None and version.state == "revoked":
+        raise APIError(
+            409,
+            "CREDENTIAL_UNAVAILABLE",
+            f"The API key for the {row.role} model was revoked. An admin needs to save a new one.",
+            reason="M09.CREDENTIAL_REVOKED",
+        )
     key = (
         _open(
             box,
-            row.api_key_encrypted,
+            version.ciphertext,
             "MODEL_KEY_UNREADABLE",
             f"The saved API key for the {row.role} model can't be read. "
             "An admin needs to enter it again.",
         )["api_key"]
-        if row.api_key_encrypted
+        if version is not None
         else None
     )
     return ModelConfig(
@@ -49,7 +67,12 @@ async def load_models(db, box) -> Models:
     profiles = await _profiles(db)
     if not {"stage", "review"} <= set(profiles):
         raise APIError(409, "MODELS_NOT_CONFIGURED", "Configure both stage and review models")
-    return Models(**{role: _config(profiles[role], box) for role in ("stage", "review")})
+    return Models(
+        **{
+            role: _config(profiles[role], box, await credential(db, role))
+            for role in ("stage", "review")
+        }
+    )
 
 
 async def load_integrations(db, box) -> dict[str, SecretStr]:
@@ -65,3 +88,11 @@ async def load_integrations(db, box) -> dict[str, SecretStr]:
         )
         for row in await db.scalars(select(IntegrationSecret))
     }
+
+
+async def role_config(db, box, role: str) -> ModelConfig:
+    """The role's model with its provider key now; 409 when it has no profile or the key is gone."""
+    row = (await _profiles(db)).get(role)
+    if row is None:
+        raise APIError(409, "MODELS_NOT_CONFIGURED", f"No {role} model is configured")
+    return _config(row, box, await credential(db, role))

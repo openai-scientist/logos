@@ -1,0 +1,25 @@
+{
+  "$id": "urn:research-contract:LocalDatasetRegistered",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "dataset_id": {
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "dataset_version_id": {
+      "title": "Dataset Version Id",
+      "type": "string"
+    },
+    "version_number": {
+      "title": "Version Number",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "dataset_id",
+    "dataset_version_id",
+    "version_number"
+  ],
+  "title": "LocalDatasetRegistered",
+  "type": "object"
+}

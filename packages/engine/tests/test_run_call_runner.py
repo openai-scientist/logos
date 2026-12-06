@@ -62,7 +62,7 @@ def _spec(run):
         steps=[Step("s0", "S0", Phase.drafting, run)],
         primary_artifact="out.md",
         output_schemas={"out.md": "rc.out/v1"},
-        activity_types=["rc.provider_unavailable", "rc.step_retry"],
+        activity_types=["rc.provider_unavailable"],
     )
 
 
@@ -89,45 +89,3 @@ async def test_a_step_rerun_after_a_provider_pause_replays_its_finished_calls(tm
     assert script.sent == ["same", "same", "other", "other"]
     logs = sorted(p.name for p in (tmp_path / "runs").rglob("agent-*.log.jsonl"))
     assert len(logs) == 3 and any("~1" in name for name in logs)
-
-
-async def test_an_in_step_retry_replays_after_rewinding_the_keys(tmp_path):
-    script = Script(["a", "b"])
-    tries = []
-
-    async def step(ctx):
-        for attempt in range(2):
-            ctx.rewind_keys()
-            first = await ask(ctx, "one")
-            if attempt == 0:
-                tries.append(first)
-                continue  # as if a later call failed: the step runs its code again
-            second = await ask(ctx, "two")
-            return StepResult(outputs={"out.md": first + second})
-        raise AssertionError
-
-    async with EngineHarness(_spec(step), tmp_path / "runs", client_factory=script.factory) as h:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-    assert script.sent == ["one", "two"] and tries == ["a"]
-
-
-async def test_a_rewind_to_a_mark_keeps_the_keys_of_earlier_calls(tmp_path):
-    script = Script(["a", "b"])
-    seen = []
-
-    async def step(ctx):
-        earlier = await ask(ctx, "same")  # an earlier stage of the step
-        mark = ctx.key_mark()
-        for attempt in range(2):
-            ctx.rewind_keys(mark)
-            seen.append(await ask(ctx, "same"))  # an identical call of the retried stage
-            if attempt == 0:
-                continue
-            return StepResult(outputs={"out.md": earlier + seen[-1]})
-        raise AssertionError
-
-    async with EngineHarness(_spec(step), tmp_path / "runs", client_factory=script.factory) as h:
-        run_id = await h.create("auto")
-        await h.wait_phase(run_id, "published")
-    assert script.sent == ["same", "same"] and seen == ["b", "b"]

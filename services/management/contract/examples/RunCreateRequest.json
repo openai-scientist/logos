@@ -1,11 +1,15 @@
 {
   "callback_url": "http://platform.test/api/v1/internal/engines/hypothesis/runs/s1",
-  "contract_version": "4.0.0",
+  "contract_version": "1.0.0",
   "inputs": {
     "artifacts": [],
+    "chosen_findings": [],
     "decisions": null,
+    "earlier_results": [],
+    "exploration_notes": [],
     "feedback": [],
     "history": [],
+    "open_requests": [],
     "params": {
       "case": {
         "charter": {
@@ -42,11 +46,15 @@
       }
     },
     "prior_engine_run_id": null,
-    "revision": false
+    "prior_unseals": [],
+    "revision": false,
+    "stage_models": []
   },
   "integrations": {},
   "interaction_mode": "light",
   "iteration": 1,
+  "language": "en",
+  "min_cell": 5,
   "models": {
     "review": {
       "api_key": "**********",
@@ -61,8 +69,10 @@
       "extra": {},
       "model": "draft-example",
       "provider": "openai_compatible"
-    }
+    },
+    "vision": null
   },
+  "permission_policy": null,
   "platform_run_id": "r1",
   "profile": {
     "domain": null,
@@ -71,6 +81,7 @@
   "review_policy": {
     "max_auto_revisions": 2
   },
+  "round": 1,
   "settings": {},
   "stage_key": "hypothesis",
   "stage_run_id": "s1",

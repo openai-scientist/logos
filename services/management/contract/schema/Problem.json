@@ -1,12 +1,25 @@
 {
-  "$id": "urn:research-contract:4.0.0:Problem",
+  "$id": "urn:research-contract:Problem",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "original_text": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Original Text"
+    },
     "source": {
       "default": "researcher",
       "enum": [
         "researcher",
-        "dataset_proposed"
+        "dataset_proposed",
+        "hypothesis_proposed"
       ],
       "title": "Source",
       "type": "string"

@@ -1,7 +1,8 @@
-"""Every run can reach experiment design: one disruption at one stage, the recovery the design
-gives, and the run ends with experiment_design ACCEPTED and `completed`.
+"""Every run can reach the end: one disruption at one stage, the recovery the design gives, and
+the run ends with execution ACCEPTED and `completed`.
 
-Light mode, the `dataset_first` pipeline (dataset, hypothesis, experiment_design) on fake engines.
+Light mode, the `dataset_first` pipeline (dataset, hypothesis, experiment_design, execution) on
+fake engines; the execution fake publishes evidence records with a suggested next step.
 Gate answers and stage accepts are normal flow. A recovery step by the researcher is counted in
 `Ctx.actions`; a transient case that needs one fails. A case that cannot get the stage going again
 is a dead end and fails on the assertion that the stage is running again.
@@ -15,7 +16,8 @@ from uuid import UUID
 
 import httpx
 import pytest
-from logos_contract import PLATFORM_DATASET
+from logos_contract import EVIDENCE_RECORDS, EXECUTION_RESULTS, PLATFORM_DATASET
+from logos_contract.artifacts import EvidenceRecords, NextStep
 from logos_contract.base import REVIEW_FINDINGS
 from sqlalchemy import select
 
@@ -23,21 +25,22 @@ from management.core.engine_settings import EngineSettings
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
 from management.research.healing import MAX_HEALS
-from management.research.models import ResearchRun, RunEvent, StageRun
+from management.research.models import EngineCommand, ResearchRun, RunEvent, StageRun
 from management.research.orchestrator import ENGINE_UNREACHABLE_LIMIT
 from management.research.pi.service import sweep
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import open_harness
-from tests.helpers.identity import login, mutation_headers
+from tests.helpers.identity import ORIGIN, login, mutation_headers
+from tests.helpers.monitoring import login_admin
 from tests.helpers.projects import PROJECTS, create_project
-from tests.helpers.research import make_scheduled_stages_due
+from tests.helpers.research import RUN_BUDGET, make_scheduled_stages_due
 
 PROFILE = "dataset.profile/v1"
-HYPOTHESES = "hypothesis.hypotheses/v1"
+HYPOTHESES = "hypothesis.hypotheses/v2"
 PLAN = "experiment_design.exp_plan/v1"
-KEYS = ("dataset", "hypothesis", "experiment_design")
+KEYS = ("dataset", "hypothesis", "experiment_design", "execution")
 ENGINES = {
     key: {"base_url": f"http://{key}.test", "service_key": "test-service-key"} for key in KEYS
 }
@@ -46,9 +49,37 @@ PIPELINES = {
         {"stage_key": "hypothesis", "engine": "hypothesis"},
         {"stage_key": "experiment_design", "engine": "experiment_design"},
     ],
-    "dataset_first": [{"stage_key": key, "engine": key} for key in KEYS],
+    "dataset_first": [
+        {"stage_key": "dataset", "engine": "dataset"},
+        {"stage_key": "hypothesis", "engine": "hypothesis"},
+        {
+            "stage_key": "experiment_design",
+            "engine": "experiment_design",
+            "loop_back_to": ["hypothesis"],
+        },
+        {
+            "stage_key": "execution",
+            "engine": "execution",
+            "loop_back_to": ["hypothesis", "experiment_design"],
+        },
+    ],
 }
 TRANSIENT = "PROVIDER_UNAVAILABLE"
+
+
+def records(suggestion="proceed", action="accept", target=None):
+    step = NextStep(
+        suggestion=suggestion,
+        action=action,
+        target_stage_key=target,
+        rule="the rule that fired",
+    )
+    return (
+        EVIDENCE_RECORDS,
+        EvidenceRecords(engine_run_id="fake", next_step=step)
+        .model_dump_json(by_alias=True)
+        .encode(),
+    )
 
 
 def _fakes(harness):
@@ -73,6 +104,13 @@ def _fakes(harness):
             input_schemas=[HYPOTHESES, PROFILE, REVIEW_FINDINGS, PLATFORM_DATASET],
             callback_transport=harness.transport,
         ),
+        "execution": FakeEngine(
+            engine_key="execution",
+            stage_keys=["execution"],
+            output_schema=EXECUTION_RESULTS,
+            input_schemas=[PLAN, REVIEW_FINDINGS],
+            callback_transport=harness.transport,
+        ),
     }
 
 
@@ -80,6 +118,7 @@ def _fakes(harness):
 async def ctx(tmp_path):
     async with open_harness(tmp_path, engines=ENGINES, pipelines=PIPELINES) as harness:
         fakes = _fakes(harness)
+        fakes["execution"].extra_artifacts = [records()]
         registry = EngineRegistry(
             {
                 key: EngineClient(
@@ -265,12 +304,63 @@ async def unreachable_arm(ctx, key):
 
 async def unreachable(ctx, key):
     row = await newest(ctx, key)
-    assert row.status == "PENDING" and row.engine_unreachable_since is not None
-    async with ctx.harness.factory() as db:
-        waiting = await db.get(StageRun, row.id)
-        waiting.engine_unreachable_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
-        await db.commit()
-    await sweep(ctx.harness.app.state)  # still unreachable: the stage fails and a rerun waits
+    assert row.status == "PENDING" and row.create_unconfirmed_since is not None
+
+    async def past_the_limit():
+        async with ctx.harness.factory() as db:
+            waiting = await db.get(StageRun, row.id)
+            waiting.create_unconfirmed_since = datetime.now(UTC) - ENGINE_UNREACHABLE_LIMIT * 2
+            await db.commit()
+        await sweep(ctx.harness.app.state)
+
+    async with ctx.harness.client() as admin_client:  # the operator sees the waiting create
+        admin = await login_admin(ctx.harness, admin_client)
+        commands = "/api/v1/admin/engine-commands"
+        answer = await admin_client.get(commands)
+        assert answer.status_code == 200, answer.text
+        waiting_create = [c for c in answer.json()["data"] if c["stage_run_id"] == str(row.id)]
+        assert [(c["kind"], c["stage_key"]) for c in waiting_create] == [("create", key)]
+        assert waiting_create[0]["create_unconfirmed_since"] is not None
+        command = f"{commands}/{waiting_create[0]['id']}"
+        headers = mutation_headers(admin["csrf_token"])
+
+        # Past the retry limit nothing is guessed: the stage waits for an operator, not failed.
+        await past_the_limit()
+        held = await newest(ctx, key)
+        assert (held.status, held.intervention_since is not None) == ("PENDING", True)
+        assert (await run_data(ctx))["recovery"]["state"] == "needs_intervention"
+
+        async def act(tail, **body):
+            return await admin_client.post(f"{command}/{tail}", json=body, headers=headers)
+
+        forged = await admin_client.post(f"{command}/retry", headers={"Origin": ORIGIN})
+        assert (forged.status_code, forged.json()["error"]["code"]) == (403, "CSRF_INVALID")
+        bare = await act("conclude", evidence="", reason="lost")
+        assert (bare.status_code, bare.json()["error"]["code"]) == (409, "INVALID_STATE")
+        assert (await newest(ctx, key)).status == "PENDING"
+        retried = await act("retry")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["data"]["intervention_since"] is None
+        await sweep(ctx.harness.app.state)
+        async with ctx.harness.factory() as db:  # every resend kept the one command id
+            creates = (
+                await db.scalars(
+                    select(EngineCommand.id).where(
+                        EngineCommand.stage_run_id == row.id, EngineCommand.kind == "create"
+                    )
+                )
+            ).all()
+        assert creates == [waiting_create[0]["id"]]
+
+        await past_the_limit()
+        concluded = await act(
+            "conclude",
+            evidence="The engine's run list has no run for this stage id.",
+            reason="engine restarted without its state",
+        )
+        assert concluded.status_code == 200, concluded.text
+        assert concluded.json()["data"]["outcome_code"] == "concluded_not_received"
+        assert concluded.json()["data"]["intervention_since"] is None
     failed = [r for r in await rows(ctx, key) if r.status == "FAILED"]
     status = (await run_data(ctx))["status"]
     assert failed and failed[0].failure["code"] == "ENGINE_UNREACHABLE", status
@@ -286,6 +376,8 @@ async def interrupted(ctx, key):
     await fake.interrupt(row.engine_run_id)
     await sweep(ctx.harness.app.state)
     assert fake.resumes, f"dead end: nothing resumed the interrupted {key} run"
+    # The model gateway refuses a paused run, so the status flips before the engine goes on.
+    assert (await run_data(ctx))["status"] == "running"
     await reopen(fake, row.engine_run_id)
     after = await assert_running_again(ctx, key)
     assert after.id == row.id
@@ -337,9 +429,9 @@ async def abandon(ctx, key):
 
 async def budget(ctx, key):
     row = await newest(ctx, key)
-    await ctx.fakes[key].report_usage(row.engine_run_id, tokens=4_000_000)
+    await ctx.fakes[key].report_usage(row.engine_run_id, tokens=RUN_BUDGET)
     assert (await run_data(ctx))["status"] == "budget_exceeded"
-    await act(ctx, "POST", "/budget", token_budget=8_000_000)
+    await act(ctx, "POST", "/budget", token_budget=2 * RUN_BUDGET)
     after = await assert_running_again(ctx, key)
     assert after.id == row.id
 
@@ -377,7 +469,7 @@ async def assert_the_end(ctx, *, actions, heals):
     data = await run_data(ctx)
     assert data["status"] == "completed", data["status"]
     assert data["recovery"]["state"] == "none"
-    assert (await newest(ctx, "experiment_design")).status == "ACCEPTED"
+    assert (await newest(ctx, "execution")).status == "ACCEPTED"
     leftover = [r.stage_key for r in await rows(ctx) if r.status in {"PENDING", "RUNNING"}]
     assert leftover == []
     async with ctx.harness.factory() as db:
@@ -408,7 +500,7 @@ DISRUPTIONS = [
 
 
 @pytest.mark.parametrize(("case", "key"), DISRUPTIONS)
-async def test_disruption_then_recovery_reaches_experiment_design(ctx, case, key):
+async def test_disruption_then_recovery_reaches_the_end(ctx, case, key):
     first = key == KEYS[0]
     if case.arm and first:
         await case.arm(ctx, key)
@@ -425,17 +517,34 @@ async def test_disruption_then_recovery_reaches_experiment_design(ctx, case, key
     await assert_the_end(ctx, actions=case.actions, heals=case.heals)
 
 
-@pytest.mark.parametrize("key", KEYS)
-async def test_redo_a_finished_stage_reaches_experiment_design_again(ctx, key):
+async def test_a_pivot_goes_round_again_and_then_reaches_the_end(ctx):
+    ctx.fakes["execution"].extra_artifacts = [records("pivot", "send_back", "hypothesis")]
     await start_run(ctx)
-    for each in KEYS:
+    for each in KEYS[:-1]:
         await finish(ctx, each)
-    assert (await run_data(ctx))["status"] == "completed"
+    row = await newest(ctx, "execution")
+    await ctx.fakes["execution"].open_review_gate(row.engine_run_id)
+    gate = (await run_data(ctx))["current_stage"]["open_gate"]["gate_id"]
+    approved = await ctx.client.post(
+        run_url(ctx, f"/stages/{row.id}/gates/{gate}"),
+        json={"action": "approve"},
+        headers=headers(ctx),
+    )
+    assert approved.status_code == 200, approved.text
 
-    done = await newest(ctx, key)
-    await act(ctx, "POST", f"/stages/{done.id}/send-back", target_stage_key=key, note="redo")
-    assert (await newest(ctx, key)).status == "RUNNING"
-    for later in KEYS[KEYS.index(key) :]:
+    ctx.fakes["execution"].extra_artifacts = [records()]
+    await act(
+        ctx,
+        "POST",
+        f"/stages/{row.id}/send-back",
+        target_stage_key="hypothesis",
+        note="the primary hypothesis is not supported",
+    )
+    assert (await newest(ctx, "hypothesis")).status == "RUNNING"
+    for later in KEYS[1:]:
         await finish(ctx, later)
 
     await assert_the_end(ctx, actions=1, heals=0)
+    async with ctx.harness.factory() as db:
+        assert (await db.get(ResearchRun, UUID(ctx.run["id"]))).round == 2
+    assert [r.round for r in ctx.fakes["execution"].requests] == [1, 2]

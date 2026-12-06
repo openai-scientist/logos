@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from management.connections.connectors.base import (
     Source,
@@ -19,7 +19,7 @@ class DatasetVersionItem(BaseModel):
     sha256: str = Field(description="SHA-256 of the stored file, as lowercase hex.")
     row_count: int = Field(description="Data rows, not counting the header row.")
     column_names: list[str]
-    source_type: Literal["upload", "connection"]
+    source_type: Literal["upload", "connection", "public"]
     source: dict[str, Any] | None = Field(
         description=(
             "For a version read from a data connection: `connection_id`, `connection_name`, "
@@ -27,11 +27,70 @@ class DatasetVersionItem(BaseModel):
             "the connection as it was then; it may have been renamed or deleted since. "
             "The `source` of a time series holds the whole form: the metric, the fields "
             "and tags, `start` and `end` in UTC, the bucket and the aggregate. "
-            "Null for an upload."
+            "For a public dataset: `source`, `record_id`, `doi`, `source_url`, `license`, "
+            "`citation`, `file_url` and `imported_at`. Null for an upload."
         )
     )
+    storage: Literal["platform", "local"] = Field(
+        description=(
+            "`local`: the file stays on a runner's machine and the Platform has no copy; "
+            "it cannot be downloaded or previewed (409 DATASET_IS_LOCAL)."
+        )
+    )
+    disclosure: Literal["standard", "strict"] = Field(
+        description=(
+            "How much of a local file's summary may leave the runner. "
+            "`standard` for a Platform file."
+        )
+    )
+    runner_id: str | None = Field(description="The runner that holds a local file; else null.")
     created_by_user_id: str
     created_at: datetime
+
+
+class DatasetVersionRun(BaseModel):
+    id: str
+    status: str
+    label: str | None = Field(
+        description="The run's research question, as the run states it; may be null."
+    )
+    role: Literal["analysis", "validation"] = Field(
+        description="`validation`: the run used the version as its validation file."
+    )
+    created_at: datetime
+
+
+class DatasetVersionUsage(BaseModel):
+    version_id: str
+    run_count: int = Field(
+        description="Runs that used this version as analysis or validation data."
+    )
+    runs: list[DatasetVersionRun] = Field(description="Newest first, at most 5.")
+
+
+class ApprovalPerson(BaseModel):
+    user_id: str
+    display_name: str
+
+
+class DatasetApproval(BaseModel):
+    status: Literal["pending", "approved", "rejected"] = Field(
+        description=(
+            "`pending`: a member who is not a Project Manager added it, or a new version, and "
+            "a Project Manager has not decided yet. Only `approved` data may start a run "
+            "(409 DATASET_NOT_APPROVED); the project can still read and download it."
+        )
+    )
+    decided_by: ApprovalPerson | None = Field(
+        description="The Project Manager who decided, or who uploaded it; null while pending."
+    )
+    decided_at: datetime | None
+    note: str | None = Field(description="The deciding manager's note, if they wrote one.")
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["approve", "reject"]
+    note: str | None = Field(default=None, max_length=1000)
 
 
 class DatasetItem(BaseModel):
@@ -42,6 +101,7 @@ class DatasetItem(BaseModel):
     created_by_user_id: str
     created_at: datetime
     updated_at: datetime
+    approval: DatasetApproval
     latest_version: DatasetVersionItem | None
 
 
@@ -77,9 +137,55 @@ class DatasetPreview(BaseModel):
         description="True when `data.pii` and `data.mask` are both on and the rows were masked."
     )
     masked_cells: int = Field(description="Cells replaced by `[REDACTED]`.")
+    masking_available: bool = Field(
+        default=False,
+        description="True when `data.pii` and `data.mask` are both on, whether or not this answer "
+        "applied them: `reveal=true` shows the original values to those who may read raw data.",
+    )
     detection_status: Literal["ready", "off"] = Field(
         description="`ready`: detection ran on these rows. `off`: no masking was asked for."
     )
+    classification_stored: bool = Field(
+        default=False,
+        description="True when a person's decisions on the dataset's columns were used for "
+        "the columns they cover.",
+    )
+
+
+BULK_DATASET_LIMIT = 50
+
+
+class BulkDatasetIds(BaseModel, extra="forbid"):
+    dataset_ids: list[UUID] = Field(
+        min_length=1,
+        max_length=BULK_DATASET_LIMIT,
+        description=f"The datasets to act on, at most {BULK_DATASET_LIMIT}. Repeats count once.",
+    )
+
+    @model_validator(mode="after")
+    def drop_repeats(self) -> "BulkDatasetIds":
+        self.dataset_ids = list(dict.fromkeys(self.dataset_ids))
+        return self
+
+
+class BulkDeletedItem(BaseModel):
+    id: str
+    name: str
+
+
+class BulkFailedItem(BaseModel):
+    id: str
+    name: str | None = Field(description="Null when the dataset was not found in this project.")
+    code: str = Field(
+        description="NOT_FOUND, DATASET_OWNER_ONLY or DATASET_IN_USE: the same codes as a "
+        "single delete."
+    )
+    message: str
+
+
+class BulkDeleteResult(BaseModel):
+    deleted: list[BulkDeletedItem]
+    failed: list[BulkFailedItem]
 
 
 class DatasetPatch(BaseModel):

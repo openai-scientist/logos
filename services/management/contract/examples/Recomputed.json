@@ -1,0 +1,21 @@
+{
+  "absent_codes": [
+    "-9"
+  ],
+  "name": "score",
+  "summary": {
+    "max": null,
+    "mean": null,
+    "median": null,
+    "min": null,
+    "n_distinct": null,
+    "n_missing": 0,
+    "n_valid": 120,
+    "n_zero": null,
+    "n_zero_of": null,
+    "p25": null,
+    "p75": null,
+    "sd": null,
+    "statistics_scope": null
+  }
+}

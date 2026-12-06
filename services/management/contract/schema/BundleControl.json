@@ -1,0 +1,39 @@
+{
+  "$id": "urn:research-contract:BundleControl",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The negative control: ``k`` runs of the bundle with the ``exposure`` columns permuted.",
+  "properties": {
+    "alpha": {
+      "default": 0.05,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Alpha",
+      "type": "number"
+    },
+    "exposure": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Exposure",
+      "type": "array"
+    },
+    "k": {
+      "maximum": 200,
+      "minimum": 1,
+      "title": "K",
+      "type": "integer"
+    },
+    "seed": {
+      "default": 0,
+      "title": "Seed",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "exposure",
+    "k"
+  ],
+  "title": "BundleControl",
+  "type": "object"
+}

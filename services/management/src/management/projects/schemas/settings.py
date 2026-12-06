@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from logos_contract.language import DEFAULT_LANGUAGE, Language
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.networks import validate_email
 from pydantic_core import PydanticCustomError
@@ -37,7 +38,8 @@ class _Section(BaseModel):
 class GeneralSettings(_Section):
     visibility: Literal["members", "organization"] = "members"
     timezone: str = Field(default="Asia/Ho_Chi_Minh", max_length=64)
-    language: Literal["en", "vi"] = "en"
+    #: The language the researcher reads; every engine of a run speaks it (``logos_contract``).
+    language: Language = DEFAULT_LANGUAGE
 
     @field_validator("timezone")
     @classmethod
@@ -65,17 +67,18 @@ class AccessSettings(_Section):
     ] = []
     join_link: bool = False
     join_approval: bool = True
-    reviewers_see_data: bool = True
+    reviewers_see_data: bool = False
 
 
 class RunsSettings(_Section):
     mode: Literal["light", "auto"] = "light"
-    token_budget: int = Field(4_000_000, strict=True, gt=0, le=20_000_000)
+    token_budget: int = Field(30_000_000, strict=True, gt=0, le=60_000_000)
     fields: Tags = []
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
     rounds: Count = "3"
-    stage_limit: Literal["30", "60", "120", "none"] = "60"
+    # the run budget is the ceiling of a run; a stage time limit is the researcher's own choice
+    stage_limit: Literal["30", "60", "120", "none"] = "none"
     retry: bool = True
     pause_on_failure: bool = True
 
@@ -117,6 +120,8 @@ class ReviewSettings(_Section):
     approvals: Literal["1", "2", "3"] = "1"
     approvers: Literal["reviewers", "reviewers-managers", "anyone"] = "reviewers"
     self_approval: bool = False
+    #: An approved independent review of the run is needed before its plan is locked.
+    before_lock: bool = False
     format: Literal["latex", "markdown", "docx"] = "latex"
     citation: Literal["apa", "ieee", "chicago", "harvard", "vancouver"] = "apa"
     language: Literal["en", "vi", "ja", "fr", "de"] = "en"
@@ -127,6 +132,9 @@ class ReviewSettings(_Section):
 class DataSettings(_Section):
     pinning: Literal["latest", "pinned"] = "latest"
     same_name: Literal["version", "copy"] = "version"
+    # `manager`: what a member who is not a Project Manager adds waits for a manager's approval
+    # before a run may use it. A project that never saved this setting uses `none`.
+    approval: Literal["none", "manager"] = "none"
     # Every file type the Platform reads, so a project that never saved this keeps accepting them.
     types: Annotated[list[FileType], Field(min_length=1), AfterValidator(_unique)] = [
         "CSV",
@@ -152,9 +160,9 @@ def _billing_email(value: str) -> str:
 
 
 class SpendingSettings(_Section):
-    capped: bool = False
+    capped: bool = True
     # Tokens all of the project's runs may use in one month (input and output).
-    token_limit: int = Field(40_000_000, strict=True, gt=0, le=1_000_000_000)
+    token_limit: int = Field(120_000_000, strict=True, gt=0, le=1_000_000_000)
     warn_at: Literal["50", "75", "80", "90"] = "80"
     at_limit: Literal["stop", "pause", "notify"] = "stop"
     billing_email: Annotated[str, Field(max_length=320), AfterValidator(_billing_email)] = ""

@@ -1,0 +1,27 @@
+{
+  "blind_outcomes": [],
+  "calls": [
+    {
+      "args": {
+        "groups": [
+          [
+            "score",
+            "group"
+          ]
+        ]
+      },
+      "op": "complete"
+    }
+  ],
+  "exposure": null,
+  "filename": "data.csv",
+  "max_unpacked_bytes": 1500000000,
+  "outcome": null,
+  "recipe": null,
+  "scramble_exposure": false,
+  "scramble_seed": 0,
+  "scramble_within": [],
+  "split": null,
+  "split_mask_sha256": null,
+  "unsealed": false
+}

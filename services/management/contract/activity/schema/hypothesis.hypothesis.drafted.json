@@ -11,6 +11,11 @@
           "title": "Caveats",
           "type": "array"
         },
+        "cell": {
+          "default": "",
+          "title": "Cell",
+          "type": "string"
+        },
         "conditions": {
           "anyOf": [
             {
@@ -320,7 +325,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:hypothesis.hypothesis.drafted",
+  "$id": "urn:research-contract:hypothesis.hypothesis.drafted",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {

@@ -1,0 +1,2255 @@
+{
+  "appraisals": [
+    {
+      "card_id": "card-p-fd0cefe3a18d",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A national employee survey with regression is cross-sectional, and the broad Romanian employee population is an indirect match with limited sampling details.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-f7a3558505bc",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A quantitative survey of 472 work-from-home workers analyzed with Smart-PLS is observational, and workers are an indirect match without occupational details.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-284bdc9d6743",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "The study design and sample details are absent, and pharmaceutical-company employees are an indirect worker-population match.",
+      "risk_of_bias": "high"
+    },
+    {
+      "card_id": "card-p-e92ff9774598",
+      "design": "cohort",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A longitudinal study of sampled nurses supports cohort classification, though nonrandomized design and limited methods raise concerns; nurses are indirect worker evidence.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-e3d3b1e43152",
+      "design": "cohort",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Longitudinal German panel data examining work-from-home uptake indicate cohort evidence, with residual confounding and unspecified sample details raising concerns; employees are an indirect match.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-616a5381f28c",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "The card gives no population or design details, so risk of bias is unclear and population match cannot be established.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-12f545fd86e4",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A self-administered cross-sectional survey of teleworkers is indirect comparable worker evidence, with confounding and self-report concerns.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-88f7dd02dd07",
+      "design": "cohort",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Three-time-point longitudinal data from 46 knowledge workers provide indirect worker evidence, but the small survey sample leaves concerns.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-7ae2df1eb091",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "An online employee survey reports an association but offers limited design detail and likely confounding.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-466af9aaf020",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Large-scale employee data are observational and methods are insufficiently specified, leaving residual confounding concerns.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-49f31913cced",
+      "design": "cohort",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Two-wave studies of software engineers directly match the review population, but exploratory and confirmatory observational designs leave concerns.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-1323d539da5c",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "Twitter text and machine-learning analyses do not establish a defined employed-worker sample or reliable individual-level job-satisfaction evidence.",
+      "risk_of_bias": "high"
+    },
+    {
+      "card_id": "card-p-c88f0177de90",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Tech professionals are relevant indirect technology-worker evidence, but sample size and detailed sampling or design methods are absent.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-2750bb9daa6a",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A survey of hybrid and remote employees is indirect worker evidence, with cross-sectional self-report and confounding concerns.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-fed9eb9463c5",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "Questionnaire data from employees provide indirect worker evidence, but the small sample and scant methods leave concerns.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-0ffb5fe6da41",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A descriptive questionnaire study of automotive employees is indirect worker evidence, with limited methods and likely confounding.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-b65cc569db00",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "A 51-person cross-sectional employee survey uses self-reports and the clinic workforce is not the review population.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-4c6e224be9db",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "The 180-person non-probability worker survey is indirect employed-worker evidence, with selection and cross-sectional limitations.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-2c498945912b",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "Employee reviews are analyzed without reported sample or design details, and the population is not identified as developers or comparable workers.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-d7c24029c6b7",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "The quantitative study reports 80 employed respondents but gives no specific design, and Generation Z employees are indirect worker evidence.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-083f9688e440",
+      "design": "other",
+      "label": "rapid appraisal",
+      "population_match": true,
+      "reason": "A real-world remote-worker dataset is analyzed without details of sampling or methods, making it indirect technology-worker evidence of uncertain bias.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-bb25a63e411f",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "A 50-person convenience-sampled questionnaire is cross-sectional and Company X employees are not identified as comparable technology workers.",
+      "risk_of_bias": "some_concerns"
+    },
+    {
+      "card_id": "card-p-f305b15b7d24",
+      "design": "cross_sectional",
+      "label": "rapid appraisal",
+      "population_match": false,
+      "reason": "A descriptive survey of vocational educators is cross-sectional and its education workforce does not match the review population.",
+      "risk_of_bias": "some_concerns"
+    }
+  ],
+  "bibtex": "@article{p-fd0cefe3a18d,\n  title = {Work Flexibility, Job Satisfaction, and Job Performance among Romanian Employees—Implications for Sustainable Human Resource Management},\n  year = {2020},\n  doi = {10.3390/su12156086}\n}\n\n@article{p-f7a3558505bc,\n  title = {Work from Home: Measuring Satisfaction between Work–Life Balance and Work Stress during the COVID-19 Pandemic in Indonesia},\n  year = {2021},\n  doi = {10.3390/economies9030096}\n}\n\n@article{p-284bdc9d6743,\n  title = {FACTORS AFFECTING EMPLOYEE JOB SATISFACTION OF PHARMACEUTICAL SECTOR},\n  year = {2012},\n  doi = {10.52283/nswrca.ajbmr.20110109a13}\n}\n\n@article{p-e92ff9774598,\n  title = {Work environment and job satisfaction among nurses in government tertiary hospitals in Nigeria},\n  year = {2020},\n  doi = {10.1108/ramj-01-2020-0002}\n}\n\n@article{p-e3d3b1e43152,\n  title = {Working from home, hours worked and wages: Heterogeneity by gender and parenthood},\n  year = {2022},\n  doi = {10.1016/j.labeco.2022.102169}\n}\n\n@article{p-616a5381f28c,\n  title = {Effects of Job Organizational Culture, Benefits, Salary on Job Satisfaction Ultimately Affecting Employee Retention},\n  year = {2017},\n  doi = {10.4172/2315-7844.1000229}\n}\n\n@article{p-12f545fd86e4,\n  title = {Job Satisfaction in Remote Work: The Role of Positive Spillover from Work to Family and Work–Life Balance},\n  year = {2023},\n  doi = {10.3390/bs13110916}\n}\n\n@article{p-88f7dd02dd07,\n  title = {Slowing work down by teleworking periodically in rural settings?},\n  year = {2015},\n  doi = {10.1108/pr-07-2013-0116}\n}\n\n@article{p-7ae2df1eb091,\n  title = {The Relationship Between Remote Work and Job Satisfaction},\n  year = {2019},\n  doi = {10.31979/etd.2x82-58pg}\n}\n\n@article{p-466af9aaf020,\n  title = {How Do Different Remote Work Arrangements Impact Employee Job Satisfaction and Retention?},\n  year = {2026},\n  doi = {10.1287/mnsc.2024.07017}\n}\n\n@article{p-49f31913cced,\n  title = {Satisfaction and performance of software developers during enforced work from home in the COVID-19 pandemic},\n  year = {2023},\n  doi = {10.1007/s10664-023-10293-z}\n}\n\n@article{p-1323d539da5c,\n  title = {Analysis of the Effect of Compensation on Twitter Based on Job Satisfaction on Sustainable Development of Employees Using Data Mining Methods},\n  year = {2020}\n}\n\n@article{p-c88f0177de90,\n  title = {Impact of Hybrid Work Model on Job Satisfaction of Techies during the COVID-19 Pandemic},\n  year = {2024},\n  doi = {10.62754/joe.v3i4.3502}\n}\n\n@article{p-2750bb9daa6a,\n  title = {The influence of Telework on job satisfaction through autonomy and purpose},\n  year = {2026},\n  doi = {10.1007/s11365-026-01209-6}\n}\n\n@article{p-fed9eb9463c5,\n  title = {The Effect of Compensation and Organizational Commitment on Work Satisfaction in Transportation Company},\n  year = {2023},\n  doi = {10.35870/jemsi.v9i2.1044}\n}\n\n@article{p-0ffb5fe6da41,\n  title = {A STUDY ON SALARY VS JOB SATISFACTION},\n  year = {2026},\n  doi = {10.5281/zenodo.21804215}\n}\n\n@article{p-b65cc569db00,\n  title = {Job Satisfaction Links Salary to Employee Retention in Primary Healthcare},\n  year = {2026},\n  doi = {10.67548/josri.v2i2.291}\n}\n\n@article{p-4c6e224be9db,\n  title = {The impact of compensation on job satisfaction: Work experience and education relationship},\n  year = {2025},\n  doi = {10.35912/ahrmr.v5i3.2888}\n}\n\n@article{p-2c498945912b,\n  title = {Importance of pay on job satisfaction},\n  year = {2025},\n  doi = {10.59720/24-026}\n}\n\n@article{p-d7c24029c6b7,\n  title = {The Influence of Compensation on Employee Retention and Job Satisfaction as Mediating Variables in Generation Z},\n  year = {2025},\n  doi = {10.38035/rrj.v8i1.1887}\n}\n\n@article{p-083f9688e440,\n  title = {A DATA-DRIVEN ANALYSIS OF REMOTE WORK SALARIES AND SATISFACTION},\n  year = {2025},\n  doi = {10.34302/cjee/meiz3377}\n}\n\n@article{p-bb25a63e411f,\n  title = {The Effect of Work Environment, Compensation, and Work Motivation on Job Satisfaction},\n  year = {2023},\n  doi = {10.56472/25835238/irjems-v2i1p139}\n}\n\n@article{p-f305b15b7d24,\n  title = {Vocational Educators’ Job Satisfaction and Value Creation: Antidotes for their Job Retention},\n  year = {2020}\n}",
+  "evidence_cards": [
+    {
+      "card_id": "card-p-fd0cefe3a18d",
+      "design": {
+        "quote": "a national representative survey using multiple correspondence analysis. Furthermore, the impact of both individual and employee flexibility on overall level of job satisfaction has been quantified using binary logistic regression models.",
+        "value": "National representative survey; multiple correspondence analysis and binary logistic regression"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "qualitative association",
+          "outcome": "job_satisfaction",
+          "quote": "The empirical analysis of logistic regression analysis pointed out the role of functional flexibility, working time, and workspace flexibility along with the flexibility composite indicator in increasing the level of job satisfaction in employees.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "among Romanian employees",
+        "value": "Romanian employees"
+      },
+      "record_id": "p-fd0cefe3a18d",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "In Romania",
+        "value": "Romania"
+      }
+    },
+    {
+      "card_id": "card-p-f7a3558505bc",
+      "design": {
+        "quote": "Using a quantitative approach, 472 workers who were forced to work from home all over Indonesia participated, and the responses were analyzed using Smart-PLS software.",
+        "value": "Quantitative study; responses analyzed using Smart-PLS"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "effect (significance reported; magnitude not reported)",
+          "outcome": "job_satisfaction",
+          "quote": "Working from home as a new pace of work can sustain job satisfaction as the current working atmosphere for Indonesian workers.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "472 workers who were forced to work from home all over Indonesia participated",
+        "value": "Workers forced to work from home in Indonesia"
+      },
+      "record_id": "p-f7a3558505bc",
+      "sample_size": {
+        "quote": "472 workers who were forced to work from home all over Indonesia participated",
+        "value": "472 workers"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "472 workers who were forced to work from home all over Indonesia participated",
+        "value": "Work from home across Indonesia"
+      }
+    },
+    {
+      "card_id": "card-p-284bdc9d6743",
+      "design": {
+        "quote": null,
+        "value": null
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "importance as a contributing factor",
+          "outcome": "job_satisfaction",
+          "quote": "salary, efficiency in work, fringe supervision, and co-worker relation are the most important factors contributing to job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "employees in different pharmaceutical companies",
+        "value": "Employees in pharmaceutical companies"
+      },
+      "record_id": "p-284bdc9d6743",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "employees in different pharmaceutical companies",
+        "value": "Pharmaceutical companies"
+      }
+    },
+    {
+      "card_id": "card-p-e92ff9774598",
+      "design": {
+        "quote": "The study used the longitudinal research design",
+        "value": "Longitudinal research design"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "relationship",
+          "outcome": "job_satisfaction",
+          "quote": "the salary was the most fundamental essential predictor that drive nurses’ job satisfaction",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "relationship",
+          "outcome": "job_satisfaction",
+          "quote": "All seven predictors, namely, socio-political climate; administrative and managerial support, autonomy and responsibility, salary, supervision and working condition, recognition and achievement, advancement and promotion, collectively exert positive relationship with nurses’ job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "among nurses in both federal and state tertiary hospitals in Lagos State",
+        "value": "Nurses in federal and state tertiary hospitals in Lagos State, Nigeria"
+      },
+      "record_id": "p-e92ff9774598",
+      "sample_size": {
+        "quote": "The simple random sampling strategy was used to administer the research instrument to 364 nurses.",
+        "value": "364 nurses"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "in both federal and state tertiary hospitals in Lagos State",
+        "value": "Federal and state tertiary hospitals in Lagos State, Nigeria"
+      }
+    },
+    {
+      "card_id": "card-p-e3d3b1e43152",
+      "design": {
+        "quote": "We exploit the German Socio-Economic Panel between 1997 and 2014 to investigate how such a work arrangement relates to working hours, wages and job satisfaction for different demographic groups.",
+        "value": "Analysis of German Socio-Economic Panel data from 1997 to 2014"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "not specified",
+          "outcome": "job_satisfaction",
+          "quote": "We find that childless employees work an extra hour of unpaid overtime per week and report higher job satisfaction after taking up WfH.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "We find that childless employees work an extra hour of unpaid overtime per week and report higher job satisfaction after taking up WfH. Among parents, gender differences in working hours and monthly earnings are lower after WfH take-up.",
+        "value": "Employees, including childless employees and parents"
+      },
+      "record_id": "p-e3d3b1e43152",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "We exploit the German Socio-Economic Panel between 1997 and 2014",
+        "value": "Germany"
+      }
+    },
+    {
+      "card_id": "card-p-616a5381f28c",
+      "design": {
+        "quote": null,
+        "value": null
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "relationship",
+          "outcome": "job_satisfaction",
+          "quote": "There is a significant relationship between rewards offered by a firm and employee satisfaction for the employees to work for the organizations for longer time duration.High level of pay and benefits as compare to other companies in the market, attract and retain high quality employees.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": null,
+        "value": null
+      },
+      "record_id": "p-616a5381f28c",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": null,
+        "value": null
+      }
+    },
+    {
+      "card_id": "card-p-12f545fd86e4",
+      "design": {
+        "quote": "A non-experimental cross-sectional study was conducted using a self-administered survey",
+        "value": "Non-experimental cross-sectional study using a self-administered survey"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "direct effect",
+          "outcome": "job_satisfaction",
+          "quote": "FSSB has a direct effect on both job satisfaction in remote work and WFPS and WLB.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "a sample of 396 teleworkers in Lima, Peru",
+        "value": "Teleworkers"
+      },
+      "record_id": "p-12f545fd86e4",
+      "sample_size": {
+        "quote": "a sample of 396 teleworkers",
+        "value": "396"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "a sample of 396 teleworkers in Lima, Peru",
+        "value": "Remote work in Lima, Peru"
+      }
+    },
+    {
+      "card_id": "card-p-88f7dd02dd07",
+      "design": {
+        "quote": "The authors conducted a longitudinal survey among the participants at three points in time: one to three weeks before, during, and two to eight weeks after the period.",
+        "value": "Longitudinal survey at three points in time"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "change",
+          "outcome": "job_satisfaction",
+          "quote": "an increase in work satisfaction",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "46 knowledge workers",
+        "value": "46 knowledge workers"
+      },
+      "record_id": "p-88f7dd02dd07",
+      "sample_size": {
+        "quote": "46 knowledge workers",
+        "value": "46"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "a retreat type telework period in rural archipelago environment",
+        "value": "Rural archipelago environment during a retreat type telework period"
+      }
+    },
+    {
+      "card_id": "card-p-7ae2df1eb091",
+      "design": {
+        "quote": "which utilized an online survey",
+        "value": "survey study"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "relationship",
+          "outcome": "job_satisfaction",
+          "quote": "Results showed that remote work had a positive relationship with job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "185 employees participated in the study",
+        "value": "employees"
+      },
+      "record_id": "p-7ae2df1eb091",
+      "sample_size": {
+        "quote": "A total of 185 employees participated in the study",
+        "value": "185"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "employees in the workplace",
+        "value": "workplace; online survey"
+      }
+    },
+    {
+      "card_id": "card-p-466af9aaf020",
+      "design": {
+        "quote": "We study how working remotely impacts employee job satisfaction and retention using unique data on the remote work arrangements of nearly 165,000 employees.",
+        "value": "Study using unique data and variation in job tasks and worker–manager relationships"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "quote": "the positive association between working remotely more frequently and job satisfaction diminishes substantially after controlling for employee compensation, occupation, demographics, and workplace characteristics (e.g., feeling appreciated at work).",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "quote": "working remotely more frequently confers higher job satisfaction for employees in low-coordination roles or those who perceive their direct supervisors unfavorably.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "nearly 165,000 employees",
+        "value": "Employees"
+      },
+      "record_id": "p-466af9aaf020",
+      "sample_size": {
+        "quote": "nearly 165,000 employees",
+        "value": "Nearly 165,000 employees"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "the remote work arrangements of nearly 165,000 employees",
+        "value": "Remote work arrangements"
+      }
+    },
+    {
+      "card_id": "card-p-49f31913cced",
+      "design": {
+        "quote": "we first ran a two-wave longitudinal study.",
+        "value": "Two-wave longitudinal exploratory study and confirmatory study"
+      },
+      "effects": [],
+      "population": {
+        "quote": "with software engineers recruited remotely",
+        "value": "Software engineers"
+      },
+      "record_id": "p-49f31913cced",
+      "sample_size": {
+        "quote": "one exploratory ( N = 192) and one confirmatory study ( N = 290)",
+        "value": "N = 192 in the exploratory study and N = 290 in the confirmatory study"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "while working from home",
+        "value": "Work from home during the COVID-19 pandemic"
+      }
+    },
+    {
+      "card_id": "card-p-1323d539da5c",
+      "design": {
+        "quote": "In this study, data mining, machine learning and data science methods are applied to data captured on Twitter.",
+        "value": "Analysis of Twitter data using data mining and machine-learning methods, with a chi-square test"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "yearly_pay",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "quote": "The result demonstrated that there is no significant association among compensation and delegate occupation satisfaction among the respondents.",
+          "value": null
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "quote": "In any case portions of pay, for instance, livelihood improvement and business dependability were significant contributing factors to delegate occupation satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "people who use social media, based on their own declarations, who have a high job satisfaction due to their salary, and those who work with less salary",
+        "value": "People who use social media and employees/agents whose job satisfaction is related to salary or compensation"
+      },
+      "record_id": "p-1323d539da5c",
+      "sample_size": {
+        "quote": "A total of 142,656 tweets were made and these tweets were worked on.",
+        "value": "142,656 tweets"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "data captured on Twitter",
+        "value": "Twitter"
+      }
+    },
+    {
+      "card_id": "card-p-c88f0177de90",
+      "design": {
+        "quote": "Using reliability test, CFA and structural analysis",
+        "value": "Quantitative study using reliability test, CFA and structural analysis"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "association",
+          "outcome": "job_satisfaction",
+          "quote": "The findings reveal significant positive associations between job satisfaction for both onsite and remote work.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "data collected from a sample of tech professionals",
+        "value": "Tech professionals / tech workers"
+      },
+      "record_id": "p-c88f0177de90",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "especially in the IT industry",
+        "value": "Hybrid work environments in the IT industry"
+      }
+    },
+    {
+      "card_id": "card-p-2750bb9daa6a",
+      "design": {
+        "quote": "Using structural equation modeling (SEM) on survey data",
+        "value": "Survey study using structural equation modeling"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "regression coefficient",
+          "outcome": "job_satisfaction",
+          "quote": "autonomy (β = 0.55) and purpose (β = 0.22) acting as significant mediators.",
+          "value": 0.55
+        },
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "work_setting",
+          "measure": "regression coefficient",
+          "outcome": "job_satisfaction",
+          "quote": "autonomy (β = 0.55) and purpose (β = 0.22) acting as significant mediators.",
+          "value": 0.22
+        }
+      ],
+      "population": {
+        "quote": "survey data from 380 hybrid and fully remote employees in Spain",
+        "value": "Hybrid and fully remote employees"
+      },
+      "record_id": "p-2750bb9daa6a",
+      "sample_size": {
+        "quote": "survey data from 380 hybrid and fully remote employees in Spain",
+        "value": "380"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "in Spain",
+        "value": "Spain"
+      }
+    },
+    {
+      "card_id": "card-p-fed9eb9463c5",
+      "design": {
+        "quote": "The dissemination of questionnaires and the usage of library data were the approaches used in this study's quantitative methodology.",
+        "value": "Quantitative methodology using questionnaires and library data"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "impact (no estimate reported)",
+          "outcome": "job_satisfaction",
+          "quote": "organizational commitment and salary have a considerable impact on employee job satisfaction, either partially or simultaneously.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "50 employees made up the study's sample.",
+        "value": "Employees"
+      },
+      "record_id": "p-fed9eb9463c5",
+      "sample_size": {
+        "quote": "50 employees made up the study's sample.",
+        "value": "50 employees"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": null,
+        "value": null
+      }
+    },
+    {
+      "card_id": "card-p-0ffb5fe6da41",
+      "design": {
+        "quote": "The research adopts a descriptive research design, utilizing a structured questionnaire",
+        "value": "Descriptive research design using a structured questionnaire"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "mixed",
+          "exposure": "yearly_pay",
+          "measure": "qualitative association",
+          "outcome": "job_satisfaction",
+          "quote": "For entry-level and shop-floor employees, salary remains a primary driver of satisfaction; however, for middle and senior-level management, satisfaction is increasingly tied to non-monetary benefits and professional recognition.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "a sample of 100 employees across various departments of Maruti Suzuki",
+        "value": "Employees of Maruti Suzuki across various departments"
+      },
+      "record_id": "p-0ffb5fe6da41",
+      "sample_size": {
+        "quote": "a sample of 100 employees",
+        "value": "100 employees"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "In the hyper-competitive landscape of the Indian automotive industry",
+        "value": "Maruti Suzuki in the Indian automotive industry"
+      }
+    },
+    {
+      "card_id": "card-p-b65cc569db00",
+      "design": {
+        "quote": "An explanatory cross-sectional survey",
+        "value": "Explanatory cross-sectional survey"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "standardized coefficient (β)",
+          "outcome": "job_satisfaction",
+          "quote": "Salary was positively associated with job satisfaction (β = 0.468, p < 0.001; f² = 0.280)",
+          "value": 0.468
+        }
+      ],
+      "population": {
+        "quote": "all 74 clinical and support employees",
+        "value": "Clinical and support employees at Klinik Mitra 39"
+      },
+      "record_id": "p-b65cc569db00",
+      "sample_size": {
+        "quote": "51 complete questionnaires were analysed",
+        "value": "51 complete questionnaires analysed"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "at Klinik Mitra 39",
+        "value": "Klinik Mitra 39"
+      }
+    },
+    {
+      "card_id": "card-p-4c6e224be9db",
+      "design": {
+        "quote": "A quantitative approach with non-probability sampling. Data from 180 participants were analyzed using Structural Equation Modeling – Partial Least Squares (SEM-PLS) through SmartPLS",
+        "value": "Quantitative study using non-probability sampling and Structural Equation Modeling – Partial Least Squares (SEM-PLS)"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "mediating relationship",
+          "outcome": "job_satisfaction",
+          "quote": "compensation operates as a mediating mechanism linking work experience and education to job satisfaction, indicating that gains from experience and education translate into satisfaction through pay.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "among manufacturing workers in Bekasi City's food and beverage industry",
+        "value": "manufacturing workers in Bekasi City's food and beverage industry"
+      },
+      "record_id": "p-4c6e224be9db",
+      "sample_size": {
+        "quote": "Data from 180 participants were analyzed",
+        "value": "180 participants"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "among manufacturing workers in Bekasi City's food and beverage industry",
+        "value": "Bekasi City's food and beverage manufacturing sector"
+      }
+    },
+    {
+      "card_id": "card-p-2c498945912b",
+      "design": {
+        "quote": "To study this, we analyzed employee reviews of companies specializing in different industries, such as engineering and food.",
+        "value": "Analysis of employee reviews"
+      },
+      "effects": [],
+      "population": {
+        "quote": "We analyzed employee reviews of companies specializing in different industries, such as engineering and food.",
+        "value": "Employees whose company reviews were analyzed, with job level and industry considered"
+      },
+      "record_id": "p-2c498945912b",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "companies specializing in different industries, such as engineering and food.",
+        "value": "Companies in different industries, including engineering and food"
+      }
+    },
+    {
+      "card_id": "card-p-d7c24029c6b7",
+      "design": {
+        "quote": "The study uses an explanatory quantitative method",
+        "value": "Explanatory quantitative study"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "impact",
+          "outcome": "job_satisfaction",
+          "quote": "salary has a favorable and considerable impact on both work satisfaction and retention",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "among Generation Z employees in Surabaya",
+        "value": "Generation Z employees in Surabaya"
+      },
+      "record_id": "p-d7c24029c6b7",
+      "sample_size": {
+        "quote": "80 respondents",
+        "value": "80 respondents"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": null,
+        "value": null
+      }
+    },
+    {
+      "card_id": "card-p-083f9688e440",
+      "design": {
+        "quote": "This paper provides a data-driven analysis of remote work salaries, leveraging a real-world dataset processed with Python.",
+        "value": "Data-driven analysis using a real-world dataset"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "mixed",
+          "exposure": "work_setting",
+          "measure": "impact",
+          "outcome": "job_satisfaction",
+          "quote": "The study investigates how industry, experience, employment type, and remote flexibility impact salary and job satisfaction.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "remote work environments",
+        "value": "Remote workers"
+      },
+      "record_id": "p-083f9688e440",
+      "sample_size": {
+        "quote": null,
+        "value": null
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "remote work environments",
+        "value": "Remote work environments"
+      }
+    },
+    {
+      "card_id": "card-p-bb25a63e411f",
+      "design": {
+        "quote": "The sample for this study was drawn using a convenience sampling technique and nonprobability sampling.",
+        "value": "Questionnaire-based study using convenience and nonprobability sampling; data analyzed with SmartPLS"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "null",
+          "exposure": "yearly_pay",
+          "measure": "impact (not quantified)",
+          "outcome": "job_satisfaction",
+          "quote": "the work environment and salary variables have little bearing on employee happiness at Business X.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "Employees of Company X made up the sample for this study",
+        "value": "Employees of Company X"
+      },
+      "record_id": "p-bb25a63e411f",
+      "sample_size": {
+        "quote": "which included 50 respondents in total",
+        "value": "50 respondents"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "employees of Company X",
+        "value": "Company X"
+      }
+    },
+    {
+      "card_id": "card-p-f305b15b7d24",
+      "design": {
+        "quote": "Descriptive survey research was applied.",
+        "value": "Descriptive survey research"
+      },
+      "effects": [
+        {
+          "ci_high": null,
+          "ci_low": null,
+          "direction": "positive",
+          "exposure": "yearly_pay",
+          "measure": "reported satisfaction",
+          "outcome": "job_satisfaction",
+          "quote": "vocational educators: male and female, married and single, were satisfied with job tenure, salary they earned.",
+          "value": null
+        }
+      ],
+      "population": {
+        "quote": "vocational educators",
+        "value": "Vocational educators"
+      },
+      "record_id": "p-f305b15b7d24",
+      "sample_size": {
+        "quote": "329 vocational educators were used for the study. A total of 318 questionnaires were found usable",
+        "value": "329 vocational educators; 318 questionnaires were usable"
+      },
+      "scope": "abstract",
+      "setting": {
+        "quote": "in tertiary educational institutions in Edo and Delta States",
+        "value": "Tertiary educational institutions in Edo and Delta States"
+      }
+    }
+  ],
+  "evidence_map": {
+    "cells": [
+      {
+        "card_ids": [
+          "card-p-083f9688e440",
+          "card-p-12f545fd86e4",
+          "card-p-2750bb9daa6a",
+          "card-p-466af9aaf020",
+          "card-p-7ae2df1eb091",
+          "card-p-88f7dd02dd07",
+          "card-p-c88f0177de90",
+          "card-p-e3d3b1e43152",
+          "card-p-f7a3558505bc",
+          "card-p-fd0cefe3a18d"
+        ],
+        "directions": {
+          "mixed": 1,
+          "positive": 9
+        },
+        "exposure": "work_setting",
+        "gaps": [
+          "abstract_only"
+        ],
+        "outcome": "job_satisfaction",
+        "strongest_design": "cohort",
+        "study_count": 10,
+        "testable": true
+      },
+      {
+        "card_ids": [
+          "card-p-0ffb5fe6da41",
+          "card-p-1323d539da5c",
+          "card-p-284bdc9d6743",
+          "card-p-4c6e224be9db",
+          "card-p-616a5381f28c",
+          "card-p-b65cc569db00",
+          "card-p-bb25a63e411f",
+          "card-p-d7c24029c6b7",
+          "card-p-e92ff9774598",
+          "card-p-f305b15b7d24",
+          "card-p-fed9eb9463c5"
+        ],
+        "directions": {
+          "mixed": 2,
+          "null": 1,
+          "positive": 8
+        },
+        "exposure": "yearly_pay",
+        "gaps": [
+          "abstract_only"
+        ],
+        "outcome": "job_satisfaction",
+        "strongest_design": "cohort",
+        "study_count": 11,
+        "testable": true
+      }
+    ]
+  },
+  "id": "literature-base",
+  "pinned": {
+    "dataset-snapshot": "56628db2fae69f63a51e9ee72f98e35525799ed34d16bc9511a439461928ef12"
+  },
+  "pooled_priors": [],
+  "prisma_flow": {
+    "duplicates_removed": 63,
+    "excluded": 34,
+    "excluded_by_reason": {
+      "no_abstract": 8,
+      "not_empirical": 1,
+      "wrong_design": 2,
+      "wrong_exposure": 3,
+      "wrong_outcome": 20
+    },
+    "identified": 120,
+    "included": 23,
+    "screened": 57
+  },
+  "protocol_versions": [
+    {
+      "exclusion": [
+        "Studies with no relevant exposure-outcome relationship.",
+        "Studies solely about student, unemployed, or non-worker populations without employed subgroup results.",
+        "Commentary, protocols, and reviews without original empirical results (reviews may identify eligible primary studies).",
+        "Records without an abstract or sufficient information to assess eligibility."
+      ],
+      "exposures": [
+        {
+          "columns": [
+            "RemoteWork"
+          ],
+          "key": "work_setting",
+          "label": "Work setting (remote, hybrid, onsite)"
+        },
+        {
+          "columns": [
+            "ConvertedCompYearly"
+          ],
+          "key": "yearly_pay",
+          "label": "Yearly pay / compensation"
+        }
+      ],
+      "inclusion": [
+        "Empirical studies of employed professional developers, software/technology workers, or comparable employed populations.",
+        "Reports an association or comparison involving work setting or compensation/pay and job satisfaction or a closely comparable job satisfaction outcome.",
+        "Any observational or experimental design; peer-reviewed articles, preprints, theses, and credible reports with an abstract.",
+        "English-language records published from 2000 onward."
+      ],
+      "locked": true,
+      "outcomes": [
+        {
+          "columns": [
+            "JobSat"
+          ],
+          "key": "job_satisfaction",
+          "label": "Job satisfaction"
+        }
+      ],
+      "peco": {
+        "comparator": "Alternative work settings and lower or higher yearly pay, as reported in each study.",
+        "exposure": "Work setting (remote, hybrid, or onsite) and yearly compensation/pay.",
+        "outcome": "Job satisfaction or closely comparable measures of satisfaction with one's job.",
+        "population": "Employed professional software developers; include comparable employed worker and technology-worker populations as indirect evidence, with population match appraised."
+      },
+      "question": "Among employed professional developers, how are work setting and yearly pay associated with job satisfaction?",
+      "search_strings": [
+        "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+        "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+        "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction"
+      ],
+      "sources": [
+        "arxiv",
+        "openalex",
+        "semantic_scholar"
+      ],
+      "version": 1,
+      "year_min": 2000
+    }
+  ],
+  "screening": [
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-f6539e1558bc",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-f6539e1558bc"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-fd0cefe3a18d",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-fd0cefe3a18d"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-f7a3558505bc",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-f7a3558505bc"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-284bdc9d6743",
+          "score": 0.94,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-284bdc9d6743"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-708dd7e3a4c7",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-708dd7e3a4c7",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-708dd7e3a4c7"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-c2dea4138097",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-c2dea4138097"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-c2d689945dcd",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-c2d689945dcd"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-c6bab5126ada",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-c6bab5126ada"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-edf4246249ae",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-edf4246249ae"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-e92ff9774598",
+          "score": 0.94,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-e92ff9774598"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-7b6a39b89d6c",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-7b6a39b89d6c"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-e3d3b1e43152",
+          "score": 1.0,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-e3d3b1e43152",
+          "score": 0.94,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-e3d3b1e43152"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-616a5381f28c",
+          "score": 0.93,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-616a5381f28c"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-a4129a671b54",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-a4129a671b54"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-afe9636969fa",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-afe9636969fa"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-c08bc24ddc17",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-c08bc24ddc17"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-534c5b2b17b6",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-534c5b2b17b6"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-12f545fd86e4",
+          "score": 0.84,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-12f545fd86e4"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-fc13d9e3e1cd",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_exposure",
+      "record_id": "p-fc13d9e3e1cd"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-42305bd8150b",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-42305bd8150b"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-88f7dd02dd07",
+          "score": 0.92,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-88f7dd02dd07"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "no_abstract",
+          "record_id": "p-97f406731da4",
+          "score": 0.0,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "no_abstract",
+      "record_id": "p-97f406731da4"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-85ba1e61d958",
+          "score": 0.98,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-85ba1e61d958",
+          "score": 0.96,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-85ba1e61d958"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-53bc720fe719",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_exposure",
+      "record_id": "p-53bc720fe719"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-7ae2df1eb091",
+          "score": 0.97,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-7ae2df1eb091"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-71d7cb9e4aa7",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-71d7cb9e4aa7"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-466af9aaf020",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-466af9aaf020",
+          "score": 0.9,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-466af9aaf020"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "not_empirical",
+          "record_id": "p-88d07500f57f",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "not_empirical",
+      "record_id": "p-88d07500f57f"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-1f615c7976ee",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-1f615c7976ee"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-2032b8332fb9",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-2032b8332fb9"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-49f31913cced",
+          "score": 0.86,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-49f31913cced"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-1323d539da5c",
+          "score": 0.75,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-1323d539da5c"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-a8cd490369d6",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-a8cd490369d6"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_exposure",
+          "record_id": "p-a353c5e67dea",
+          "score": 0.94,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_exposure",
+      "record_id": "p-a353c5e67dea"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-cb1ddcbd6104",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-cb1ddcbd6104"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-c88f0177de90",
+          "score": 0.98,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-c88f0177de90",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-c88f0177de90"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-2750bb9daa6a",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-2750bb9daa6a"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-fed9eb9463c5",
+          "score": 0.94,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-fed9eb9463c5",
+          "score": 0.92,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-fed9eb9463c5"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "not_empirical",
+          "record_id": "p-4e536ff3b3b8",
+          "score": 0.02,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_design",
+          "record_id": "p-4e536ff3b3b8",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_design",
+      "record_id": "p-4e536ff3b3b8"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-44150a8dccf0",
+          "score": 0.16,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-44150a8dccf0"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-0ffb5fe6da41",
+          "score": 0.1,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-0ffb5fe6da41",
+          "score": 0.94,
+          "screener": "second"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-0ffb5fe6da41",
+          "score": 0.93,
+          "screener": "third"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-0ffb5fe6da41"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-b65cc569db00",
+          "score": 0.96,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-b65cc569db00",
+          "score": 0.95,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-b65cc569db00"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-352ec29ae4eb",
+          "score": 0.08,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-352ec29ae4eb"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_population",
+          "record_id": "p-1a2db114ccb0",
+          "score": 0.12,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-1a2db114ccb0",
+          "score": 0.84,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-1a2db114ccb0"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-c44b2b5b4e2a",
+          "score": 0.15,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-c44b2b5b4e2a"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-4c6e224be9db",
+          "score": 0.91,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-4c6e224be9db"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-2c498945912b",
+          "score": 0.84,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-2c498945912b",
+          "score": 0.92,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-2c498945912b"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-d7c24029c6b7",
+          "score": 0.91,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-d7c24029c6b7"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-083f9688e440",
+          "score": 0.89,
+          "screener": "first"
+        },
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-083f9688e440",
+          "score": 0.9,
+          "screener": "second"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-083f9688e440"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-a3e038665c96",
+          "score": 0.98,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-a3e038665c96"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-207be9c4948c",
+          "score": 0.96,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-207be9c4948c"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-125eb8621194",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-125eb8621194",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-125eb8621194"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-4c42c0c50674",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-4c42c0c50674"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-00bf64116ece",
+          "score": 0.99,
+          "screener": "first"
+        },
+        {
+          "include": false,
+          "reason": "wrong_outcome",
+          "record_id": "p-00bf64116ece",
+          "score": 0.98,
+          "screener": "second"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_outcome",
+      "record_id": "p-00bf64116ece"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-bb25a63e411f",
+          "score": 0.82,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-bb25a63e411f"
+    },
+    {
+      "decisions": [
+        {
+          "include": false,
+          "reason": "wrong_design",
+          "record_id": "p-1d4b524fb6a6",
+          "score": 0.99,
+          "screener": "first"
+        }
+      ],
+      "include": false,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": "wrong_design",
+      "record_id": "p-1d4b524fb6a6"
+    },
+    {
+      "decisions": [
+        {
+          "include": true,
+          "reason": null,
+          "record_id": "p-f305b15b7d24",
+          "score": 0.94,
+          "screener": "first"
+        }
+      ],
+      "include": true,
+      "near_threshold": false,
+      "protocol_version": 1,
+      "reason": null,
+      "record_id": "p-f305b15b7d24"
+    }
+  ],
+  "screening_agreement": 0.8571428571428572,
+  "search_log": [
+    {
+      "date": "2026-10-28",
+      "hits": 20,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 20,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 20,
+      "query": "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction",
+      "round": 1,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction",
+      "round": 1,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction",
+      "round": 1,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 20,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+      "round": 2,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+      "round": 2,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (remote OR hybrid OR onsite OR telework OR work setting) AND (job satisfaction OR work satisfaction)",
+      "round": 2,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 20,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+      "round": 2,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+      "round": 2,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(developer OR programmer OR software engineer OR technology worker) AND (salary OR compensation OR pay OR income) AND (job satisfaction OR work satisfaction)",
+      "round": 2,
+      "source": "arxiv"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 20,
+      "query": "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction",
+      "round": 2,
+      "source": "openalex"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction",
+      "round": 2,
+      "source": "semantic_scholar"
+    },
+    {
+      "date": "2026-10-28",
+      "hits": 0,
+      "query": "(employee OR workforce OR worker) AND (remote work OR telework OR work arrangement) AND (salary OR compensation OR pay) AND job satisfaction",
+      "round": 2,
+      "source": "arxiv"
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,26 @@
+% Compiled once while the image is built, so the TeX packages the papers use are in tectonic's cache.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{iftex}
+\usepackage{amsmath}
+\ifPDFTeX\usepackage[T1]{fontenc}\usepackage{stix2}\else\usepackage{unicode-math}\setmainfont{STIXTwoText}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Bold,ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]\setmathfont{STIXTwoMath-Regular.otf}\fi
+\usepackage{booktabs,graphicx}
+\usepackage[round,authoryear]{natbib}
+\usepackage[hidelinks]{hyperref}
+% The version for reviewers: double spacing, line numbers, exhibits at the end.
+\usepackage{setspace}\doublespacing
+\usepackage{lineno}\linenumbers
+\usepackage[nomarkers]{endfloat}
+\title{Warm}
+\author{Warm}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}A cache warm-up \citep{warm}.\end{abstract}
+\section{One}\textbf{Bold} \emph{it} \textbf{\emph{both}} $x \leq 1$ \texttt{t}.
+\begin{table}[t]
+\centering\resizebox{\textwidth}{!}{\begin{tabular}{lr}\toprule a & 1 \\ \midrule b & 2 \\ \bottomrule\end{tabular}}
+\end{table}
+\bibliographystyle{plainnat}
+\bibliography{warm}
+\end{document}

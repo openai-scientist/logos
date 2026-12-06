@@ -49,6 +49,8 @@ def build_search_query(query: str) -> str:
 
 class ArxivProvider:
     name = "arxiv"
+    #: arXiv asks for one request every three seconds from one connection.
+    concurrency = 1
 
     def __init__(
         self,
@@ -122,19 +124,18 @@ def parse_feed(xml_text: str) -> list[Paper]:
             Author(name=(a.findtext("atom:name", default="", namespaces=_NS) or "").strip())
             for a in entry.findall("atom:author", _NS)
         )
-        category = entry.find("arxiv:primary_category", _NS)
-        venue = category.get("term", "") if category is not None else ""
         doi = normalise_doi(entry.findtext("arxiv:doi", default="", namespaces=_NS) or "")
         url = f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else entry_id
         papers.append(
             Paper(
+                oa_url=f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
                 paper_id="",
                 title=title.strip(),
                 authors=authors,
                 year=year,
                 published=published[:10],
                 abstract=abstract,
-                venue=venue,
+                pub_type="preprint",
                 doi=doi,
                 arxiv_id=arxiv_id,
                 url=url,

@@ -2,17 +2,20 @@
 
 ``mde_two_groups`` solves the standardized difference d that a two-sample pooled t test detects
 with the target power at the given group sizes (noncentral t, as ``independent_pooled_t`` does
-for the sample size). ``correlation_mde`` solves the smallest |r| a test of zero correlation
-detects, by the Fisher z approximation. Neither assesses whether the plan is valid.
+for the sample size). ``power_two_groups`` gives the power of that test at a raw effect and a
+standard deviation for the given group sizes. ``correlation_mde`` solves the smallest |r| a test of
+zero correlation detects, by the Fisher z approximation of ``logos_tables.power``, which the
+hypothesis stage uses too. None assesses whether the plan is valid.
 """
 
 import hashlib
 import json
-import math
 
-from logos_experiment_design.contracts import CalculationRequest, CalculationResult
+from logos_tables.power import correlation_mde, two_sample_t_mde, two_sample_t_power
 
-_METHODS = ("mde_two_groups", "correlation_mde")
+from logos_experiment_design.science.models import CalculationRequest, CalculationResult
+
+_METHODS = ("mde_two_groups", "power_two_groups", "correlation_mde")
 
 
 def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
@@ -21,9 +24,16 @@ def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
         reasons.append("alpha must be between 0 and 1")
     if request.sidedness not in {"one_sided", "two_sided"}:
         reasons.append("sidedness unsupported")
-    if request.target_power is None or not 0 < request.target_power < 1:
+    if request.calculator_id != "power_two_groups" and (
+        request.target_power is None or not 0 < request.target_power < 1
+    ):
         reasons.append("target power must be between zero and one")
-    if request.calculator_id == "mde_two_groups":
+    if request.calculator_id == "power_two_groups":
+        for name in ("effect", "sd"):
+            quantity = getattr(request, name)
+            if quantity is None or quantity.value is None or not quantity.value > 0:
+                reasons.append(f"{name} must be above zero")
+    if request.calculator_id in {"mde_two_groups", "power_two_groups"}:
         groups = request.n_groups
         if groups is None or len(groups) != 2 or any(n < 2 for n in groups):
             reasons.append("n_groups needs the two group sizes, each at least 2")
@@ -33,33 +43,18 @@ def _checked(request: CalculationRequest, result: CalculationResult) -> bool:
 
 
 def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
-    from scipy.optimize import brentq  # lazy: scipy dominates import time
-    from scipy.stats import nct, t
-
     n1, n2 = request.n_groups
-    df = n1 + n2 - 2
     two_sided = request.sidedness == "two_sided"
-    critical = float(t.isf(request.alpha / (2 if two_sided else 1), df))
-    scale = math.sqrt(1 / n1 + 1 / n2)
-
-    def power(d: float) -> float:
-        nc = d / scale
-        # scipy returns nan at a very large noncentrality: the upper tail is then 1, the lower 0
-        upper = nct.sf(critical, df, nc)
-        lower = nct.cdf(-critical, df, nc) if two_sided else 0.0
-        return float((1.0 if math.isnan(upper) else upper) + (0.0 if math.isnan(lower) else lower))
-
-    if power(0.0) >= request.target_power:
+    try:
+        mde = two_sample_t_mde(n1, n2, request.alpha, request.target_power, two_sided)
+    except ValueError as exc:
+        result.reasons.append(str(exc))
+        return
+    if mde is None:
         result.reasons.append("target power must exceed alpha")
         return
-    high = 1.0
-    while power(high) < request.target_power:
-        high *= 2
-        if high > 1e6:
-            result.reasons.append("target power is unattainable at the stated sample")
-            return
-    result.mde = float(brentq(lambda d: power(d) - request.target_power, 0.0, high, xtol=1e-10))
-    result.df = df
+    result.mde = mde
+    result.df = n1 + n2 - 2
     result.normalized_inputs = {"n1": float(n1), "n2": float(n2), "alpha": request.alpha}
     result.assumptions = [
         "Normal outcomes; common variance; two independent groups of the stated sizes",
@@ -68,16 +63,34 @@ def _two_groups(request: CalculationRequest, result: CalculationResult) -> None:
     result.applicability = ["Supported pooled t planning model under declared assumptions"]
 
 
-def _correlation(request: CalculationRequest, result: CalculationResult) -> None:
-    from scipy.stats import norm
+def _power(request: CalculationRequest, result: CalculationResult) -> None:
+    n1, n2 = request.n_groups
+    effect, sd = request.effect.value, request.sd.value
+    result.power = two_sample_t_power(
+        effect / sd, n1, n2, request.alpha, request.sidedness == "two_sided"
+    )
+    result.df = n1 + n2 - 2
+    result.normalized_inputs = {
+        "n1": float(n1),
+        "n2": float(n2),
+        "alpha": request.alpha,
+        "effect": effect,
+        "sd": sd,
+    }
+    result.assumptions = [
+        "Normal outcomes; common variance; two independent groups of the stated sizes",
+        "The result is the power of the pooled two-sample t test at the stated raw effect",
+    ]
+    result.applicability = ["Supported pooled t planning model under declared assumptions"]
 
+
+def _correlation(request: CalculationRequest, result: CalculationResult) -> None:
     n = request.n_total
-    tail = 2 if request.sidedness == "two_sided" else 1
-    z = float(norm.isf(request.alpha / tail) + norm.ppf(request.target_power))
-    if z <= 0:
+    mde = correlation_mde(n, request.alpha, request.target_power, request.sidedness == "two_sided")
+    if mde is None:
         result.reasons.append("target power must exceed alpha")
         return
-    result.mde = math.tanh(z / math.sqrt(n - 3))
+    result.mde = mde
     result.implementation = "fisher-z-approximation"
     result.normalized_inputs = {"n_total": float(n), "alpha": request.alpha}
     result.assumptions = [
@@ -105,7 +118,9 @@ def calculate(request: CalculationRequest) -> CalculationResult:
     if not _checked(request, result):
         result.applicability = list(result.reasons)
         return result
-    (_two_groups if method == "mde_two_groups" else _correlation)(request, result)
+    {"mde_two_groups": _two_groups, "power_two_groups": _power, "correlation_mde": _correlation}[
+        method
+    ](request, result)
     if result.reasons:
         result.applicability = list(result.reasons)
         return result

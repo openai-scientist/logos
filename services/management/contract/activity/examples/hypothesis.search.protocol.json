@@ -1,0 +1,50 @@
+{
+  "amendment_reason": "",
+  "comparator": "dense retrieval",
+  "exclusion": [
+    "Opinion pieces"
+  ],
+  "exposures": [
+    {
+      "columns": [
+        "method"
+      ],
+      "key": "bm25",
+      "label": "BM25",
+      "terms": [
+        "sparse retrieval"
+      ]
+    }
+  ],
+  "inclusion": [
+    "Empirical retrieval results"
+  ],
+  "key": "protocol",
+  "kind_of_person": "",
+  "lenses": [],
+  "locked": true,
+  "outcomes": [
+    {
+      "columns": [
+        "recall_10"
+      ],
+      "key": "recall",
+      "label": "Recall",
+      "terms": [
+        "recall"
+      ]
+    }
+  ],
+  "question": "Does BM25 keep recall where dense retrieval drops it?",
+  "scope": "stage-03",
+  "search_strings": [
+    "sparse retrieval recall"
+  ],
+  "sources": [
+    "openalex",
+    "arxiv"
+  ],
+  "stratum": "",
+  "version": 1,
+  "year_min": 2015
+}

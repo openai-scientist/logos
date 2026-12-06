@@ -90,7 +90,7 @@ async def smoke(client, project, csrf_token, *, timeout=600, poll_interval=1, pr
                     f"{run_url}/artifacts",
                     params={
                         "stage_run_id": stage["stage_run_id"],
-                        "schema": "hypothesis.hypotheses/v1",
+                        "schema": "hypothesis.hypotheses/v2",
                     },
                 )
             )

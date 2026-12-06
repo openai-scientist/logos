@@ -47,6 +47,7 @@ class RequestProtectionMiddleware:
         self._project_file_upload_path = re.compile(rf"{prefix}/projects/[^/]+/files/?")
         self._avatar_upload_path = re.compile(rf"{prefix}/(auth/me|users/[^/]+)/avatar/?")
         self._engine_callback_prefix = f"{settings.api_prefix.rstrip('/')}/internal/engines/"
+        self._model_gateway_path = re.compile(rf"{prefix}/model-gateway/[^/]+/chat/completions")
         self._engine_artifact_upload_path = re.compile(
             rf"{prefix}/internal/engines/[^/]+/runs/[^/]+/artifacts/?"
         )
@@ -167,6 +168,8 @@ class RequestProtectionMiddleware:
                 return self.settings.artifact_max_upload_bytes
             if self._avatar_upload_path.fullmatch(path):
                 return self.settings.avatar_max_upload_bytes
+            if self._model_gateway_path.fullmatch(path):
+                return self.settings.model_gateway_max_body_bytes
         return self.settings.request_max_body_bytes
 
     def _consume_attempt(

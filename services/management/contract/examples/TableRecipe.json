@@ -1,0 +1,24 @@
+{
+  "checks": [
+    {
+      "columns": [
+        "score"
+      ],
+      "id": "score_range",
+      "kind": "range",
+      "params": {
+        "max": 10,
+        "min": 0
+      },
+      "source_mark": "codebook"
+    }
+  ],
+  "steps": [
+    {
+      "check_id": "score_range",
+      "cites": "check:score_range",
+      "column": "score",
+      "kind": "set_invalid_missing"
+    }
+  ]
+}

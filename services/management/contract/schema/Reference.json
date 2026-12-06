@@ -1,7 +1,23 @@
 {
-  "$id": "urn:research-contract:4.0.0:Reference",
+  "$id": "urn:research-contract:Reference",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "by": {
+      "anyOf": [
+        {
+          "enum": [
+            "researcher",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "By"
+    },
     "citation": {
       "maxLength": 500,
       "minLength": 3,
@@ -12,6 +28,15 @@
       "default": "",
       "maxLength": 500,
       "title": "Note",
+      "type": "string"
+    },
+    "role": {
+      "default": "literature",
+      "enum": [
+        "literature",
+        "data"
+      ],
+      "title": "Role",
       "type": "string"
     }
   },

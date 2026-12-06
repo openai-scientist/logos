@@ -1,0 +1,28 @@
+{
+  "$id": "urn:research-contract:AttemptCount",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "How many analyses of one hypothesis were tried, and how many were not tested.",
+  "properties": {
+    "analyses": {
+      "minimum": 0,
+      "title": "Analyses",
+      "type": "integer"
+    },
+    "hypothesis_id": {
+      "title": "Hypothesis Id",
+      "type": "string"
+    },
+    "not_tested": {
+      "minimum": 0,
+      "title": "Not Tested",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "hypothesis_id",
+    "analyses",
+    "not_tested"
+  ],
+  "title": "AttemptCount",
+  "type": "object"
+}

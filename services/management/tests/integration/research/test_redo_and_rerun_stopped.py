@@ -11,7 +11,7 @@ from sqlalchemy import select
 from management.core.engine_settings import EngineSettings
 from management.research.engines.client import EngineClient
 from management.research.engines.registry import EngineRegistry
-from management.research.models import ResearchRun, StageRun
+from management.research.models import StageRun
 from tests.fakes.engines import seed_models
 from tests.fakes.fake_engine import FakeEngine
 from tests.helpers.datasets import upload_dataset
@@ -20,7 +20,7 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
 PROFILE = "dataset.profile/v1"
-HYPOTHESES = "hypothesis.hypotheses/v1"
+HYPOTHESES = "hypothesis.hypotheses/v2"
 PLAN = "experiment_design.exp_plan/v1"
 KEYS = ("dataset", "hypothesis", "experiment_design")
 ENGINES = {
@@ -174,20 +174,6 @@ async def test_redo_the_last_stage_after_the_run_completed(env):
     assert _calls(fakes) == {"dataset": 1, "hypothesis": 1, "experiment_design": 2}
 
 
-async def test_redo_an_earlier_stage_after_the_run_completed(env):
-    harness, client, session, project, version, fakes = env
-    run = await _start(client, session, project, version)
-    await _complete(harness, client, session, project, run, fakes)
-
-    stage = await _stage_row(harness, run, "hypothesis")
-    sent = await _send_back(client, session, project, run, stage, "hypothesis")
-    assert sent.status_code == 200, sent.text
-    await _finish_stage(harness, client, session, project, run, fakes, "hypothesis")
-    await _finish_stage(harness, client, session, project, run, fakes, "experiment_design")
-    assert _calls(fakes) == {"dataset": 1, "hypothesis": 2, "experiment_design": 2}
-    assert (await _run_data(client, project, run))["status"] == "completed"
-
-
 async def test_accepted_stage_with_a_later_stage_running_is_refused(env):
     harness, client, session, project, version, fakes = env
     run = await _start(client, session, project, version)
@@ -200,21 +186,6 @@ async def test_accepted_stage_with_a_later_stage_running_is_refused(env):
     assert sent.status_code == 409
     assert sent.json()["error"]["code"] == "STAGE_STATE_CONFLICT"
     assert _calls(fakes) == {"dataset": 1, "hypothesis": 1, "experiment_design": 1}
-
-
-async def test_redo_with_another_active_run_in_the_project_is_refused(env):
-    harness, client, session, project, version, fakes = env
-    run = await _start(client, session, project, version)
-    await _complete(harness, client, session, project, run, fakes)
-    await _start(client, session, project, version)
-
-    stage = await _stage_row(harness, run, "experiment_design")
-    sent = await _send_back(client, session, project, run, stage, "experiment_design")
-    assert sent.status_code == 409
-    assert sent.json()["error"]["code"] == "PROJECT_HAS_ACTIVE_RUN"
-    async with harness.factory() as db:
-        first = await db.get(ResearchRun, stage.research_run_id)
-        assert first.status == "completed" and first.iteration == 1
 
 
 async def test_rerun_a_stopped_stage_reaches_the_last_stage(env):

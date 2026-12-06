@@ -1,6 +1,7 @@
 {
-  "$id": "urn:research-contract:4.0.0:ObligationCheck",
+  "$id": "urn:research-contract:ObligationCheck",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The PI's reading of one obligation against the artifacts of the stage it targets.",
   "properties": {
     "locator": {
       "anyOf": [

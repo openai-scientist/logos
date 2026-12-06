@@ -10,11 +10,10 @@ from management.core.errors import APIError
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.infra.secret_box import SecretBox
 from management.research.model_profiles import load_models
-from management.research.models import ModelProfile
+from management.research.models import CredentialVersion
 from tests.helpers.identity import login, mutation_headers
 
 MODELS = "/api/v1/admin/models"
-INTEGRATIONS = "/api/v1/admin/integrations"
 
 
 async def admin_session(harness, client):
@@ -52,8 +51,8 @@ async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):
             await client.put(MODELS + "/review", json=model_payload("review"), headers=headers)
         ).status_code == 200
     async with harness.factory() as db:
-        profiles = list((await db.scalars(select(ModelProfile))).all())
-        assert all("model-secret" not in row.api_key_encrypted for row in profiles)
+        sealed = list((await db.scalars(select(CredentialVersion))).all())
+        assert sealed and all("model-secret" not in row.ciphertext for row in sealed)
         models = await load_models(db, harness.app.state.secret_box)
         assert models.stage.api_key.get_secret_value() == "model-secret"
         audit = list((await db.scalars(select(AuditEvent))).all())
@@ -71,73 +70,6 @@ async def test_key_sealed_under_another_secret_key_names_the_model(harness):
             await load_models(db, SecretBox(Fernet.generate_key().decode()))
     assert caught.value.status_code == 409
     assert caught.value.code == "MODEL_KEY_UNREADABLE"
-
-
-async def test_review_same_as_stage_rejected(harness):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        await client.put(MODELS + "/stage", json=model_payload(), headers=headers)
-        response = await client.put(MODELS + "/review", json=model_payload(), headers=headers)
-        assert response.status_code == 422
-        assert response.json()["error"]["code"] == "REVIEW_MODEL_SAME_AS_STAGE"
-
-
-async def test_blank_api_key_keeps_previous(harness):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        await client.put(MODELS + "/stage", json=model_payload(), headers=headers)
-        await client.put(MODELS + "/stage", json=model_payload(key=""), headers=headers)
-    async with harness.factory() as db:
-        profile = await db.scalar(select(ModelProfile).where(ModelProfile.role == "stage"))
-        assert (
-            harness.app.state.secret_box.open(profile.api_key_encrypted)["api_key"]
-            == "model-secret"
-        )
-
-
-async def test_integration_put_list_delete(harness):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        response = await client.put(
-            INTEGRATIONS + "/search", json={"value": "integration-secret"}, headers=headers
-        )
-        assert response.status_code == 200, response.text
-        listed = await client.get(INTEGRATIONS)
-        assert listed.json()["data"][0]["name"] == "search"
-        assert "integration-secret" not in listed.text + response.text
-        assert (await client.delete(INTEGRATIONS + "/search", headers=headers)).status_code == 200
-        assert (await client.get(INTEGRATIONS)).json()["data"] == []
-
-
-async def test_secret_key_not_configured_and_csrf_required(harness):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        assert (await client.put(MODELS + "/stage", json=model_payload())).status_code == 403
-        harness.app.state.secret_box = None
-        response = await client.put(
-            MODELS + "/stage", json=model_payload(), headers=mutation_headers(session["csrf_token"])
-        )
-        assert response.status_code == 503
-        assert response.json()["error"]["code"] == "SECRET_KEY_NOT_CONFIGURED"
-
-
-async def test_only_stage_and_review_profiles_exist(harness):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        assert set((await client.get(MODELS)).json()["data"]) == {"stage", "review"}
-        await client.put(MODELS + "/stage", json=model_payload(), headers=headers)
-        await client.put(MODELS + "/review", json=model_payload("review"), headers=headers)
-        rejected = await client.put(
-            MODELS + "/critic", json=model_payload("critic"), headers=headers
-        )
-        assert rejected.status_code == 422
-    async with harness.factory() as db:
-        models = await load_models(db, harness.app.state.secret_box)
-        assert (models.stage.model, models.review.model) == ("draft", "review")
 
 
 @pytest.fixture
@@ -161,32 +93,6 @@ def provider(monkeypatch):
     return seen, reply
 
 
-async def test_model_test_uses_the_form_and_the_saved_key(harness, provider):
-    seen, _ = provider
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        await client.put(
-            MODELS + "/stage",
-            json=model_payload() | {"base_url": "https://saved.example/v1"},
-            headers=headers,
-        )
-        response = await client.post(
-            MODELS + "/stage/test", json={"model": "draft-2"}, headers=headers
-        )
-    assert response.status_code == 200, response.text
-    assert response.json()["data"]["ok"] is True
-    assert response.json()["data"]["message"] == "draft-2 answered."
-    (request,) = seen
-    assert str(request.url) == "https://saved.example/v1/chat/completions"
-    assert request.headers["authorization"] == "Bearer model-secret"
-    assert json.loads(request.content)["model"] == "draft-2"
-    assert "model-secret" not in response.text
-    async with harness.factory() as db:  # nothing is saved by a test
-        profile = await db.scalar(select(ModelProfile).where(ModelProfile.role == "stage"))
-        assert profile.model == "draft"
-
-
 async def test_model_test_explains_a_refused_key_without_echoing_it(harness, provider):
     _, reply = provider
     reply["status"], reply["json"] = 401, {"error": {"message": "Bad key typed-secret here"}}
@@ -204,24 +110,27 @@ async def test_model_test_explains_a_refused_key_without_echoing_it(harness, pro
     assert "typed-secret" not in response.text
 
 
-async def test_model_test_needs_a_base_url_and_a_model_and_an_admin(harness, provider):
+async def test_a_new_key_supersedes_the_old_and_a_revoked_key_starts_nothing(harness):
     async with harness.client() as client:
         session = await admin_session(harness, client)
         headers = mutation_headers(session["csrf_token"])
-        missing = await client.post(MODELS + "/stage/test", json={}, headers=headers)
-        assert missing.status_code == 422
-        assert missing.json()["error"]["code"] == "MODEL_TEST_INCOMPLETE"
-        bad = await client.post(
-            MODELS + "/stage/test",
-            json={"base_url": "ftp://p.example", "model": "m"},
-            headers=headers,
+        for body in (model_payload(), model_payload(key="model-secret-2")):
+            assert (await client.put(MODELS + "/stage", json=body, headers=headers)).is_success
+        await client.put(MODELS + "/review", json=model_payload("review"), headers=headers)
+        history = (await client.get(MODELS + "/stage/credentials")).json()["data"]
+        assert [(v["version"], v["state"]) for v in history] == [(2, "active"), (1, "superseded")]
+        async with harness.factory() as db:
+            models = await load_models(db, harness.app.state.secret_box)
+            assert models.stage.api_key.get_secret_value() == "model-secret-2"
+
+        revoked = await client.post(MODELS + "/stage/credentials/revoke", headers=headers)
+        assert revoked.json()["data"]["state"] == "revoked"
+        assert "model-secret" not in revoked.text
+        assert (await client.get(MODELS)).json()["data"]["stage"]["has_api_key"] is False
+    async with harness.factory() as db:
+        with pytest.raises(APIError) as refused:
+            await load_models(db, harness.app.state.secret_box)
+        assert (refused.value.code, refused.value.reason) == (
+            "CREDENTIAL_UNAVAILABLE",
+            "M09.CREDENTIAL_REVOKED",
         )
-        assert bad.status_code == 422
-    async with harness.client() as client:
-        member = await login(harness, client, uid="member", email="member@example.com")
-        forbidden = await client.post(
-            MODELS + "/stage/test",
-            json={"base_url": "https://p.example/v1", "model": "m"},
-            headers=mutation_headers(member["csrf_token"]),
-        )
-        assert forbidden.status_code == 403

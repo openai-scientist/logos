@@ -7,7 +7,7 @@
     python scripts/lanes.py gate   NEEDS_JSON   CI: every job succeeded or was skipped
 
 Tiers: light (tests of the changed code), impact (everything that imports it), feature (impact of
-the branch against a base, slow tests too), critical (everything). See docs/testing.md.
+the branch against a base, slow tests too), critical (everything).
 """
 
 from __future__ import annotations
@@ -32,9 +32,11 @@ CACHE = ROOT / ".cache" / "lanes" / "parsed-5.json"  # a new name when the parse
 SKIP_DIRS = {"__pycache__", "node_modules", "runs"}  # and every dot directory
 
 # light and impact leave out what is slow, the second event loop and what needs a database
-# server; no tier runs live tests (they need keys, and skip themselves without them anyway).
-QUICK = "not slow and not second_loop and not db and not live"
-TIERS = {"light": QUICK, "impact": QUICK, "feature": "not live", "critical": "not live"}
+# server; no tier runs live tests (they need keys, and skip themselves without them anyway) or
+# the recovery bench (`task bench:recovery` runs it).
+QUICK = "not slow and not second_loop and not db and not live and not bench"
+FULL = "not live and not bench"
+TIERS = {"light": QUICK, "impact": QUICK, "feature": FULL, "critical": FULL}
 NO_TESTS_COLLECTED = 5
 SERIAL_UP_TO = 3  # test files; starting xdist workers costs more than it saves below this
 
@@ -66,7 +68,8 @@ def walk(base: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for name in sorted(filenames):
-            yield Path(dirpath) / name
+            if name != ".git":  # the pointer file of a git worktree
+                yield Path(dirpath) / name
 
 
 def rel(path: Path) -> str:
@@ -497,11 +500,52 @@ def select_owned(path: str, project: str, graph: Graph, sel: Selection) -> bool:
     return True
 
 
-def select(paths: list[str], graph: Graph) -> Selection:
+def lock_members(old: str, new: str) -> set[str] | None:
+    """The workspace projects whose entries differ between two uv.lock texts. None when anything
+    else differs (a third-party package, the lock's header) or a text is not a lock."""
+    try:
+        before, after = tomllib.loads(old), tomllib.loads(new)
+        header = [{k: v for k, v in lock.items() if k != "package"} for lock in (before, after)]
+        if header[0] != header[1]:
+            return None
+        entries: list[dict[str, list]] = [{}, {}]
+        for lock, found in zip((before, after), entries, strict=True):
+            for package in lock.get("package", []):
+                found.setdefault(package["name"], []).append(package)
+    except (tomllib.TOMLDecodeError, TypeError, KeyError, AttributeError):
+        return None
+    changed = {
+        n for n in entries[0].keys() | entries[1].keys() if entries[0].get(n) != entries[1].get(n)
+    }
+    return None if changed - set(projects()) else changed
+
+
+def lock_change(rev: str) -> set[str] | None:
+    """``lock_members`` of uv.lock at ``rev`` and in the working tree; None when git cannot say."""
+    try:
+        old = git("show", f"{rev}:./uv.lock")
+        new = (ROOT / "uv.lock").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, subprocess.CalledProcessError):
+        return None
+    return lock_members(old, new)
+
+
+def select(paths: list[str], graph: Graph, lock_rev: str | None = None) -> Selection:
+    """What ``paths`` reach. With ``lock_rev`` (the revision the paths changed from) a uv.lock change
+    that touches only workspace projects selects those projects and their dependents; otherwise
+    it selects everything."""
     cfg = config()
     sel = Selection()
     for raw in sorted(set(paths)):
         path = raw.replace("\\", "/").removeprefix("./")
+        members = lock_change(lock_rev) if path == "uv.lock" and lock_rev else None
+        if members is not None:
+            users = set().union(*(dependents(m) for m in members))
+            sel.projects |= users
+            sel.notes.append(
+                f"uv.lock changes only workspace projects: {', '.join(sorted(users)) or 'none'} run"
+            )
+            continue
         if any(match(path, g) for g in cfg["shared"]):
             sel.everything = f"shared by the workspace: {path}"
             return sel
@@ -657,6 +701,13 @@ def git(*args: str) -> str:
     ).stdout
 
 
+def merge_base(base: str) -> str:
+    found = git("merge-base", "--end-of-options", base, "HEAD").strip()
+    if not found:
+        raise ValueError("git returned no merge base")
+    return found
+
+
 def changed_paths(base: str | None = None) -> list[str]:
     """Staged, unstaged and untracked changes (renames as delete plus add), and with ``base`` the
     whole branch since its merge base; relative to ROOT, whatever the current directory."""
@@ -665,10 +716,9 @@ def changed_paths(base: str | None = None) -> list[str]:
         ("ls-files", "--full-name", "--others", "--exclude-standard", "-z", "--", ":/"),
     ]
     if base is not None:
-        merge_base = git("merge-base", "--end-of-options", base, "HEAD").strip()
-        if not merge_base:
-            raise ValueError("git returned no merge base")
-        commands.append(("diff", "--name-only", "--no-renames", "-z", merge_base, "HEAD", "--"))
+        commands.append(
+            ("diff", "--name-only", "--no-renames", "-z", merge_base(base), "HEAD", "--")
+        )
     top = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
     prefix = "" if top == ROOT else ROOT.relative_to(top).as_posix() + "/"
     found = {p for command in commands for p in git(*command).split("\0") if p}
@@ -729,10 +779,10 @@ def ci_jobs(plan: dict) -> list[dict]:
 
 
 def jobs(files: list[str], workers: str | None) -> str:
-    """xdist workers: as asked, else none for a handful of files, else $N (default 2)."""
+    """xdist workers: as asked, else none for a handful of files, else $N (default 4)."""
     if workers is not None:
         return workers
-    return "0" if 0 < len(files) <= SERIAL_UP_TO else os.environ.get("N", "2")
+    return "0" if 0 < len(files) <= SERIAL_UP_TO else os.environ.get("N", "4")
 
 
 def run(
@@ -910,12 +960,14 @@ def why(paths: list[str], graph: Graph) -> None:
 
 def doctor() -> int:
     problems = []
-    members = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    workspace = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"][
+        "workspace"
+    ]
     dirs = {
         p.parent.relative_to(ROOT).as_posix()
-        for m in members["tool"]["uv"]["workspace"]["members"]
+        for m in workspace["members"]
         for p in ROOT.glob(f"{m}/pyproject.toml")
-    }
+    } - set(workspace.get("exclude", []))
     known = {spec["dir"] for spec in projects().values()}
     problems += [f"workspace member {d} has no [projects] entry" for d in sorted(dirs - known)]
     lanes = all_lanes()
@@ -950,7 +1002,8 @@ def selection(args: argparse.Namespace, graph: Graph) -> Selection:
     if args.paths is not None:
         return select(args.paths, graph)
     try:
-        return select(changed_paths(args.base), graph)
+        paths = changed_paths(args.base)
+        return select(paths, graph, merge_base(args.base) if args.base else "HEAD")
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         return Selection(everything=f"git diff unavailable ({type(error).__name__})")
 

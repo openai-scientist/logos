@@ -23,7 +23,7 @@ from management.monitoring.queries import (
     request_events,
 )
 from management.projects.models import Project
-from management.research.models import FINISHED_RUN_STATUSES, FrameReview, ResearchRun, StageRun
+from management.research.models import FINISHED_RUN_STATUSES, ResearchRun, StageRun
 
 OverviewSection = Literal["overview", "operations", "projects", "governance"]
 MAX_WINDOW = timedelta(days=366)
@@ -167,15 +167,6 @@ async def _project_snapshot(db: AsyncSession) -> tuple[dict[str, int], int]:
         or 0
     )
     return active_status_counts, archived
-
-
-async def _pending_review_count(db: AsyncSession) -> int:
-    return int(
-        await db.scalar(
-            select(func.count()).select_from(FrameReview).where(FrameReview.submitted_at.is_(None))
-        )
-        or 0
-    )
 
 
 async def _run_project_breakdown(
@@ -360,7 +351,14 @@ async def build_admin_overview(
             )
             or 0
         )
-        review_queue = await _pending_review_count(db)
+        review_queue = int(
+            await db.scalar(
+                select(func.count())
+                .select_from(ResearchRun)
+                .where(ResearchRun.status == "awaiting_review")
+            )
+            or 0
+        )
         current_runs = await _run_status_counts(db, start, end)
         previous_runs = await _run_status_counts(db, previous_start, previous_end)
         current_terminal = await _terminal_status_counts(db, start, end)

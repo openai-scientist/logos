@@ -1,0 +1,6 @@
+{
+  "proposal_id": "P1",
+  "reason": "It answers the case directly.",
+  "source": "claim remote_work|job_satisfaction|>0",
+  "text": "Test the claim remote_work|job_satisfaction|>0 again on new data: only a test on an independent data file can settle it."
+}

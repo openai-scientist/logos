@@ -1,0 +1,29 @@
+{
+  "codebook_match": null,
+  "gaps": [],
+  "label_sources": {},
+  "labels": {},
+  "measures": {
+    "score": "scale"
+  },
+  "source": {
+    "citation": null,
+    "codebook": null,
+    "connection_kind": null,
+    "dataset_version_id": null,
+    "delimiter": null,
+    "encoding": null,
+    "fetched_at": null,
+    "filename": "data.csv",
+    "format": "csv",
+    "license": null,
+    "member": null,
+    "selection": null,
+    "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sheet": null,
+    "size_bytes": null
+  },
+  "user_missing": {},
+  "value_labels": {},
+  "warnings": []
+}

@@ -12,7 +12,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:research-contract:4.0.0:Escalation",
+  "$id": "urn:research-contract:Escalation",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "message": {

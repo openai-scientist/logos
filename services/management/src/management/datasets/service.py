@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import IO, Any
 from uuid import UUID, uuid4
 
-from fastapi import Request, UploadFile
+from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,13 +34,20 @@ from management.core.sessions import Principal
 from management.datasets.csv_inspection import DuplicateColumns, InvalidCsv, check_header
 from management.datasets.dataset_ingest import (
     StoredCsv,
+    content_hash_of,
     ensure_file_type_allowed,
     storage_key,
     store_csv,
     store_file,
 )
 from management.datasets.models import Dataset, DatasetVersion
-from management.datasets.schemas import DatasetItem, DatasetVersionItem, ImportVersion
+from management.datasets.schemas import (
+    ApprovalPerson,
+    DatasetApproval,
+    DatasetItem,
+    DatasetVersionItem,
+    ImportVersion,
+)
 from management.datasets.table_inspection import (
     DATA_TYPES,
     ZipMemberTooLarge,
@@ -48,6 +55,7 @@ from management.datasets.table_inspection import (
     inspect_by_extension,
     inspect_zip,
 )
+from management.identity.models import User
 from management.infra.file_store import (
     FileStore,
     safe_filename,
@@ -85,12 +93,40 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         column_names=version.column_names,
         source_type=version.source_type,
         source=version.source_details,
+        storage=version.storage,
+        disclosure=version.disclosure,
+        runner_id=str(version.runner_id) if version.runner_id else None,
         created_by_user_id=str(version.created_by_user_id),
         created_at=version.created_at,
     )
 
 
-def _dataset_item(dataset: Dataset, latest: DatasetVersion | None) -> DatasetItem:
+async def decider_names(db: AsyncSession, datasets: list[Dataset]) -> dict[UUID, str]:
+    """Display names of the people who decided these datasets' approval."""
+    ids = {d.approval_decided_by_user_id for d in datasets if d.approval_decided_by_user_id}
+    if not ids:
+        return {}
+    rows = await db.execute(select(User.id, User.display_name, User.email).where(User.id.in_(ids)))
+    return {uid: name or email for uid, name, email in rows.all()}
+
+
+def _approval(dataset: Dataset, names: dict[UUID, str]) -> DatasetApproval:
+    decider = dataset.approval_decided_by_user_id
+    return DatasetApproval(
+        status=dataset.approval_status,
+        decided_by=(
+            ApprovalPerson(user_id=str(decider), display_name=names.get(decider, "Former member"))
+            if decider
+            else None
+        ),
+        decided_at=dataset.approval_decided_at,
+        note=dataset.approval_note,
+    )
+
+
+def _dataset_item(
+    dataset: Dataset, latest: DatasetVersion | None, names: dict[UUID, str]
+) -> DatasetItem:
     return DatasetItem(
         id=str(dataset.id),
         project_id=str(dataset.project_id),
@@ -99,6 +135,7 @@ def _dataset_item(dataset: Dataset, latest: DatasetVersion | None) -> DatasetIte
         created_by_user_id=str(dataset.created_by_user_id),
         created_at=dataset.created_at,
         updated_at=dataset.updated_at,
+        approval=_approval(dataset, names),
         latest_version=_version_item(latest) if latest else None,
     )
 
@@ -166,8 +203,21 @@ async def _workbook_csv(file: IO[bytes], max_bytes: int) -> IO[bytes]:
         raise APIError(422, "INVALID_DATASET", exc.message) from None
 
 
-async def _receive_csv(
-    upload: UploadFile,
+def require_accepted_extension(filename: str) -> str:
+    """The lowercase extension of `filename`; 415 unless the Platform reads that kind of file."""
+    extension = extension_of(filename)
+    if extension != ".zip" and extension not in FILE_TYPES:
+        raise APIError(
+            415,
+            "UNSUPPORTED_FILE_TYPE",
+            "Only " + ", ".join(ACCEPTED_EXTENSIONS) + " files are accepted",
+        )
+    return extension
+
+
+async def receive_csv(
+    upload_name: str | None,
+    file: IO[bytes],
     store: FileStore,
     version_id: UUID,
     project_id: UUID,
@@ -182,29 +232,26 @@ async def _receive_csv(
     the file, so a renamed file fails as INVALID_DATASET. Nothing is stored when the file
     is rejected.
     """
-    filename = safe_filename(upload.filename, "dataset.csv")
-    extension = extension_of(filename)
-    if extension != ".zip" and extension not in FILE_TYPES:
-        raise APIError(
-            415,
-            "UNSUPPORTED_FILE_TYPE",
-            "Only " + ", ".join(ACCEPTED_EXTENSIONS) + " files are accepted",
-        )
+    filename = safe_filename(upload_name, "dataset.csv")
+    extension = require_accepted_extension(filename)
     if extension == ".xlsx":
         ensure_file_type_allowed(data, FILE_TYPES[extension])
-        with await _workbook_csv(upload.file, max_bytes) as handle:
+        with await _workbook_csv(file, max_bytes) as handle:
             key = storage_key(project_id, dataset_id, version_id)
             summary, stored = await store_csv(handle, store, key)
+            digest = await content_hash_of(handle, ".csv")
         # What is stored and downloaded is the CSV, so the name says so.
         filename = filename[: -len(extension)] + ".csv"
-        return StoredCsv(version_id, key, filename, summary, stored, file_type="Excel")
+        return StoredCsv(
+            version_id, key, filename, summary, stored, file_type="Excel", content_sha256=digest
+        )
     key = storage_key(project_id, dataset_id, version_id, extension)
     try:
         if extension == ".zip":
-            summary, inner = await run_in_threadpool(inspect_zip, upload.file, max_bytes)
+            summary, inner = await run_in_threadpool(inspect_zip, file, max_bytes)
             file_type = FILE_TYPES[inner]
         else:
-            summary = await run_in_threadpool(inspect_by_extension, upload.file, extension)
+            summary = await run_in_threadpool(inspect_by_extension, file, extension)
             file_type = FILE_TYPES[extension]
     except ZipMemberTooLarge as exc:
         raise APIError(413, "DATASET_TOO_LARGE", str(exc)) from exc
@@ -212,8 +259,11 @@ async def _receive_csv(
         raise APIError(422, "INVALID_DATASET", str(exc)) from exc
     # Checked before storing so a refused file is never stored; again under the lock.
     ensure_file_type_allowed(data, file_type)
-    stored = await store_file(upload.file, store, key)
-    return StoredCsv(version_id, key, filename, summary, stored, file_type=file_type)
+    stored = await store_file(file, store, key)
+    digest = await content_hash_of(file, filename)
+    return StoredCsv(
+        version_id, key, filename, summary, stored, file_type=file_type, content_sha256=digest
+    )
 
 
 def _import_filename(source: Source) -> str:
@@ -351,19 +401,22 @@ async def _import_csv(
     version_id = uuid4()
     key = storage_key(project_id, dataset_id, version_id)
     fetched_at = datetime.now(UTC)
+    filename = _import_filename(body.source)
     handle = await _fetch_csv(
         request, db, gate, factory, project_id, principal, body.connection_id, saved, body.source
     )
     with handle:
         summary, stored = await store_csv(handle, store, key)
+        digest = await content_hash_of(handle, filename)
     details, audit = _import_source(body.connection_id, saved, body.source, fetched_at)
     return StoredCsv(
         version_id,
         key,
-        _import_filename(body.source),
+        filename,
         summary,
         stored,
         source_type="connection",
         source_details=details,
         audit_details=audit,
+        content_sha256=digest,
     )

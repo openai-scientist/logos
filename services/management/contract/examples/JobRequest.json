@@ -1,0 +1,31 @@
+{
+  "bundle": null,
+  "dataset_version_id": "d1",
+  "disclosure": "standard",
+  "kind": "table",
+  "limits": {
+    "max_seconds": 1800
+  },
+  "profile": null,
+  "snapshot_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "table": {
+    "blind_outcomes": [],
+    "calls": [
+      {
+        "args": {},
+        "op": "hash"
+      }
+    ],
+    "exposure": null,
+    "filename": "data.csv",
+    "max_unpacked_bytes": 1500000000,
+    "outcome": null,
+    "recipe": null,
+    "scramble_exposure": false,
+    "scramble_seed": 0,
+    "scramble_within": [],
+    "split": null,
+    "split_mask_sha256": null,
+    "unsealed": false
+  }
+}

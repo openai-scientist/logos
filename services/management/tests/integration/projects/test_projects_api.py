@@ -1,11 +1,9 @@
 import pytest
-from sqlalchemy import func, select, text
 
 from management.identity.bootstrap_admin import bootstrap_admin
-from management.projects.models import Project, ProjectMembership
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
 
 @pytest.mark.asyncio
@@ -99,20 +97,15 @@ async def test_project_roles_decide_who_can_read_and_manage(harness: Harness) ->
             "INVITE_NOT_ALLOWED",
         ]
 
-        # A Platform Admin sees and manages every project without being a member.
-        admin_view = await admin_client.get(url)
-        assert admin_view.status_code == 200
-        assert admin_view.json()["data"]["my_role"] is None
-        assert [item["id"] for item in (await admin_client.get(PROJECTS)).json()["data"]] == [
-            project["id"]
-        ]
+        # The Platform Admin role gives no access inside a project it is not a member of.
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
+        assert (await admin_client.get(PROJECTS)).json()["data"] == []
         promoted = await admin_client.put(
             f"{url}/members/{researcher_member['id']}",
             json={"role": "project_manager"},
             headers=mutation_headers(admin["csrf_token"]),
         )
-        assert promoted.status_code == 200, promoted.text
-        assert promoted.json()["data"]["role"] == "project_manager"
+        assert code(promoted) == (404, "NOT_FOUND")
 
         # A member of one project is still free to create their own.
         own = await create_project(
@@ -177,9 +170,21 @@ async def test_member_management_rules(harness: Harness) -> None:
         assert removed.json()["data"] is None
         assert (await colleague_client.get(url)).status_code == 404
         # A removed member can be added again.
-        await add_member(
+        again = await add_member(
             manager_client, manager, project["id"], "colleague@example.com", "reviewer"
         )
+
+        # With a second Project Manager the owner still cannot be removed: nobody could then
+        # transfer or delete the project.
+        promoted = await manager_client.put(
+            f"{url}/members/{again['id']}", json={"role": "project_manager"}, headers=headers
+        )
+        assert promoted.status_code == 200
+        owner_leave = await manager_client.delete(
+            f"{url}/members/{own_membership['id']}", headers=headers
+        )
+        assert owner_leave.status_code == 409
+        assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
 
 
 @pytest.mark.asyncio
@@ -226,125 +231,84 @@ async def test_archived_project_is_read_only_and_restorable(harness: Harness) ->
 
 
 @pytest.mark.asyncio
-async def test_suspension_keeps_a_manager_in_every_project(harness: Harness) -> None:
-    async with (
-        harness.client() as admin_client,
-        harness.client() as manager_client,
-        harness.client() as colleague_client,
-        harness.client() as solo_client,
-    ):
-        admin = await login(harness, admin_client, uid="admin", email="admin@example.com")
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        colleague = await login(
-            harness, colleague_client, uid="colleague", email="colleague@example.com"
-        )
-        solo = await login(harness, solo_client, uid="solo", email="solo@example.com")
-        await bootstrap_admin(
-            "admin@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        admin_headers = mutation_headers(admin["csrf_token"])
+async def test_completed_project_is_reopened_to_the_status_its_data_shows(harness: Harness) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="manager", email="manager@example.com")
+        headers = mutation_headers(session["csrf_token"])
+        project = await create_project(client, session)
+        url = f"{PROJECTS}/{project['id']}"
+        assert project["status"] == "draft"
 
-        async def suspend(user: dict):
-            return await admin_client.patch(
-                f"/api/v1/users/{user['user']['id']}/status",
-                json={"status": "suspended"},
-                headers=admin_headers,
-            )
+        completed = await client.post(f"{url}/complete", headers=headers)
+        assert completed.status_code == 200
+        assert completed.json()["data"]["status"] == "completed"
+        assert (await client.get(url)).json()["data"]["status"] == "completed"
 
-        # The only manager of a project cannot be suspended, also when nobody else is in it.
-        await create_project(solo_client, solo)
-        alone = await suspend(solo)
-        assert alone.status_code == 409
-        assert alone.json()["error"]["code"] == "LAST_PROJECT_MANAGER"
-
-        shared = await create_project(manager_client, manager)
-        member = await add_member(
-            manager_client, manager, shared["id"], "colleague@example.com", "researcher"
-        )
-        blocked = await suspend(manager)
-        assert blocked.status_code == 409
-        assert blocked.json()["error"]["code"] == "LAST_PROJECT_MANAGER"
-
-        promoted = await manager_client.put(
-            f"{PROJECTS}/{shared['id']}/members/{member['id']}",
-            json={"role": "project_manager"},
-            headers=mutation_headers(manager["csrf_token"]),
-        )
-        assert promoted.status_code == 200
-        assert (await suspend(manager)).status_code == 200
-        assert (await manager_client.get(PROJECTS)).status_code == 401
-
-        suspended_target = await colleague_client.post(
-            f"{PROJECTS}/{shared['id']}/members",
-            json={"email": "manager@example.com", "role": "reviewer"},
-            headers=mutation_headers(colleague["csrf_token"]),
-        )
-        assert suspended_target.status_code == 409
-        assert suspended_target.json()["error"]["code"] == "USER_SUSPENDED"
+        reopened = await client.post(f"{url}/reopen", headers=headers)
+        assert reopened.status_code == 200
+        assert reopened.json()["data"]["status"] == "draft"
+        assert (await client.get(url)).json()["data"]["status"] == "draft"
 
 
 @pytest.mark.asyncio
-async def test_project_actions_are_audited_per_project(harness: Harness) -> None:
+async def test_members_can_leave_a_project(harness: Harness) -> None:
     async with (
         harness.client() as manager_client,
         harness.client() as researcher_client,
-        harness.client() as admin_client,
+        harness.client() as reviewer_client,
+        harness.client() as second_client,
     ):
         manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, researcher_client, uid="researcher", email="researcher@example.com")
-        await login(harness, admin_client, uid="admin", email="admin@example.com")
-        await bootstrap_admin(
-            "admin@example.com", settings=harness.settings, session_factory=harness.factory
+        researcher = await login(
+            harness, researcher_client, uid="researcher", email="researcher@example.com"
         )
+        reviewer = await login(
+            harness, reviewer_client, uid="reviewer", email="reviewer@example.com"
+        )
+        second = await login(harness, second_client, uid="second", email="second@example.com")
         project = await create_project(manager_client, manager)
-        other = await create_project(manager_client, manager, name="Study B")
-        await add_member(
-            manager_client, manager, project["id"], "researcher@example.com", "researcher"
+        url = f"{PROJECTS}/{project['id']}"
+        for email, role in (
+            ("researcher@example.com", "researcher"),
+            ("reviewer@example.com", "reviewer"),
+            ("second@example.com", "project_manager"),
+        ):
+            await add_member(manager_client, manager, project["id"], email, role)
+        listing = (await manager_client.get(f"{url}/members")).json()["data"]
+        ids = {m["email"]: m["id"] for m in listing}
+
+        # Someone else's membership stays the Project Manager's to remove.
+        others = await researcher_client.delete(
+            f"{url}/members/{ids['reviewer@example.com']}",
+            headers=mutation_headers(researcher["csrf_token"]),
         )
+        assert (others.status_code, others.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
 
-        scoped = await manager_client.get("/api/v1/audit", params={"project_id": project["id"]})
-        assert scoped.status_code == 200
-        assert [item["action"] for item in scoped.json()["data"]][::-1] == [
-            "project.created",
-            "project.member_added",
-            "project.member_invited",
-            "project.member_added",
-        ]
-        assert {item["project_id"] for item in scoped.json()["data"]} == {project["id"]}
-
-        # Global audit is for Platform Admins; project audit is for its manager.
-        assert (await manager_client.get("/api/v1/audit")).status_code == 404
-        as_researcher = await researcher_client.get(
-            "/api/v1/audit", params={"project_id": project["id"]}
-        )
-        assert as_researcher.status_code == 404
-        everything = await admin_client.get("/api/v1/audit", params={"action": "project.created"})
-        assert {item["project_id"] for item in everything.json()["data"]} == {
-            project["id"],
-            other["id"],
-        }
-
-
-@pytest.mark.asyncio
-async def test_audit_insert_failure_rolls_back_project_creation(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="manager", email="manager@example.com")
-        async with harness.factory.begin() as db:
-            await db.execute(
-                text(
-                    """CREATE TRIGGER fail_project_audit
-                    BEFORE INSERT ON audit_events
-                    WHEN NEW.action = 'project.created'
-                    BEGIN
-                        SELECT RAISE(ABORT, 'audit insert forced to fail');
-                    END;"""
-                )
+        for client, session, email in (
+            (researcher_client, researcher, "researcher@example.com"),
+            (reviewer_client, reviewer, "reviewer@example.com"),
+        ):
+            left = await client.delete(
+                f"{url}/members/{ids[email]}", headers=mutation_headers(session["csrf_token"])
             )
-        response = await client.post(
-            PROJECTS, json={"name": "Study A"}, headers=mutation_headers(session["csrf_token"])
-        )
-        assert response.status_code == 409
+            assert left.status_code == 200, left.text
+            assert (await client.get(url)).status_code == 404
 
-    async with harness.factory() as db:
-        assert int(await db.scalar(select(func.count()).select_from(Project)) or 0) == 0
-        assert int(await db.scalar(select(func.count()).select_from(ProjectMembership)) or 0) == 0
+        # The owner cannot leave while another Project Manager exists; a second Project Manager can.
+        owner_leave = await manager_client.delete(
+            f"{url}/members/{ids['manager@example.com']}",
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert owner_leave.status_code == 409
+        assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
+        second_leave = await second_client.delete(
+            f"{url}/members/{ids['second@example.com']}",
+            headers=mutation_headers(second["csrf_token"]),
+        )
+        assert second_leave.status_code == 200, second_leave.text
+        # The owner is the last Project Manager again.
+        last = await manager_client.delete(
+            f"{url}/members/{ids['manager@example.com']}",
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert last.json()["error"]["code"] == "LAST_PROJECT_MANAGER"

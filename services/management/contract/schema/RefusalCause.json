@@ -1,0 +1,53 @@
+{
+  "$id": "urn:research-contract:RefusalCause",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Why a job computed nothing, as facts the agent can act on. ``column`` is a column the\nrequest named. A refusal for too few rows carries ``min_cell`` and neither the count nor the\nlevel, which are the small cell itself.",
+  "properties": {
+    "column": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Column"
+    },
+    "min_cell": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Min Cell"
+    },
+    "rule": {
+      "enum": [
+        "small_exposure_level",
+        "small_estimate_support",
+        "free_code_at_strict_disclosure",
+        "code_not_committed",
+        "column_absent",
+        "split_differs",
+        "no_rows_in_part",
+        "sandbox_refused",
+        "code_result_unusable"
+      ],
+      "title": "Rule",
+      "type": "string"
+    }
+  },
+  "required": [
+    "rule"
+  ],
+  "title": "RefusalCause",
+  "type": "object"
+}

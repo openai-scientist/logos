@@ -80,7 +80,12 @@ from management.connections.service import (
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
 from management.core.search import SearchTerm, matches
-from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.sessions import (
+    Principal,
+    ensure_recent_auth,
+    require_active_csrf,
+    require_active_principal,
+)
 from management.db.session import get_db
 from management.identity.google_oauth import GoogleOAuthError
 from management.infra.secret_box import SecretBox, get_secret_box
@@ -122,7 +127,7 @@ async def account_picker_credentials(
     request: Request,
     response: Response,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
 ) -> ApiResponse[GooglePickerCredentials]:
@@ -180,7 +185,7 @@ async def list_connections(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[ConnectionItem]]:
     await require_project_access(db, principal, project_id)
     filters = [DataConnection.project_id == project_id, *listed_for(principal)]
@@ -248,11 +253,12 @@ async def create_connection(
     request: Request,
     response: Response,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> ApiResponse[ConnectionItem]:
+    ensure_recent_auth(request, principal)
     project, membership = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     box = require_box(box)
@@ -516,7 +522,7 @@ async def get_connection(
     project_id: UUID,
     connection_id: UUID,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ConnectionItem]:
     await require_project_access(db, principal, project_id)
     return ok(_item(await visible_connection(db, principal, project_id, connection_id)))
@@ -538,7 +544,7 @@ async def rename_connection(
     body: RenameConnection,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ConnectionItem]:
     await lock_project_scope(db, project_id)
     project, membership = await require_project_access(
@@ -580,7 +586,7 @@ async def delete_connection(
     connection_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[None]:
     project, membership = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
@@ -617,7 +623,7 @@ async def test_connection(
     connection_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
@@ -693,11 +699,12 @@ async def reauthorize_connection(
     body: ReauthorizeConnection,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
 ) -> ApiResponse[ConnectionItem]:
+    ensure_recent_auth(request, principal)
     project, membership = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     box = require_box(box)
@@ -801,7 +808,7 @@ async def list_schemas(
     connection_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
@@ -840,7 +847,7 @@ async def list_tables(
         ),
     ] = None,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
@@ -881,7 +888,7 @@ async def list_columns(
     schema: Annotated[Identifier, Query()],
     table: Annotated[Identifier, Query()],
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
@@ -915,7 +922,7 @@ async def preview_source(
     body: PreviewRequest,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),
@@ -976,7 +983,7 @@ async def live_source_points(
     body: LiveRequest,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     box: SecretBox | None = Depends(get_secret_box),
     gate: ConnectionGate = Depends(get_connection_gate),
     factory: ConnectorFactory = Depends(get_connector_factory),

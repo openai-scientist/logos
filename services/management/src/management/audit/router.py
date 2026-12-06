@@ -1,19 +1,20 @@
+from dataclasses import asdict
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.pdp import Action, decide
+from management.audit.chain import open_incident_if_broken, verify_chain
 from management.audit.models import AuditEvent
 from management.audit.projection import AuditItem, audit_items
 from management.core.errors import APIError
-from management.core.responses import ApiResponse, paginated
-from management.core.roles import ProjectRole
+from management.core.responses import ApiResponse, ok, paginated
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
-from management.identity.models import UserPlatformRole
-from management.projects.models import ProjectMembership
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -37,7 +38,7 @@ async def list_audit_events(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[AuditItem]]:
     if any(value is not None and value.utcoffset() is None for value in (from_time, to_time)):
         raise APIError(422, "TIMEZONE_REQUIRED", "Audit time filters must include a timezone")
@@ -46,23 +47,14 @@ async def list_audit_events(
     if action is not None and not action.strip():
         raise APIError(422, "INVALID_AUDIT_ACTION", "Audit action cannot contain only whitespace")
 
-    is_platform_admin = await db.get(UserPlatformRole, principal.user.id) is not None
     query = select(AuditEvent)
     if project_id is None:
-        if not is_platform_admin:
-            raise APIError(404, "NOT_FOUND", "Audit scope was not found")
+        decision = await decide(db, principal.user.id, Action.PLATFORM_ADMIN)
     else:
-        is_project_manager = await db.scalar(
-            select(ProjectMembership.id).where(
-                ProjectMembership.project_id == project_id,
-                ProjectMembership.user_id == principal.user.id,
-                ProjectMembership.status == "active",
-                ProjectMembership.role_code == ProjectRole.MANAGER,
-            )
-        )
-        if not is_platform_admin and not is_project_manager:
-            raise APIError(404, "NOT_FOUND", "Audit scope was not found")
+        decision = await decide(db, principal.user.id, Action.PROJECT_MANAGE, project_id)
         query = query.where(AuditEvent.project_id == project_id)
+    if not decision.allowed:
+        raise APIError(404, "NOT_FOUND", "Audit scope was not found")
     if action is not None:
         query = query.where(AuditEvent.action == action.strip())
     if resource_type is not None:
@@ -86,4 +78,52 @@ async def list_audit_events(
         total=total,
         limit=limit,
         offset=offset,
+    )
+
+
+class IntegrityRange(BaseModel):
+    state: str = Field(description="verified, chained, unproven or broken")
+    seq_from: int | None
+    seq_to: int | None
+    rows: int
+    reason: str | None
+
+
+class IntegrityReportOut(BaseModel):
+    chain: str
+    checked_at: datetime
+    intact: bool
+    redacted_rows: int
+    ranges: list[IntegrityRange]
+
+
+@router.get(
+    "/integrity",
+    response_model=ApiResponse[IntegrityReportOut],
+    summary="Check the audit chain",
+    description=(
+        "Recomputes the audit hash chain and its checkpoints. Each range is `verified` (chained "
+        "and sealed by a valid checkpoint), `chained` (hashes hold, not sealed yet), `unproven` "
+        "(written before the chain existed) or `broken`. A broken range opens an incident. "
+        "Platform Admin only; anyone else gets 404."
+    ),
+)
+async def audit_integrity(
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[IntegrityReportOut]:
+    if not (await decide(db, principal.user.id, Action.PLATFORM_ADMIN)).allowed:
+        raise APIError(404, "NOT_FOUND", "Audit scope was not found")
+    secret = request.app.state.settings.audit_checkpoint_key
+    report = await verify_chain(db, key=secret.get_secret_value() if secret else None)
+    await open_incident_if_broken(db, report)
+    return ok(
+        IntegrityReportOut(
+            chain=report.chain,
+            checked_at=report.checked_at,
+            intact=report.intact,
+            redacted_rows=report.redacted_rows,
+            ranges=[IntegrityRange(**asdict(item)) for item in report.ranges],
+        )
     )

@@ -9,9 +9,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from logos_contract import (
+    EVIDENCE_RECORDS,
+    PLATFORM_EXPERIMENT_RESULT,
     REVIEW_FINDINGS,
     REVISION_DIFF,
     REVISION_RESPONSE,
+    STAGE_STORY,
     GateAnswer,
     GateKind,
     GateOption,
@@ -25,15 +28,30 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 if TYPE_CHECKING:
     from .context import RunContext
+    from .store import RunStore
 
 OutputValue = bytes | str | dict[str, Any] | list[Any]
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# Auto never opens a mid-stage gate; light opens at most two.
+# Auto never opens a mid-stage gate. Light declares at most three; a stage keeps to two the
+# gates one run can open (a gate's `when` decides whether it opens).
 GATE_MODES = frozenset({InteractionMode.light})
-MAX_LIGHT_GATES = 2
+MAX_LIGHT_GATES = 3
 # Schemas the contract owns and the Platform reads; any engine may output them.
-CONTRACT_OUTPUT_SCHEMAS = frozenset({REVIEW_FINDINGS, REVISION_DIFF, REVISION_RESPONSE})
+CONTRACT_OUTPUT_SCHEMAS = frozenset(
+    {
+        EVIDENCE_RECORDS,
+        PLATFORM_EXPERIMENT_RESULT,
+        REVIEW_FINDINGS,
+        REVISION_DIFF,
+        REVISION_RESPONSE,
+        STAGE_STORY,
+    }
+)
+
+
+#: The settings fields that hold the smallest number of rows a released value may rest on.
+MIN_CELL_FIELDS = ("min_cell", "exploration_min_cell")
 
 
 class SpecError(ValueError):
@@ -43,8 +61,15 @@ class SpecError(ValueError):
 class EngineBaseSettings(BaseModel):
     """Settings every engine has; the engine's own settings model is merged with it."""
 
-    #: The most tokens (input + output) one stage run may use; the run's own budget may be smaller.
-    stage_max_tokens: int = Field(2_000_000, gt=0)
+    #: The most tokens (input + output) one stage run may use; 0, the default, sets no stage cap
+    #: and leaves the run's budget, which the researcher sets, as the only ceiling. A cap ends the
+    #: stage with what it has when it is spent, even while its work still adds value: set one only
+    #: to guard against a stage that loops. Tokens the provider served from its cache are not
+    #: counted either way.
+    stage_max_tokens: int = Field(0, ge=0)
+    #: The most questions the agent of one step may choose to ask the researcher. A permission the
+    #: researcher's own settings require is not counted.
+    ask_limit: int = Field(3, ge=1)
 
 
 @dataclass
@@ -92,6 +117,10 @@ class GateSpec:
     selection: Callable[[RunContext], GateSelection | None] | None = None
     # The gate opens only when this returns True; None means always.
     when: Callable[[RunContext], bool] | None = None
+    # A short topic label (at most 12 characters) shown above a question gate.
+    header: str = ""
+    # What the gate decides, as a stable name (``Gate.action``); empty when it has none.
+    action: str = ""
 
 
 @dataclass
@@ -107,21 +136,36 @@ class EngineSpec:
     max_loops: Mapping[tuple[str, str], int] = field(default_factory=dict)
     gates: Sequence[GateSpec] = ()
     input_schemas: Sequence[str] = ()
+    # The inputs without which a run cannot start; the Platform checks them at accept.
+    required_input_schemas: Sequence[str] = ()
+    # The inputs read from the stage before this one, when there is one; the Platform checks them
+    # when it accepts that stage.
+    reads_from_previous: Sequence[str] = ()
     profiles: Sequence[ResearchProfile] = (ResearchProfile(),)
     integrations: Sequence[str] = ()
     optional_integrations: Sequence[str] = ()
     activity_types: Sequence[str] = ()
     feedback_schemas: Sequence[str] = ()
     auto_revision: bool = False
+    # A model rewrites each question into the run's language before the gate shows it. Off: the
+    # stage writes its gates in that language itself. The writing engine is on whatever this says.
+    rewrites_gates: bool = False
+    # Upload each declared output but the primary as soon as the step that wrote it is done, and
+    # again when a rerun changes it; False uploads them once, when the run publishes.
+    deliver_each_step: bool = False
     reuses_prior_run: bool = False
     # Engine state outside the steps, copied after the engine copied the finished steps of the
     # prior run: (prior run dir, new run dir, prior run id, new run id). None means none.
     reuse_prior: Callable[[Path, Path, str, str], None] | None = None
+    # Recover this engine's durable state of the first unfinished step of a compatible rerun.
+    recover_checkpoint: Callable[[RunStore, RunStore, str], bool] | None = None
     # The step a revision run (``inputs.revision``) restarts at: the steps before it are reused from
     # the prior run, although the feedback differs. None: a revision gets no special reuse.
     revise_entry: str | None = None
     # Admin-tunable settings of the engine, every field with a default. None means none of its own.
     settings_model: type[BaseModel] | None = None
+    # Stage actions that require a researcher answer even in auto mode.
+    researcher_decisions: frozenset[str] = frozenset()
     # Called when the stage completes: the ids the Platform accepts at accept time, from the
     # published outputs. It replaces the selection of the gates. None means no final selection.
     final_selection: Callable[[RunContext], GateSelection | None] | None = None
@@ -129,6 +173,16 @@ class EngineSpec:
     # steps reused from a prior run), with the step key: the engine sends that step's content
     # events again (``RunContext.content`` drops what this run already sent). None: no replay.
     replay: Callable[[RunContext, str], Awaitable[None]] | None = None
+    # Where a run ends early, by its settings: the step after which it publishes and the output
+    # that is then its primary artifact. None (or a hook that returns None) runs every step and
+    # publishes ``primary_artifact``.
+    early_end: Callable[[RunContext], tuple[str, str] | None] | None = None
+    # Reads over a run's files that the Platform may call while the run lives or after it ended:
+    # name -> (the run's context, the request body) -> a JSON answer. A tool never writes to the
+    # run. None of them by default; an engine without a tool answers 404.
+    tools: Mapping[str, Callable[[RunContext, dict[str, Any]], dict[str, Any]]] = field(
+        default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         self.steps = tuple(self.steps)
@@ -202,6 +256,12 @@ class EngineSpec:
             raise SpecError("primary_artifact must be declared in output_schemas")
         for schema in [*self.input_schemas, *self.feedback_schemas]:
             parse_schema_id(schema)
+        if missing := sorted(set(self.required_input_schemas) - set(self.input_schemas)):
+            raise SpecError(f"required inputs must be input_schemas: {', '.join(missing)}")
+        if missing := sorted(set(self.reads_from_previous) - set(self.input_schemas)):
+            raise SpecError(
+                f"inputs read from the previous stage must be input_schemas: {', '.join(missing)}"
+            )
         for activity in self.activity_types:
             if not activity.startswith(self.engine_key + "."):
                 raise SpecError("activity_types must use the engine_key prefix")
@@ -211,13 +271,22 @@ class EngineSpec:
         parse_schema_id(schema_id)
         return schema_id.startswith(self.engine_key + ".") or schema_id in CONTRACT_OUTPUT_SCHEMAS
 
-    def parse_settings(self, values: Mapping[str, Any]) -> EngineBaseSettings:
-        """The typed settings of a run. Raises ValueError for an unknown key or a bad value."""
+    def parse_settings(
+        self, values: Mapping[str, Any], min_cell: int | None = None
+    ) -> EngineBaseSettings:
+        """The typed settings of a run. Raises ValueError for an unknown key or a bad value. The
+        run's ``min_cell`` replaces the value of every field a stage keeps for it, so no stage
+        applies another floor than the request's."""
         unknown = sorted(set(values) - set(self.settings_cls.model_fields))
         if unknown:
             raise ValueError(f"unknown settings: {', '.join(unknown)}")
+        held = dict(values)
+        if min_cell is not None:
+            held.update(
+                {k: min_cell for k in MIN_CELL_FIELDS if k in self.settings_cls.model_fields}
+            )
         try:
-            return self.settings_cls.model_validate(dict(values))
+            return self.settings_cls.model_validate(held)
         except ValidationError as exc:
             fields = ", ".join(".".join(str(p) for p in e["loc"]) for e in exc.errors())
             raise ValueError(f"invalid settings: {fields}") from None

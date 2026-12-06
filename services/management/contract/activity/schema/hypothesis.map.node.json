@@ -21,7 +21,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:hypothesis.map.node",
+  "$id": "urn:research-contract:hypothesis.map.node",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {

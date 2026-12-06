@@ -1,13 +1,10 @@
 {
-  "$id": "urn:research-contract:4.0.0:TraceStep",
+  "$id": "urn:research-contract:TraceStep",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One step of the PI agent loop: what it looked at or did, never full content.",
   "properties": {
     "actor": {
-      "enum": [
-        "pi",
-        "critic"
-      ],
+      "const": "pi",
       "title": "Actor",
       "type": "string"
     },

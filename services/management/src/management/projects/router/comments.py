@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
     ensure_writable_project,
-    is_platform_admin,
     require_project_access,
 )
 from management.audit.service import record_audit
@@ -114,7 +113,7 @@ async def list_comments(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[CommentItem]]:
     await require_project_access(db, principal, project_id)
@@ -158,7 +157,7 @@ async def create_comment(
     body: CommentCreate,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[CommentItem]:
     project, _ = await require_project_access(db, principal, project_id)
@@ -216,7 +215,7 @@ async def edit_comment(
     comment_id: UUID,
     body: CommentBody,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[CommentItem]:
     project, _ = await require_project_access(db, principal, project_id)
@@ -245,7 +244,7 @@ async def delete_comment(
     comment_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[CommentItem]:
     project, membership = await require_project_access(db, principal, project_id)
@@ -253,8 +252,7 @@ async def delete_comment(
     run = await get_project_run(db, project_id, run_id)
     comment = await _live_comment(db, run.id, comment_id)
     is_author = comment.author_user_id == principal.user.id
-    is_manager = membership is not None and membership.role_code == ProjectRole.MANAGER
-    if not (is_author or is_manager or await is_platform_admin(db, principal.user.id)):
+    if not (is_author or membership.role_code == ProjectRole.MANAGER):
         raise APIError(
             403, "NOT_COMMENT_AUTHOR", "Only the author or the Project Manager can delete a comment"
         )

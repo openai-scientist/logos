@@ -12,5 +12,6 @@
     "extra": {},
     "model": "draft-example",
     "provider": "openai_compatible"
-  }
+  },
+  "vision": null
 }

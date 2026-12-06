@@ -37,7 +37,7 @@ async def result(
     body: ConsultationResult,
     request: Request,
     background: BackgroundTasks,
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
 ):
     """The PI answers. Answering again with a stored result is harmless."""
     if body.consultation_id != str(consultation_id):
@@ -54,7 +54,7 @@ async def result(
 
 
 @router.get("/artifacts/{artifact_id}")
-async def download(artifact_id: UUID, request: Request, db=Depends(get_db)):
+async def download(artifact_id: UUID, request: Request, db=Depends(get_db, scope="function")):
     artifact = await db.get(RunArtifact, artifact_id)
     store = request.app.state.file_store
     if artifact is None or not await store.exists(artifact.storage_key):

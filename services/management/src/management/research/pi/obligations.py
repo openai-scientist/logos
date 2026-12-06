@@ -1,26 +1,21 @@
 """Obligations: a risk accepted at one stage that a later stage must control.
 
 They live in `research_runs.obligations` (a list of contract `Obligation` dicts). The Platform
-creates them when a stage is accepted over blocking findings or serious Critic points. The
-Critic sets their status at the stage that owns them, and `build_guidance` tells the engine about
-the open ones.
+creates them when a stage is accepted over blocking findings, and `build_guidance` tells the
+engine about the open ones.
 """
 
 import logging
 
-from logos_contract import (
-    CriticReport,
-    FindingKind,
-    Obligation,
-)
-from sqlalchemy import select
+from logos_contract import FindingKind, Obligation, OpenRequestInput
 
-from management.research.models import PiConsultation
 from management.research.pi.findings import ReviewUnreadable, hypothesis_id, latest_review
 
 logger = logging.getLogger(__name__)
 
-TEXT_MAX = 600
+#: The most of a risk that the pointer line of the guidance shows; the full text is a typed
+#: open request.
+POINTER_EXCERPT = 200
 #: The target of an obligation that comes from the last stage.
 CLOSE_TARGET = "close"
 
@@ -37,6 +32,31 @@ def targeted_at(run, stage_key) -> list[Obligation]:
     return [item for item in load(run) if item.target_stage_key == stage_key]
 
 
+def apply_checks(run, stage_key, checks, consultation_id) -> None:
+    """Record the PI's reading of the obligations that target `stage_key`.
+
+    An id the run does not hold, or one aimed at another stage, is ignored with a warning.
+    """
+    if not checks:
+        return
+    obligations = load(run)
+    by_id = {item.obligation_id: item for item in obligations if item.target_stage_key == stage_key}
+    for check in checks:
+        item = by_id.get(check.obligation_id)
+        if item is None:
+            logger.warning(
+                "Obligation check ignored: %s does not target stage %s",
+                check.obligation_id,
+                stage_key,
+            )
+            continue
+        item.status = check.status
+        item.locator = check.locator if check.status == "controlled" else None
+        item.note = check.note if check.status == "unresolved" else None
+        item.checked_by = str(consultation_id)
+    store(run, obligations)
+
+
 def _next_number(obligations: list[Obligation]) -> int:
     numbers = [
         int(item.obligation_id[1:])
@@ -46,67 +66,21 @@ def _next_number(obligations: list[Obligation]) -> int:
     return max(numbers, default=0) + 1
 
 
-def _point_text(point) -> str:
-    fix_class = point.get("fix_class") or "fix"
-    prefix = "" if fix_class == "fix" else f"[{fix_class}] "
-    return f"{prefix}[{point['lens']}] {point['point']}"
-
-
-async def _critic_points(db, stage_run) -> list[tuple[str, str]]:
-    """(point id, text) of the serious Critic points the stage may be accepted over.
-
-    The latest applied `stage_review` report of the stage run, less the points the latest
-    `stage_outcome` rejected. An unanswered point stays: that is when the researcher decides.
-    """
-    results = {}
-    for kind in ("stage_review", "stage_outcome"):
-        query = (
-            select(PiConsultation.result)
-            .where(
-                PiConsultation.stage_run_id == stage_run.id,
-                PiConsultation.kind == kind,
-                PiConsultation.result.is_not(None),
-            )
-            .order_by(PiConsultation.created_at.desc())
-            .limit(1)
-        )
-        if kind == "stage_review":
-            query = query.where(PiConsultation.status == "applied")
-        else:
-            query = query.where(PiConsultation.status != "failed")
-        results[kind] = await db.scalar(query)
-    report = (results["stage_review"] or {}).get("report")
-    if not report:
-        return []
-    outcome = results["stage_outcome"]
-    rejected = {
-        r["point_id"]
-        for r in (outcome or {}).get("critic_response") or []
-        if r.get("response") == "rejected"
-    }
-    return [
-        (p["point_id"], _point_text(p))
-        for p in report.get("points", [])
-        if p["severity"] == "serious" and p["point_id"] not in rejected
-    ]
-
-
 async def carry_forward(db, app_state, run, stage_run, selection, next_config) -> None:
     """On accept: move uncontrolled obligations on, and add one per risk the stage is accepted over.
 
     The risks are the open blocking findings of the latest review (anchored to a selected item, or
-    to the whole artifact) and the serious Critic points the PI did not reject. The last stage
-    targets `close`.
+    to the whole artifact). The last stage targets `close`.
 
     Finding and point ids restart in every stage run, so an obligation that an earlier run of this
     stage left (the run was sent back here) is dropped: it describes an artifact that is replaced.
     """
     obligations = [item for item in load(run) if item.source_stage_key != stage_run.stage_key]
-    if next_config is not None:
-        for item in obligations:
-            if item.target_stage_key == stage_run.stage_key and item.status != "controlled":
-                item.target_stage_key, item.status = next_config.stage_key, "open"
     target = next_config.stage_key if next_config is not None else CLOSE_TARGET
+    for item in obligations:
+        if item.target_stage_key == stage_run.stage_key and item.status != "controlled":
+            item.target_stage_key = target
+            item.status = "unresolved" if item.status == "unresolved" else "open"
     offered = stage_run.config_snapshot.get("selection")
     chosen = set(selection.get(offered["key"]) or []) if offered else set()
     try:
@@ -133,7 +107,7 @@ async def carry_forward(db, app_state, run, stage_run, selection, next_config) -
                 source_stage_key=stage_run.stage_key,
                 item_id=item_id,
                 finding_id=finding_id,
-                text=text[:TEXT_MAX],
+                text=text,
                 target_stage_key=target,
             )
         )
@@ -146,27 +120,6 @@ async def carry_forward(db, app_state, run, stage_run, selection, next_config) -
         )
         if carried and (item_id is None or item_id in chosen):
             add(item_id, finding.finding_id, finding.issue)
-    for point_id, text in await _critic_points(db, stage_run):
-        add(None, point_id, text)
-    store(run, obligations)
-
-
-def apply_checks(run, report: CriticReport, consultation_id, stage_key) -> None:
-    """The Critic's verdict on each obligation targeted at the stage it reviewed."""
-    obligations = load(run)
-    by_id = {item.obligation_id: item for item in obligations}
-    for check in report.obligations:
-        item = by_id.get(check.obligation_id)
-        if item is None or item.target_stage_key != stage_key:
-            logger.warning("Critic check on %s ignored: not targeted at %s", check, stage_key)
-            continue
-        if check.status == "controlled" and not check.locator:
-            logger.warning(
-                "Critic check on %s ignored: controlled without a locator", item.obligation_id
-            )
-            continue
-        item.status, item.locator, item.note = check.status, check.locator, check.note
-        item.checked_by = str(consultation_id)
     store(run, obligations)
 
 
@@ -180,7 +133,21 @@ def guidance_line(item: Obligation) -> str:
         )
         if part
     )
+    text = " ".join(item.text.split())
+    excerpt = text if len(text) <= POINTER_EXCERPT else f"{text[:POINTER_EXCERPT].rstrip()}..."
     return (
-        f"Known risk {item.obligation_id} (from {origin}): {item.text.rstrip().rstrip('.')}. "
-        "State in your output how it is controlled."
+        f"Known risk {item.obligation_id} (from {origin}): {excerpt} "
+        f"Full text: open request {item.obligation_id}. State in your output how it is controlled."
+    )
+
+
+def open_request(item: Obligation) -> OpenRequestInput:
+    """The obligation as the typed record the next stage reads: its text whole."""
+    return OpenRequestInput(
+        request_id=item.obligation_id,
+        source_stage_key=item.source_stage_key,
+        target_stage_key=item.target_stage_key,
+        finding_id=item.finding_id,
+        text=item.text,
+        status="unresolved" if item.status == "unresolved" else "open",
     )

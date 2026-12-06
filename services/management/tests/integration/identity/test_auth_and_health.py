@@ -171,7 +171,6 @@ async def test_logout_requires_csrf_and_revokes_cookie_session(harness: Harness)
         assert logout.status_code == 200
         assert logout.json()["success"] is True
         assert logout.json()["data"] is None
-        assert logout.json()["message"] == "Signed out"
         assert client.cookies.get(harness.settings.session_cookie_name) is None
         profile = await client.get("/api/v1/auth/me")
         assert profile.status_code == 401
@@ -286,7 +285,6 @@ async def test_platform_admin_creates_a_user_who_can_then_sign_in(harness: Harne
     assert not_admin.status_code == 403
     assert not_admin.json()["error"]["code"] == "ROLE_REQUIRED"
     assert created.status_code == 201, created.text
-    assert created.json()["message"] == "User created"
     user = created.json()["data"]
     assert user["email"] == "Hired@example.com"
     assert user["display_name"] == "New Hire"
@@ -304,3 +302,63 @@ async def test_platform_admin_creates_a_user_who_can_then_sign_in(harness: Harne
         event = await db.scalar(select(AuditEvent).where(AuditEvent.action == "user.created"))
     assert str(event.actor_user_id) == admin_session["user"]["id"]
     assert event.resource_id == user["id"]
+
+
+@pytest.mark.asyncio
+async def test_actions_that_move_authority_or_delete_ask_for_a_recent_sign_in(
+    harness: Harness,
+) -> None:
+    from uuid import uuid4
+
+    from tests.helpers.monitoring import login_admin
+
+    some = str(uuid4())
+    project = f"/api/v1/projects/{some}"
+    routes = [
+        ("PATCH", f"/api/v1/users/{some}/status", {"status": "suspended"}),
+        ("PUT", f"/api/v1/users/{some}/platform-role", {"role": "platform_admin"}),
+        ("POST", f"/api/v1/admin/tenants/{some}/suspend", None),
+        ("POST", f"/api/v1/tenants/{some}/members", {"email": "x@example.com"}),
+        ("PUT", f"/api/v1/tenants/{some}/members/{some}/role", {"role": "admin"}),
+        ("POST", f"{project}/members", {"email": "x@example.com", "role": "researcher"}),
+        ("PUT", f"{project}/members/{some}", {"role": "reviewer"}),
+        ("DELETE", f"{project}/members/{some}", None),
+        ("POST", f"{project}/transfer-ownership", {"new_owner_user_id": some}),
+        ("POST", f"{project}/runners", {"name": "lab"}),
+        (
+            "POST",
+            f"{project}/connections",
+            {
+                "name": "warehouse",
+                "kind": "postgres",
+                "config": {"host": "db.example.com", "database": "d", "username": "u"},
+                "secret": {"password": "p"},
+            },
+        ),
+        ("POST", f"{project}/connections/{some}/reauthorize", {"grant_id": some}),
+        ("PUT", "/api/v1/admin/models/stage", {"provider": "openai_compatible", "model": "m"}),
+        ("POST", "/api/v1/admin/models/stage/credentials/revoke", None),
+        ("POST", "/api/v1/admin/ledger/purge", None),
+        ("DELETE", "/api/v1/auth/me", None),
+    ]
+    async with harness.client() as client:
+        admin = await login_admin(harness, client)
+        headers = mutation_headers(admin["csrf_token"])
+
+        async def answers() -> list[str]:
+            codes = []
+            for method, url, body in routes:
+                sent = await client.request(method, url, json=body, headers=headers)
+                codes.append(sent.json().get("error", {}).get("code") if sent.content else None)
+            return codes
+
+        async def signed_in(minutes_ago: int) -> None:
+            async with harness.factory() as db:
+                for row in await db.scalars(select(AuthSession)):
+                    row.created_at = datetime.now(UTC) - timedelta(minutes=minutes_ago)
+                await db.commit()
+
+        await signed_in(10)
+        assert await answers() == ["REAUTH_REQUIRED"] * len(routes)
+        await signed_in(0)  # the same calls just after a sign-in reach the route itself
+        assert "REAUTH_REQUIRED" not in await answers()

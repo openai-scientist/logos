@@ -3,6 +3,11 @@
     "Gap": {
       "additionalProperties": true,
       "properties": {
+        "cell": {
+          "default": "",
+          "title": "Cell",
+          "type": "string"
+        },
         "from": {
           "items": {
             "type": "string"
@@ -48,7 +53,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:hypothesis.synthesis.gap",
+  "$id": "urn:research-contract:hypothesis.synthesis.gap",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {

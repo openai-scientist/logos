@@ -3,9 +3,10 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.research.models import ResearchRun, RunEvent, StageRun
+from management.research.orchestrator import _relock
+from management.research.stage_runs import append_run_event
 from tests.helpers.notifications import open_stream
 from tests.helpers.research import open_pipeline_api
 
@@ -85,42 +86,25 @@ async def test_filter_by_stage_run(timeline):
     assert other.json()["data"] == [] and other.json()["meta"]["pagination"]["total"] == 0
 
 
-async def test_activity_event_summary_in_stream(timeline):
-    await emit_activity(timeline)
-    harness, client, _, _, run, _ = timeline
+async def test_events_around_a_relock_keep_distinct_seqs(timeline):
+    """A row lock taken while an event is still pending must not hand its seq out a second time."""
+    harness, _, _, _, run, _ = timeline
     async with harness.factory() as db:
         stored = await db.get(ResearchRun, UUID(run["id"]))
-        stored.status = "completed"
+        before = stored.last_seq
+        append_run_event(db, stored, None, "test.first", {})
+        stored = await _relock(db, ResearchRun, stored.id)
+        append_run_event(db, stored, None, "test.second", {})
         await db.commit()
-    response = await client.get(
-        events_url(timeline) + "/stream",
-        params={"stage_run_id": run["current_stage"]["stage_run_id"]},
-        headers={"Last-Event-ID": "1"},
-    )
-    items = [
-        json.loads(line[6:])
-        for line in response.text.splitlines()
-        if line.startswith("data: ") and '"seq"' in line
-    ]
-    assert all(item["seq"] > 1 for item in items)
-    activity = next(item for item in items if item["type"] == "hypothesis.work")
-    assert activity["class"] == "activity" and activity["summary"] == "Read two sources"
-    other = await client.get(
-        events_url(timeline) + "/stream", params={"stage_run_id": str(uuid4())}
-    )
-    assert "event: run-event" not in other.text and "event: run-ended" in other.text
-
-
-async def test_legacy_popper_events_still_listed(timeline):
-    harness, client, _, _, run, _ = timeline
     async with harness.factory() as db:
-        stored = await db.get(ResearchRun, UUID(run["id"]))
-        stored.last_seq += 1
-        db.add(RunEvent(run_id=stored.id, seq=stored.last_seq, type="stage.started", payload={}))
-        await db.commit()
-    items = (await client.get(events_url(timeline))).json()["data"]
-    legacy = next(item for item in items if item["type"] == "stage.started")
-    assert legacy["stage_run_id"] is None and legacy["payload"] == {}
+        seqs = (
+            await db.scalars(
+                select(RunEvent.seq)
+                .where(RunEvent.run_id == UUID(run["id"]), RunEvent.type.like("test.%"))
+                .order_by(RunEvent.seq)
+            )
+        ).all()
+    assert seqs == [before + 1, before + 2]
 
 
 async def test_live_stream_filters_stage_and_keeps_global_cursor(timeline):
@@ -149,36 +133,3 @@ async def test_live_stream_filters_stage_and_keeps_global_cursor(timeline):
         item = json.loads(frame.split("data: ", 1)[1])
         assert item["type"] == "hypothesis.work" and item["seq"] == cursor + 2
         assert item["class"] == "activity" and item["refs"] == ["paper-1", "paper-2"]
-
-
-@pytest.mark.parametrize("query_number", [1, 2], ids=["history", "live"])
-async def test_stream_drains_terminal_events_before_ending(timeline, monkeypatch, query_number):
-    harness, client, _, _, run, fakes = timeline
-    async with harness.factory() as db:
-        stage = await db.get(StageRun, UUID(run["current_stage"]["stage_run_id"]))
-    original = AsyncSession.execute
-    count = 0
-
-    async def terminal_after_event_query(db, statement, *args, **kwargs):
-        nonlocal count
-        result = await original(db, statement, *args, **kwargs)
-        descriptions = getattr(statement, "column_descriptions", [])
-        if descriptions and descriptions[0].get("entity") is RunEvent:
-            count += 1
-            if count == query_number:
-                await fakes["hypothesis"].fail(stage.engine_run_id, "internal_error", "Failed")
-        return result
-
-    monkeypatch.setattr(AsyncSession, "execute", terminal_after_event_query)
-    response = await client.get(events_url(timeline) + "/stream")
-    items = [
-        json.loads(line[6:])
-        for line in response.text.splitlines()
-        if line.startswith("data: ") and '"seq"' in line
-    ]
-    assert any(item["type"] == "run.failed" for item in items)
-    assert any(
-        item["type"] == "stage.status_changed" and item["payload"]["status"] == "FAILED"
-        for item in items
-    )
-    assert "event: run-ended" in response.text

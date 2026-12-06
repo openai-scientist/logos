@@ -1,11 +1,15 @@
+import json
+
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from management.audit.models import Incident
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import NOTIFICATIONS, kinds, team, unread
-from tests.helpers.projects import PROJECTS, add_member
-from tests.helpers.research import REVIEW, ready_project, report, seed_artifact, start_run
+from tests.helpers.projects import PROJECTS
+from tests.helpers.research import assign_review, report, seed_artifact, start_run
 
 
 @pytest.mark.asyncio
@@ -25,6 +29,9 @@ async def test_every_member_can_comment_and_only_authors_edit(harness: Harness) 
         run = (await start_run(researcher_client, researcher, project["id"], version["id"])).json()[
             "data"
         ]
+        await assign_review(
+            manager_client, manager, project["id"], run["id"], reviewer["user"]["id"]
+        )
         comments = f"{PROJECTS}/{project['id']}/runs/{run['id']}/comments"
         artifact = await seed_artifact(harness, run["id"], kind="results")
 
@@ -44,6 +51,29 @@ async def test_every_member_can_comment_and_only_authors_edit(harness: Harness) 
 
         assert (await post(reviewer_client, reviewer, body="   ")).status_code == 422
         assert (await post(reviewer_client, reviewer, body="x" * 5001)).status_code == 422
+        # A provider key pasted into a comment is refused, never stored, and an incident opens.
+        key = "sk-ant-" + "a1B2" * 8
+        leaked = await post(reviewer_client, reviewer, body=f"my key is {key}")
+        assert leaked.status_code == 422
+        assert leaked.json()["error"]["reason"] == "M12.SECRET_DETECTED"
+        assert key not in leaked.text
+        stored = (await reviewer_client.get(comments)).json()["data"]
+        assert "Check the outcome variable." in [c["body"] for c in stored]
+        assert all(key not in c["body"] for c in stored)
+        async with harness.factory() as db:
+            [incident] = (
+                await db.scalars(select(Incident).where(Incident.kind == "secret_exposure"))
+            ).all()
+        assert incident.details["field"] == "body"
+        assert key not in json.dumps(incident.details)
+        # The text fields of a form are scanned too; the uploaded file is not.
+        from tests.helpers.datasets import upload_dataset
+
+        named = await upload_dataset(manager_client, manager, project["id"], name=f"scores {key}")
+        assert named.json()["error"]["reason"] == "M12.SECRET_DETECTED"
+        assert key not in named.text
+        plain = await upload_dataset(manager_client, manager, project["id"], name="Scores again")
+        assert plain.status_code == 201, plain.text  # positive control
         assert (await post(outsider_client, outsider, body="hello")).status_code == 404
         assert (await outsider_client.get(comments)).status_code == 404
 
@@ -138,14 +168,17 @@ async def test_notifications_reach_the_right_people(harness: Harness) -> None:
         run = (await start_run(researcher_client, researcher, project["id"], version["id"])).json()[
             "data"
         ]
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(manager_client, run["id"], status="awaiting_review")
         # A repeated callback does not notify twice.
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
+        await report(manager_client, run["id"], status="awaiting_review")
         assert (await kinds(manager_client))[0] == "run_awaiting_review"
         assert (await kinds(manager_client)).count("run_awaiting_review") == 1
         assert await kinds(researcher_client) == ["run_awaiting_review"]
         assert await kinds(reviewer_client) == []
 
+        await assign_review(
+            manager_client, manager, project["id"], run["id"], reviewer["user"]["id"]
+        )
         comments = f"{PROJECTS}/{project['id']}/runs/{run['id']}/comments"
         for client, session in ((reviewer_client, reviewer), (researcher_client, researcher)):
             posted = await client.post(
@@ -193,40 +226,3 @@ async def test_notifications_reach_the_right_people(harness: Harness) -> None:
         assert await unread(researcher_client) == 0
         assert len(await kinds(researcher_client)) == 3
         assert await unread(manager_client) == 4
-
-
-@pytest.mark.asyncio
-async def test_a_failed_callback_leaves_no_notification(harness: Harness) -> None:
-    async with harness.client() as manager_client, harness.client() as researcher_client:
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, researcher_client, uid="researcher", email="researcher@example.com")
-        project, version = await ready_project(manager_client, manager)
-        await add_member(
-            manager_client, manager, project["id"], "researcher@example.com", "researcher"
-        )
-        run = (await start_run(manager_client, manager, project["id"], version["id"])).json()[
-            "data"
-        ]
-        runs = f"{PROJECTS}/{project['id']}/runs"
-
-        # The status change and its notifications are made, then storing the review fails.
-        async def broken_put(key, chunks):
-            raise OSError("disk full")
-
-        store = harness.app.state.file_store
-        working_put, store.put = store.put, broken_put
-        try:
-            with pytest.raises(OSError):
-                await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
-        finally:
-            store.put = working_put
-
-        assert await kinds(researcher_client) == []
-        assert await kinds(manager_client) == ["invite_accepted"]
-        assert (await manager_client.get(f"{runs}/{run['id']}")).json()["data"][
-            "status"
-        ] == "running"
-
-        # The engine retries and this time everything is recorded once.
-        await report(manager_client, run["id"], status="awaiting_review", review=REVIEW)
-        assert await kinds(manager_client) == ["run_awaiting_review", "invite_accepted"]

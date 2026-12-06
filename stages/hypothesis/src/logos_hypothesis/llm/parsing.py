@@ -1,10 +1,8 @@
-"""Robust extraction of JSON objects from model output, and reasoning-tag stripping."""
+"""Reasoning-tag stripping of model output."""
 
 from __future__ import annotations
 
-import json
 import re
-from typing import Any
 
 # --- reasoning artefacts -------------------------------------------------
 
@@ -38,58 +36,3 @@ def strip_thinking_tags(text: str) -> str:
     if result == text:
         return result
     return re.sub(r"\n{3,}", "\n\n", result).strip()
-
-
-# --- JSON extraction -----------------------------------------------------
-
-
-def extract_json_object(text: str) -> dict[str, Any]:
-    """Extract and merge valid top-level JSON objects from model output.
-
-    Handles markdown fences, preamble or trailing commentary, and several objects emitted
-    one after another (merged key by key). Raises :class:`ValueError` when nothing parses.
-    """
-    cleaned = strip_thinking_tags(text).strip()
-
-    if cleaned.startswith("```"):
-        stripped = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        stripped = re.sub(r"\s*```$", "", stripped).strip()
-        try:
-            result = json.loads(stripped)
-        except json.JSONDecodeError:
-            result = None
-        if isinstance(result, dict):
-            return result
-
-    decoder = json.JSONDecoder()
-    pos = 0
-    found: list[dict[str, Any]] = []
-    while pos < len(cleaned):
-        brace = cleaned.find("{", pos)
-        if brace == -1:
-            break
-        try:
-            obj, end = decoder.raw_decode(cleaned, idx=brace)
-        except json.JSONDecodeError:
-            pos = brace + 1
-            continue
-        if isinstance(obj, dict):
-            found.append(obj)
-        pos = end
-
-    if found:
-        merged: dict[str, Any] = {}
-        for obj in found:
-            merged.update(obj)
-        return merged
-
-    match = re.search(r"\{[\s\S]*\}", cleaned)
-    if match:
-        try:
-            result = json.loads(match.group(0))
-        except json.JSONDecodeError:
-            result = None
-        if isinstance(result, dict):
-            return result
-
-    raise ValueError(f"Could not extract valid JSON from LLM output (length {len(cleaned)})")

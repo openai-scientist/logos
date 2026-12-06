@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   images:
-    name: image / ${{ matrix.image }}
+    name: push (${{ matrix.image }})
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -37,16 +37,31 @@ jobs:
             dockerfile: stages/experiment-design/Dockerfile
           - image: capstone-oversight
             dockerfile: services/oversight/Dockerfile
+          - image: capstone-execution
+            dockerfile: stages/execution/Dockerfile
+          - image: capstone-writing
+            dockerfile: stages/writing/Dockerfile
+          - image: capstone-runner
+            dockerfile: services/runner/Dockerfile
+          # The runner's sandbox (deploy/runner/docker-compose.runner.yml pulls them by SHA tag).
+          - image: capstone-sandbox
+            dockerfile: services/runner/sandbox/Dockerfile
+          - image: capstone-sandboxd
+            dockerfile: services/runner/sandboxd/Dockerfile
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the commit CI passed
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
-      - uses: docker/build-push-action@v6
+      - name: Build and push the image
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -58,12 +73,16 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }},ignore-error=true
 
   deploy:
-    name: Dokploy redeploy
+    name: redeploy
     needs: [images]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     environment: production
     steps:
+      - name: Check out the commit CI passed
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: Trigger Dokploy
         env:
           DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
@@ -71,14 +90,21 @@ jobs:
           DOKPLOY_COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
           # Deploy the immutable SHA tag: a registry mirror can serve a stale `latest`.
           IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Repository variable: the address users reach the API at, such as https://api.example.com.
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
         run: |
-          for name in DOKPLOY_URL DOKPLOY_API_KEY DOKPLOY_COMPOSE_ID; do
+          for name in DOKPLOY_URL DOKPLOY_API_KEY DOKPLOY_COMPOSE_ID PUBLIC_URL; do
             test -n "${!name}" || { echo "$name secret is required"; exit 1; }
           done
           api() { curl --fail-with-body --silent --show-error --max-time 60 -H "x-api-key: $DOKPLOY_API_KEY" "$@"; }
           # Pin IMAGE_TAG in the app's saved env without printing it.
           env_file=$(mktemp)
           api "$DOKPLOY_URL/api/compose.one?composeId=$DOKPLOY_COMPOSE_ID" | jq -r '.env // ""' > "$env_file.src"
+          # An env that was not read must never be written back: the update replaces all of it.
+          test -s "$env_file.src" || { echo "The saved env could not be read"; exit 1; }
+          # The tag in use now, saved for the rollback of the smoke test. A tag is not a secret.
+          previous=$(sed -n 's/^IMAGE_TAG=//p' "$env_file.src" | tail -n 1)
+          echo "PREVIOUS_IMAGE_TAG=$previous" >> "$GITHUB_ENV"
           grep -v '^IMAGE_TAG=' "$env_file.src" > "$env_file" || true
           echo "IMAGE_TAG=$IMAGE_TAG" >> "$env_file"
           jq -n --arg id "$DOKPLOY_COMPOSE_ID" --rawfile env "$env_file" '{composeId: $id, env: $env}' \
@@ -88,3 +114,10 @@ jobs:
           api -X POST "$DOKPLOY_URL/api/compose.deploy" \
             -H "Content-Type: application/json" \
             -d "{\"composeId\":\"$DOKPLOY_COMPOSE_ID\"}"
+      - name: Smoke test and rollback
+        env:
+          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+        run: sh deploy/smoke.sh

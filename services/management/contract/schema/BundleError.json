@@ -1,0 +1,121 @@
+{
+  "$id": "urn:research-contract:BundleError",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Where a bundle failed: the exception type, the line of the bundle and the phase only. An\nimport that failed adds the top-level module it named, when the runner's closed list of module\nnames holds it; a search bundle that lacks a hook adds the hook's name from the closed list of\nfour; the text of the exception leaves only after the runner dropped every number and quoted\nliteral from it, so a value of the data cannot ride on it.",
+  "properties": {
+    "hook": {
+      "anyOf": [
+        {
+          "enum": [
+            "fit_outcome",
+            "predict_outcome",
+            "fit_exposure",
+            "predict_exposure"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Hook"
+    },
+    "line": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Line"
+    },
+    "message": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Message"
+    },
+    "module": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,60}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Module"
+    },
+    "phase": {
+      "enum": [
+        "load",
+        "import",
+        "analyze",
+        "control"
+      ],
+      "title": "Phase",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "Error",
+        "BadOutput",
+        "undeclared_column",
+        "ArithmeticError",
+        "AssertionError",
+        "AttributeError",
+        "ConnectionError",
+        "FileNotFoundError",
+        "FloatingPointError",
+        "ImportError",
+        "IndentationError",
+        "IndexError",
+        "KeyError",
+        "LinAlgError",
+        "LookupError",
+        "MemoryError",
+        "MissingDataError",
+        "ModuleNotFoundError",
+        "NameError",
+        "NotImplementedError",
+        "OSError",
+        "OverflowError",
+        "PatsyError",
+        "PerfectSeparationError",
+        "PermissionError",
+        "RecursionError",
+        "RuntimeError",
+        "StopIteration",
+        "SyntaxError",
+        "SystemExit",
+        "TimeoutError",
+        "TypeError",
+        "UnboundLocalError",
+        "ValueError",
+        "ZeroDivisionError"
+      ],
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "phase"
+  ],
+  "title": "BundleError",
+  "type": "object"
+}

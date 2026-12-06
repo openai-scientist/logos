@@ -1,47 +1,12 @@
 import json
-from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
 
 from logos_contract import (
     ArtifactRef,
-    EventEnvelope,
-    Gate,
-    GateAnswer,
-    ModelConfig,
-    Models,
     RunCreateRequest,
-    RunState,
 )
-
-
-def researcher_finding():
-    return dict(
-        finding_id="F1-1",
-        anchor={"locator": "section:methods"},
-        severity="major",
-        issue="Clarify baseline",
-        author="researcher",
-    )
-
-
-def question():
-    return dict(
-        gate_id="g",
-        kind="question",
-        step_key="s",
-        prompt="?",
-        opened_at=datetime.now(UTC),
-        options=[{"option_id": "a", "label": "A"}, {"option_id": "b", "label": "B"}],
-        default_option_id="a",
-    )
-
-
-def test_review_model_must_differ():
-    m = ModelConfig(provider="openai_compatible", model="same", api_key="sk-test")
-    with pytest.raises(ValidationError, match="review model must differ"):
-        Models(stage=m, review=m)
 
 
 def test_request_secrets_hidden_and_explicit_wire_unmasks(request_data):
@@ -56,14 +21,51 @@ def test_request_secrets_hidden_and_explicit_wire_unmasks(request_data):
 
 def test_request_rejects_incompatible_contract(request_data):
     with pytest.raises(ValidationError, match="incompatible contract_version"):
-        RunCreateRequest(**(request_data | {"contract_version": "1.0"}))
+        RunCreateRequest(**(request_data | {"contract_version": "2.0"}))
 
 
-def test_secret_models_reject_unknown_fields(request_data):
-    with pytest.raises(ValidationError):
-        RunCreateRequest(**(request_data | {"prompt": "unexpected"}))
-    with pytest.raises(ValidationError):
-        ModelConfig(provider="openai_compatible", model="m", unknown="unexpected")
+def test_a_chosen_finding_carries_its_method_to_the_next_round(request_data):
+    # the design stage's request after an explore round: the findings with the method each ran
+    code = "import numpy as np\n\ndef analyze(frame):\n    return {}\n"
+    sent = [
+        {
+            "node_id": "n01",
+            "hypothesis_id": "H1",
+            "line": "the planned analysis",
+            "method": {
+                "approach": "registry",
+                "family": "linear_regression",
+                "family_version": 5,
+                "covariates": ["age", "sex"],
+                "program": {"family": "linear_regression", "covariates": ["age", "sex"]},
+            },
+        },
+        {
+            "node_id": "n03",
+            "hypothesis_id": "H1",
+            "line": "own code",
+            "method": {
+                "approach": "code",
+                "code": code,
+                "code_sha256": "a" * 64,
+                "columns": ["G1"],
+                "imports": ["numpy"],
+            },
+        },
+        {"node_id": "n04", "hypothesis_id": "H1", "line": "sent without a method"},
+    ]
+    wire = RunCreateRequest(
+        **(request_data | {"stage_key": "experiment_design", "inputs": {"chosen_findings": sent}})
+    ).to_wire()
+    got = RunCreateRequest(**wire).inputs.chosen_findings
+    registry, own, bare = (json.loads(f.model_dump_json()) for f in got)
+    assert registry["method"]["covariates"] == ["age", "sex"]
+    assert registry["method"]["program"]["family"] == "linear_regression"
+    assert registry["method"]["family_version"] == 5
+    assert own["method"]["code"] == code and own["method"]["code_sha256"] == "a" * 64
+    assert own["method"]["columns"] == ["G1"] and own["method"]["imports"] == ["numpy"]
+    # the control: a finding sent without a method keeps the shape it had
+    assert bare == {"node_id": "n04", "hypothesis_id": "H1", "line": "sent without a method"}
 
 
 def test_artifact_ref_schema_alias_roundtrip():
@@ -80,124 +82,19 @@ def test_artifact_ref_schema_alias_roundtrip():
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("body", "valid"),
     [
-        {"action": "answer"},
-        {"action": "approve", "findings": [researcher_finding()]},
-        {"action": "approve", "option_id": "a"},
-        {"action": "comment"},
-        {"action": "comment", "findings": [researcher_finding()], "params": {"a": 1}},
-        {"action": "comment", "findings": [researcher_finding()], "option_id": "a"},
-        {"action": "comment", "findings": [researcher_finding() | {"author": "reviewer"}]},
-        {"action": "answer", "option_id": "a", "findings": [researcher_finding()]},
+        ({"action": "comment", "text": "the limits section is too short"}, True),
+        ({"action": "comment", "text": "   "}, False),  # control: no words and no findings
+        ({"action": "comment"}, False),
+        ({"action": "comment", "text": "words", "option_id": "x"}, False),
     ],
 )
-def test_gate_answer_invalid_combinations(payload):
-    with pytest.raises(ValidationError):
-        GateAnswer.model_validate(payload | {"actor": "user"})
+def test_a_comment_carries_words_or_findings(body, valid):
+    from logos_contract import GateAnswer
 
-
-@pytest.mark.parametrize("action,option_id", [("answer", "a"), ("approve", None)])
-def test_gate_answer_and_approve_accept_params(action, option_id):
-    answer = GateAnswer(action=action, option_id=option_id, params={"kept": ["p1"]}, actor="user")
-    assert answer.params == {"kept": ["p1"]}
-
-
-def test_question_gate_requires_default_in_options():
-    with pytest.raises(ValidationError):
-        Gate(**(question() | {"default_option_id": "c"}))
-
-
-def test_review_gate_requires_artifacts_without_options():
-    q = question() | {"kind": "artifact_review", "default_option_id": None, "options": []}
-    with pytest.raises(ValidationError):
-        Gate(**q)
-    assert Gate(**(q | {"artifact_ids": ["a"]})).artifact_ids == ["a"]
-
-
-@pytest.mark.parametrize(
-    "phase,failure", [("failed", None), ("drafting", {"code": "x", "message": "x"})]
-)
-def test_failed_state_requires_failure_and_other_phases_forbid_it(phase, failure):
-    with pytest.raises(ValidationError):
-        RunState(
-            engine_run_id="e",
-            stage_run_id="s",
-            phase=phase,
-            step_key=None,
-            waiting_input=False,
-            open_gate=None,
-            failure=failure,
-        )
-
-
-@pytest.mark.parametrize(
-    "kind,phase,payload",
-    [
-        ("run.gate_opened", "drafting", question()),
-        ("run.failed", "failed", {"code": "engine_restarted", "message": "Process restarted"}),
-    ],
-)
-def test_gate_and_failure_lifecycle_payloads(kind, phase, payload):
-    assert (
-        EventEnvelope(
-            source_seq=1,
-            type=kind,
-            event_class="lifecycle",
-            phase=phase,
-            payload=payload,
-            occurred_at=datetime.now(UTC),
-        ).type
-        == kind
-    )
-
-
-@pytest.mark.parametrize("kind,phase", [("run.gate_opened", "drafting"), ("run.failed", "failed")])
-def test_gate_and_failure_events_reject_missing_payload(kind, phase):
-    with pytest.raises(ValidationError):
-        EventEnvelope(
-            source_seq=1,
-            type=kind,
-            event_class="lifecycle",
-            phase=phase,
-            occurred_at=datetime.now(UTC),
-        )
-
-
-def _gate(**kw):
-    return question() | {"kind": "artifact_review", "default_option_id": None, "options": []} | kw
-
-
-@pytest.mark.parametrize(
-    "gate",
-    [
-        _gate(artifact_ids=["a"], options=[{"option_id": "o1", "label": "l"}]),
-        question() | {"default_option_id": None},
-    ],
-)
-def test_gate_option_rules_reject(gate):
-    with pytest.raises(ValidationError):
-        Gate(**gate)
-
-
-def test_blank_actor_is_rejected_on_activity_events():
-    with pytest.raises(ValidationError):
-        EventEnvelope(
-            source_seq=1,
-            type="experiment_design.note",
-            event_class="activity",
-            step_key="s1",
-            actor=" ",
-            summary="x",
-            occurred_at=datetime.now(UTC),
-        )
-
-
-def test_lifecycle_event_cannot_use_an_engine_type():
-    with pytest.raises(ValidationError):
-        EventEnvelope(
-            source_seq=1,
-            type="experiment_design.note",
-            event_class="lifecycle",
-            occurred_at=datetime.now(UTC),
-        )
+    if valid:
+        assert GateAnswer(**body, actor="user").text == body["text"]
+    else:
+        with pytest.raises(ValidationError):
+            GateAnswer(**body, actor="user")

@@ -1,0 +1,23 @@
+{
+  "program": {
+    "family": "linear_regression",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "rate"
+    ],
+    "covariates": [],
+    "transforms": [
+      {
+        "kind": "ratio",
+        "variables": [
+          "kg",
+          "ha"
+        ],
+        "into": "rate"
+      }
+    ]
+  },
+  "n_used": 37
+}

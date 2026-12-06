@@ -1,13 +1,13 @@
 """Run lifecycle: one place decides how a run's status may change and what follows from it."""
 
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.authority.service import digest_of
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.models import Dataset, DatasetVersion
@@ -18,12 +18,14 @@ from management.research.case import load as load_case
 from management.research.case import title as case_title
 from management.research.models import (
     FINISHED_RUN_STATUSES,
-    FrameReview,
     ResearchContext,
     ResearchRun,
     StageRun,
 )
 from management.research.schemas.runs import CurrentStage, RunItem
+
+#: `config_snapshot` key of a stage run that holds the PI's advice for its accept.
+ADVICE_KEY = "pi_advice"
 
 
 async def get_run(
@@ -38,17 +40,6 @@ async def get_run(
     if run is None:
         raise APIError(404, "NOT_FOUND", "Run was not found")
     return run
-
-
-async def pending_frame_review(
-    db: AsyncSession, run_id: UUID, *, lock: bool = False
-) -> FrameReview | None:
-    query = select(FrameReview).where(
-        FrameReview.run_id == run_id, FrameReview.submitted_at.is_(None)
-    )
-    if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    return await db.scalar(query)
 
 
 async def apply_run_status(
@@ -82,14 +73,6 @@ async def apply_run_status(
         run.finished_at = now
         if status != "completed":
             run.failure_message = message
-    if before == "awaiting_review":
-        open_review = await pending_frame_review(db, run.id, lock=True)
-        if open_review is not None and open_review.decision_storage_key:
-            # A decision was sent and the engine's answer was lost; the run moving on confirms it.
-            complete_frame_review(db, open_review, run, request_id=request_id)
-        elif open_review is not None:
-            # The run moved on without a decision; the open request is void.
-            open_review.submitted_at = now
 
     record_audit(
         db,
@@ -117,57 +100,6 @@ async def apply_run_status(
     return True
 
 
-def complete_frame_review(
-    db: AsyncSession, review: FrameReview, run: ResearchRun, *, request_id: str | None
-) -> None:
-    """Mark a review as decided by the person whose decision is stored with it."""
-    review.submitted_at = datetime.now(UTC)
-    record_audit(
-        db,
-        actor_user_id=review.submitted_by_user_id,
-        action="frame_review.submitted",
-        resource_type="frame_review",
-        resource_id=review.id,
-        project_id=run.project_id,
-        request_id=request_id,
-        details={"run_id": str(run.id), "sequence": review.sequence},
-    )
-
-
-def review_items(review: Any) -> dict[str, Any] | None:
-    """The reviewable items of a frame review request, or None when the shape is wrong.
-
-    The Platform does not interpret an item; it only needs their ids.
-    """
-    if not isinstance(review, dict):
-        return None
-    items = review.get("items")
-    if not isinstance(items, dict) or not items or not all(isinstance(key, str) for key in items):
-        return None
-    return items
-
-
-def gate_answer_summary(
-    selection: dict | None,
-    option_id: str,
-    dropped: list[str],
-    kept: list[str] | None = None,
-) -> str:
-    """The run studio's one-line record of a gate answer; the nouns are the gate's own."""
-    one, many = (
-        (selection["noun_singular"], selection["noun_plural"]) if selection else ("item", "items")
-    )
-    if option_id == "reject":
-        return f"Asked for new {many}." if selection else "Asked for a new decision."
-    parts = []
-    if dropped:
-        parts.append(f"without {len(dropped)} {one if len(dropped) == 1 else many}")
-    if kept:
-        parts.append(f"keeping {', '.join(kept)}, set aside by the debate")
-    target = f" the {many}" if selection else ""
-    return f"Approved{target}{' ' + ' and '.join(parts) if parts else ''}."
-
-
 def _run_query():
     return (
         select(ResearchRun, DatasetVersion, ResearchContext.version_number, Dataset.name)
@@ -187,6 +119,13 @@ def case_version_of(stage: StageRun) -> int | None:
     return version if isinstance(version, int) else None
 
 
+def gate_with_digest(open_gate: dict | None) -> dict | None:
+    """The open gate as a client sees it, with the digest its answer is bound to."""
+    if open_gate is None:
+        return None
+    return {**open_gate, "digest": digest_of(open_gate)}
+
+
 def current_stage_item(stage: StageRun) -> CurrentStage:
     return CurrentStage(
         stage_run_id=str(stage.id),
@@ -196,9 +135,12 @@ def current_stage_item(stage: StageRun) -> CurrentStage:
         phase=stage.phase,
         step_key=stage.step_key,
         waiting_input=bool(stage.waiting_input),
-        open_gate=stage.open_gate,
+        open_gate=gate_with_digest(stage.open_gate),
         tokens_used=stage.tokens_used,
         case_version=case_version_of(stage),
+        pi_advice=(stage.config_snapshot or {}).get(ADVICE_KEY)
+        if stage.status == "COMPLETED"
+        else None,
     )
 
 

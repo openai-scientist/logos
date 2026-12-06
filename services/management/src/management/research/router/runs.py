@@ -1,24 +1,34 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from logos_contract import Intent, InteractionMode, Reference
+from logos_contract import (
+    PLATFORM_EXPERIMENT_RESULT,
+    Intent,
+    InteractionMode,
+    Reference,
+    ResearchCase,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.run_scope import assigned_runs
 from management.access.service import (
     ensure_writable_project,
     lock_project_scope,
     require_project_access,
 )
 from management.audit.service import record_audit
+from management.configuration.store import head, snapshot_of
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
+from management.core.roles import ProjectRole
 from management.core.sessions import (
     Principal,
     get_principal,
@@ -26,10 +36,15 @@ from management.core.sessions import (
     require_active_principal,
     require_origin,
 )
+from management.datasets.governance import ensure_data_use
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.research.case import new_case
+from management.projects.models import Project, ProjectFile
+from management.projects.settings_service import get_snapshot
+from management.research import gateway
+from management.research.admission import resolve
+from management.research.case import CONFIRMATORY_INTENTS, new_case, with_data_reference
 from management.research.case import title as case_title
 from management.research.engines.client import EngineRejected, EngineUnavailable
 from management.research.healing import recoveries_for, recovery_for
@@ -44,6 +59,7 @@ from management.research.models import (
 from management.research.orchestrator import (
     build_resume_request,
     current_stage,
+    engine_capabilities,
     engine_pause_resume,
     raise_run_budget,
     run_advice,
@@ -54,12 +70,13 @@ from management.research.orchestrator import (
 )
 from management.research.pi.service import flush_consultations, mark_overridden, run_active
 from management.research.platform_settings import load_platform_settings
-from management.research.project_budget import ensure_within_budget
+from management.research.project_budget import ensure_can_start_run, ensure_within_budget
 from management.research.quality import run_quality
 from management.research.run_event_stream import RunEventHub, event_item, run_events_changed
+from management.research.run_outcome import run_outcome
 from management.research.schemas.runs import (
     RUN_ERRORS,
-    GateAnswer,
+    ConfigSnapshotItem,
     RunCreate,
     RunEventItem,
     RunItem,
@@ -72,7 +89,6 @@ from management.research.service import (
     _run_item,
     _run_query,
     apply_run_status,
-    gate_answer_summary,
     get_run,
 )
 from management.research.stage_runs import append_run_event, sync_run_status
@@ -88,6 +104,7 @@ async def _item(db: AsyncSession, run: ResearchRun, app_state) -> RunItem:
     item.quality = await run_quality(db, app_state, run)
     item.recovery = await recovery_for(db, run)
     item.recovery.advice = await run_advice(db, run)
+    item.outcome = await run_outcome(db, app_state, run, item, item.recovery)
     return item
 
 
@@ -101,6 +118,9 @@ def _lost_or(item: RunItem, lost: bool, message: str) -> ApiResponse[RunItem]:
 
 
 KEEP_ALIVE_SECONDS = 15
+#: Events read per query of a run stream: a long history is sent in pages, not loaded whole.
+STREAM_PAGE = 500
+ENDED_RUN_STATES = ("completed", "failed", "budget_exceeded", "stopped")
 
 
 class StopIn(BaseModel):
@@ -127,10 +147,12 @@ async def list_runs(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunItem]]:
-    await require_project_access(db, principal, project_id)
+    _, membership = await require_project_access(db, principal, project_id)
     filters = [ResearchRun.project_id == project_id]
+    if membership.role_code == ProjectRole.REVIEWER:  # a Reviewer sees only assigned runs
+        filters.append(ResearchRun.id.in_(assigned_runs(principal.user.id)))
     if status is not None:
         filters.append(ResearchRun.status == status)
     total = int(await db.scalar(select(func.count()).select_from(ResearchRun).where(*filters)) or 0)
@@ -159,44 +181,50 @@ async def list_runs(
     )
 
 
-@router.post(
-    "",
-    response_model=ApiResponse[RunItem],
-    status_code=201,
-    summary="Start a run",
-    description=(
-        "Starts a research run from a research case on the configured engines. Answers "
-        "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
-        "the case has no problem and the intent is not explore_dataset, and 422 "
-        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset."
-    ),
-    responses=RUN_ERRORS,
-)
-async def create_run(
-    project_id: UUID,
-    body: RunCreate,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
-) -> ApiResponse[RunItem]:
+@dataclass(slots=True)
+class _Admission:
+    project: Project
+    case: ResearchCase
+    budget: int
+    cleaned_domains: list[str]
+    dataset_version: DatasetVersion | None
+    dataset: Dataset | None
+    validation_version: DatasetVersion | None
+    documentation_files: list
+
+
+async def _admit(
+    db: AsyncSession, request: Request, principal: Principal, project_id: UUID, body, *, lock: bool
+) -> _Admission:
+    """Every check a run must pass before it starts, in the order `create_run` applies them.
+    Writes nothing; the first check that fails raises its APIError."""
     settings: Settings = request.app.state.settings
-    request_id = getattr(request.state, "request_id", None)
     if not settings.engines:
         raise APIError(
             503, "ENGINE_NOT_CONFIGURED", "No research engine is configured on this server"
         )
 
-    await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    if lock:
+        await lock_project_scope(db, project_id)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=lock)
     ensure_writable_project(project)
     if project.status == "completed":
         raise APIError(409, "PROJECT_COMPLETED", "Reopen the project before starting a run")
     await ensure_within_budget(db, project_id)
+    await ensure_can_start_run(db, principal.user.id)
 
     platform = await load_platform_settings(db)
-    budget = (
-        body.token_budget if body.token_budget is not None else platform.run_default_token_budget
-    )
+    # Without a budget of its own the run takes the one its project saved, under the Platform's
+    # ceiling; a project that saved none takes the Platform's default.
+    sections, _ = resolve(platform, (await get_snapshot(db, project_id)).sections)
+    saved = await head(db, "project", str(project_id))
+    budget = body.token_budget
+    if budget is None:
+        budget = (
+            sections["runs"]["token_budget"]
+            if saved and "token_budget" in saved.values.get("runs", {})
+            else platform.run_default_token_budget
+        )
     if not 0 < budget <= platform.run_max_token_budget:
         raise APIError(
             422,
@@ -204,7 +232,21 @@ async def create_run(
             f"The budget must be above 0 and at most {platform.run_max_token_budget} tokens",
         )
 
-    cleaned_domains: list[str] = []
+    if body.pipeline is not None:
+        pipeline = settings.pipelines.get(body.pipeline)
+        if not pipeline:
+            raise APIError(422, "PIPELINE_NOT_FOUND", "Unknown pipeline")
+        caps = await engine_capabilities(request.app.state, pipeline[0].engine)
+        if PLATFORM_EXPERIMENT_RESULT in caps.input_schemas:
+            # A manuscript is started from a completed run's research package, not here.
+            raise APIError(
+                422,
+                "ERP_REQUIRED",
+                "This pipeline starts from an experiment's results, and none were given",
+            )
+    if body.intent is None:
+        raise APIError(422, "VALIDATION_ERROR", "State what the run is for (intent)")
+    cleaned_domains = []
     for domain in body.domains:
         domain = domain.strip()
         if domain and domain.lower() not in {d.lower() for d in cleaned_domains}:
@@ -236,6 +278,160 @@ async def create_run(
         if found is None:
             raise APIError(404, "NOT_FOUND", "Dataset version was not found")
         dataset_version, dataset = found
+        case = with_data_reference(
+            case, dataset_version.source_type, dataset_version.source_details
+        )
+
+    validation_version = None
+    if body.validation_dataset_version_id is not None:
+        if dataset_version is None:
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_NEEDS_DATASET",
+                "Name the dataset version to analyse (dataset_version_id) as well as the "
+                "validation version.",
+            )
+        if body.validation_dataset_version_id == dataset_version.id:
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_SAME_FILE",
+                "The validation version must be another file than the dataset version. Upload "
+                "the second file as a new dataset and use its version.",
+            )
+        validation_version = await db.scalar(
+            select(DatasetVersion)
+            .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+            .where(
+                DatasetVersion.id == body.validation_dataset_version_id,
+                Dataset.project_id == project_id,
+            )
+        )
+        if validation_version is None:
+            raise APIError(404, "NOT_FOUND", "Validation dataset version was not found")
+        if validation_version.storage != "platform" or dataset_version.storage != "platform":
+            raise APIError(
+                422,
+                "VALIDATION_SOURCE_NOT_UPLOADED",
+                "Both files must be uploaded to the Platform: a file that stays on a local "
+                "runner cannot be a validation source.",
+            )
+    for version in (dataset_version, validation_version):
+        if version is not None:
+            await ensure_data_use(db, project_id, version.dataset_id)
+
+    documentation_files = []
+    if body.documentation_file_ids:
+        if dataset_version is None:
+            raise APIError(
+                422,
+                "DOCUMENTATION_NEEDS_DATASET",
+                "Name the dataset version (dataset_version_id) that these files document.",
+            )
+        for file_id in dict.fromkeys(body.documentation_file_ids):
+            found_file = await db.scalar(
+                select(ProjectFile).where(
+                    ProjectFile.id == file_id, ProjectFile.project_id == project_id
+                )
+            )
+            if found_file is None:
+                raise APIError(404, "NOT_FOUND", "Documentation file was not found")
+            if found_file.kind not in ("pdf", "text", "docx"):
+                raise APIError(
+                    422,
+                    "DOCUMENTATION_NOT_PDF",
+                    f"{found_file.original_filename} is not a supported documentation file "
+                    "(PDF, Word .docx, or UTF-8 text), and a table may hold data rows. Send a "
+                    "codebook table inside the .zip of the dataset instead.",
+                )
+            documentation_files.append(found_file)
+    return _Admission(
+        project=project,
+        case=case,
+        budget=budget,
+        cleaned_domains=cleaned_domains,
+        dataset_version=dataset_version,
+        dataset=dataset,
+        validation_version=validation_version,
+        documentation_files=documentation_files,
+    )
+
+
+class RunPreviewBlock(BaseModel):
+    status: int
+    code: str
+    reason: str | None
+    message: str
+
+
+class RunPreview(BaseModel):
+    ready: bool = Field(description="True when the same body sent to POST .../runs would start.")
+    blocked: RunPreviewBlock | None = Field(
+        description="The first check that would refuse the run, as POST .../runs would answer."
+    )
+    token_budget: int | None = Field(description="The budget the run would take.")
+    run_mode: str | None = Field(description="exploratory or confirmatory, from the intent.")
+
+
+@router.post(
+    "/preview",
+    response_model=ApiResponse[RunPreview],
+    summary="Check a run before starting it",
+    description="Runs every check of POST .../runs on the same body and writes nothing.",
+)
+async def preview_run(
+    project_id: UUID,
+    body: RunCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RunPreview]:
+    await require_project_access(db, principal, project_id)
+    try:
+        admitted = await _admit(db, request, principal, project_id, body, lock=False)
+    except APIError as exc:
+        await db.rollback()
+        block = RunPreviewBlock(
+            status=exc.status_code, code=exc.code, reason=exc.reason, message=exc.message
+        )
+        return ok(RunPreview(ready=False, blocked=block, token_budget=None, run_mode=None))
+    await db.rollback()
+    kind = admitted.case.intent.kind
+    mode = "confirmatory" if kind in CONFIRMATORY_INTENTS else "exploratory"
+    return ok(RunPreview(ready=True, blocked=None, token_budget=admitted.budget, run_mode=mode))
+
+
+@router.post(
+    "",
+    response_model=ApiResponse[RunItem],
+    status_code=201,
+    summary="Start a run",
+    description=(
+        "Starts a research run from a research case on the configured engines. Answers "
+        "503 ENGINE_NOT_CONFIGURED when the server has none, 422 CASE_PROBLEM_REQUIRED when "
+        "the case has no problem and the intent is not explore_dataset, and 422 "
+        "CASE_DATASET_REQUIRED when the intent is explore_dataset without a dataset. "
+        "validation_dataset_version_id names a second uploaded file of the project as the "
+        "validation source; 422 VALIDATION_SOURCE_NEEDS_DATASET, VALIDATION_SOURCE_SAME_FILE or "
+        "VALIDATION_SOURCE_NOT_UPLOADED say what to change. documentation_file_ids names PDF, "
+        ".txt or .md files of the project that document the dataset; 422 "
+        "DOCUMENTATION_NEEDS_DATASET or DOCUMENTATION_NOT_PDF say what to change."
+    ),
+    responses=RUN_ERRORS,
+)
+async def create_run(
+    project_id: UUID,
+    body: RunCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RunItem]:
+    request_id = getattr(request.state, "request_id", None)
+    admitted = await _admit(db, request, principal, project_id, body, lock=True)
+    project, case, budget = admitted.project, admitted.case, admitted.budget
+    cleaned_domains = admitted.cleaned_domains
+    dataset_version, dataset = admitted.dataset_version, admitted.dataset
+    validation_version = admitted.validation_version
+    documentation_files = admitted.documentation_files
 
     interaction_mode = body.interaction_mode or InteractionMode(body.review_mode)
     run = await start_research_run(
@@ -245,8 +441,11 @@ async def create_run(
         principal=principal,
         case=case,
         dataset_version=dataset_version,
+        validation_version=validation_version,
+        documentation_files=documentation_files,
         interaction_mode=interaction_mode,
         token_budget=budget,
+        pipeline_key=body.pipeline,
     )
     record_audit(
         db,
@@ -261,6 +460,12 @@ async def create_run(
             "intent": case.intent.kind,
             "case_status": run.research_case["status"],
             "dataset_version_id": str(run.dataset_version_id) if run.dataset_version_id else None,
+            "validation_dataset_version_id": (
+                str(run.validation_dataset_version_id)
+                if run.validation_dataset_version_id
+                else None
+            ),
+            "documentation_file_ids": run.documentation_file_ids,
             "domains": cleaned_domains,
             "interaction_mode": str(interaction_mode),
             "token_budget": budget,
@@ -282,10 +487,40 @@ async def get_run_route(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id)
     return ok(await _item(db, await get_run(db, project_id, run_id), request.app.state))
+
+
+@router.get(
+    "/{run_id}/config-snapshot",
+    response_model=ApiResponse[ConfigSnapshotItem],
+    summary="Get the configuration a run was admitted with",
+    responses={404: RUN_ERRORS[404]},
+)
+async def get_config_snapshot(
+    project_id: UUID,
+    run_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ConfigSnapshotItem]:
+    await require_project_access(db, principal, project_id)
+    run = await get_run(db, project_id, run_id)
+    snapshot = await snapshot_of(db, run.id)
+    if snapshot is None:
+        raise APIError(404, "NOT_FOUND", "This run was admitted before snapshots were kept")
+    return ok(
+        ConfigSnapshotItem(
+            id=str(snapshot.id),
+            run_id=str(run.id),
+            versions=snapshot.versions,
+            values=snapshot.values,
+            capped=snapshot.capped,
+            digest=snapshot.digest,
+            created_at=snapshot.created_at,
+        )
+    )
 
 
 @router.get(
@@ -301,7 +536,7 @@ async def get_run_events(
     limit: int = Query(default=500, ge=1, le=1000),
     stage_run_id: UUID | None = None,
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunEventItem]]:
     await require_project_access(db, principal, project_id)
     run = await get_run(db, project_id, run_id)
@@ -363,22 +598,31 @@ async def stream_run_events(
             query = select(RunEvent).where(RunEvent.run_id == run_id, RunEvent.seq > current_seq)
             if stage_run_id is not None:
                 query = query.where(RunEvent.stage_run_id == stage_run_id)
-            return query.order_by(RunEvent.seq.asc())
+            return query.order_by(RunEvent.seq.asc()).limit(STREAM_PAGE)
 
-        # Historical events stream without pacing
-        # Read the status first: a terminal status then means the query saw every event.
+        async def next_page(db) -> list[tuple[int, str]]:
+            """One page of events as SSE frames, built while the session is open. The caller
+            closes the session before sending them, so a slow client holds no connection."""
+            return [
+                (evt.seq, event_item(evt).model_dump_json(by_alias=True))
+                for evt in (await db.execute(event_query())).scalars().all()
+            ]
+
+        # History streams without pacing, a page at a time. The status is read before the
+        # first page: a terminal status then means the pages saw every event.
         async with factory() as db:
             run_status = await db.scalar(select(ResearchRun.status).where(ResearchRun.id == run_id))
-            historical = (await db.execute(event_query())).scalars().all()
-            for evt in historical:
-                current_seq = evt.seq
-                item = event_item(evt)
-                data = item.model_dump_json(by_alias=True)
-                yield f"event: run-event\nid: {evt.seq}\ndata: {data}\n\n"
-
-            if run_status in ("completed", "failed", "budget_exceeded", "stopped"):
-                yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
-                return
+        while True:
+            async with factory() as db:
+                page = await next_page(db)
+            for seq, data in page:
+                current_seq = seq
+                yield f"event: run-event\nid: {seq}\ndata: {data}\n\n"
+            if len(page) < STREAM_PAGE:
+                break
+        if run_status in ENDED_RUN_STATES:
+            yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
+            return
 
         queue = None
         queue_ctx = None
@@ -391,26 +635,27 @@ async def stream_run_events(
 
         try:
             while True:
-                had_new_events = False
                 try:
                     async with factory() as db:
-                        await get_principal(request, db)
+                        # Access is checked again on every turn: a member removed from the
+                        # project receives nothing more from an open stream.
+                        principal = await get_principal(request, db)
+                        await require_project_access(db, principal, project_id)
                         run_status = await db.scalar(
                             select(ResearchRun.status).where(ResearchRun.id == run_id)
                         )
-                        new_events = (await db.execute(event_query())).scalars().all()
-                        for evt in new_events:
-                            current_seq = evt.seq
-                            had_new_events = True
-                            item = event_item(evt)
-                            data = item.model_dump_json(by_alias=True)
-                            yield f"event: run-event\nid: {evt.seq}\ndata: {data}\n\n"
-
-                        if run_status in ("completed", "failed", "budget_exceeded", "stopped"):
-                            yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
-                            return
+                        page = await next_page(db)
                 except APIError as exc:
                     yield f'event: session-ended\ndata: {{"code":"{exc.code}"}}\n\n'
+                    return
+                had_new_events = bool(page)
+                for seq, data in page:
+                    current_seq = seq
+                    yield f"event: run-event\nid: {seq}\ndata: {data}\n\n"
+                if len(page) == STREAM_PAGE:
+                    continue  # more are waiting: read them before the status counts
+                if run_status in ENDED_RUN_STATES:
+                    yield f'event: run-ended\ndata: {{"status":"{run_status}"}}\n\n'
                     return
 
                 if not had_new_events:
@@ -439,149 +684,6 @@ async def stream_run_events(
 
 
 @router.post(
-    "/{run_id}/gates/{gate_id}",
-    summary="Answer an open gate",
-    responses=RUN_ERRORS,
-)
-async def answer_gate(
-    project_id: UUID,
-    run_id: UUID,
-    gate_id: str,
-    body: GateAnswer,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
-):
-    request_id = getattr(request.state, "request_id", None)
-    await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
-
-    run = await get_run(db, project_id, run_id, lock=True)
-    if run.status in FINISHED_RUN_STATUSES:
-        raise APIError(409, "RUN_FINISHED", "Run is already finished")
-
-    gate = await db.scalar(
-        select(RunGate)
-        .where(RunGate.run_id == run.id, RunGate.gate_key == gate_id)
-        .with_for_update()
-    )
-    if gate is None:
-        raise APIError(404, "NOT_FOUND", "Gate was not found")
-
-    if gate.answer is not None:
-        if (
-            gate.answer.get("option_id") == body.option_id
-            and gate.answer.get("dropped") == body.dropped
-            and (gate.answer.get("kept") or []) == body.kept
-        ):
-            return ok(
-                {"gate_id": gate.gate_key, "resolved_seq": gate.resolved_seq},
-                "Answer recorded",
-            )
-        raise APIError(409, "GATE_ALREADY_RESOLVED", "Gate was already answered")
-
-    spec = gate.spec or {}
-    options = spec.get("options", [])
-    matched_option = next((opt for opt in options if opt.get("id") == body.option_id), None)
-    if not matched_option or matched_option.get("disabled", False):
-        raise APIError(422, "INVALID_GATE_OPTION", f"Invalid or disabled option {body.option_id}")
-
-    droppable = spec.get("droppable", [])
-    if body.dropped:
-        if not droppable:
-            raise APIError(422, "INVALID_DROP", "This gate does not allow dropping items")
-        droppable_set = set(droppable)
-        for d in body.dropped:
-            if d not in droppable_set:
-                raise APIError(422, "INVALID_DROP", f"Item {d} is not in droppable list")
-        if len(set(body.dropped)) != len(body.dropped):
-            raise APIError(422, "INVALID_DROP", "Duplicate items in dropped list")
-        if len(body.dropped) >= len(droppable) and len(droppable) > 0 and not body.kept:
-            item = (spec.get("selection") or {}).get("noun_singular", "item")
-            raise APIError(422, "DROP_ALL_NOT_ALLOWED", f"Keep at least one {item}")
-    if body.option_id == "drop" and not (body.dropped or body.kept):
-        raise APIError(422, "INVALID_DROP", "Choose at least one item to drop or keep")
-    if body.kept:
-        keepable = set(spec.get("keepable", []))
-        if not keepable:
-            raise APIError(422, "INVALID_KEEP", "This gate does not hold anything back")
-        for k in body.kept:
-            if k not in keepable:
-                raise APIError(422, "INVALID_KEEP", f"Item {k} was not set aside")
-        if len(set(body.kept)) != len(body.kept):
-            raise APIError(422, "INVALID_KEEP", "Duplicate items in kept list")
-
-    clean_note = body.note.strip() if body.note else None
-    now = datetime.now(UTC)
-    gate.answer = {
-        "option_id": body.option_id,
-        "dropped": body.dropped,
-        "kept": body.kept,
-        "note": clean_note,
-    }
-    gate.answered_by_user_id = principal.user.id
-    gate.answered_at = now
-
-    resolved_seq = run.last_seq + 1
-    run.last_seq = resolved_seq
-    gate.resolved_seq = resolved_seq
-
-    gate_event = RunEvent(
-        run_id=run.id,
-        seq=resolved_seq,
-        source_seq=None,
-        type="gate.resolved",
-        # The screen and scope gates belong to the UI groups of the same name.
-        stage_key=spec.get("stage_key") or gate.kind,
-        actor="pi",
-        payload={
-            "gate_id": gate.gate_key,
-            "kind": gate.kind,
-            "option_id": body.option_id,
-            "dropped": body.dropped,
-            "kept": body.kept,
-            "note": clean_note,
-            "answer": dict(gate.answer),
-            "summary": gate_answer_summary(
-                spec.get("selection"), body.option_id, body.dropped, body.kept
-            ),
-        },
-        created_at=now,
-    )
-    db.add(gate_event)
-
-    new_status = "paused" if run.status == "paused" else "running"
-    run.status = new_status
-    status_seq = run.last_seq + 1
-    run.last_seq = status_seq
-    status_event = RunEvent(
-        run_id=run.id,
-        seq=status_seq,
-        source_seq=None,
-        type="run.status",
-        payload={"status": new_status},
-        created_at=now,
-    )
-    db.add(status_event)
-
-    record_audit(
-        db,
-        actor_user_id=principal.user.id,
-        action="run.gate_answered",
-        resource_type="run",
-        resource_id=run.id,
-        project_id=project_id,
-        request_id=request_id,
-        details={"gate_id": gate.gate_key, "option_id": body.option_id},
-    )
-    run_events_changed(db, run.id)
-    await db.commit()
-
-    return ok({"gate_id": gate.gate_key, "resolved_seq": resolved_seq}, "Answer recorded")
-
-
-@router.post(
     "/{run_id}/pause",
     summary="Pause a running run",
     responses=RUN_ERRORS,
@@ -591,12 +693,12 @@ async def pause_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     request_id = getattr(request.state, "request_id", None)
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
+    # pausing or stopping only lowers activity: allowed on an archived project too
     run = await get_run(db, project_id, run_id, lock=True)
     if run.status in FINISHED_RUN_STATUSES:
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
@@ -655,7 +757,7 @@ async def resume_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     request_id = getattr(request.state, "request_id", None)
     await lock_project_scope(db, project_id)
@@ -673,9 +775,7 @@ async def resume_run(
         if stage.status not in {"PENDING", "RUNNING"} or not stage.engine_run_id:
             raise APIError(409, "STAGE_STATE_CONFLICT", "The stage is not running on an engine")
         # Keys first: when they are missing, nothing has changed yet.
-        resume_request = await build_resume_request(
-            db, request.app.state, stage.engine_key, run=run
-        )
+        resume_request = await build_resume_request(db, request.app.state, stage, run=run)
     await ensure_within_budget(db, project_id)
 
     open_gate = await db.scalar(
@@ -737,11 +837,11 @@ async def stop_run(
     request: Request,
     body: StopIn | None = None,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
+    # pausing or stopping only lowers activity: allowed on an archived project too
     run = await get_run(db, project_id, run_id, lock=True)
     await stop_research_run(
         db,
@@ -757,9 +857,6 @@ async def stop_run(
         run,
         kinds=(
             "charter",
-            "gate_question",
-            "gate_review",
-            "stage_review",
             "stage_outcome",
             "failure",
         ),
@@ -785,7 +882,7 @@ async def raise_budget(
     body: BudgetIn,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
@@ -823,7 +920,7 @@ async def sync_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await require_project_access(db, principal, project_id, contribute=True)
     run = await get_run(db, project_id, run_id)
@@ -858,7 +955,7 @@ async def abandon_run(
     run_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RunItem]:
     await lock_project_scope(db, project_id)
     project, _ = await require_project_access(db, principal, project_id, manage=True)
@@ -908,7 +1005,7 @@ async def abandon_run(
     if cancel is not None:
         # The engine calls back while it cancels; the stage is closed, so the callbacks are refused.
         try:
-            await request.app.state.engines.get(cancel[0]).cancel(cancel[1])
+            await gateway.cancel(request.app.state, cancel[0], cancel[1])
         except EngineUnavailable:
             logger.warning("Engine could not be told to cancel abandoned run %s", run_id)
         except EngineRejected as exc:

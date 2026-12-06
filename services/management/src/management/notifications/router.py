@@ -22,6 +22,7 @@ from management.core.sessions import (
     require_origin,
 )
 from management.core.urls import api_prefix, avatar_url
+from management.datasets.models import Dataset
 from management.db.session import get_db
 from management.identity.models import User
 from management.notifications.notification_stream import notifications_changed
@@ -45,6 +46,15 @@ NotificationKind = Literal[
     # This month's model spend reached the warning share or the limit (Project Managers).
     "budget_warning",
     "budget_exceeded",
+    # A request for authority waits for the recipient's vote; the inbox lists it.
+    "approval_requested",
+    # A release of a project was shared with the recipient, who may not be a member.
+    "release_shared",
+    # A dataset a Researcher added waits for a Project Manager (sent to the managers), and the
+    # manager's decision (sent to the uploader, with `note`).
+    "dataset_pending_approval",
+    "dataset_approved",
+    "dataset_rejected",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -58,6 +68,9 @@ class NotificationItem(BaseModel):
     project_id: str
     project_name: str
     run_id: str | None
+    dataset_id: str | None
+    dataset_name: str | None
+    note: str | None = Field(description="A Project Manager's note on a dataset decision.")
     actor_user_id: str | None
     actor_display_name: str | None
     actor_avatar_url: str | None
@@ -81,8 +94,8 @@ class MarkedRead(BaseModel):
 def _mine(user_id: UUID) -> list:
     """The user's notifications that still concern them.
 
-    Those of projects they are a member of, an invitation while it is open, and the
-    notice that they were removed from a project.
+    Those of projects they are a member of, an invitation while it is open, the notice that
+    they were removed from a project, and the notice of a release shared with them.
     """
 
     def has_row(status: str):
@@ -98,7 +111,7 @@ def _mine(user_id: UUID) -> list:
         or_(
             and_(has_row("active"), ~is_invitation),
             and_(has_row("invited"), is_invitation),
-            Notification.kind == "removed_from_project",
+            Notification.kind.in_(("removed_from_project", "release_shared")),
         ),
     ]
 
@@ -108,6 +121,7 @@ def _item(
     project_name: str,
     actor_name: str | None,
     actor_avatar_key: str | None,
+    dataset_name: str | None,
     prefix: str,
 ) -> NotificationItem:
     return NotificationItem(
@@ -116,6 +130,9 @@ def _item(
         project_id=str(notification.project_id),
         project_name=project_name,
         run_id=str(notification.run_id) if notification.run_id else None,
+        dataset_id=str(notification.dataset_id) if notification.dataset_id else None,
+        dataset_name=dataset_name,
+        note=notification.note,
         actor_user_id=str(notification.actor_user_id) if notification.actor_user_id else None,
         actor_display_name=actor_name,
         actor_avatar_url=avatar_url(prefix, notification.actor_user_id, actor_avatar_key),
@@ -127,9 +144,12 @@ def _item(
 def _with_names(*filters):
     actor = aliased(User)
     return (
-        select(Notification, Project.name, actor.display_name, actor.avatar_storage_key)
+        select(
+            Notification, Project.name, actor.display_name, actor.avatar_storage_key, Dataset.name
+        )
         .join(Project, Project.id == Notification.project_id)
         .outerjoin(actor, actor.id == Notification.actor_user_id)
+        .outerjoin(Dataset, Dataset.id == Notification.dataset_id)
         .where(*filters)
     )
 
@@ -145,7 +165,7 @@ async def list_notifications(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[list[NotificationItem]]:
     filters = _mine(principal.user.id)
@@ -269,7 +289,7 @@ async def stream_notifications(
 )
 async def unread_count(
     principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[UnreadCount]:
     count = await db.scalar(
         select(func.count())
@@ -286,7 +306,7 @@ async def unread_count(
 )
 async def mark_all_read(
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MarkedRead]:
     result = await db.execute(
         update(Notification)
@@ -308,7 +328,7 @@ async def mark_all_read(
 async def mark_read(
     notification_id: UUID,
     principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[NotificationItem]:
     row = (

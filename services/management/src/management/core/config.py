@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     debug: bool = False
     api_prefix: str = "/api/v1"
     database_url: str = "postgresql+asyncpg://platform:platform@localhost:5432/platform"
+    # Connections each process keeps open, and how many more it may open under load.
+    database_pool_size: int = Field(default=5, ge=1, le=200)
+    database_max_overflow: int = Field(default=10, ge=0, le=200)
     cors_allowed_origins: str = (
         "http://localhost:3000,http://localhost:5173,http://localhost:5500,"
         "http://127.0.0.1:3000,http://127.0.0.1:5173,http://127.0.0.1:5500"
@@ -37,6 +40,8 @@ class Settings(BaseSettings):
     auth_code_rate_limit: int = Field(default=20, ge=1, le=1000)
     # One-time sign-in codes and links emailed to sign in.
     otp_ttl_minutes: int = Field(default=10, ge=1, le=60)
+    # How long a sign-in or a re-authentication lets a person take a sensitive action.
+    reauth_window_seconds: int = Field(default=300, ge=60, le=3600)
     otp_max_attempts: int = Field(default=5, ge=1, le=10)
     otp_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
     otp_max_sends_per_hour: int = Field(default=5, ge=1, le=20)
@@ -47,6 +52,11 @@ class Settings(BaseSettings):
     # Uploaded and produced files live in a file store: a local directory or a Cloudflare R2 bucket.
     storage_backend: Literal["local", "r2"] = "local"
     storage_local_root: str = "var/storage"
+    # Production refuses the local store unless the operator accepts it: a local volume dies with
+    # its host, and only the backup service in deploy/ copies it off the host.
+    allow_local_storage: bool = False
+    # Readiness answers 503 when the disk holding the local store has less free space than this.
+    readiness_min_free_bytes: int = Field(default=1024**3, ge=0)
     r2_account_id: str | None = None
     # Only for buckets with a jurisdiction (EU, FedRAMP), whose endpoint differs from the default.
     r2_endpoint_url: str | None = None
@@ -59,13 +69,47 @@ class Settings(BaseSettings):
     avatar_max_upload_bytes: int = Field(default=4_194_304, ge=65_536, le=5_242_880)
     public_base_url: str = "http://localhost:8080"
     engine_callback_base_url: str | None = None
+    # Engines call models through the Platform's gateway with a short-lived lease token, never
+    # with the provider key. Off: the key goes in the run request as before.
+    model_gateway_enabled: bool = True
+    model_gateway_lease_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
+    model_gateway_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
+    model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
+    # The gateway asks the provider to stream an answer the engine asked for whole, and hands the
+    # engine the whole answer: bytes keep flowing while a model thinks, so a proxy in front of
+    # the provider that cuts a silent connection (Cloudflare after 100 s) does not cut the call.
+    model_gateway_stream_upstream: bool = True
+    # A reasoning model that thinks past the limit of the proxy in front of the provider sends no
+    # byte, and the proxy cuts the call (524 or 504). The gateway then asks once more at this
+    # effort, so the call ends inside the limit instead of failing every retry the same way.
+    # None: no second ask; the cut is passed on.
+    model_gateway_effort_after_cut: Literal["minimal", "low", "medium"] | None = "low"
+    # How long a reasoning model thinks per call. Engines send it to reasoning models only; a
+    # model profile's own ``extra.reasoning_effort`` wins. None: the provider's default applies.
+    model_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     engines: dict[str, EngineSettings] = Field(default_factory=dict)
     pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
-    # The AI PI service. Unset: no PI, and the pipeline runs as before.
+    # The AI PI service. A URL cannot be known here, so the code default is none; the deployments
+    # turn the PI on, and PI_SERVICE=null opts out (no PI, the pipeline runs without it).
     pi_service: EngineSettings | None = None
-    default_pipeline: str = "default"
+    default_pipeline: str = "dataset_first"
     # The pipeline a run with a dataset starts.
     dataset_pipeline: str = "dataset_first"
+    # The pipeline a manuscript asked for on a completed run starts, from that run's research
+    # package. Not in `pipelines`: no manuscript can be asked for.
+    manuscript_pipeline: str = "manuscript"
+    # The writing bank (a Cloudflare Worker) is the source of truth for journals, their paper
+    # templates and writing content; the Platform reads it server to server. Without a URL or a
+    # key the admin pages for it answer "not configured".
+    writing_bank_url: str | None = "https://writingbank-worker.hyperdatalab.workers.dev"
+    writing_bank_key: SecretStr | None = None
+    writing_bank_timeout_seconds: float = Field(default=20, ge=1, le=120)
+    #: Whether the writing stage waits for the researcher to pick a writing frame (logos spec 11,
+    #: WB-106). Unset: it waits whenever a writing bank is configured.
+    writing_bank_required: bool | None = None
+    # How long the known bank release is trusted before the bank is asked for it again. Bodies
+    # read for one release never change, so they are kept until the release moves on.
+    writing_bank_release_ttl_seconds: int = Field(default=600, ge=0, le=86_400)
     # Email goes through Resend. Without a key, local and test write each message to the log.
     resend_api_key: SecretStr | None = None
     email_from: str = "AI Research Platform <no-reply@beyond8.io.vn>"
@@ -95,6 +139,21 @@ class Settings(BaseSettings):
     # Data connections to external databases. Without a key the feature is off: nothing can be
     # stored or tested, but existing rows can still be listed.
     connection_secret_key: SecretStr | None = None
+    # Signs audit checkpoints. It must live outside the database, so that whoever can write the
+    # database cannot forge a checkpoint. Without it checkpoints are still chained, not signed.
+    audit_checkpoint_key: SecretStr | None = None
+    # How often the rows appended to the audit chain are sealed by a checkpoint.
+    audit_checkpoint_interval_seconds: int = Field(default=3600, ge=60, le=86400)
+    # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
+    # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
+    alert_webhook_url: SecretStr | None = None
+    # The explorer service that answers a researcher's question about the exploration rows of a
+    # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
+    explorer_url: str = ""
+    explorer_timeout_seconds: float = Field(default=180.0, gt=0, le=1800)
+    # How many times the PI may ask the explorer a question at one stage outcome before it must
+    # accept or send the stage back. 0 turns the PI's exploring off.
+    pi_explore_per_stage: int = Field(default=2, ge=0, le=10)
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)
@@ -112,8 +171,32 @@ class Settings(BaseSettings):
     # The most one BigQuery query may scan, and so be billed for, in bytes. BigQuery bills at
     # least 10 MiB for each table a query reads, so a lower limit would refuse every query.
     connection_bigquery_max_bytes_billed: int = Field(default=1024**3, ge=10 * 1024**2)
+    # The key the analysis runner sends with every call. Without one, the runner routes refuse all.
+    runner_service_key: SecretStr | None = None
+    # How many times the Platform starts one failed stage again by itself before it hands the stage
+    # to a person; 0 turns the automatic reruns off. A starting value until calibration.
+    stage_max_heals: int = Field(default=3, ge=0, le=10)
+    # In a light run the Platform answers an ordinary question of the writing stage with the
+    # option the stage recommends and records what it decided; the claim, its wording, the sign-off
+    # and the export stay questions. false (default): every question waits for the researcher.
+    writing_auto_ordinary_gates: bool = False
+    # A claimed job goes back to the queue once its own time limit plus this margin has passed.
+    job_claim_margin_seconds: int = Field(default=300, ge=0)
+    # A job claimed this many times without a result is finished as a technical failure.
+    job_max_claims: int = Field(default=3, ge=1)
+    # Commit entries one lock's envelope takes; each commit is confirmed at most once.
+    envelope_max_commits: int = Field(default=3, ge=1)
+    # How long one claim call waits for a job before it answers that there is none.
+    job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
+    # A local runner that has not called the Platform for this long counts as offline.
+    runner_offline_after_seconds: int = Field(default=90, ge=1)
     # Bounded and redacted technical events use a 14-day proposed retention by default.
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)
+    # The cost ledger is a financial record: kept this long, also after its project is deleted.
+    ledger_retention_days: int = Field(default=2555, ge=365)
+    # Ended sign-in sessions, settled engine commands and read notices are deleted this long
+    # after they ended; they record no research and no money.
+    spent_row_retention_days: int = Field(default=90, ge=7)
     monitoring_event_max_bytes: int = Field(default=4096, ge=512, le=16_384)
     monitoring_error_rate_alert_threshold_percent: float | None = Field(default=None, ge=0, le=100)
     monitoring_error_rate_alert_recovery_percent: float | None = Field(default=None, ge=0, le=100)
@@ -151,6 +234,10 @@ class Settings(BaseSettings):
         "google_picker_app_id",
         "default_admin_email",
         "connection_secret_key",
+        "writing_bank_url",
+        "writing_bank_key",
+        "audit_checkpoint_key",
+        "alert_webhook_url",
         "monitoring_error_rate_alert_threshold_percent",
         "monitoring_error_rate_alert_recovery_percent",
         "monitoring_error_rate_alert_min_samples",
@@ -168,6 +255,7 @@ class Settings(BaseSettings):
             self.engines,
             self.pipelines,
             self.default_pipeline,
+            self.dataset_pipeline,
             self.engine_callback_base_url or self.public_base_url,
         )
         alert_settings = (
@@ -222,6 +310,18 @@ class Settings(BaseSettings):
                 raise ValueError("Production CORS origins must use HTTPS")
             if self.app_url and not self.app_url.startswith("https://"):
                 raise ValueError("Production app_url must use HTTPS")
+            if self.writing_bank_url and not self.writing_bank_url.startswith("https://"):
+                raise ValueError("Production writing_bank_url must use HTTPS")
+            if self.connection_secret_key is None:
+                raise ValueError(
+                    "connection_secret_key is required in production: it seals every saved model "
+                    "key and connection. Keep it apart from the database backup."
+                )
+            if self.storage_backend == "local" and not self.allow_local_storage:
+                raise ValueError(
+                    "Production needs storage_backend=r2, or allow_local_storage=true to keep "
+                    "files in a local volume that is backed up off the host"
+                )
         return self
 
     @property

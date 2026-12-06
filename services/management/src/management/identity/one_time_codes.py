@@ -23,6 +23,7 @@ SEND_WINDOW = timedelta(hours=1)
 
 class OtpPurpose(StrEnum):
     SIGN_IN = "sign_in"
+    REAUTH = "reauth"
 
 
 async def _locked_row(db: AsyncSession, user: User, purpose: OtpPurpose) -> EmailOtp | None:

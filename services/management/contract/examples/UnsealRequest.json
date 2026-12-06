@@ -1,0 +1,12 @@
+{
+  "approval_gate_id": "ask_user-3",
+  "approved_by": "user",
+  "contract_status": {
+    "confirmatory": "green"
+  },
+  "entry_ids": [
+    "H1-main"
+  ],
+  "lock_id": "lock",
+  "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+}

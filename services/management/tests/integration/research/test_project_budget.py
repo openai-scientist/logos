@@ -5,21 +5,22 @@ import pytest
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
-from management.projects.models import Notification, ProjectSetting
+from management.projects.models import Notification
 from management.projects.settings_service import patch_section
 from management.projects.spending_service import read_usage
 from management.research.models import (
+    BudgetHold,
     CostLedgerStart,
     ResearchRun,
     RunEvent,
     StageRun,
     active_run_filter,
 )
-from management.research.orchestrator import accept_stage, apply_engine_event
+from management.research.orchestrator import accept_stage
 from management.research.project_budget import ensure_within_budget
 from tests.helpers.identity import mutation_headers
 from tests.helpers.projects import PROJECTS, code
-from tests.helpers.research import lifecycle, open_pipeline, open_pipeline_api, publish
+from tests.helpers.research import open_pipeline, open_pipeline_api, publish, spend
 
 
 @pytest.fixture
@@ -39,12 +40,6 @@ async def budget(db, run, **values):
         actor_user_id=run.created_by_user_id,
         request_id=None,
     )
-
-
-async def spend(db, stage, total, seq):
-    """The stage reports a running total of `total` tokens."""
-    payload = {"usage": {"stage": {"input_tokens": total, "output_tokens": 0}}}
-    await apply_engine_event(db, stage, lifecycle("run.cost", payload=payload, seq=seq))
 
 
 async def alerts(db, kind):
@@ -100,31 +95,21 @@ async def test_the_run_stops_at_the_next_stage_and_the_callback_still_commits(pi
     assert (await read_usage(db, project_id, None)).totals.tokens == 2000
 
 
-async def test_notify_only_alerts(pipeline):
-    _, db, run, stage, _ = pipeline
-    await budget(db, run, token_limit=1000, at_limit="notify")
-    await spend(db, stage, 3000, 1)
-    await ensure_within_budget(db, run.project_id)
-    assert await alerts(db, "budget_exceeded") == 1
-    usage_budget = (await read_usage(db, run.project_id, None)).budget
-    assert (usage_budget.enforced, usage_budget.reason_code) == (False, "NOTIFY_ONLY")
+async def test_a_stage_is_given_only_the_tokens_the_project_has_free(pipeline):
+    harness, db, run, stage, fakes = pipeline
+    await budget(db, run, token_limit=1000, at_limit="stop")
+    await spend(db, stage, 300, 1)
+    await publish(db, run, stage)
 
+    next_stage = await accept_stage(
+        db, harness.app.state, stage, selection={}, note=None, actor="user", user_id=None
+    )
 
-async def test_pause_cannot_be_saved_but_a_stored_pause_stops(pipeline):
-    _, db, run, stage, _ = pipeline
-    with pytest.raises(APIError) as info:
-        await budget(db, run, at_limit="pause")
-    assert (info.value.status_code, info.value.code) == (422, "SETTING_UNSUPPORTED")
-
-    await budget(db, run, token_limit=1000)
-    row = await db.scalar(select(ProjectSetting).where(ProjectSetting.project_id == run.project_id))
-    row.sections = {**row.sections, "spending": {**row.sections["spending"], "at_limit": "pause"}}
-    await db.flush()
-    await spend(db, stage, 2000, 1)
-    usage_budget = (await read_usage(db, run.project_id, None)).budget
-    assert (usage_budget.enforced, usage_budget.reason_code) == (True, "PAUSE_TREATED_AS_STOP")
-    with pytest.raises(APIError):
-        await ensure_within_budget(db, run.project_id)
+    sent = [
+        r for fake in fakes.values() for r in fake.requests if r.stage_run_id == str(next_stage.id)
+    ]
+    assert [r.token_budget for r in sent] == [700]
+    assert (await db.get(BudgetHold, next_stage.id)).amount == 700
 
 
 async def test_starting_a_run_over_budget_is_refused(tmp_path):

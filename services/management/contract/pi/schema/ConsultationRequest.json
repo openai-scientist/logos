@@ -105,6 +105,80 @@
       "title": "BudgetView",
       "type": "object"
     },
+    "CaseDataset": {
+      "description": "The dataset snapshot a case is bound to.",
+      "properties": {
+        "card_sha256": {
+          "title": "Card Sha256",
+          "type": "string"
+        },
+        "connection_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connection Kind"
+        },
+        "dataset_version_id": {
+          "title": "Dataset Version Id",
+          "type": "string"
+        },
+        "fetched_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "enum": [
+                "table",
+                "query",
+                "timeseries"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection"
+        },
+        "snapshot_sha256": {
+          "title": "Snapshot Sha256",
+          "type": "string"
+        },
+        "storage": {
+          "enum": [
+            "platform",
+            "local"
+          ],
+          "title": "Storage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dataset_version_id",
+        "snapshot_sha256",
+        "card_sha256",
+        "storage"
+      ],
+      "title": "CaseDataset",
+      "type": "object"
+    },
     "Charter": {
       "description": "`pi.charter/v1`: the PI's reading of the case, fixed before results exist, in the spirit\nof a pre-registration. No field repeats the researcher's part of the case.",
       "properties": {
@@ -296,189 +370,74 @@
     "ConsultationKind": {
       "enum": [
         "charter",
-        "gate_question",
-        "gate_review",
         "stage_outcome",
         "failure",
-        "close",
-        "stage_review"
+        "close"
       ],
       "title": "ConsultationKind",
       "type": "string"
     },
-    "CriticPoint": {
+    "ExplorationDigest": {
+      "description": "One exploration note of the run: a question over the exploration rows and its answer.\nConfirmation and reserve rows never appear in it.",
       "properties": {
-        "fix_class": {
-          "default": "fix",
-          "enum": [
-            "fix",
-            "needs_evidence",
-            "later"
-          ],
-          "title": "Fix Class",
-          "type": "string"
-        },
-        "lens": {
-          "enum": [
-            "charter",
-            "risk",
-            "directive",
-            "integrity"
-          ],
-          "title": "Lens",
-          "type": "string"
-        },
-        "locator": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Locator"
-        },
-        "point": {
-          "title": "Point",
-          "type": "string"
-        },
-        "point_id": {
-          "title": "Point Id",
-          "type": "string"
-        },
-        "ref": {
-          "title": "Ref",
-          "type": "string"
-        },
-        "severity": {
-          "enum": [
-            "serious",
-            "minor"
-          ],
-          "title": "Severity",
-          "type": "string"
-        },
-        "suggestion": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Suggestion"
-        }
-      },
-      "required": [
-        "point_id",
-        "severity",
-        "lens",
-        "ref",
-        "point"
-      ],
-      "title": "CriticPoint",
-      "type": "object"
-    },
-    "CriticReport": {
-      "description": "The independent stage-end review. The PI answers its serious points.",
-      "properties": {
-        "model": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Model"
-        },
-        "model_shared_with": {
-          "anyOf": [
-            {
-              "const": "lead",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Model Shared With"
-        },
-        "obligations": {
+        "columns": {
           "items": {
-            "$ref": "#/$defs/ObligationCheck"
+            "type": "string"
           },
-          "title": "Obligations",
+          "title": "Columns",
           "type": "array"
         },
-        "points": {
-          "items": {
-            "$ref": "#/$defs/CriticPoint"
-          },
-          "title": "Points",
-          "type": "array"
-        },
-        "resolutions": {
-          "items": {
-            "$ref": "#/$defs/CriticResolution"
-          },
-          "title": "Resolutions",
-          "type": "array"
-        },
-        "summary": {
-          "title": "Summary",
-          "type": "string"
-        },
-        "verdict": {
-          "enum": [
-            "sound",
-            "concerns",
-            "serious"
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Verdict",
-          "type": "string"
-        }
-      },
-      "required": [
-        "verdict",
-        "summary"
-      ],
-      "title": "CriticReport",
-      "type": "object"
-    },
-    "CriticResolution": {
-      "description": "The Critic's answer, in a repeat review, on one serious point of its earlier report.",
-      "properties": {
-        "point_id": {
-          "title": "Point Id",
+          "default": null,
+          "title": "Message"
+        },
+        "question": {
+          "title": "Question",
           "type": "string"
         },
-        "reason": {
-          "title": "Reason",
-          "type": "string"
+        "row_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Row Count"
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Rows",
+          "type": "array"
         },
         "status": {
           "enum": [
-            "resolved",
-            "maintained"
+            "ok",
+            "error"
           ],
           "title": "Status",
           "type": "string"
         }
       },
       "required": [
-        "point_id",
-        "status",
-        "reason"
+        "question",
+        "status"
       ],
-      "title": "CriticResolution",
+      "title": "ExplorationDigest",
       "type": "object"
     },
     "FailureInfo": {
@@ -501,12 +460,37 @@
     },
     "Gate": {
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action"
+        },
         "artifact_ids": {
           "items": {
             "type": "string"
           },
           "title": "Artifact Ids",
           "type": "array"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
         },
         "default_option_id": {
           "anyOf": [
@@ -522,6 +506,11 @@
         },
         "gate_id": {
           "title": "Gate Id",
+          "type": "string"
+        },
+        "header": {
+          "default": "",
+          "title": "Header",
           "type": "string"
         },
         "kind": {
@@ -586,12 +575,36 @@
     },
     "GateOption": {
       "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "facts": {
+          "items": {
+            "$ref": "#/$defs/OptionFact"
+          },
+          "title": "Facts",
+          "type": "array"
+        },
         "label": {
           "title": "Label",
           "type": "string"
         },
         "option_id": {
           "title": "Option Id",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Refs",
+          "type": "array"
+        },
+        "strategy": {
+          "default": "",
+          "title": "Strategy",
           "type": "string"
         }
       },
@@ -881,7 +894,6 @@
           "type": "string"
         },
         "text": {
-          "maxLength": 600,
           "title": "Text",
           "type": "string"
         }
@@ -895,50 +907,46 @@
       "title": "Obligation",
       "type": "object"
     },
-    "ObligationCheck": {
+    "OptionFact": {
+      "description": "One code-computed fact about a gate option, with the source it comes from.",
       "properties": {
-        "locator": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "default": "",
+          "title": "Ref",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
           "anyOf": [
             {
               "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "title": "Locator"
-        },
-        "note": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Note"
-        },
-        "obligation_id": {
-          "title": "Obligation Id",
-          "type": "string"
-        },
-        "status": {
-          "enum": [
-            "controlled",
-            "unresolved"
-          ],
-          "title": "Status",
-          "type": "string"
+          "title": "Value"
         }
       },
       "required": [
-        "obligation_id",
-        "status"
+        "name"
       ],
-      "title": "ObligationCheck",
+      "title": "OptionFact",
       "type": "object"
     },
     "OversightSettings": {
@@ -957,11 +965,35 @@
           "default": null,
           "title": "Contact Email"
         },
+        "evalue_alpha": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Evalue Alpha",
+          "type": "number"
+        },
         "llm_timeout_seconds": {
           "default": 180.0,
           "exclusiveMinimum": 0,
           "title": "Llm Timeout Seconds",
           "type": "number"
+        },
+        "pi_proposal_steps": {
+          "default": 24,
+          "minimum": 2,
+          "title": "Pi Proposal Steps",
+          "type": "integer"
+        },
+        "pi_steps_by_kind": {
+          "additionalProperties": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ConsultationKind"
+          },
+          "title": "Pi Steps By Kind",
+          "type": "object"
         }
       },
       "title": "OversightSettings",
@@ -977,7 +1009,8 @@
         "send_back",
         "stop",
         "rerun",
-        "report"
+        "report",
+        "explore"
       ],
       "title": "PIAction",
       "type": "string"
@@ -985,16 +1018,12 @@
     "PIModels": {
       "additionalProperties": false,
       "properties": {
-        "critic": {
-          "$ref": "#/$defs/ModelConfig"
-        },
         "lead": {
           "$ref": "#/$defs/ModelConfig"
         }
       },
       "required": [
-        "lead",
-        "critic"
+        "lead"
       ],
       "title": "PIModels",
       "type": "object"
@@ -1050,11 +1079,24 @@
     },
     "Problem": {
       "properties": {
+        "original_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Text"
+        },
         "source": {
           "default": "researcher",
           "enum": [
             "researcher",
-            "dataset_proposed"
+            "dataset_proposed",
+            "hypothesis_proposed"
           ],
           "title": "Source",
           "type": "string"
@@ -1074,6 +1116,22 @@
     },
     "Reference": {
       "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "researcher",
+                "agent"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
         "citation": {
           "maxLength": 500,
           "minLength": 3,
@@ -1084,6 +1142,15 @@
           "default": "",
           "maxLength": 500,
           "title": "Note",
+          "type": "string"
+        },
+        "role": {
+          "default": "literature",
+          "enum": [
+            "literature",
+            "data"
+          ],
+          "title": "Role",
           "type": "string"
         }
       },
@@ -1134,6 +1201,17 @@
           "maxLength": 4000,
           "title": "Context",
           "type": "string"
+        },
+        "dataset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaseDataset"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "dataset_version_id": {
           "anyOf": [
@@ -1229,6 +1307,35 @@
       "title": "ResearchProfile",
       "type": "object"
     },
+    "ResearchProposal": {
+      "description": "One proposed next research question, built by code at the run close from a main verdict's\nnext step, an exploration candidate or a signal the run left unresolved. The PI may reorder\nthe list and give each item one reason line; it adds and removes none. The researcher picks:\na proposal is never the researcher's question.",
+      "properties": {
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "text",
+        "source"
+      ],
+      "title": "ResearchProposal",
+      "type": "object"
+    },
     "Situation": {
       "properties": {
         "budget": {
@@ -1298,7 +1405,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:ConsultationRequest",
+  "$id": "urn:research-contract:ConsultationRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -1334,16 +1441,12 @@
       "title": "Contract Version",
       "type": "string"
     },
-    "critique": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/CriticReport"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
+    "explorations": {
+      "items": {
+        "$ref": "#/$defs/ExplorationDigest"
+      },
+      "title": "Explorations",
+      "type": "array"
     },
     "gate": {
       "anyOf": [
@@ -1365,6 +1468,13 @@
     "models": {
       "$ref": "#/$defs/PIModels"
     },
+    "next_research": {
+      "items": {
+        "$ref": "#/$defs/ResearchProposal"
+      },
+      "title": "Next Research",
+      "type": "array"
+    },
     "notebook": {
       "items": {
         "$ref": "#/$defs/NotebookEntry"
@@ -1382,17 +1492,6 @@
     "platform_run_id": {
       "title": "Platform Run Id",
       "type": "string"
-    },
-    "prior_critique": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/CriticReport"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
     },
     "profile": {
       "$ref": "#/$defs/ResearchProfile"

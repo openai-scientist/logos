@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from management.core.config import Settings
 from management.db.base import Base
+from management.identity.models import DEFAULT_TENANT_ID, Tenant
 from management.main import create_app
 from management.research.platform_settings import (
     PlatformSettings,
@@ -21,7 +22,6 @@ from tests.fakes import (
     FakeEmailSender,
     FakeGoogleDriveOAuth,
     FakeGoogleOAuth,
-    FakeWebhookSender,
 )
 
 ORIGIN = "http://localhost:3000"
@@ -72,8 +72,6 @@ class Harness:
             app.state.google_drive_oauth = self.google_drive
         self.connectors = FakeConnectorFactory()
         app.state.connector_factory = self.connectors
-        self.webhooks = FakeWebhookSender()
-        app.state.webhook_sender = self.webhooks
         self.transport = ASGITransport(app=app, raise_app_exceptions=False)
 
     async def set_platform(self, **values: Any) -> None:
@@ -99,6 +97,8 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         storage_backend="local",
         app_env="test",
         storage_local_root=str(tmp_path / "storage"),
+        # A test machine with a nearly full disk must not fail every test through readiness.
+        readiness_min_free_bytes=0,
         connection_secret_key=CONNECTION_KEY,
         database_url="sqlite+aiosqlite:///:memory:",
         cors_allowed_origins=ORIGIN,
@@ -128,6 +128,10 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
 
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        # The migration that adds tenants creates the default one; create_all does not.
+        await connection.execute(
+            Tenant.__table__.insert().values(id=DEFAULT_TENANT_ID, name="default", state="active")
+        )
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     app = create_app(settings, engine=engine, session_factory=factory)
     try:
@@ -139,3 +143,5 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()
         await engine.dispose()
+    # Tests share route handlers across apps (tests/conftest.py), and those see no overrides.
+    assert not app.dependency_overrides, "set fakes on app.state; dependency_overrides is ignored"

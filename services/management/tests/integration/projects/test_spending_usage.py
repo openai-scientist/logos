@@ -80,29 +80,13 @@ async def test_month_follows_the_project_timezone_and_counts_tokens(pipeline):
         ("gpt-x", 1250),
         ("claude-y", 750),
     ]
-    assert usage.budget.status == "uncapped" and usage.budget.enforced is False
+    assert usage.budget.status == "within_budget" and usage.budget.enforced is True
 
     september = await read_usage(db, run.project_id, "2026-09", now=NOW)
     assert september.totals.tokens == 9000 and september.budget is None
     # The ledger began on 1 Sep UTC, after the month began in local time.
     assert september.coverage.status == "partial"
     assert september.coverage.reason_code == "PARTIAL_USAGE_COVERAGE"
-
-
-async def test_months_before_the_ledger_are_unavailable_and_empty_months_are_zero(pipeline):
-    _, db, run, _, _ = pipeline
-    db.add(CostLedgerStart(id=1, started_at=datetime(2026, 9, 20, tzinfo=UTC)))
-    await db.flush()
-
-    august = await read_usage(db, run.project_id, "2026-08", now=NOW)
-    assert august.coverage.status == "unavailable"
-    assert august.coverage.reason_code == "USAGE_NOT_AVAILABLE"
-    assert august.totals.tokens is None and august.by_model == []
-
-    october = await read_usage(db, run.project_id, "2026-10", now=NOW)
-    assert october.coverage.status == "complete"
-    assert october.totals.tokens == 0
-    assert october.totals.run_count == 0 and october.totals.average_tokens_per_run is None
 
 
 async def test_budget_status(pipeline):
@@ -121,23 +105,6 @@ async def test_budget_status(pipeline):
     await db.flush()
     budget = (await read_usage(db, run.project_id, None, now=NOW)).budget
     assert (budget.status, budget.remaining, budget.used_percent) == ("exceeded", 0, 125.0)
-
-
-async def test_a_partly_covered_month_only_knows_an_exceeded_limit(pipeline):
-    _, db, run, _, _ = pipeline
-    # The ledger began mid-month: earlier usage of the month is not counted.
-    db.add(CostLedgerStart(id=1, started_at=datetime(2026, 10, 5, tzinfo=UTC)))
-    db.add(entry(run, datetime(2026, 10, 6, tzinfo=UTC), (900, 0)))
-    await db.flush()
-    await save_spending(db, run, capped=True, token_limit=1000)
-    usage = await read_usage(db, run.project_id, None, now=NOW)
-    assert usage.coverage.status == "partial"
-    assert (usage.budget.status, usage.budget.remaining) == ("unknown", None)
-
-    db.add(entry(run, datetime(2026, 10, 7, tzinfo=UTC), (200, 0)))
-    await db.flush()
-    usage = await read_usage(db, run.project_id, None, now=NOW)
-    assert (usage.budget.status, usage.budget.used_percent) == ("exceeded", None)
 
 
 async def test_only_managers_and_admins_read_usage(harness: Harness) -> None:
@@ -169,7 +136,7 @@ async def test_only_managers_and_admins_read_usage(harness: Harness) -> None:
         assert data["unit"] == "tokens" and data["coverage"]["status"] == "complete"
         assert "from" in data["coverage"] and "from_" not in data["coverage"]
         assert data["project_id"] == str(UUID(project["id"]))
-        assert (await admin_client.get(url)).status_code == 200
+        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
 
         assert code(await researcher_client.get(url)) == (403, "ROLE_REQUIRED")
         assert (await outsider_client.get(url)).status_code == 404

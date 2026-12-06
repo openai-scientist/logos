@@ -127,6 +127,8 @@ class AgentHost(Protocol):
     are needed only by an agent with ``ask_user=True``."""
 
     engine_key: str
+    #: The language the researcher reads ("en" or "vi"): the agent's system prompt carries its rule.
+    language: str
     budget: TokenBudget
     usage: Any  # add(role, in, out, cached=0, *, to=None); assume(role, tokens, bound, *, to=None)
 
@@ -160,11 +162,13 @@ class StandaloneHost:
         usage: Any,
         usage_role: str | None = None,
         engine_key: str = "agent",
+        language: str = "en",
         logs: AgentLogStore | None = None,
         emit: Callable[[str, dict[str, Any], str | None], None] | None = None,
         checkpoint: Callable[[], None] | None = None,
     ):
         self.engine_key = engine_key
+        self.language = language
         self.budget = budget
         self.usage = usage if usage_role is None else _RoleUsage(usage, usage_role)
         self.asks_used = 0
@@ -202,9 +206,21 @@ class _RoleUsage:
         self._role = role
 
     def add(
-        self, role: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0, *, to=None
+        self,
+        role: str,
+        input_tokens: int,
+        output_tokens: int,
+        cached_tokens: int = 0,
+        *,
+        to=None,
+        measured: bool = True,
     ) -> None:
-        self._usage.add(self._role, input_tokens, output_tokens, cached_tokens, to=to)
+        if measured:
+            self._usage.add(self._role, input_tokens, output_tokens, cached_tokens, to=to)
+        else:
+            self._usage.add(
+                self._role, input_tokens, output_tokens, cached_tokens, to=to, measured=False
+            )
 
     def assume(self, role: str, tokens: int, bound: str, *, to=None) -> None:
         assume = getattr(self._usage, "assume", None)

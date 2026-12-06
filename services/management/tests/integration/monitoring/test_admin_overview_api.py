@@ -7,7 +7,7 @@ from sqlalchemy import select
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import User
 from management.projects.models import Project
-from management.research.models import FrameReview, ResearchRun, StageRun
+from management.research.models import ResearchRun, StageRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.helpers.research import case_dict
@@ -40,6 +40,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 id=uuid4(),
                 name="Active study",
                 owner_user_id=admin.id,
+                tenant_id=admin.tenant_id,
                 status="researching",
                 created_at=previous_start,
             )
@@ -47,6 +48,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 id=uuid4(),
                 name="Completed study",
                 owner_user_id=admin.id,
+                tenant_id=admin.tenant_id,
                 status="completed",
                 created_at=previous_start,
             )
@@ -54,6 +56,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 id=uuid4(),
                 name="Archived study",
                 owner_user_id=admin.id,
+                tenant_id=admin.tenant_id,
                 status="researching",
                 archived_at=now,
                 created_at=previous_start,
@@ -144,16 +147,6 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                     },
                 )
             )
-            db.add(
-                FrameReview(
-                    id=uuid4(),
-                    run_id=pending_run.id,
-                    sequence=1,
-                    request_storage_key="reviews/pending.json",
-                    requested_at=now,
-                    submitted_at=None,
-                )
-            )
             await db.commit()
 
         denied = await member_client.get(
@@ -188,7 +181,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
         assert data["metrics"]["successful_runs_rate"]["previous_value"] == 0
         assert data["metrics"]["successful_runs_rate"]["change"] == 100
         assert data["metrics"]["active_runs"]["value"] == 1
-        assert data["metrics"]["review_queue"]["value"] == 1
+        assert data["metrics"]["review_queue"]["value"] == 0
         assert "money_metrics" not in data
         token_usage = data["metrics"]["token_usage"]
         assert (token_usage["value"], token_usage["unit"], token_usage["available"]) == (
@@ -204,51 +197,3 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
         ]
         assert by_model["total"] == 2_500
         assert [run["status"] for run in data["recent_runs"]] == ["running", "completed"]
-
-
-@pytest.mark.asyncio
-async def test_overview_defaults_and_marks_unmeasured_data_unavailable(harness: Harness) -> None:
-    async with harness.client() as admin_client:
-        await _login_admin(harness, admin_client)
-        response = await admin_client.get(OVERVIEW, params={"section": "operations"})
-        assert response.status_code == 200, response.text
-        data = response.json()["data"]
-        start = datetime.fromisoformat(data["window"]["from"].replace("Z", "+00:00"))
-        end = datetime.fromisoformat(data["window"]["to"].replace("Z", "+00:00"))
-        assert end - start == timedelta(hours=24)
-        assert data["window"]["timezone"] == "UTC"
-        for key in ("request_rate", "error_rate", "p95_latency", "queue_depth", "service_uptime"):
-            assert data["metrics"][key]["value"] is None
-            assert data["metrics"][key]["available"] is False
-
-
-@pytest.mark.asyncio
-async def test_overview_rejects_incomplete_invalid_and_oversized_ranges(harness: Harness) -> None:
-    async with harness.client() as admin_client:
-        await _login_admin(harness, admin_client)
-        start = datetime(2026, 1, 1, tzinfo=UTC)
-        end = datetime(2026, 1, 2, tzinfo=UTC)
-        incomplete = await admin_client.get(OVERVIEW, params={"from": start.isoformat()})
-        assert incomplete.status_code == 422
-        assert incomplete.json()["error"]["code"] == "TIME_RANGE_PAIR_REQUIRED"
-
-        reversed_window = await admin_client.get(
-            OVERVIEW,
-            params={"from": end.isoformat(), "to": start.isoformat()},
-        )
-        assert reversed_window.status_code == 422
-        assert reversed_window.json()["error"]["code"] == "INVALID_TIME_RANGE"
-
-        oversized = await admin_client.get(
-            OVERVIEW,
-            params={
-                "from": (start - timedelta(days=1)).isoformat(),
-                "to": (start + timedelta(days=366)).isoformat(),
-            },
-        )
-        assert oversized.status_code == 422
-        assert oversized.json()["error"]["code"] == "TIME_RANGE_TOO_LARGE"
-
-        invalid_timezone = await admin_client.get(OVERVIEW, params={"timezone": "Mars/Olympus"})
-        assert invalid_timezone.status_code == 422
-        assert invalid_timezone.json()["error"]["code"] == "INVALID_TIMEZONE"

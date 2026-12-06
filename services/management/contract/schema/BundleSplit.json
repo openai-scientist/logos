@@ -1,0 +1,51 @@
+{
+  "$id": "urn:research-contract:BundleSplit",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The run's split as the stage states it. It names no part and no seed: the runner seeds it\nwith the digest of the file and hands the bundle the exploration rows and no others.",
+  "properties": {
+    "copy_rule": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Copy Rule"
+    },
+    "fractions": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Fractions",
+      "type": "object"
+    },
+    "outcomes": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Outcomes",
+      "type": "array"
+    },
+    "unit_column": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Unit Column"
+    }
+  },
+  "required": [
+    "fractions"
+  ],
+  "title": "BundleSplit",
+  "type": "object"
+}

@@ -1,0 +1,28 @@
+{
+  "code": "def analyze(frame):\n    ...\n",
+  "columns": [
+    "score",
+    "group"
+  ],
+  "commit_sha256": null,
+  "control": null,
+  "derive": [],
+  "exposure": null,
+  "filename": "data.csv",
+  "folds": 5,
+  "input": null,
+  "max_unpacked_bytes": 1500000000,
+  "measured": [],
+  "min_cell": 5,
+  "outcome": null,
+  "purpose": "explore",
+  "split": {
+    "copy_rule": null,
+    "fractions": {
+      "exploration": 0.3
+    },
+    "outcomes": [],
+    "unit_column": null
+  },
+  "split_mask_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+}

@@ -1,0 +1,57 @@
+{
+  "$id": "urn:research-contract:UnsealRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "approval_gate_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approval Gate Id"
+    },
+    "approved_by": {
+      "enum": [
+        "auto",
+        "user"
+      ],
+      "title": "Approved By",
+      "type": "string"
+    },
+    "contract_status": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Contract Status",
+      "type": "object"
+    },
+    "entry_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Entry Ids",
+      "type": "array"
+    },
+    "lock_id": {
+      "title": "Lock Id",
+      "type": "string"
+    },
+    "spec_hash": {
+      "title": "Spec Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "lock_id",
+    "spec_hash",
+    "entry_ids",
+    "approved_by",
+    "contract_status"
+  ],
+  "title": "UnsealRequest",
+  "type": "object"
+}

@@ -38,6 +38,7 @@ class MonitoringEvent(Base):
             "id",
         ),
         Index("ix_monitoring_events_type_time", "event_type", "created_at", "id"),
+        Index("ix_monitoring_events_created", "created_at"),
         Index("ix_monitoring_events_worker_time", "worker_id", "created_at"),
         Index("ix_monitoring_events_request_id", "request_id"),
         CheckConstraint(

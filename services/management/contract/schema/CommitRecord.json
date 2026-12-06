@@ -1,0 +1,33 @@
+{
+  "$id": "urn:research-contract:CommitRecord",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The ``result`` of a ``commit`` entry: the node the researcher's run commits to and the\nSHA-256 of its code. It holds no number. A confirm bundle runs only this code.",
+  "properties": {
+    "code_sha256": {
+      "title": "Code Sha256",
+      "type": "string"
+    },
+    "input_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Sha256"
+    },
+    "node_id": {
+      "title": "Node Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "node_id",
+    "code_sha256"
+  ],
+  "title": "CommitRecord",
+  "type": "object"
+}

@@ -1,0 +1,30 @@
+{
+  "program": {
+    "family": "logistic_regression",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "top"
+    ],
+    "covariates": [],
+    "event_level": "yes",
+    "population": [
+      {
+        "variable": "grade",
+        "min": 10
+      }
+    ],
+    "transforms": [
+      {
+        "kind": "at_least",
+        "variables": [
+          "grade"
+        ],
+        "into": "top",
+        "cut": 12
+      }
+    ]
+  },
+  "n_used": 70
+}

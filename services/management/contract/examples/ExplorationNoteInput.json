@@ -1,0 +1,15 @@
+{
+  "code": "df.groupby('study_time')['exam_score'].mean()",
+  "columns": [
+    "study_time",
+    "exam_score"
+  ],
+  "question": "What is the mean exam score by study time?",
+  "rows": [
+    {
+      "exam_score": 61.5,
+      "study_time": 2
+    }
+  ],
+  "split_digest": "d1e2f3"
+}

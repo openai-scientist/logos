@@ -1,0 +1,109 @@
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from logos_contract.jobs import TableAsk, TableCall
+
+from logos_tables.firewall import answer_screened
+from logos_tables.ops import OPS
+from logos_tables.split import split_labels
+
+FIXTURES = Path(__file__).parent / "fixtures"
+REFERENCE = json.loads((FIXTURES / "dominance_reference.json").read_text())
+DATA = pd.read_csv(FIXTURES / "dominance_reference.csv")
+SHA = "ab" * 32
+ALL_ROWS = {
+    "seed_sha256": SHA,
+    "fractions": {"exploration": 1.0, "confirmation": 0.0},
+    "parts": ["exploration"],
+}
+# the weights against domir: the same least squares fits, so only rounding differs
+TOLERANCE = 1e-5
+
+
+def scenario_table(name: str) -> pd.DataFrame:
+    table = DATA[DATA["scenario"] == name].dropna(axis=1, how="all")
+    return table.drop(columns="scenario").reset_index(drop=True)
+
+
+def as_columns(names: str | list[str], table: pd.DataFrame) -> list[dict]:
+    names = [names] if isinstance(names, str) else names
+    return [
+        {"name": n, "kind": "numeric" if pd.api.types.is_numeric_dtype(table[n]) else "categorical"}
+        for n in names
+    ]
+
+
+def args_of(name: str, table: pd.DataFrame, **more) -> dict:
+    return {
+        "outcome": {"name": "y", "kind": "numeric"},
+        "blocks": [
+            {"name": block, "columns": as_columns(cols, table)}
+            for block, cols in REFERENCE["scenarios"][name]["blocks"].items()
+        ],
+        "rows": ALL_ROWS,
+        **more,
+    }
+
+
+def run(table: pd.DataFrame, args: dict) -> dict:
+    return OPS["dominance"](table, args)["dominance"]
+
+
+@pytest.mark.parametrize("name", list(REFERENCE["scenarios"]))
+def test_the_weights_equal_domir_and_sum_to_the_full_model_r_squared(name):
+    expected = REFERENCE["scenarios"][name]
+    table = scenario_table(name)
+    found = run(table, args_of(name, table, draws=20))
+    assert found["n_rows"] == len(table)
+    assert found["r2"] == pytest.approx(expected["r2"], abs=TOLERANCE)
+    by_name = {b["name"]: b for b in found["blocks"]}
+    for block, weight in expected["weights"].items():
+        assert by_name[block]["weight"] == pytest.approx(weight, abs=TOLERANCE)
+    assert sum(b["weight"] for b in found["blocks"]) == pytest.approx(found["r2"], abs=1e-5)
+
+
+def test_intervals_and_rank_probabilities_follow_the_weights():
+    table = scenario_table("four_blocks")
+    args = args_of("four_blocks", table, draws=300, seed=7)
+    found = run(table, args)
+    assert found["draws"] == 300
+    blocks = {b["name"]: b for b in found["blocks"]}
+    for block in blocks.values():
+        assert block["ci_low"] <= block["weight"] <= block["ci_high"]
+        assert sum(block["rank_probability"]) == pytest.approx(1.0, abs=1e-5)
+    assert blocks["A"]["rank_probability"][0] > 0.9
+    # the same seed gives the same answer, another seed another draw
+    assert run(table, args) == found
+    assert run(table, {**args, "seed": 8}) != found
+
+
+def test_only_the_exploration_part_may_be_read():
+    table = scenario_table("four_blocks")
+    halves = {**ALL_ROWS, "fractions": {"exploration": 0.5, "confirmation": 0.5}}
+    ran = run(table, args_of("four_blocks", table, draws=1, rows=halves))
+    labels = split_labels(len(table), SHA, halves["fractions"])
+    assert ran["n_rows"] == int((labels == 0).sum()) < len(table)  # positive control
+    for parts in (["confirmation"], ["exploration", "confirmation"], ["reserve"]):
+        asked = args_of("four_blocks", table, rows={**halves, "parts": parts})
+        assert run(table, asked) == {"reason": "exploration_rows_only"}
+    absent = {k: v for k, v in args_of("four_blocks", table).items() if k != "rows"}
+    with pytest.raises(ValueError):
+        OPS["dominance"](table, absent)
+
+
+def test_the_answer_passes_the_output_firewall():
+    table = scenario_table("categorical_block")
+
+    def ask(**more) -> TableAsk:
+        call = TableCall(op="dominance", args=args_of("categorical_block", table, **more))
+        return TableAsk(filename="t.csv", calls=[call], unsealed=True)
+
+    (screened,) = answer_screened(table, ask(draws=5))
+    found = screened["dominance"]
+    assert set(found) == {"outcome", "n_rows", "n_blocks", "r2", "draws", "seed", "blocks"}
+    assert set(found["blocks"][0]) == {"name", "weight", "ci_low", "ci_high", "rank_probability"}
+    reserve = {**ALL_ROWS, "parts": ["reserve"]}
+    (refused,) = answer_screened(table, ask(rows=reserve))
+    assert refused == {"dominance": {"reason": "exploration_rows_only"}}

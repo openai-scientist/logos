@@ -49,14 +49,24 @@ class Intent(ContractModel):
 class Problem(ContractModel):
     text: str = Field(min_length=TEXT_MIN, max_length=TEXT_MAX)
     #: researcher: typed by the researcher (also when refined at the dataset gate);
-    #: dataset_proposed: a question the dataset stage proposed and that was chosen.
-    source: Literal["researcher", "dataset_proposed"] = "researcher"
+    #: dataset_proposed: a question the dataset stage proposed and that was chosen;
+    #: hypothesis_proposed: a question the hypothesis stage formed and pinned in its set.
+    source: Literal["researcher", "dataset_proposed", "hypothesis_proposed"] = "researcher"
+    #: The researcher's submission before an approved refinement.
+    original_text: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Reference(ContractModel):
     #: A DOI, a URL or a title.
     citation: str = Field(min_length=3, max_length=ITEM_MAX)
     note: str = Field("", max_length=ITEM_MAX)
+    #: ``literature``: a source the question builds on; ``data``: the record of the dataset the run
+    #: analyses, which Writing cites and the literature stages do not screen.
+    role: Literal["literature", "data"] = "literature"
+    #: Who stands behind the reference. ``agent``: a data reference the agent proposed from a
+    #: catalogue search that the researcher has not confirmed; ``researcher``: they confirmed it;
+    #: None: not stated (every reference before this field).
+    by: Literal["researcher", "agent"] | None = None
 
     @property
     def doi(self) -> str | None:
@@ -101,6 +111,20 @@ class Amendment(ContractModel):
     at: datetime
 
 
+class CaseDataset(ContractModel):
+    """The dataset snapshot a case is bound to."""
+
+    dataset_version_id: str
+    snapshot_sha256: str
+    card_sha256: str
+    storage: Literal["platform", "local"]
+    #: Where the rows were read from when the dataset came through a connection: the kind of the
+    #: connection, when it was read (UTC, ISO 8601) and what was read. Never the text of a query.
+    connection_kind: str | None = None
+    fetched_at: str | None = None
+    selection: Literal["table", "query", "timeseries"] | None = None
+
+
 class ResearchCase(ContractModel):
     version: int = Field(1, ge=1)
     status: Literal["draft", "settled"] = "draft"
@@ -111,6 +135,7 @@ class ResearchCase(ContractModel):
     references: list[Reference] = Field(default_factory=list, max_length=MAX_REFERENCES)
     domains: list[str] = Field(default_factory=list, max_length=MAX_DOMAINS)
     dataset_version_id: str | None = None
+    dataset: CaseDataset | None = None
     #: The researcher's answers to the PI's open questions.
     clarifications: list[Clarification] = Field(default_factory=list, max_length=MAX_CLARIFICATIONS)
     #: Changes after the case settled, oldest first.
@@ -123,7 +148,7 @@ class ResearchCase(ContractModel):
         exploring = self.intent.kind == IntentKind.explore_dataset
         if exploring and self.dataset_version_id is None:
             raise ValueError("intent explore_dataset requires a dataset")
-        if self.problem is None and (not exploring or self.status == "settled"):
+        if self.problem is None and not exploring:
             raise ValueError("the problem is required unless the intent is explore_dataset")
         if any(len(item) > ITEM_MAX or not item.strip() for item in self.constraints):
             raise ValueError(f"each constraint has 1..{ITEM_MAX} characters")

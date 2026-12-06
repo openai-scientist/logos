@@ -4,9 +4,9 @@ import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
-from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import ready_project, report, start_run
+from tests.helpers.identity import login
+from tests.helpers.projects import add_member, create_project, invite_member, remove
+from tests.helpers.research import RUN_BUDGET, ready_project, report, start_run
 
 USAGE = "/api/v1/admin/usage/projects"
 
@@ -44,7 +44,7 @@ async def test_platform_admin_sees_runs_and_tokens_per_project(harness: Harness)
         assert busy["run_count"] == 3
         assert busy["runs_by_status"] == {"completed": 1, "failed": 1, "running": 1}
         assert busy["tokens_used"] == 4_750
-        assert busy["token_budget"] == 16_000_000
+        assert busy["token_budget"] == 8_000_000 + 2 * RUN_BUDGET
         assert busy["last_run_at"] is not None
 
         found = (await admin_client.get(USAGE, params={"q": project["name"].upper()})).json()
@@ -66,42 +66,47 @@ async def test_platform_admin_sees_runs_and_tokens_per_project(harness: Harness)
 
 
 @pytest.mark.asyncio
-async def test_me_lists_the_projects_i_am_a_member_of(harness: Harness) -> None:
-    async with harness.client() as manager_client, harness.client() as member_client:
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, member_client, uid="member", email="member@example.com")
-        assert (await member_client.get("/api/v1/auth/me")).json()["data"]["memberships"] == []
-
-        first = await create_project(manager_client, manager, name="First study")
-        second = await create_project(manager_client, manager, name="Second study")
-        await create_project(manager_client, manager, name="Not shared")
-        await add_member(manager_client, manager, first["id"], "member@example.com", "reviewer")
-        membership = await add_member(
-            manager_client, manager, second["id"], "member@example.com", "researcher"
+async def test_each_project_lists_its_active_managers_and_nobody_else(harness: Harness) -> None:
+    async with (
+        harness.client() as admin_client,
+        harness.client() as owner_client,
+        harness.client() as amy_client,
+        harness.client() as bob_client,
+        harness.client() as pending_client,
+        harness.client() as researcher_client,
+        harness.client() as reviewer_client,
+    ):
+        await login(harness, admin_client, uid="admin", email="admin@example.com")
+        await bootstrap_admin(
+            "admin@example.com", settings=harness.settings, session_factory=harness.factory
         )
-        await manager_client.post(
-            f"{PROJECTS}/{first['id']}/archive", headers=mutation_headers(manager["csrf_token"])
-        )
+        owner = await login(harness, owner_client, uid="zed", email="zed@example.com")
+        await login(harness, amy_client, uid="amy", email="amy@example.com")
+        await login(harness, bob_client, uid="bob", email="bob@example.com")
+        await login(harness, pending_client, uid="pat", email="pat@example.com")
+        await login(harness, researcher_client, uid="rae", email="rae@example.com")
+        await login(harness, reviewer_client, uid="rex", email="rex@example.com")
+        project = await create_project(owner_client, owner, name="Managed")
+        alone = await create_project(owner_client, owner, name="Alone")
 
-        mine = (await member_client.get("/api/v1/auth/me")).json()["data"]["memberships"]
-        assert mine == [
-            {
-                "project_id": second["id"],
-                "project_name": "Second study",
-                "role": "researcher",
-                "archived": False,
-            },
-            {
-                "project_id": first["id"],
-                "project_name": "First study",
-                "role": "reviewer",
-                "archived": True,
-            },
-        ]
-
-        await manager_client.delete(
-            f"{PROJECTS}/{second['id']}/members/{membership['id']}",
-            headers=mutation_headers(manager["csrf_token"]),
+        await add_member(owner_client, owner, project["id"], "amy@example.com", "project_manager")
+        gone = await add_member(
+            owner_client, owner, project["id"], "bob@example.com", "project_manager"
         )
-        left = (await member_client.get("/api/v1/auth/me")).json()["data"]["memberships"]
-        assert [item["project_id"] for item in left] == [first["id"]]
+        assert (await remove(owner_client, owner, project["id"], gone["id"])).status_code == 200
+        # Invited, not yet accepted: not a manager of anything.
+        await invite_member(
+            owner_client, owner, project["id"], "pat@example.com", "project_manager"
+        )
+        await add_member(owner_client, owner, project["id"], "rae@example.com", "researcher")
+        await add_member(owner_client, owner, project["id"], "rex@example.com", "reviewer")
+
+        items = {
+            item["project_id"]: item for item in (await admin_client.get(USAGE)).json()["data"]
+        }
+        managers = items[project["id"]]["managers"]
+        # The owner first, then by name: amy sorts before zed but the owner leads.
+        assert [m["display_name"] for m in managers] == ["Zed", "Amy"]
+        assert set(managers[0]) == {"user_id", "display_name", "avatar_url"}
+        assert managers[0]["avatar_url"] is None
+        assert [m["display_name"] for m in items[alone["id"]]["managers"]] == ["Zed"]

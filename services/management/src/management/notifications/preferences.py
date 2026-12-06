@@ -18,8 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration import store
 from management.core.errors import APIError
-from management.projects.models import NotificationPreference, ProjectMembership, ProjectSetting
+from management.projects.models import NotificationPreference, ProjectMembership
 
 EventKey = Literal["review", "finished", "comments", "members", "budget", "integrations"]
 
@@ -43,9 +44,13 @@ KIND_GROUP = {
     "budget_warning": "budget",
     "budget_exceeded": "budget",
     "integration_failed": "integrations",
+    "approval_requested": "review",
+    "dataset_pending_approval": "review",
+    "dataset_approved": "review",
+    "dataset_rejected": "review",
 }
 # Notices about the member's own access. They always arrive.
-MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project"})
+MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})
 
 # The project's timezone when its settings never named one (GeneralSettings default).
 DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
@@ -170,10 +175,8 @@ def _defaults(timezone: str) -> tuple[dict, dict, dict]:
 
 
 async def _sections(db: AsyncSession, project_id: UUID) -> dict:
-    sections = await db.scalar(
-        select(ProjectSetting.sections).where(ProjectSetting.project_id == project_id)
-    )
-    return sections or {}
+    row = await store.head(db, "project", str(project_id))
+    return row.values if row else {}
 
 
 def _timezone(sections: dict) -> str:

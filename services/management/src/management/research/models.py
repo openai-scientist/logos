@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -27,7 +28,6 @@ _ACTIVE_RUN = text(
     "status IN ('queued', 'running', 'paused', 'awaiting_review') "
     "OR (status = 'budget_exceeded' AND pipeline_key IS NOT NULL)"
 )
-_PENDING_REVIEW = text("submitted_at IS NULL")
 
 
 class ResearchContext(Base):
@@ -44,7 +44,6 @@ class ResearchContext(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    front_matter: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -89,6 +88,14 @@ class ResearchRun(Base):
     dataset_version_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
     )
+    # A second file of the project, sent to the dataset stage as its validation source.
+    validation_dataset_version_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="RESTRICT"), nullable=True
+    )
+    # Project files sent to the dataset stage as the documentation of the dataset.
+    documentation_file_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     research_context_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("research_contexts.id", ondelete="RESTRICT"), nullable=True
     )
@@ -104,6 +111,8 @@ class ResearchRun(Base):
     current_stage_key: Mapped[str | None] = mapped_column(String(100))
     interaction_mode: Mapped[str | None] = mapped_column(String(20))
     iteration: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # Evidence rounds used: a send-back from a stage that published `evidence.records/v1` adds one.
+    round: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     # Whether the AI PI's charter (stored in `research_case`) still awaits a decision.
     charter_status: Mapped[str] = mapped_column(
         String(10), nullable=False, default="none", server_default="none"
@@ -143,7 +152,7 @@ class RunEvent(Base):
     __tablename__ = "run_events"
     __table_args__ = (
         CheckConstraint("seq >= 1", name="ck_run_events_seq"),
-        Index("ix_run_events_run_id_seq", "run_id", "seq"),
+        Index("ix_run_events_stage_created", "stage_run_id", "created_at"),
         Index(
             "run_events_source_seq",
             "stage_run_id",
@@ -191,13 +200,15 @@ class RunGate(Base):
             postgresql_where=text("answer IS NULL"),
             sqlite_where=text("answer IS NULL"),
         ),
+        Index("ix_run_gates_run", "run_id"),
+        Index("ix_run_gates_stage_run", "stage_run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     run_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
     )
-    gate_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    gate_key: Mapped[str] = mapped_column(String(200), nullable=False)
     stage_run_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("stage_runs.id")
     )
@@ -215,40 +226,6 @@ class RunGate(Base):
     )
 
 
-class FrameReview(Base):
-    """A request from Popper to review the research frame, and the decision a person gave.
-
-    The request and the decision are files; this row records who decided and when.
-    """
-
-    __tablename__ = "frame_reviews"
-    __table_args__ = (
-        UniqueConstraint("run_id", "sequence", name="uq_frame_reviews_sequence"),
-        Index(
-            "uq_frame_reviews_pending_run",
-            "run_id",
-            unique=True,
-            postgresql_where=_PENDING_REVIEW,
-            sqlite_where=_PENDING_REVIEW,
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
-    )
-    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
-    request_storage_key: Mapped[str] = mapped_column(String(400), nullable=False)
-    requested_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
-    decision_storage_key: Mapped[str | None] = mapped_column(String(400))
-    submitted_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
-    )
-    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
 class RunArtifact(Base):
     """A result file Popper produced for a run. Never changed once received."""
 
@@ -257,6 +234,7 @@ class RunArtifact(Base):
         UniqueConstraint(
             "stage_run_id", "schema", "version", name="uq_run_artifacts_stage_schema_version"
         ),
+        Index("ix_run_artifacts_run", "run_id"),
         CheckConstraint(
             "kind IN ('paper_pdf', 'paper_tex', 'figure', 'results', 'other')",
             name="ck_run_artifacts_kind",
@@ -297,6 +275,12 @@ class StageRun(Base):
             name="ck_stage_runs_status",
         ),
         Index("ix_stage_runs_run_iteration_stage", "research_run_id", "iteration", "stage_key"),
+        Index(
+            "ix_stage_runs_open",
+            "status",
+            postgresql_where=text("status IN ('PENDING', 'RUNNING')"),
+            sqlite_where=text("status IN ('PENDING', 'RUNNING')"),
+        ),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     research_run_id: Mapped[UUID] = mapped_column(
@@ -318,12 +302,16 @@ class StageRun(Base):
     step_key: Mapped[str | None] = mapped_column(String(100))
     waiting_input: Mapped[bool] = mapped_column(Boolean, default=False)
     open_gate: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    input_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_source_seq: Mapped[int] = mapped_column(Integer, default=0)
     failure: Mapped[dict[str, Any] | None] = mapped_column(JSON)
-    engine_unreachable_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Set while the engine has not confirmed a create (no `engine_run_id` yet): since when it
+    #: was first sent or found unreachable. The sweep sends the create again with the same id.
+    create_unconfirmed_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Set when that create stayed unconfirmed past the retry limit: the sweep stops sending it
+    #: and an operator retries it (same command id) or concludes it with evidence.
+    intervention_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
@@ -333,6 +321,10 @@ class StageRun(Base):
         onupdate=lambda: datetime.now(UTC),
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the engine was told to delete this run's directory (retention); the row stays.
+    engine_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the sweep asked the engine to end this stage on its best output at its time limit.
+    finish_asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class StageDecision(Base):
@@ -373,8 +365,7 @@ class PiConsultation(Base):
     __tablename__ = "pi_consultations"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('charter','gate_question','gate_review','stage_outcome','failure','close',"
-            "'stage_review')",
+            "kind IN ('charter','gate_question','gate_review','stage_outcome','failure','close')",
             name="ck_pi_consultations_kind",
         ),
         CheckConstraint("authority IN ('pi','researcher')", name="ck_pi_consultations_authority"),
@@ -462,7 +453,6 @@ class ModelProfile(Base):
     provider: Mapped[str] = mapped_column(String(32))
     base_url: Mapped[str | None] = mapped_column(String(500))
     model: Mapped[str] = mapped_column(String(200))
-    api_key_encrypted: Mapped[str | None] = mapped_column(Text)
     extra: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     scope: Mapped[str] = mapped_column(String(20), default="global")
     updated_by_user_id: Mapped[UUID | None] = mapped_column(
@@ -475,43 +465,37 @@ class ModelProfile(Base):
     )
 
 
+class CredentialVersion(Base):
+    """One version of a model role's API key, sealed by the SecretBox; the value never leaves
+    except to the engine of a run. Saving a key adds a version and supersedes the one before;
+    revoking one wipes its sealed value. The newest version decides: none means no key, a
+    revoked one means no run may start until a new key is saved."""
+
+    __tablename__ = "credential_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('active', 'superseded', 'revoked')", name="ck_credential_versions_state"
+        ),
+        UniqueConstraint("role", "version", name="uq_credential_versions_version"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ciphertext: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
 class IntegrationSecret(Base):
     __tablename__ = "integration_secrets"
     name: Mapped[str] = mapped_column(String(100), primary_key=True)
     value_encrypted: Mapped[str] = mapped_column(Text)
-    updated_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
-    )
-
-
-class EngineSettingsRow(Base):
-    """The admin's overrides of one engine's settings. Defaults live in the engine."""
-
-    __tablename__ = "engine_settings"
-    engine_key: Mapped[str] = mapped_column(String(100), primary_key=True)
-    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    updated_by_user_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
-    )
-
-
-class PlatformSettingsRow(Base):
-    """The single row of Platform behaviour settings, as the JSON of `PlatformSettings`."""
-
-    __tablename__ = "platform_settings"
-    __table_args__ = (CheckConstraint("id = 1", name="ck_platform_settings_single_row"),)
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     updated_by_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -531,18 +515,18 @@ class CostEntry(Base):
 
     __tablename__ = "cost_entries"
     __table_args__ = (
-        CheckConstraint("source IN ('stage','consultation')", name="ck_cost_entries_source"),
+        CheckConstraint(
+            "source IN ('stage','consultation','translation')", name="ck_cost_entries_source"
+        ),
         UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
         Index("ix_cost_entries_project_occurred", "project_id", "occurred_at"),
+        Index("ix_cost_entries_occurred", "occurred_at"),
         Index("ix_cost_entries_source_id", "source_id"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    project_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
-    )
-    run_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
-    )
+    # No foreign keys: a financial record outlives its project and run (see ledger_retention).
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     # The stage run or consultation the totals belong to.
     source_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
@@ -552,8 +536,61 @@ class CostEntry(Base):
     model: Mapped[str | None] = mapped_column(String(200))
     input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # What the tokens cost under the rate card in force when the row was written.
+    credits: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    rate_card_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class BudgetAccount(Base):
+    """A project's budget account in credits. Its cap is the sum of its allocations in force."""
+
+    __tablename__ = "budget_accounts"
+    __table_args__ = (
+        CheckConstraint("state IN ('open', 'frozen', 'closed')", name="ck_budget_accounts_state"),
+    )
+
+    # No foreign key: a financial record outlives its project.
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Credits of cost rows deleted past retention: still charged, so a purge gives none back.
+    purged_credits: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    #: The newest cutoff a purge used: every purged row occurred before it.
+    purged_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: What the exceptions that ended before `purged_before` keep in the cap, settled by the
+    #: purge while their spend rows still existed.
+    kept_credits: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class BudgetAllocation(Base):
+    """A change of a project's cap, only ever added. A raise holds once its `resource` approval
+    is approved; a lowering (negative amount) holds at once."""
+
+    __tablename__ = "budget_allocations"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    approval_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    #: Set on a budget exception: the raise holds until then; afterwards only what was spent
+    #: under it stays in the cap.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
 
 
@@ -563,3 +600,403 @@ class CostLedgerStart(Base):
     __tablename__ = "cost_ledger_start"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WritingDocumentVersion(Base):
+    """The paper of a writing run as the researcher edits it, one row per save. Version 0 is the
+    paper the engine delivered and is not stored here; each save names the version it was made
+    from, so two saves from one version cannot both land."""
+
+    __tablename__ = "writing_document_versions"
+    __table_args__ = (UniqueConstraint("run_id", "n", name="uq_writing_document_versions_run_n"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
+    )
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
+    base_n: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The paper as saved: title, abstract, keywords and sections, each sentence with who wrote it.
+    paper: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    #: What this save changed, as the editor lists it (sentences edited, paragraphs moved).
+    changes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    #: A version restored from: the save copies its paper.
+    restored_from: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+
+
+#: Ids of writing-bank journals (`jr.*`) and paper templates (`pt.*`); short enough to be an
+#: audit resource id.
+WRITING_BANK_ID_LENGTH = 64
+
+
+class WritingBankJournal(Base):
+    """An admin's choice to offer a writing-bank journal to users. The journal itself lives in
+    the bank; without a row it is not offered."""
+
+    __tablename__ = "writing_bank_journals"
+    journal_id: Mapped[str] = mapped_column(String(WRITING_BANK_ID_LENGTH), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+
+class WritingBankContext(Base):
+    """An admin's settings for one research context (a bank paper template) of a journal.
+
+    `enabled` is empty while the admin has not chosen, and the context then counts as enabled.
+    At most one row is the default context, which also names the default journal.
+    """
+
+    __tablename__ = "writing_bank_contexts"
+    __table_args__ = (
+        Index(
+            "uq_writing_bank_contexts_default",
+            "is_default",
+            unique=True,
+            postgresql_where=text("is_default"),
+            sqlite_where=text("is_default"),
+        ),
+    )
+    journal_id: Mapped[str] = mapped_column(String(WRITING_BANK_ID_LENGTH), primary_key=True)
+    context_id: Mapped[str] = mapped_column(String(WRITING_BANK_ID_LENGTH), primary_key=True)
+    enabled: Mapped[bool | None] = mapped_column(Boolean)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+
+class ProjectRecord(Base):
+    """One fact of a project's research, appended when it happens and never changed or deleted
+    while the project lives; removing the project removes its records.
+
+    A record holds ids, words and references: never an estimate, an interval or a p value. A
+    newer record replaces an older one by naming it in `supersedes`; the older one stays."""
+
+    __tablename__ = "project_records"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('stage_outcome', 'test', 'decision', 'answer', 'assumption', 'finding', "
+            "'note', 'proposal', 'rival', 'premise', 'object', 'request', 'partition')",
+            name="ck_project_records_kind",
+        ),
+        CheckConstraint(
+            "source IN ('code', 'researcher', 'model')", name="ck_project_records_source"
+        ),
+        Index("ix_project_records_project_recorded", "project_id", "recorded_at"),
+        Index("ix_project_records_claim", "project_id", "claim_key"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="RESTRICT"), nullable=False
+    )
+    stage_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="RESTRICT")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    claim_key: Mapped[str | None] = mapped_column(String(400))
+    claim_scope: Mapped[str | None] = mapped_column(String(64))
+    hypothesis_ids: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
+    snapshot_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The split digest of the rows the record was made on.
+    rows: Mapped[str | None] = mapped_column(String(64))
+    # When the fact happened, and when it was written: they differ for a backfilled record.
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    supersedes: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="code")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # Names the fact a code writer records, so that writing it again adds nothing.
+    dedupe_key: Mapped[str | None] = mapped_column(String(200), unique=True)
+
+
+@event.listens_for(ProjectRecord, "before_update")
+def _refuse_update(*_args: Any) -> None:
+    raise ValueError("a project record is never changed: append a record that supersedes it")
+
+
+@event.listens_for(ProjectRecord, "before_delete")
+def _refuse_delete(*_args: Any) -> None:
+    raise ValueError("a project record is never deleted")
+
+
+OVERSIGHT_TARGET = "oversight"
+
+
+class PendingPurge(Base):
+    """A stored run that a service still has to delete. The row goes once the service says it is
+    gone. ``engine_key`` is an engine key, or ``oversight`` for a consultation of the AI PI (then
+    ``engine_run_id`` is the consultation id)."""
+
+    __tablename__ = "pending_purges"
+    __table_args__ = (
+        UniqueConstraint("engine_key", "engine_run_id", name="uq_pending_purges_target"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    engine_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    engine_run_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class EngineCommand(Base):
+    """One command the gateway sent to an engine, and what is known of its outcome.
+
+    ``id`` is the command id: for a create it is the stage run id, which the engine dedupes, so
+    sending it again is the query "did you get it". A command is ``sent`` until the engine
+    answers: ``applied`` or ``rejected`` (with the engine's code), or ``unknown`` when the
+    answer was lost. An unknown command is sent again with the same id, never a new one. It is
+    written in its own transaction, so it records what was sent even when the caller rolls back.
+    """
+
+    __tablename__ = "engine_commands"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('create', 'answer', 'pause', 'resume', 'finish', 'cancel', 'delete')",
+            name="ck_engine_commands_kind",
+        ),
+        CheckConstraint(
+            "state IN ('sent', 'applied', 'rejected', 'unknown')",
+            name="ck_engine_commands_state",
+        ),
+        Index("ix_engine_commands_stage", "stage_run_id", "kind"),
+        Index(
+            "ix_engine_commands_unsettled",
+            "first_sent_at",
+            postgresql_where=text("settled_at IS NULL"),
+            sqlite_where=text("settled_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    engine_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    stage_run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    engine_run_id: Mapped[str | None] = mapped_column(String(200))
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="sent")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    outcome_code: Mapped[str | None] = mapped_column(String(100))
+    first_sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    last_sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class BudgetHold(Base):
+    """Tokens set aside for one stage run before its engine may spend them.
+
+    `amount` is what the stage run may use in total; the engine is given no more. While the
+    stage is PENDING or RUNNING, what it has not used yet (`amount - tokens_used`) counts against
+    the project's monthly limit and the Platform's, so work already sent can never spend past
+    them. The hold ends with its stage; the row stays as the record of what was granted.
+    """
+
+    __tablename__ = "budget_holds"
+    __table_args__ = (CheckConstraint("amount >= 0", name="ck_budget_holds_amount"),)
+
+    stage_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class ModelLease(Base):
+    """A short-lived token an engine or the PI holds instead of a provider key, for one role of
+    one stage run or one PI consultation. Only its SHA-256 is stored. The model gateway checks the
+    stage or the consultation, the run, the data use and the key on every call, so a pause, a
+    revoked key or a withdrawn grant stops the next call."""
+
+    __tablename__ = "model_leases"
+    __table_args__ = (
+        UniqueConstraint("token_sha256", name="uq_model_leases_token"),
+        Index("ix_model_leases_stage_run", "stage_run_id"),
+        Index("ix_model_leases_consultation", "consultation_id"),
+        CheckConstraint(
+            "(stage_run_id IS NULL) <> (consultation_id IS NULL)", name="ck_model_leases_owner"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    token_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: Exactly one of these two: the stage run, or the PI consultation, the lease serves.
+    stage_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("stage_runs.id", ondelete="CASCADE")
+    )
+    consultation_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("pi_consultations.id", ondelete="CASCADE")
+    )
+    research_run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str | None] = mapped_column(String(60))
+    calls: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ReviewAssignment(Base):
+    """A Project Manager asks one reviewer for an independent review of one run, on the snapshot
+    (`subject_digest`) the run had then. Only the assigned reviewer may vote on its request."""
+
+    __tablename__ = "review_assignments"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('assigned', 'declined', 'withdrawn', 'replaced', 'closed')",
+            name="ck_review_assignments_state",
+        ),
+        Index("ix_review_assignments_reviewer", "reviewer_user_id", "state"),
+        Index("ix_review_assignments_run", "run_id"),
+        Index(
+            "uq_review_assignments_assigned",
+            "run_id",
+            "reviewer_user_id",
+            unique=True,
+            postgresql_where=text("state = 'assigned'"),
+            sqlite_where=text("state = 'assigned'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    reviewer_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    assigned_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    subject_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    approval_request_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="assigned")
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TextTranslation(Base):
+    """A paragraph a stage wrote in English, in the language the run's project is read in.
+
+    Kept per run so a second download costs nothing and the tokens are the run's. ``translated``
+    is False when no rewrite kept every number and name: ``text`` is then the English as written.
+    """
+
+    __tablename__ = "text_translations"
+    __table_args__ = (
+        UniqueConstraint("run_id", "language", "source_sha256", name="uq_text_translations_source"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    translated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # The tokens of the call that wrote this row and the rows written with it, on its first row.
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class ConflictDeclaration(Base):
+    """A member declares a conflict of interest on a run; their independent review votes on it
+    are refused from then on, whatever they say about their independence."""
+
+    __tablename__ = "conflict_declarations"
+    __table_args__ = (Index("ix_conflict_declarations_run_user", "run_id", "user_id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class ExplorationNote(Base):
+    """One question a researcher asked of the exploration rows of a run's table, with the code the
+    explorer ran and the rows it returned. Every number in it is exploratory: the rows are the
+    exploration part of the run's split, and ``split_digest`` names that split. A failed question
+    is kept too (``status`` "error", a short ``message``)."""
+
+    __tablename__ = "exploration_notes"
+    __table_args__ = (
+        CheckConstraint("status IN ('ok', 'error')", name="ck_exploration_notes_status"),
+        Index("ix_exploration_notes_run", "research_run_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    research_run_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("research_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    code: Mapped[str | None] = mapped_column(Text)
+    # At most 200 result rows; ``row_count`` is the size of the whole result.
+    rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    columns: Mapped[list[str] | None] = mapped_column(JSON)
+    chart: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    refined_goal: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    split_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    df_version: Mapped[str | None] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import require_platform_admin
 from management.core.responses import ApiResponse, ErrorResponse, ok
-from management.core.sessions import Principal, require_platform_admin
+from management.core.sessions import Principal
 from management.db.session import get_db
 from management.monitoring.admin_overview import (
     OverviewSection,
@@ -166,7 +167,7 @@ async def get_admin_overview(
         description="IANA timezone of the caller; buckets start at `from`.",
     ),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[AdminOverviewData]:
     generated_at = datetime.now(UTC)
     start, end, timezone = effective_window(

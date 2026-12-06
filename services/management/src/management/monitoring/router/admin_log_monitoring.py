@@ -11,6 +11,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
+from management.access.service import require_platform_admin
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
@@ -20,7 +21,6 @@ from management.core.sessions import (
     get_principal_without_touch,
     require_active_csrf,
     require_origin,
-    require_platform_admin,
 )
 from management.core.sse import sse_event as _sse_event
 from management.core.telemetry import SAMPLE_EVENT_TYPES
@@ -113,7 +113,7 @@ async def list_monitoring_services(
     limit: int = Query(default=20, ge=1, le=100, description="Maximum services returned per page."),
     offset: int = Query(default=0, ge=0, description="Number of services skipped before the page."),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[MonitoringServiceOut]]:
     settings = request.app.state.settings
     selected_environment = environment or settings.app_env
@@ -187,7 +187,7 @@ async def list_monitoring_events(
         default=0, ge=0, description="Number of filtered events skipped before the page."
     ),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[LogEventOut]]:
     default_environment = request.app.state.settings.app_env
     selected_environment = environment or default_environment
@@ -251,7 +251,7 @@ async def list_monitoring_events(
 async def get_monitoring_event(
     event_id: UUID = Path(description="Stable UUID of a retained monitoring event."),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[LogEventDetail]:
     event = await db.get(MonitoringEvent, event_id)
     if event is None:
@@ -290,7 +290,7 @@ async def get_service_metrics(
         default=60, ge=1, le=3600, description="Allowed values: 60, 300, or 900 seconds."
     ),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ServiceMetricsData]:
     environment = _resolve_service(service_id)
     if interval_seconds not in VALID_INTERVALS:
@@ -760,7 +760,7 @@ async def acknowledge_monitoring_alert(
     alert_id: UUID = Path(description="Stable UUID of an active monitoring alert."),
     principal: Principal = Depends(require_active_csrf),
     _: Principal = Depends(require_platform_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MonitoringAlertOut]:
     alert = await db.scalar(
         select(MonitoringAlert).where(MonitoringAlert.id == alert_id).with_for_update()

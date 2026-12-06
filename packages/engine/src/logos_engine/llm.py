@@ -9,18 +9,23 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import random
+import re
+import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .agent import Reply, ToolCall, Usage
 from .context import StepError
-from .provider import ProviderMalformed, ProviderRejected, ProviderUnavailable
+from .provider import CallDeadline, ProviderMalformed, ProviderRejected, ProviderUnavailable
 from .spec import SpecError
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from logos_contract import ModelConfig, ModelRole
@@ -36,13 +41,18 @@ class LLMConfig(BaseModel):
     timeout_sec: float = Field(default=120, gt=0)
     max_retries: int = Field(default=4, ge=0)
     retry_base_delay: float = Field(default=2.0, ge=0)
-    retry_budget_sec: float = Field(default=60.0, ge=0)
+    #: Waits of 2, 5, 15 and 30 s with a jitter of up to 20% reach about 62 s: room for every retry.
+    retry_budget_sec: float = Field(default=75.0, ge=0)
     #: None: no ``temperature`` is sent (gpt-5 and o-series reject any value but 1).
     temperature: float | None = None
     max_tokens: int = Field(default=4096, gt=0)
+    #: Sent to reasoning models only; None sends none (the provider's own default applies).
+    reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
     #: ``timeout_sec``.
     deadline_sec: float | None = Field(default=None, gt=0)
+    #: Model calls of one process (all its runs) in flight at once; see ``CallLimiter``.
+    max_concurrent_model_calls: int = Field(default=8, ge=1)
 
     @property
     def call_deadline(self) -> float:
@@ -55,7 +65,14 @@ class ConfigError(ValueError):
     pass
 
 
-_MODEL_OVERRIDES = ("timeout_sec", "max_retries", "temperature", "max_tokens", "deadline_sec")
+_MODEL_OVERRIDES = (
+    "timeout_sec",
+    "max_retries",
+    "temperature",
+    "max_tokens",
+    "deadline_sec",
+    "reasoning_effort",
+)
 
 
 def llm_config_from(model: ModelConfig, base: LLMConfig) -> LLMConfig:
@@ -125,6 +142,34 @@ def _is_transient(code: int, text: str) -> bool:
     return code == 400 and any(marker in text.lower() for marker in _TRANSIENT_400)
 
 
+#: The error codes with which the Platform model gateway refuses a lease, not the request.
+_LEASE_REFUSALS = {401: "invalid_api_key", 403: "run_not_active", 409: "run_not_active"}
+
+
+def _lease_refused(code: int, response: httpx.Response) -> bool:
+    if code not in _LEASE_REFUSALS:
+        return False
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(error, dict) and error.get("code") == _LEASE_REFUSALS[code]
+
+
+def _forced_choice_refused(code: int, text: str) -> bool:
+    """A provider that takes only ``auto`` (a model that reasons before it answers) refuses a
+    ``tool_choice`` that makes the model call a tool."""
+    low = text.lower()
+    return code == 400 and "tool_choice" in low and "not supported" in low
+
+
+def _ask_for_tool(tool_choice: str | dict) -> dict[str, str]:
+    """The words that ask for the call ``tool_choice`` would have forced."""
+    name = tool_choice.get("function", {}).get("name") if isinstance(tool_choice, dict) else None
+    ask = f"call the `{name}` tool" if name else "call one of your tools"
+    return {"role": "user", "content": f"Now {ask}; your answer goes in its arguments."}
+
+
 def _retry_after(response: httpx.Response | None) -> float | None:
     if response is None:
         return None
@@ -178,32 +223,126 @@ def _parse_sse(text: str) -> dict:
 
 
 # Reasoning models want ``max_completion_tokens`` with room to think; o3/o4-mini reject temperature.
-_REASONING_MODELS = ("o1", "o3", "o4-mini", "gpt-5")
+_REASONING_MODELS = ("o1", "o3", "o4-mini")
 _NO_TEMPERATURE_MODELS = ("o1", "o3", "o4-mini")
 REASONING_MIN_TOKENS = 32768
+_GPT_GENERATION = re.compile(r"gpt-(\d+)")
+
+
+def _is_reasoning(name: str) -> bool:
+    """An o-series model, or a ``gpt-N`` of generation 5 or later (``gpt-6-luna``)."""
+    if name.startswith(_REASONING_MODELS):
+        return True
+    found = _GPT_GENERATION.match(name)
+    return found is not None and int(found.group(1)) >= 5
 
 
 def request_max_tokens(model: str, max_tokens: int) -> int:
     """The reply limit a request to ``model`` really sends (reasoning models get room to think)."""
     name = model.rsplit("/", 1)[-1].lower()
-    if name.startswith(_REASONING_MODELS):
+    if _is_reasoning(name):
         return max(max_tokens, REASONING_MIN_TOKENS)
     return max_tokens
 
 
-def sampling(model: str, temperature: float | None, max_tokens: int) -> dict[str, Any]:
-    """The temperature and token-limit fields the model accepts (a ``provider/`` prefix ignored).
-    ``temperature`` None sends none: the provider's own default applies."""
+def sampling(
+    model: str,
+    temperature: float | None,
+    max_tokens: int,
+    reasoning_effort: str | None = None,
+    *,
+    max_output_tokens: int | None = None,
+) -> dict[str, Any]:
+    """The temperature, token-limit and reasoning-effort fields the model accepts (a
+    ``provider/`` prefix ignored). ``temperature`` None sends none: the provider's own default
+    applies. ``reasoning_effort`` is sent to a reasoning model only; None sends none.
+    ``max_output_tokens`` is an explicit reply limit, including reasoning, with no floor."""
+    if max_output_tokens is not None and max_output_tokens <= 0:
+        raise ValueError("max_output_tokens must be positive")
+    limit = (
+        request_max_tokens(model, max_tokens) if max_output_tokens is None else max_output_tokens
+    )
     name = model.rsplit("/", 1)[-1].lower()
-    if not name.startswith(_REASONING_MODELS):
-        fields: dict[str, Any] = {"max_tokens": max_tokens}
+    if not _is_reasoning(name):
+        fields: dict[str, Any] = {"max_tokens": limit}
     else:
-        fields = {"max_completion_tokens": request_max_tokens(model, max_tokens)}
+        fields = {"max_completion_tokens": limit}
+        if reasoning_effort is not None:
+            fields["reasoning_effort"] = reasoning_effort
         if name.startswith(_NO_TEMPERATURE_MODELS):
             return fields
     if temperature is not None:
         fields["temperature"] = temperature
     return fields
+
+
+class CallLimiter:
+    """The model calls of one process: a bounded number in flight, and one pause for all of them.
+
+    Calls run in worker threads of every run of the engine. A call takes a slot before it posts
+    and gives it back when the gateway answers. A call that gets 429 or ``Retry-After`` pauses the
+    limiter, so every call waits out the gateway's pause, not only the one that was told. The same
+    two ideas are in ``aiolimiter`` (a bounded leaky bucket for asyncio) and in ``tenacity``
+    (per-call waits, no shared state); neither fits threads that share one pause and one cap.
+    """
+
+    _SLICE = 0.5  # a waiting call looks at its run's checkpoint this often
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._in_flight = 0
+        self._paused_until = 0.0
+
+    def acquire(
+        self,
+        limit: int,
+        checkpoint: Callable[[], None] | None = None,
+        until: float | None = None,
+    ) -> bool:
+        """Wait for a free slot (fewer than ``limit`` in flight) and for any pause to end.
+        ``checkpoint`` runs while waiting; it raises when the run must stop. With ``until`` (a
+        point of the limiter's clock) the wait ends there: False, and no slot is taken."""
+        while True:
+            with self._cond:
+                now = self._clock()
+                if self._in_flight < limit and now >= self._paused_until:
+                    self._in_flight += 1
+                    return True
+                if until is not None and now >= until:
+                    return False
+                left = self._paused_until - now
+                wait = min(self._SLICE, left) if left > 0 else self._SLICE
+                self._cond.wait(min(wait, until - now) if until is not None else wait)
+            if checkpoint is not None:
+                checkpoint()
+
+    def release(self) -> None:
+        with self._cond:
+            self._in_flight -= 1
+            self._cond.notify_all()
+
+    def pause(self, seconds: float) -> float:
+        """No call starts for ``seconds``; a longer pause already set stays. Returns the end."""
+        with self._cond:
+            until = self._clock() + seconds
+            self._paused_until = max(self._paused_until, until)
+            return until
+
+    def clear_pause(self, until: float) -> None:
+        """End the pause ``pause`` returned, unless another call has set a longer one since."""
+        with self._cond:
+            if self._paused_until == until:
+                self._paused_until = 0.0
+                self._cond.notify_all()
+
+    def paused_until(self) -> float:
+        with self._cond:
+            return self._paused_until
+
+
+#: The limiter every client of this process uses: one engine process, one gateway budget.
+CALL_LIMITER = CallLimiter()
 
 
 def _count(value: object) -> int | None:
@@ -222,6 +361,11 @@ def _usage_of(raw: object) -> Usage | None:
         return None
     details = raw.get("prompt_tokens_details") or raw.get("input_tokens_details")
     cached = _count(details.get("cached_tokens")) if isinstance(details, dict) else None
+    if cached is None:  # gateways that report the cache at the top of the block
+        for name in ("cache_read_input_tokens", "prompt_cache_hit_tokens"):
+            cached = _count(raw.get(name))
+            if cached is not None:
+                break
     return Usage(input_tokens=tokens_in, output_tokens=tokens_out, cached_tokens=cached)
 
 
@@ -253,15 +397,21 @@ class OpenAIClient:
         transport: httpx.BaseTransport | None = None,
         recorder: Callable[[dict], None] | None = None,
         usage: UsageMeter | None = None,
+        limiter: CallLimiter | None = None,
     ):
-        """``usage``: the run's meter. The client charges what it reports (see ``complete``)."""
+        """``usage``: the run's meter. The client charges what it reports (see ``complete``).
+        ``limiter``: the process-wide call limiter (``CALL_LIMITER``)."""
         self.cfg = cfg
         self.usage = usage
         self.role = role
         self.on_call = on_call
         self.recorder = recorder
+        self.limiter = CALL_LIMITER if limiter is None else limiter
         self.max_attempts = cfg.max_retries + 1  # the default; ``complete(max_attempts=)`` per call
         self.checkpoint: Callable[[], None] | None = None
+        self._usage_keys_logged = False
+        #: Set once the provider refused a forced ``tool_choice``: later calls ask in words.
+        self.auto_only = False
         self._http = httpx.Client(
             timeout=cfg.timeout_sec,
             transport=transport,
@@ -270,6 +420,24 @@ class OpenAIClient:
 
     def close(self) -> None:
         self._http.close()
+
+    def _post(self, url: str, request: dict, limit: float) -> httpx.Response:
+        """One request whose whole exchange ends within ``limit`` seconds. httpx's timeout bounds
+        each wait for the next bytes, not the reply: a provider that sends its reply a little at a
+        time keeps the call open far past its deadline (a call of 180 s ran for 40 minutes).
+        Reading the reply as a stream checks the clock between its parts."""
+        end = time.monotonic() + limit
+        with self._http.stream("POST", url, json=request, timeout=limit) as response:
+            parts = []
+            for part in response.iter_bytes():
+                parts.append(part)
+                if time.monotonic() > end:
+                    raise httpx.ReadTimeout(
+                        f"the reply outlasted {limit:g}s", request=response.request
+                    )
+            # The body as read, so ``.text`` and ``.json()`` work after the stream is closed.
+            response._content = b"".join(parts)
+        return response
 
     def bind_checkpoint(self, checkpoint: Callable[[], None]) -> None:
         """``checkpoint`` runs between the tries of a call; it raises when the run must stop."""
@@ -328,8 +496,12 @@ class OpenAIClient:
         record: bool = True,
         response_format: dict | None = None,
         max_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None,
         temperature: float | None = None,
         max_attempts: int | None = None,
+        deadline_sec: float | None = None,
+        deadline_at: float | None = None,
     ) -> Reply:
         """With a ``usage`` meter the client charges the call (``settle_attempts`` is the policy):
         reported usage, and for attempts without a report the bound, with a ``usage.assumed``
@@ -337,28 +509,57 @@ class OpenAIClient:
         attempt (the agent loop does, from ``Reply.attempts`` or the error's ``attempts``).
         The attempts belong to this call, so one client serves concurrent calls.
         ``response_format``, ``max_tokens``, ``temperature`` and ``max_attempts`` override the
-        config for one call. Every error that leaves ``complete`` carries ``attempts``."""
+        config for one call. ``max_output_tokens`` sets the exact reply limit, and
+        ``reasoning_effort`` overrides the model's configured effort for one call.
+        Every provider error that leaves ``complete`` carries ``attempts``.
+
+        ``deadline_sec`` is the caller's own limit for this call, below the config's deadline, and
+        ``deadline_at`` the same limit as a point of ``time.monotonic``, so a caller that waits on
+        its own clock and the client end together. The caller's limit counts the wait for a slot
+        of the limiter. When it runs out the HTTP request is cut, its slot goes back to the
+        limiter, and the call raises ``CallDeadline`` instead of retrying. A provider that keeps
+        failing until the limit is an outage (``ProviderUnavailable``), not a timeout."""
         check_tools(tools)
+        if deadline_at is not None:
+            left_at = deadline_at - time.monotonic()
+            deadline_sec = left_at if deadline_sec is None else min(deadline_sec, left_at)
         attempts: list[dict] = []
         tries = self.max_attempts if max_attempts is None else max(1, max_attempts)
         request: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
-            "stream": False,  # some providers stream unless told not to
+            # A streamed reply starts as soon as the model does: a proxy in front of the provider
+            # that cuts a request with no answer after a fixed time (100 s at Cloudflare) does
+            # not cut a long call. The parts are folded into one reply (``_parse_sse``), and the
+            # last part carries the usage.
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
-        request_max = request_max_tokens(
-            self.cfg.model, self.cfg.max_tokens if max_tokens is None else max_tokens
-        )
         request |= sampling(
             self.cfg.model,
             self.cfg.temperature if temperature is None else temperature,
-            request_max,
+            self.cfg.max_tokens if max_tokens is None else max_tokens,
+            self.cfg.reasoning_effort if reasoning_effort is None else reasoning_effort,
+            max_output_tokens=max_output_tokens,
+        )
+        request_max = (
+            request["max_completion_tokens"] if "max_completion_tokens" in request
+            else request["max_tokens"]
         )
         if response_format is not None:
             request["response_format"] = response_format
         use_tools = bool(tools) and tool_choice is not None
         if use_tools:
             request |= {"tools": tools, "tool_choice": tool_choice}
+        forced = use_tools and tool_choice not in ("auto", "none")
+
+        def ask_in_words() -> None:
+            # the model is free to answer in words; the agent asks again when it does
+            request["tool_choice"] = "auto"
+            request["messages"] = [*messages, _ask_for_tool(tool_choice)]
+
+        if forced and self.auto_only:
+            ask_in_words()
         recorded = {
             "model": self.cfg.model,
             "messages": messages,
@@ -369,7 +570,25 @@ class OpenAIClient:
         slept = 0.0
         began = time.monotonic()
         deadline = self.cfg.call_deadline
+        if deadline_sec is not None:
+            deadline = min(deadline, deadline_sec)
         failure: Exception = RuntimeError("no attempt made")
+        # Whether the limit in force is the caller's: a shorter deadline of the config that cuts a
+        # request is the provider's slowness, an outage that pauses the run.
+        own = deadline_sec is not None and deadline_sec <= self.cfg.call_deadline
+        # True while the last failure is a request the caller's own limit cut: only that ends the
+        # call as a timeout. Errors of the provider until the limit are an outage.
+        cut = False
+
+        def caller_deadline_passed(extra: float = 0.0) -> bool:
+            return deadline_sec is not None and time.monotonic() - began + extra >= deadline
+
+        def out_of_time() -> Exception:
+            if own and (cut or not attempts):
+                return CallDeadline(f"the call outlasted its limit ({deadline:g}s): {failure}")
+            return ProviderUnavailable(
+                f"model call outlasted its deadline ({deadline:g}s): {failure}"
+            )
 
         def note(status, body) -> None:
             if self.recorder is not None and record:
@@ -381,26 +600,55 @@ class OpenAIClient:
                     self.checkpoint()
                 started = time.monotonic()
                 left = deadline - (started - began)
-                if attempt and left <= 0:
-                    raise ProviderUnavailable(
-                        f"model call outlasted its deadline ({deadline:g}s): {failure}"
-                    ) from failure
+                if left <= 0 and (attempt or deadline_sec is not None):
+                    raise out_of_time() from failure
                 response: httpx.Response | None = None
+                if deadline_sec is None:
+                    # Waiting for a slot or a pause is not part of the config's deadline.
+                    self.limiter.acquire(self.cfg.max_concurrent_model_calls, self.checkpoint)
+                    began += time.monotonic() - started
+                elif not self.limiter.acquire(
+                    self.cfg.max_concurrent_model_calls, self.checkpoint, until=started + left
+                ):
+                    # the caller's limit counts the wait for a slot, as the caller's clock does
+                    cut = own
+                    raise out_of_time() from failure
+                started = time.monotonic()
+                left = deadline - (started - began)
                 try:
-                    response = self._http.post(
-                        url, json=request, timeout=min(self.cfg.timeout_sec, left)
-                    )
+                    try:
+                        response = self._post(
+                            url, request, min(self.cfg.timeout_sec, max(left, 0.001))
+                        )
+                        if (
+                            forced
+                            and not self.auto_only
+                            and _forced_choice_refused(response.status_code, response.text)
+                        ):
+                            # the refusal did no work: send the same call again at once
+                            self.auto_only = True
+                            ask_in_words()
+                            log.info("the provider takes no forced tool_choice; asking in words")
+                            started = time.monotonic()
+                            left = deadline - (started - began)
+                            response = self._post(
+                                url, request, min(self.cfg.timeout_sec, max(left, 0.001))
+                            )
+                    finally:
+                        self.limiter.release()
                     code = response.status_code
                     text = response.text
                 except httpx.RequestError as exc:
                     # A timeout or dropped connection may hide processed work: usage is unknown.
                     timed_out = isinstance(exc, httpx.TimeoutException)
+                    cut = timed_out and own and left < self.cfg.timeout_sec
                     self._report(started, "timeout" if timed_out else "error", None, None)
                     self._attempt(attempts, "error", (None, None, None), None, type(exc).__name__)
                     note(None, None)
                     failure = exc
                     code = None
                 else:
+                    cut = False
                     if code < 400:
                         reply = self._success(response, started, metered, note, attempts)
                         settle_attempts(attempts, request_max)
@@ -414,12 +662,18 @@ class OpenAIClient:
                         note(code, response.json())
                     except ValueError:
                         note(code, text)
+                    if _lease_refused(code, response):
+                        # the Platform gateway no longer takes this lease (it ran out, or the
+                        # run is not active): pause, and a resume brings fresh leases
+                        raise ProviderUnavailable(f"model lease refused: HTTP {code} {text[:200]}")
                     if not _is_transient(code, text):
                         raise ProviderRejected(f"model request rejected: HTTP {code} {text[:200]}")
                     failure = RuntimeError(f"HTTP {code}")
+                delay = self._delay(attempt, response)
+                if caller_deadline_passed(0.0 if attempt == tries - 1 else delay):
+                    raise out_of_time() from failure
                 if attempt == tries - 1:
                     raise ProviderUnavailable(f"model request failed: {failure}") from failure
-                delay = self._delay(attempt, response)
                 if time.monotonic() - began + delay >= deadline:
                     raise ProviderUnavailable(
                         f"model call outlasted its deadline ({deadline:g}s): {failure}"
@@ -429,7 +683,14 @@ class OpenAIClient:
                         f"model outage outlasted the retry budget ({self.cfg.retry_budget_sec}s): "
                         f"{failure}"
                     ) from failure
-                time.sleep(delay)
+                pause = None
+                if code == 429 or _retry_after(response) is not None:
+                    pause = self.limiter.pause(delay)  # every call of the process waits it out
+                try:
+                    time.sleep(delay)
+                finally:
+                    if pause is not None:
+                        self.limiter.clear_pause(pause)
                 slept += delay
             raise ProviderUnavailable("model retry budget exhausted")  # tries >= 1
         except BaseException as exc:
@@ -449,6 +710,15 @@ class OpenAIClient:
                 continue  # reported usage was charged when it arrived; a 4xx counts zero
             self.usage.assume(self.role, attempt["tokens"], attempt["usage_bound"])
 
+    def _log_usage_keys(self, body: Any) -> None:
+        """Log the field names of the provider's usage block once: names only, never values."""
+        if self._usage_keys_logged:
+            return
+        raw = body.get("usage") if isinstance(body, dict) else None
+        if isinstance(raw, dict):
+            self._usage_keys_logged = True
+            log.info("provider usage keys: %s", sorted(str(key) for key in raw))
+
     def _success(
         self, response: httpx.Response, started: float, metered: bool, note, attempts: list[dict]
     ) -> Reply:
@@ -464,6 +734,7 @@ class OpenAIClient:
             note(response.status_code, response.text[:2000])
             raise ProviderMalformed(f"malformed model response: {exc!r}") from exc
         note(response.status_code, body)
+        self._log_usage_keys(body)
         usage = reply.usage
         if metered:
             if self.usage is not None and usage is not None:
@@ -503,7 +774,7 @@ def model_client(
     key = model.api_key.get_secret_value() if model.api_key else ""
     if not key:
         raise StepError("VALIDATION_ERROR", f"missing api_key for the {role.value} model")
-    base = LLMConfig(base_url="http://unset.invalid", model="unset")
+    base = LLMConfig(base_url="https://unset.invalid", model="unset")
     if retry_base_delay is not None:
         base = base.model_copy(update={"retry_base_delay": retry_base_delay})
     try:

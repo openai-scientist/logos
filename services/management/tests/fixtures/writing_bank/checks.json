@@ -1,0 +1,100 @@
+{
+  "release": "2026.11.8",
+  "date": "2026-11-22T11:44:19Z",
+  "notes": "Library for logos: techniques, exhibit types, style norms, phrase functions, strength and evidence levels, evidence modifiers.",
+  "includesDrafts": true,
+  "contentHash": "a5487c646d3db96bd08ad866e2e9e86b0f41b9f3dbcd2209ed5bb0910d24c7dc",
+  "items": [
+    {
+      "id": "obligatory-moves",
+      "severity": "error",
+      "step": "J1",
+      "name": "Obligatory moves have content",
+      "holds": "Every move the field treats as obligatory in a section has content placed in it."
+    },
+    {
+      "id": "claim-placement",
+      "severity": "error",
+      "step": "J1",
+      "name": "Every claim has a place",
+      "holds": "Every claim of the plan is placed in a step of the outline."
+    },
+    {
+      "id": "reporting-standards",
+      "severity": "error",
+      "step": "M3",
+      "name": "Required reporting standards are met",
+      "holds": "The writer confirms each reporting standard the venue requires."
+    },
+    {
+      "id": "declarations",
+      "severity": "error",
+      "step": "M4",
+      "name": "Required declarations are answered",
+      "holds": "Each declaration the venue requires has an answer."
+    },
+    {
+      "id": "qualifier-within-cap",
+      "severity": "error",
+      "step": "R3",
+      "name": "Claim wording within its cap",
+      "holds": "A claim is not worded more strongly than the cap the claim x evidence matrix and the chosen style suggest for its type and evidence."
+    },
+    {
+      "id": "journal-strength",
+      "severity": "warning",
+      "step": "W4",
+      "name": "Claim strength fits the venue",
+      "holds": "A claim's planned strength is compared with how the venue's papers hedge and boost in that section, where the venue has a measured profile."
+    },
+    {
+      "id": "word-budget",
+      "severity": "warning",
+      "step": "O3",
+      "name": "Outline within the word limits",
+      "holds": "The outline's estimated length (its paragraphs times a typical paragraph length) stays within the venue's word limits."
+    },
+    {
+      "id": "questions-answered",
+      "severity": "error",
+      "step": "R1",
+      "name": "Every research question is answered",
+      "holds": "Each research question is answered by a claim."
+    },
+    {
+      "id": "objectives-covered",
+      "severity": "warning",
+      "step": "R1",
+      "name": "Every objective is covered",
+      "holds": "Each objective is linked to a claim or a result."
+    },
+    {
+      "id": "limitations-discussed",
+      "severity": "error",
+      "step": "R4",
+      "name": "Limitations are discussed",
+      "holds": "Each limitation is placed in the Discussion move that bounds the claims."
+    },
+    {
+      "id": "hypothesis-alignment",
+      "severity": "warning",
+      "step": "R1",
+      "name": "Hypotheses meet their claims",
+      "holds": "Each directional hypothesis has a claim that supports it, of the type its research question asks for."
+    },
+    {
+      "id": "causal-licence",
+      "severity": "warning",
+      "step": "M1",
+      "name": "Causal questions have a causal design",
+      "holds": "A causal research question is studied with a research design that can carry a causal conclusion."
+    },
+    {
+      "id": "gap-contribution-fit",
+      "severity": "warning",
+      "step": "T0b",
+      "name": "The gap fits the contribution",
+      "holds": "The research gap is of a kind the bank pairs with the paper's expected contribution."
+    }
+  ]
+}

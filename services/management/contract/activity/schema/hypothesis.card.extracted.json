@@ -3,6 +3,16 @@
     "Card": {
       "additionalProperties": true,
       "properties": {
+        "check": {
+          "default": "",
+          "title": "Check",
+          "type": "string"
+        },
+        "check_note": {
+          "default": "",
+          "title": "Check Note",
+          "type": "string"
+        },
         "citation": {
           "title": "Citation",
           "type": "string"
@@ -80,6 +90,16 @@
           "title": "Quotes",
           "type": "object"
         },
+        "read_for": {
+          "default": "",
+          "title": "Read For",
+          "type": "string"
+        },
+        "read_for_kind": {
+          "default": "",
+          "title": "Read For Kind",
+          "type": "string"
+        },
         "title": {
           "anyOf": [
             {
@@ -110,7 +130,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:research-contract:4.0.0:hypothesis.card.extracted",
+  "$id": "urn:research-contract:hypothesis.card.extracted",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "properties": {

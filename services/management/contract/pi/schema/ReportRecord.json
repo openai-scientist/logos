@@ -1,0 +1,69 @@
+{
+  "$id": "urn:research-contract:ReportRecord",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One evidence record of the latest round, as the report lists it (copied by code).",
+  "properties": {
+    "analysis_id": {
+      "title": "Analysis Id",
+      "type": "string"
+    },
+    "confirmatory": {
+      "title": "Confirmatory",
+      "type": "boolean"
+    },
+    "deviations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Deviations",
+      "type": "array"
+    },
+    "flags": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Flags",
+      "type": "array"
+    },
+    "grade": {
+      "enum": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "title": "Grade",
+      "type": "string"
+    },
+    "hypothesis_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Hypothesis Ids",
+      "type": "array"
+    },
+    "record_id": {
+      "title": "Record Id",
+      "type": "string"
+    },
+    "role": {
+      "title": "Role",
+      "type": "string"
+    },
+    "verdict": {
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "required": [
+    "record_id",
+    "analysis_id",
+    "hypothesis_ids",
+    "role",
+    "verdict",
+    "grade",
+    "confirmatory"
+  ],
+  "title": "ReportRecord",
+  "type": "object"
+}

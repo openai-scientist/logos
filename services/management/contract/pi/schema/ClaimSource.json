@@ -1,0 +1,37 @@
+{
+  "$id": "urn:research-contract:ClaimSource",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "result",
+        "ref",
+        "assumption"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "quote": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Quote"
+    }
+  },
+  "required": [
+    "kind",
+    "id"
+  ],
+  "title": "ClaimSource",
+  "type": "object"
+}

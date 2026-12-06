@@ -1,4 +1,5 @@
-"""The engine HTTP app: the engine routes of the contract, nothing else."""
+"""The engine HTTP app: the engine routes of the contract, nothing else (an engine's tools are
+reached through the contract's one tool route)."""
 
 from __future__ import annotations
 
@@ -6,6 +7,7 @@ import hmac
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -20,6 +22,7 @@ from logos_contract import (
     OutputDecl,
     RunCreateRequest,
     RunCreateResponse,
+    RunFinishRequest,
     RunResumeRequest,
     RunState,
     StepInfo,
@@ -28,9 +31,11 @@ from logos_contract.paths import (
     ENGINE_RUN,
     ENGINE_RUN_CANCEL,
     ENGINE_RUN_EVENTS,
+    ENGINE_RUN_FINISH,
     ENGINE_RUN_GATE,
     ENGINE_RUN_PAUSE,
     ENGINE_RUN_RESUME,
+    ENGINE_RUN_TOOL,
     ENGINE_RUNS,
     SERVICE_KEY_HEADER,
 )
@@ -54,6 +59,8 @@ def capabilities_of(spec: EngineSpec) -> Capabilities:
         contract_version=CONTRACT_VERSION,
         stage_keys=spec.stage_keys,
         input_schemas=list(spec.input_schemas),
+        required_input_schemas=list(spec.required_input_schemas),
+        reads_from_previous=list(spec.reads_from_previous),
         output_schemas=[
             OutputDecl(schema=schema, primary=name == spec.primary_artifact)
             for name, schema in spec.output_schemas.items()
@@ -157,6 +164,10 @@ def create_app(
     def get_run(engine_run_id: str, _: None = Depends(require_key)):
         return runs.state(engine_run_id)
 
+    @app.delete(ENGINE_RUN, response_model=RunState)
+    async def delete_run(engine_run_id: str, _: None = Depends(require_key)):
+        return await runs.delete(engine_run_id)
+
     @app.get(ENGINE_RUN_EVENTS, response_model=EventPage)
     def get_events(
         engine_run_id: str,
@@ -182,9 +193,22 @@ def create_app(
     ):
         return await runs.resume(engine_run_id, body)
 
+    @app.post(ENGINE_RUN_FINISH, response_model=RunState)
+    async def finish(engine_run_id: str, body: RunFinishRequest, _: None = Depends(require_key)):
+        return await runs.finish(engine_run_id, body.gap)
+
     @app.post(ENGINE_RUN_CANCEL, response_model=RunState)
     async def cancel(engine_run_id: str, _: None = Depends(require_key)):
         return await runs.cancel(engine_run_id)
+
+    @app.post(ENGINE_RUN_TOOL)
+    def run_tool(
+        engine_run_id: str,
+        name: str,
+        body: dict[str, Any] | None = None,
+        _: None = Depends(require_key),
+    ):
+        return runs.tool(engine_run_id, name, body or {})
 
     app.state.manager = runs
     return app

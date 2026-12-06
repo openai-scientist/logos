@@ -1,0 +1,18 @@
+{
+  "program": {
+    "family": "logistic_regression",
+    "outcome": [
+      "y"
+    ],
+    "exposure": [
+      "x"
+    ],
+    "covariates": [
+      "c",
+      "c1"
+    ],
+    "event_level": "yes",
+    "reference_level": "a"
+  },
+  "n_used": 60
+}

@@ -1,0 +1,43 @@
+{
+  "$id": "urn:research-contract:ExtraSource",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A source of a dataset run besides the primary one. It arrives as another\n``platform.dataset/v1`` input with this ``artifact_id``. A ``documentation`` source is a text\nabout the data, never read as a table.",
+  "properties": {
+    "artifact_id": {
+      "title": "Artifact Id",
+      "type": "string"
+    },
+    "filename": {
+      "title": "Filename",
+      "type": "string"
+    },
+    "licence": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Licence"
+    },
+    "role": {
+      "enum": [
+        "enrichment",
+        "validation",
+        "documentation"
+      ],
+      "title": "Role",
+      "type": "string"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "role",
+    "filename"
+  ],
+  "title": "ExtraSource",
+  "type": "object"
+}
