@@ -228,8 +228,8 @@ def interpretation(
     why: str = "",
 ) -> list[dict[str, Any]]:
     """One row per verdict. Statements name values only through ``{{ref:...}}`` placeholders.
-    ``why`` says, with no digit, why an exploratory label holds for a test planned before the
-    confirmation rows were opened; the statement then opens with it instead of the bare label. When
+    ``why`` says, with no digit, why the exploratory label holds; the statement then opens with
+    it instead of the bare label. When
     the target trial emulation does not hold, the rows say association where they would say effect
     and a verdict that favours the hypothesis states that the estimate is an adjusted
     association. When ``unadjusted`` (a claim that is not causal whose family cannot adjust for its
@@ -251,10 +251,7 @@ def interpretation(
     direction = rule.get("direction", "> 0")
     exploratory = label == "exploratory"
     lead = (
-        (
-            f"This test was planned before the confirmation rows were opened, but {why}, so this "
-            "one result cannot confirm the claim. "
-        )
+        (f"This result is exploratory: {why}, so this one result cannot confirm the claim. ")
         if exploratory and why
         else "This result is exploratory. "
         if exploratory

@@ -243,27 +243,40 @@ def _power_reason(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
     return f"{reason}."
 
 
+def _binarized(ws: Workspace, hid: str) -> set[str]:
+    """The columns the main program of ``hid`` binarizes: it places every level of each, as the
+    event, the level compared against or a row left out of the comparison, so a requirement that
+    the question leaves levels of the column unplaced is met."""
+    program = mapping(ws, "programs").get(hid) or {}
+    return {
+        t["variables"][0]
+        for t in program.get("transforms") or []
+        if t.get("kind") == "binarize" and t.get("variables")
+    }
+
+
 def exploratory_why(ws: Workspace, hid: str) -> str:
-    """Why a test planned before the confirmation rows were opened is still labelled exploratory,
-    in words with no digit, for the sentence the researcher reads with the result."""
+    """Why a test is labelled exploratory, in words with no digit, for the sentence the researcher
+    reads with the result. A reason the result may already be known comes first: it holds
+    whatever the design check found."""
+    # a reason the result may already be known; its count of earlier runs stays in the plan
+    reasons = [re.sub(r"\b\d+\s+", "", text) for text in seen_limits(ws, hid)]
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is None:
-        return "the design was never checked on the twin"
-    if diagnosis.get("light"):
+        reasons.append("the design was never checked on the twin")
+    elif diagnosis.get("light"):
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
-            return (
+            reasons.append(
                 "whether the design can detect the smallest effect that matters is measured for "
                 "the design that is locked, and is not measured yet"
             )
-        return (
-            "no smallest effect that matters was stated, so nobody measured whether the design "
-            "could detect one"
-        )
-    reasons = []
-    if diagnosis.get("label_limits"):
+        else:
+            reasons.append(
+                "no smallest effect that matters was stated, so nobody measured whether the "
+                "design could detect one"
+            )
+    elif diagnosis.get("label_limits"):
         reasons.append("the design check found a limit of the twin it ran on")
-    # a reason the result may already be known; its count of earlier runs stays in the plan
-    reasons += [re.sub(r"\b\d+\s+", "", text) for text in seen_limits(ws, hid)]
     return "; ".join(reasons)
 
 
@@ -527,7 +540,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "outcome_requirements": [
             {"column": r["column"], "what": r["what"]}
             for r in ws.get("plan_requirements") or []
-            if r["column"] in h["outcome"]
+            if r["column"] in h["outcome"] and r["column"] not in _binarized(ws, hid)
         ],
         # a population the question names and the program does not filter: the result speaks for
         # every row, and the plan says so (the plan may lock such a design)

@@ -305,6 +305,10 @@ def _split_words(ws: Workspace) -> str:
     fractions = split.get("fractions") or {}
     lang = ws.ctx.language
     if split_kind(ws) == ALL_ROWS:
+        # the programs were built before the choice and keep the rows they read: say which
+        reads = {str(p.get("rows") or "") for p in mapping(ws, "programs").values()}
+        if reads == {"confirmation"}:
+            return say("split_all_rows_confirmation", lang)
         return say("split_all_rows", lang)
     if not fractions:
         return say("split_none", lang)
@@ -1049,8 +1053,8 @@ def object_to_lock(_ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] 
             answer_ref=answer_ref(),
         )
         return {
-            "next": "the researcher chose to lock this plan as exploratory, with every row and no "
-            "confirmatory claim; call lock_plan again, which asks them to lock it"
+            "next": "the researcher chose to lock this plan as exploratory, with no confirmatory "
+            "claim; call lock_plan again, which asks them to lock it"
         }
     if chosen != OBJECT:
         return None
