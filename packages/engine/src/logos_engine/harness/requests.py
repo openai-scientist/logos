@@ -49,8 +49,9 @@ RECORDED_UNDO = " If that record is wrong, say so in your note at this review."
 DECLINED_WORDS = "declined: "
 #: The most characters of a record's words shown beside a request.
 RECORD_CHARS = 200
-#: Why a request the agent had no budget left for was closed by code, not by the agent.
-NOT_DONE_BUDGET = "not done: the revision ran out of budget"
+#: Why a request the revision ended without doing was closed by code, not by the agent: its turns
+#: or its budget ran out, or no revision round was left.
+NOT_DONE_BUDGET = "not done: the revision ended before it was done"
 #: The line of what the agent decided when it declines a request: the request, the reason, and
 #: how to have it done after all.
 DECLINED_HEAD = 'Declined your request "'
@@ -172,7 +173,7 @@ def checkpoint_words(checkpoints: Mapping[str, Checkpoint]) -> Callable[[str], s
 
 
 def unfinished(ws: Workspace) -> list[dict[str, Any]]:
-    """The requests code closed because the revision ran out of budget."""
+    """The requests code closed because the revision ended before doing them."""
     return [r for r in held(ws) if r["state"] == DECLINED and r["reason"] == NOT_DONE_BUDGET]
 
 

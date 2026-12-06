@@ -503,7 +503,7 @@ async def ask_stage_review(
     state.stage_review = review
     forced = False  # the one extra round after an accept over an open request
     from_note: list[str] = []  # the ids of the requests the last note made
-    # set when a revision ran out of budget with requests open: the question comes again once,
+    # set when a revision ended with requests open: the question comes again once,
     # so the researcher reads what was done and what was not before the stage goes on
     asked_again = reasked = False
     revised_note = ""  # the note the last revision acted on
