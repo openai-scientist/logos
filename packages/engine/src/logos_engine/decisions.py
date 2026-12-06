@@ -65,9 +65,11 @@ from logos_contract.handoff_decisions import (
     DIRECTION,
     EXPOSURE_FORM,
     FITNESS,
+    MARGIN,
     RESEARCHER_DECISIONS,
     ROLE_PARTS,
     STATUS_RANK,
+    STUDENT_FORECAST,
     TIME_TIERS,
     Challenge,
     Decision,
@@ -92,6 +94,7 @@ __all__ = [
     "MISSING",
     "OBJECT",
     "ANCHOR_KINDS",
+    "HYPOTHESIS_KINDS",
     "PREMISE_KINDS",
     "DecisionRefused",
     "ResearcherAnswerRefused",
@@ -138,6 +141,10 @@ PREMISE_KINDS = frozenset({COLUMN_TIME, COVARIATE_ROLE, ADJUSTMENT_SET, ASSIGNME
 #: premises: no claim rests on them, and an answer to a finding on one settles nothing about
 #: another kind of record.
 ANCHOR_KINDS = frozenset({"analysis", "estimand"})
+#: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: a
+#: record of another run names the pair of columns it is about (``pair:exposure|outcome``), and a
+#: later run reads it only for its hypothesis with the same pair, never by the id.
+HYPOTHESIS_KINDS = frozenset({MARGIN, STUDENT_FORECAST, EXPOSURE_FORM, ADJUSTMENT_SET})
 #: The evidence refs code can check, by prefix: a passage the dataset stage found in a file it
 #: read and that names the column (``passage:<document|codebook>:<locator>``), or the file's own
 #: statement (``passage:file:...``). A literature card speaks of other populations, and a row of

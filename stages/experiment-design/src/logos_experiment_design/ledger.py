@@ -49,6 +49,7 @@ from logos_contract.handoff_decisions import (
 from logos_engine import statements
 from logos_engine.context import RunContext
 from logos_engine.decisions import (
+    HYPOTHESIS_KINDS,
     OBJECT,
     DecisionRefused,
     citing_the_running_answer,
@@ -123,10 +124,6 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
     ws.put(OBJECT, [r.model_dump(mode="json") for r in [*upstream, *earlier]], Actor.code)
 
 
-#: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
-#: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
-#: hypothesis that has the same pair.
-HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM, ADJUSTMENT_SET)
 _PAIR = "pair:"
 
 

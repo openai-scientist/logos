@@ -26,6 +26,7 @@ from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_contract.handoff_decisions import QUESTION_COLUMN
 from logos_engine import RunContext, StepError
+from logos_engine.decisions import HYPOTHESIS_KINDS
 from logos_engine.harness import Actor, Workspace, load_views, policy_for
 from logos_engine.harness.schedule import Unit
 from logos_tables.harmonise import is_numeric, level_set
@@ -136,7 +137,9 @@ def carry_earlier(ctx: RunContext, ws: Workspace) -> None:
     """What the researcher settled on this same file in earlier runs: their records, before any
     record of this run. Facts of the file, and an order only when it was settled against the
     exposure the researcher confirmed for this file (the exposure is not known to this stage
-    before its question map; another exposure's order is Design's to apply)."""
+    before its question map; another exposure's order is Design's to apply). A record whose
+    subject is a hypothesis id of the earlier run is Design's too: it reads it for the hypothesis
+    of this run with the same pair of columns, and the id alone may name another pair here."""
     views = load_views(ctx)
     premises = views.premises if views is not None else []
     exposures = {
@@ -148,7 +151,14 @@ def carry_earlier(ctx: RunContext, ws: Workspace) -> None:
         and isinstance(p.record.value, dict)
         and p.record.value.get("column")
     }
-    ledger.carry(ws, [p.record for p in premises if set(p.exposure) <= exposures])
+    ledger.carry(
+        ws,
+        [
+            p.record
+            for p in premises
+            if set(p.exposure) <= exposures and p.record.kind not in HYPOTHESIS_KINDS
+        ],
+    )
     from logos_dataset.tools.provenance import carry_provenance  # noqa: PLC0415 - tools import us
 
     carry_provenance(ws)
