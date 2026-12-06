@@ -35,7 +35,7 @@ from logos_engine import typed_words
 from logos_engine.answering import under_answer
 from logos_engine.ask_text import with_background
 from logos_engine.context import AskOption, RunContext
-from logos_engine.harness import Actor, Workspace, owed
+from logos_engine.harness import Actor, Workspace, owed, requests
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 from logos_engine.i18n import add_words
@@ -1461,7 +1461,44 @@ def read_note_times(ws: Workspace, note: str, answer: Any) -> bool:
             answer,
         )
         _record(ws, _time_records(given), now, earlier=False, answer=answer)
+    _close_time_requests(ws, columns, given)
     return True
+
+
+#: What a request of the note that only set times was done by, as the researcher reads it.
+SET_BY_NOTE = "the times your note set, recorded as your answer"
+
+
+def _line_times(part: str, columns: set[str]) -> dict[str, str] | None:
+    """The times one typed line sets (``column: word`` or ``word: column, column``); None when the
+    line is not read as times."""
+    name, sep, word = part.partition(":")
+    if not sep:
+        name, sep, word = part.partition("=")
+    name = name.strip()
+    if not sep:
+        return None
+    if name not in columns:
+        return _group_times(name, word, columns)
+    said = typed_words.canonical(typed_words.TIMES, _without_column(word, columns))
+    return {name: said} if said is not None else None
+
+
+def _close_time_requests(ws: Workspace, columns: set[str], given: dict[str, str]) -> None:
+    """Close as done each open request of the note whose every line is a time code has just
+    written as the researcher's: its record is the proof, and the agent has no tool that sets
+    their times. A request with any other line stays open for the agent."""
+    for request in requests.open_of(ws):
+        parts = [
+            p
+            for p in (_LINE_MARK.sub("", x).strip() for x in re.split(r"[;\n]", request["quote"]))
+            if p
+        ]
+        read = [_line_times(p, columns) for p in parts]
+        if parts and all(
+            t is not None and all(given.get(c) == w for c, w in t.items()) for t in read
+        ):
+            requests.close(ws, request["id"], SET_BY_NOTE)
 
 
 def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:

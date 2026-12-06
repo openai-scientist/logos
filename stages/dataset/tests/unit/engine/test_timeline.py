@@ -11,6 +11,7 @@ from logos_contract.handoff_decisions import (
 )
 from logos_engine.context import Answer
 from logos_engine.decisions import researcher_answer
+from logos_engine.harness import requests
 from logos_engine.testing.gate import answered
 
 from logos_dataset import confirmations, documents, ledger
@@ -378,13 +379,19 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
 )
 def test_times_a_send_back_note_sets_are_the_researchers_only_when_they_sent_it(state, by, theirs):
     """S4: the time lines of a note sent back at the stage review, a numbered line and a group
-    line included, are the researcher's answer citing their gate; any other line is not read."""
+    line included, are the researcher's answer citing their gate; any other line is not read. A
+    request of the note made only of times so written is done; any other stays open."""
     ctx, ws = state
     _dated(ctx, ws)
     note = "1) WorkExp: after\n2) unknown: JobSat\n3) Please also shorten the summary."
+    made = requests.add(ws, requests.split(note), "dataset")
     answer = answered(ctx, option_id="other", label="other", text=note, by=by, gate_id="g-review")
 
     assert confirmations.read_note_times(ws, note, answer) is theirs
+
+    states = {r["id"]: r["state"] for r in requests.held(ws)}
+    times_done = requests.DONE if theirs else requests.OPEN
+    assert [states[r["id"]] for r in made] == [times_done, times_done, requests.OPEN]
 
     for column, tier in (("WorkExp", "after"), ("JobSat", "unknown")):
         record = researcher_answer(ledger.held(ws), COLUMN_TIME, column)
