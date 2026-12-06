@@ -158,7 +158,8 @@ async def _check_upload(upload: UploadFile) -> tuple[str, str]:
         raise APIError(
             415,
             "UNSUPPORTED_FILE_TYPE",
-            "Only .pdf, .docx, .txt, .md, .rst, .tex, .json, .yaml, .yml, .csv, .tsv, .xlsx and .xls files are accepted",
+            "Only .pdf, .docx, .txt, .md, .rst, .tex, .json, .yaml, .yml, .csv, .tsv, .xlsx "
+            "and .xls files are accepted",
         )
     head = await run_in_threadpool(upload.file.read, HEAD_BYTES)
     await run_in_threadpool(upload.file.seek, 0)
@@ -189,7 +190,9 @@ async def list_project_files(
     kind: FileKind | None = None,
     documentation_only: bool = Query(
         default=False,
-        description="Only return files that can be attached as dataset documentation (pdf, docx, text).",
+        description=(
+            "Only return files that can be attached as dataset documentation (pdf, docx, text)."
+        ),
     ),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -224,7 +227,8 @@ async def list_project_files(
     summary="Upload a file to the project",
     description=(
         "Send a multipart form with one `file`: PDF, Word (`.docx`), CSV/TSV, Excel "
-        "(`.xlsx`, `.xls`) or UTF-8 text (`.txt`, `.md`, `.rst`, `.tex`, `.json`, `.yaml`, `.yml`). "
+        "(`.xlsx`, `.xls`) or UTF-8 text "
+        "(`.txt`, `.md`, `.rst`, `.tex`, `.json`, `.yaml`, `.yml`). "
         "Project Manager or Researcher only. To give a run data, upload a dataset."
     ),
     responses=UPLOAD_ERRORS,
@@ -233,7 +237,10 @@ async def upload_project_file(
     project_id: UUID,
     request: Request,
     file: UploadFile = File(
-        description="A .pdf, .docx, .txt, .md, .rst, .tex, .json, .yaml, .yml, .csv, .tsv, .xlsx or .xls file"
+        description=(
+            "A .pdf, .docx, .txt, .md, .rst, .tex, .json, .yaml, .yml, .csv, .tsv, "
+            ".xlsx or .xls file"
+        )
     ),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),

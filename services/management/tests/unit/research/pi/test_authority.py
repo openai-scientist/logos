@@ -9,6 +9,7 @@ from management.research.pi.authority import (
 
 pytestmark = pytest.mark.unit
 
+
 def run(mode):
     return SimpleNamespace(interaction_mode=mode)
 

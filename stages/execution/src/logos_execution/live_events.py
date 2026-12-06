@@ -50,7 +50,9 @@ def _emit(ws: Workspace, view: str, name: str, patch: dict[str, Any], summary: s
     slot = f"{view}/{name}"
     if seen.get(slot) == digest:
         return
-    ws.ctx.emit(LIVE_VIEW, {"view": view, "key": name, "patch": patch}, summary=summary, check=False)
+    ws.ctx.emit(
+        LIVE_VIEW, {"view": view, "key": name, "patch": patch}, summary=summary, check=False
+    )
     seen[slot] = digest
 
 
@@ -63,11 +65,17 @@ def _safe_patch(name: str, value: Any) -> dict[str, Any]:
     if name == "lock_check":
         return {name: {"issues": len(value)}}
     if name == "rehearsal":
-        return {name: [_pick(row, "hypothesis_id", "answer_equal", "golden_equal") for row in value]}
+        return {
+            name: [_pick(row, "hypothesis_id", "answer_equal", "golden_equal") for row in value]
+        }
     if name == "dry_runs":
         return {
             name: {
-                entry: {"ready": not (row.get("not_derived") or (row.get("flags") or {}).get("not_computed"))}
+                entry: {
+                    "ready": not (
+                        row.get("not_derived") or (row.get("flags") or {}).get("not_computed")
+                    )
+                }
                 for entry, row in value.items()
             }
         }
@@ -121,9 +129,21 @@ def after_put(ws: Workspace, name: str) -> None:
             from logos_execution import explore, tree
 
             if name == "tree":
-                _emit(ws, "explore", name, {"tree": tree.research_tree(ws)}, "Updated the exploration tree.")
+                _emit(
+                    ws,
+                    "explore",
+                    name,
+                    {"tree": tree.research_tree(ws)},
+                    "Updated the exploration tree.",
+                )
             else:
-                _emit(ws, "interpret", name, {"records": explore.build_records(ws)}, "Recorded the findings selection.")
+                _emit(
+                    ws,
+                    "interpret",
+                    name,
+                    {"records": explore.build_records(ws)},
+                    "Recorded the findings selection.",
+                )
             return
         if name not in _RELEASED_VIEWS or not ws.get("unseal"):
             return
@@ -135,7 +155,13 @@ def after_put(ws: Workspace, name: str) -> None:
         if view == "evidence" and ws.get("grades") is not None:
             from logos_execution import handoff
 
-            _emit(ws, "evidence", "records", {"records": handoff.build_records(ws)}, "Updated the evidence records.")
+            _emit(
+                ws,
+                "evidence",
+                "records",
+                {"records": handoff.build_records(ws)},
+                "Updated the evidence records.",
+            )
     except Exception:  # noqa: BLE001 - telemetry must never interrupt execution
         return
 
