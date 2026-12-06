@@ -192,6 +192,12 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Reserve rows: {n}, kept apart; no recorded lock has opened them.",
         "Phần dự trữ: {n} dòng, để riêng; chưa có lần khóa nào được ghi nhận đã mở chúng.",
     ),
+    "partition_reserve_read": (
+        "Reserve rows: {n}, read too: a plan on every row uses them, so no unseen rows are left "
+        "for a later confirmation on this file.",
+        "Phần dự trữ: {n} dòng, cũng được đọc: một kế hoạch trên mọi dòng dùng cả chúng, nên tệp "
+        "này không còn dòng nào chưa xem cho một lần xác nhận sau.",
+    ),
     "split_all_rows": (
         "no confirmation part, by your choice: every row is used, and every result is exploratory",
         "không có phần xác nhận, theo lựa chọn của bạn: mọi dòng đều được dùng, và mọi kết quả đều "
