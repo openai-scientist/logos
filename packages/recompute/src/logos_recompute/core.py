@@ -623,6 +623,12 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
         for n in names:
             values = _numeric(cols[n], n)
             cols[into if into and len(names) == 1 else n] = np.log(values.where(values > 0))
+    elif kind == "at_least":
+        if not into or len(names) != 1 or t.get("cut") is None:
+            raise Unproven("the at_least transform needs one column, a cut and an output name")
+        values = _numeric(cols[names[0]], names[0])
+        # 1 at or above the cut the plan fixed, 0 below it; an empty cell stays empty
+        cols[into] = (values >= float(t["cut"])).astype(float).where(values.notna())
     elif kind == "zscore":
         for n in names:
             values = _numeric(cols[n], n)
@@ -638,7 +644,11 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
     elif kind == "binarize":
         n = names[0]
         text = cols[n]
-        cols[into or n] = text.where(text.isna(), np.where(text.isin(t["levels"]), "1", "0"))
+        out = text.where(text.isna(), np.where(text.isin(t["levels"]), "1", "0"))
+        if against := t.get("against"):
+            # a row of a label neither named nor compared against is left out of the comparison
+            out = out.where(text.isin([*t["levels"], *against]))
+        cols[into or n] = out
         return into or n
     else:
         raise Unproven(f"the {kind} transform is not reproduced by this script")
@@ -684,7 +694,9 @@ def analysed_frame(
     adjusting = {*program["covariates"], *shared} - roles
     # a column a scale transform sums is read as numbers, as an ordinal covariate is: a score the
     # release never showed is still a score
-    scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean", *_PAIR_KINDS)]
+    scales = [
+        t for t in transforms if t["kind"] in ("scale_sum", "scale_mean", "at_least", *_PAIR_KINDS)
+    ]
     summed = {n for t in scales for n in t["variables"]}
     # the outcome of a family that fits a number is read as numbers when its measure is ordinal,
     # unless the exposure or a transform reads the same column

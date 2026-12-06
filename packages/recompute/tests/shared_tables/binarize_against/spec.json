@@ -1,0 +1,29 @@
+{
+  "program": {
+    "family": "logistic_regression",
+    "outcome": [
+      "dropout"
+    ],
+    "exposure": [
+      "grade"
+    ],
+    "covariates": [],
+    "event_level": "1",
+    "transforms": [
+      {
+        "kind": "binarize",
+        "variables": [
+          "status"
+        ],
+        "levels": [
+          "Dropout"
+        ],
+        "against": [
+          "Graduate"
+        ],
+        "into": "dropout"
+      }
+    ]
+  },
+  "n_used": 90
+}
