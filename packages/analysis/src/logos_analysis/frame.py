@@ -684,9 +684,22 @@ def build_analysis(
                 }
             )
     binarized: set[str] = set()
+    # a row whose label a binarize neither names nor compares against is outside the comparison
+    # by design (Dropout against Graduate leaves Enrolled out): it is left out as its own step,
+    # never counted as a missing value. The mask is read before the transform, which may write
+    # over its column.
+    outside = pd.Series(False, index=kept.index)
+    left_out: list[str] = []
     for transform in row.transforms:
         if lacking := tuple(n for n in transform.variables if n not in columns.series):
             raise NotComputedError("missing_variable", lacking)
+        if transform.kind == "binarize" and transform.against:
+            text = columns.text(transform.variables[0])
+            out = text.notna() & ~text.isin([*transform.levels, *transform.against])
+            if out.any():
+                outside |= out.reindex(outside.index, fill_value=False)
+                labels = ", ".join(sorted(str(v) for v in text[out].unique()))
+                left_out.append(f"{transform.variables[0]} = {labels}")
         made = _apply(transform, columns, variables)
         if made:
             binarized.add(made)
@@ -705,6 +718,16 @@ def build_analysis(
     if lacking := tuple(n for n in names if n not in columns.series):
         raise NotComputedError("missing_variable", lacking)
     frame = pd.DataFrame({n: columns.series[n] for n in names})
+    if left_out:
+        frame = frame.loc[~outside.loc[frame.index].to_numpy()]
+        if steps is not None:
+            steps.append(
+                {
+                    "step": f"leave out {'; '.join(left_out)} (not in the comparison)",
+                    "rows": len(frame),
+                    "missing": {},
+                }
+            )
     missing = {n: int(frame[n].isna().sum()) for n in names}
     if prepared is not None:
         prepared.append(frame.copy())
