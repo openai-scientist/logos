@@ -457,7 +457,7 @@ async def ask_stage_review(
     policy_chosen: bool = False,
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
-    on_note: Callable[[Workspace, str], None] | None = None,
+    on_note: Callable[[Workspace, str, Answer], None] | None = None,
     header: str = "",
     reads: Sequence[str] = (),
     once: bool = False,
@@ -693,7 +693,7 @@ async def ask_stage_review(
         journal.save()
         if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
             # the researcher's own words, read by code before the agent revises
-            await asyncio.to_thread(on_note, ws, note)
+            await asyncio.to_thread(on_note, ws, note, answer)
             journal.save()
         if last:
             # a note at the last round has no revision: its requests are closed as not done

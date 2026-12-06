@@ -515,10 +515,12 @@ def _table_limits(ws: Workspace) -> list[str]:
     ]
 
 
-def _on_note(ctx: RunContext, ws: Workspace, note: str) -> None:
+def _on_note(ctx: RunContext, ws: Workspace, note: str, answer: Answer) -> None:
     """A note the researcher wrote at a send-back, read by code before the agent revises: whether
-    it confirms the exposure and the outcome, and which parts of the source it states."""
+    it confirms the exposure and the outcome, the times it sets for columns, and which parts of
+    the source it states."""
     roles.read_note(ctx, ws, note)
+    confirmations.read_note_times(ws, note, answer)
     if provenance_words.read(ctx, ws, note):
         # the parts the note states are the researcher's own words, with their quotes: they stand
         # as theirs and replace what was read from the documentation

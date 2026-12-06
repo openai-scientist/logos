@@ -24,7 +24,7 @@ from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
 from ..budget import StageCapReached
-from ..context import AskOption, RunContext
+from ..context import Answer, AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from . import requests
 from .account import writer as account_writer
@@ -395,10 +395,11 @@ class HarnessSpec:
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
     #: What code does with a researcher's note at the end of the stage, given the context, the
-    #: workspace and the note: it runs right after the note is stored (``RESEARCHER_NOTES``) and
-    #: before the stage revises, off the event loop, so code acts on the words before the agent
-    #: reads them. It must change nothing when the note says nothing it reads.
-    on_note: Callable[[RunContext, Workspace, str], None] | None = None
+    #: workspace, the note and the answer that carried it, so what code writes cites that gate: it
+    #: runs right after the note is stored (``RESEARCHER_NOTES``) and before the stage revises, off
+    #: the event loop, so code acts on the words before the agent reads them. It must change
+    #: nothing when the note says nothing it reads.
+    on_note: Callable[[RunContext, Workspace, str, Answer], None] | None = None
     #: True makes each numbered part or line of a researcher's note at the stage review its own
     #: request, and a send-back with no second question replies once for each of them.
     split_note: bool = False
@@ -1176,7 +1177,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
-                    on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
+                    on_note=(lambda w, n, a: h.on_note(ctx, w, n, a)) if h.on_note else None,
                     reads=h.review_reads,
                     once=owed_request(ctx.request),
                     split_note=h.split_note,
